@@ -1,2 +1,7 @@
 agent_docs/
 AGENTS.md
+.pytest_cache/
+.venv/
+__pycache__/
+dist/
+target/
