@@ -46,7 +46,8 @@ def test_build_creates_distributions_and_they_import(tmp_path: Path) -> None:
                         "-c",
                         (
                             "import ruxcel; from importlib.metadata import version; "
-                            "assert ruxcel.__version__ == version('ruxcel')"
+                            "assert ruxcel.__version__ == version('ruxcel'); "
+                            "assert type(ruxcel.Workbook.new()) is ruxcel.Workbook"
                         ),
                     ],
                     cwd=tmp_path,
