@@ -15,6 +15,18 @@ repos:
       - id: ruff-check
   - repo: local
     hooks:
+      - id: mypy
+        name: mypy
+        entry: uv run mypy
+        language: system
+        types: [python]
+        exclude: ^tests/
+      - id: cargo-check
+        name: cargo check
+        entry: cargo check --locked --lib
+        language: system
+        pass_filenames: false
+        files: ^(src/.*\.rs|Cargo\.(toml|lock))$
       - id: cargo-fmt
         name: cargo fmt
         entry: cargo fmt -- --check
