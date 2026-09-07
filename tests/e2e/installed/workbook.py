@@ -163,6 +163,30 @@ def test_worksheet_writes_links_and_excel_errors() -> None:
         worksheet.write("A3", error="#N/A")
 
 
+def test_workbook_opens_existing_file_for_editing(tmp_path: Path) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source_sheet = source.add_worksheet("Report")
+    source_sheet.write("A1", text="old")
+    source_sheet.write("A2", number=1)
+    path = tmp_path / "source.xlsx"
+    source.save(path)
+
+    # Act
+    workbook = ruxcel.Workbook.open_edit(path)
+    worksheet = workbook.worksheet("Report")
+    worksheet.write("A1", text="new")
+    worksheet.write("A2", number=2)
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+    from_bytes = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+
+    # Assert
+    assert type(workbook) is ruxcel.Workbook
+    assert type(from_bytes) is ruxcel.Workbook
+    assert reopened.worksheet("Report").cell("A1").value == "new"
+    assert reopened.worksheet("Report").cell("A2").number == 2
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

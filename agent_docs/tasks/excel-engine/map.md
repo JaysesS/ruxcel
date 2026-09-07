@@ -37,3 +37,4 @@
 - [18 — Date и datetime values](issues/18-date-and-datetime-values.md): date/datetime сериализуются через 1900 Excel serial и typed accessors.
 - [19 — Formula values](issues/19-formula-values.md): Formula сохраняется нативно и доступна через `cell.formula`.
 - [20 — Link и ExcelError values](issues/20-link-and-excel-error-values.md): Link и ExcelError сохраняются нативно и доступны через типизированные accessors.
+- [21 — Минимальное редактирование открытого XLSX](issues/21-open-edit-and-patch-basic-values.md): Открытый XLSX допускает изменение text и number через OOXML patcher.

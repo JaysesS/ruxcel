@@ -15,11 +15,13 @@ use zip::{ZipArchive, ZipWriter};
 #[pyclass(unsendable)]
 struct Workbook {
     state: Rc<RefCell<WorkbookState>>,
+    origin: Option<Vec<u8>>,
 }
 
 struct WorkbookState {
     worksheets: Vec<String>,
     values: HashMap<(usize, usize, usize), CellValue>,
+    patches: HashMap<(usize, usize, usize), CellValue>,
 }
 
 #[derive(Clone)]
@@ -83,7 +85,9 @@ impl Workbook {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: Vec::new(),
                 values: HashMap::new(),
+                patches: HashMap::new(),
             })),
+            origin: None,
         }
     }
 
@@ -114,11 +118,56 @@ impl Workbook {
         })
     }
 
+    #[classmethod]
+    fn open_edit_bytes(_: &Bound<'_, PyType>, bytes: &[u8]) -> PyResult<Self> {
+        let origin = bytes.to_vec();
+        let mut workbook = Xlsx::new(Cursor::new(&origin))
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(Self {
+            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(
+                &mut workbook,
+                &origin,
+            )?)),
+            origin: Some(origin),
+        })
+    }
+
+    #[classmethod]
+    fn open_edit(_: &Bound<'_, PyType>, path: PathBuf) -> PyResult<Self> {
+        let origin =
+            std::fs::read(path).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let mut workbook = Xlsx::new(Cursor::new(&origin))
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(Self {
+            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(
+                &mut workbook,
+                &origin,
+            )?)),
+            origin: Some(origin),
+        })
+    }
+
     fn add_worksheet(&mut self, name: String) -> PyResult<Worksheet> {
         let mut state = self.state.borrow_mut();
         validate_worksheet_name(&name, &state.worksheets)?;
         let index = state.worksheets.len();
         state.worksheets.push(name);
+        Ok(Worksheet {
+            index,
+            state: Rc::clone(&self.state),
+        })
+    }
+
+    fn worksheet(&self, name: String) -> PyResult<Worksheet> {
+        let index = self
+            .state
+            .borrow()
+            .worksheets
+            .iter()
+            .position(|worksheet| worksheet == &name)
+            .ok_or_else(|| {
+                PyValueError::new_err(format!("worksheet: worksheet not found: {name}"))
+            })?;
         Ok(Worksheet {
             index,
             state: Rc::clone(&self.state),
@@ -196,6 +245,9 @@ impl Workbook {
     }
 
     fn to_xlsx_bytes(&self) -> Result<Vec<u8>, String> {
+        if let Some(origin) = &self.origin {
+            return patch_xlsx(origin, &self.state.borrow().patches);
+        }
         let bytes = self
             .build_xlsx()
             .and_then(|mut workbook| workbook.save_to_buffer())
@@ -318,7 +370,11 @@ impl WorkbookState {
             }
         }
 
-        Ok(Self { worksheets, values })
+        Ok(Self {
+            worksheets,
+            values,
+            patches: HashMap::new(),
+        })
     }
 }
 
@@ -364,6 +420,88 @@ fn write_error_cells(
         .finish()
         .map(|cursor| cursor.into_inner())
         .map_err(|error| error.to_string())
+}
+
+fn patch_xlsx(
+    origin: &[u8],
+    patches: &HashMap<(usize, usize, usize), CellValue>,
+) -> Result<Vec<u8>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let (name, mut contents) = {
+            let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+            let name = file.name().to_owned();
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents)
+                .map_err(|error| error.to_string())?;
+            (name, contents)
+        };
+        if let Some(sheet) = name
+            .strip_prefix("xl/worksheets/sheet")
+            .and_then(|name| name.strip_suffix(".xml"))
+            .and_then(|name| name.parse::<usize>().ok())
+        {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            for (&(_, row, column), value) in patches
+                .iter()
+                .filter(|((index, ..), _)| *index + 1 == sheet)
+            {
+                patch_cell(&mut xml, &cell_reference(row, column), value)?;
+            }
+            contents = xml.into_bytes();
+        }
+        output
+            .start_file(name, SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        output
+            .write_all(&contents)
+            .map_err(|error| error.to_string())?;
+    }
+    output
+        .finish()
+        .map(|cursor| cursor.into_inner())
+        .map_err(|error| error.to_string())
+}
+
+fn patch_cell(xml: &mut String, reference: &str, value: &CellValue) -> Result<(), String> {
+    let marker = format!("<c r=\"{reference}\"");
+    let start = xml
+        .find(&marker)
+        .ok_or_else(|| format!("missing cell for edit: {reference}"))?;
+    let tag_end = xml[start..]
+        .find('>')
+        .map(|end| start + end)
+        .ok_or_else(|| format!("invalid cell: {reference}"))?;
+    let tag = &xml[start..=tag_end];
+    let end = if tag.ends_with("/>") {
+        tag_end + 1
+    } else {
+        xml[tag_end..]
+            .find("</c>")
+            .map(|end| tag_end + end + 4)
+            .ok_or_else(|| format!("invalid cell: {reference}"))?
+    };
+    let style = xml_attribute(tag, "s")
+        .map(|style| format!(" s=\"{style}\""))
+        .unwrap_or_default();
+    let replacement = match value {
+        CellValue::Text(value) => format!(
+            "<c r=\"{reference}\"{style} t=\"inlineStr\"><is><t>{}</t></is></c>",
+            xml_escape(value)
+        ),
+        CellValue::Number(value) => format!("<c r=\"{reference}\"{style}><v>{value}</v></c>"),
+        _ => return Err("open_edit: only text and number are supported".to_owned()),
+    };
+    xml.replace_range(start..end, &replacement);
+    Ok(())
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn replace_error_cell(xml: &mut String, reference: &str, error: &str) -> Result<(), String> {
@@ -631,10 +769,11 @@ impl Worksheet {
             "error" => CellValue::Error(error_from_python(&value)?),
             _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
         };
-        self.state
-            .borrow_mut()
+        let mut state = self.state.borrow_mut();
+        state
             .values
-            .insert((self.index, row, column), value);
+            .insert((self.index, row, column), value.clone());
+        state.patches.insert((self.index, row, column), value);
         Ok(())
     }
 }
@@ -982,7 +1121,9 @@ mod tests {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: vec!["Report".to_owned()],
                 values: HashMap::new(),
+                patches: HashMap::new(),
             })),
+            origin: None,
         };
 
         let bytes = workbook.build_xlsx().unwrap().save_to_buffer().unwrap();
@@ -997,7 +1138,9 @@ mod tests {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: vec!["Report".to_owned()],
                 values: HashMap::new(),
+                patches: HashMap::new(),
             })),
+            origin: None,
         };
         let path = std::env::temp_dir().join(format!("ruxcel-save-{}.xlsx", std::process::id()));
 
@@ -1014,7 +1157,9 @@ mod tests {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: vec!["Report".to_owned(), "REPORT".to_owned()],
                 values: HashMap::new(),
+                patches: HashMap::new(),
             })),
+            origin: None,
         };
         let path =
             std::env::temp_dir().join(format!("ruxcel-save-error-{}.xlsx", std::process::id()));
