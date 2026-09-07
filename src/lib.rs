@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -45,14 +46,19 @@ impl Workbook {
 
     fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = self
-            .serialize()
+            .build_xlsx()
+            .and_then(|mut workbook| workbook.save_to_buffer())
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
         Ok(PyBytes::new(py, &bytes))
+    }
+
+    fn save(&self, path: PathBuf) -> PyResult<()> {
+        self.save_to_path(&path).map_err(PyRuntimeError::new_err)
     }
 }
 
 impl Workbook {
-    fn serialize(&self) -> Result<Vec<u8>, XlsxError> {
+    fn build_xlsx(&self) -> Result<XlsxWorkbook, XlsxError> {
         let state = self.state.borrow();
         let mut workbook = XlsxWorkbook::new();
 
@@ -60,7 +66,27 @@ impl Workbook {
             workbook.add_worksheet().set_name(name)?;
         }
 
-        workbook.save_to_buffer()
+        Ok(workbook)
+    }
+
+    fn save_to_path(&self, path: &Path) -> Result<(), String> {
+        let temporary_path = path.with_extension(format!(
+            "{}.tmp",
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or_default()
+        ));
+        let mut workbook = self.build_xlsx().map_err(|error| error.to_string())?;
+
+        if let Err(error) = workbook.save(&temporary_path) {
+            let _ = std::fs::remove_file(&temporary_path);
+            return Err(error.to_string());
+        }
+
+        std::fs::rename(&temporary_path, path).map_err(|error| {
+            let _ = std::fs::remove_file(&temporary_path);
+            error.to_string()
+        })
     }
 }
 
@@ -106,10 +132,43 @@ mod tests {
             })),
         };
 
-        let bytes = workbook.serialize().unwrap();
+        let bytes = workbook.build_xlsx().unwrap().save_to_buffer().unwrap();
         let reader = Xlsx::new(Cursor::new(bytes)).unwrap();
 
         assert_eq!(reader.sheet_names(), ["Report"]);
+    }
+
+    #[test]
+    fn saves_named_worksheet() {
+        let workbook = Workbook {
+            state: Rc::new(RefCell::new(WorkbookState {
+                worksheets: vec!["Report".to_owned()],
+            })),
+        };
+        let path = std::env::temp_dir().join(format!("ruxcel-save-{}.xlsx", std::process::id()));
+
+        workbook.save_to_path(&path).unwrap();
+        let reader = Xlsx::new(std::fs::File::open(&path).unwrap()).unwrap();
+
+        assert_eq!(reader.sheet_names(), ["Report"]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn preserves_target_when_serialization_fails() {
+        let workbook = Workbook {
+            state: Rc::new(RefCell::new(WorkbookState {
+                worksheets: vec!["Report".to_owned(), "REPORT".to_owned()],
+            })),
+        };
+        let path =
+            std::env::temp_dir().join(format!("ruxcel-save-error-{}.xlsx", std::process::id()));
+        std::fs::write(&path, b"existing workbook").unwrap();
+
+        assert!(workbook.save_to_path(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing workbook");
+
+        std::fs::remove_file(path).unwrap();
     }
 }
 

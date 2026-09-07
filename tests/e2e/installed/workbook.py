@@ -1,4 +1,6 @@
 from importlib.metadata import version
+from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 import ruxcel
@@ -25,3 +27,19 @@ def test_workbook_serializes_to_bytes() -> None:
 
     assert type(result) is bytes
     assert result
+
+
+def test_workbook_saves_to_path(tmp_path: Path) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    path = tmp_path / "report.xlsx"
+
+    # Act
+    workbook.save(path)
+
+    # Assert
+    assert path.is_file()
+    with ZipFile(path) as archive:
+        assert archive.testzip() is None
+        assert "xl/worksheets/sheet1.xml" in archive.namelist()
