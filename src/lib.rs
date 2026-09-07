@@ -7,7 +7,7 @@ use calamine::{Data, Reader, Xlsx};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
-use rust_xlsxwriter::{Format, Workbook as XlsxWorkbook, XlsxError};
+use rust_xlsxwriter::{Format, Formula, Workbook as XlsxWorkbook, XlsxError};
 
 #[pyclass(unsendable)]
 struct Workbook {
@@ -27,6 +27,7 @@ enum CellValue {
     Blank,
     Date(DateValue),
     DateTime(DateTimeValue),
+    Formula(String),
 }
 
 #[derive(Clone)]
@@ -63,6 +64,7 @@ struct Cell {
     boolean: Option<bool>,
     date: Option<DateValue>,
     datetime: Option<DateTimeValue>,
+    formula: Option<String>,
     kind: &'static str,
 }
 
@@ -161,6 +163,13 @@ impl Workbook {
                                 &format,
                             )?;
                         }
+                        CellValue::Formula(value) => {
+                            worksheet.write_formula(
+                                row as u32,
+                                column as u16,
+                                Formula::new(value),
+                            )?;
+                        }
                     }
                 }
             }
@@ -239,6 +248,31 @@ impl WorkbookState {
                     }
                 }
             }
+
+            let formulas = workbook
+                .worksheet_formula(name)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            if let Some((start_row, start_column)) = formulas.start() {
+                for (row, cells) in formulas.rows().enumerate() {
+                    for (column, formula) in cells.iter().enumerate() {
+                        if !formula.is_empty() {
+                            let formula = if formula.starts_with('=') {
+                                formula.clone()
+                            } else {
+                                format!("={formula}")
+                            };
+                            values.insert(
+                                (
+                                    worksheet,
+                                    start_row as usize + row,
+                                    start_column as usize + column,
+                                ),
+                                CellValue::Formula(formula),
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         Ok(Self { worksheets, values })
@@ -287,6 +321,7 @@ impl Worksheet {
                 boolean: None,
                 date: None,
                 datetime: None,
+                formula: None,
                 kind: "TEXT",
             },
             Some(CellValue::Number(number)) => Cell {
@@ -295,6 +330,7 @@ impl Worksheet {
                 boolean: None,
                 date: None,
                 datetime: None,
+                formula: None,
                 kind: "NUMBER",
             },
             Some(CellValue::Boolean(boolean)) => Cell {
@@ -303,6 +339,7 @@ impl Worksheet {
                 boolean: Some(boolean),
                 date: None,
                 datetime: None,
+                formula: None,
                 kind: "BOOLEAN",
             },
             Some(CellValue::Blank) => Cell {
@@ -311,6 +348,7 @@ impl Worksheet {
                 boolean: None,
                 date: None,
                 datetime: None,
+                formula: None,
                 kind: "EMPTY",
             },
             Some(CellValue::Date(date)) => Cell {
@@ -319,6 +357,7 @@ impl Worksheet {
                 boolean: None,
                 date: Some(date),
                 datetime: None,
+                formula: None,
                 kind: "DATE",
             },
             Some(CellValue::DateTime(datetime)) => Cell {
@@ -327,7 +366,17 @@ impl Worksheet {
                 boolean: None,
                 date: None,
                 datetime: Some(datetime),
+                formula: None,
                 kind: "DATETIME",
+            },
+            Some(CellValue::Formula(formula)) => Cell {
+                value: formula.clone(),
+                number: None,
+                boolean: None,
+                date: None,
+                datetime: None,
+                formula: Some(formula),
+                kind: "FORMULA",
             },
             None => Cell {
                 value: String::new(),
@@ -335,6 +384,7 @@ impl Worksheet {
                 boolean: None,
                 date: None,
                 datetime: None,
+                formula: None,
                 kind: "EMPTY",
             },
         })
@@ -368,6 +418,8 @@ impl Worksheet {
             "date" => CellValue::Date(date_from_python(&value)?),
             "datetime" if value.is_none() => CellValue::Blank,
             "datetime" => CellValue::DateTime(datetime_from_python(&value)?),
+            "formula" if value.is_none() => CellValue::Blank,
+            "formula" => CellValue::Formula(value.extract::<String>()?),
             _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
         };
         self.state
@@ -579,6 +631,13 @@ impl Cell {
             ))?
             .unbind())
     }
+
+    #[getter]
+    fn formula(&self) -> PyResult<String> {
+        self.formula
+            .clone()
+            .ok_or_else(|| PyTypeError::new_err("cell.formula: cell is not FORMULA"))
+    }
 }
 
 fn validate_worksheet_name(name: &str, worksheets: &[String]) -> PyResult<()> {
@@ -724,8 +783,9 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Cell>()?;
     module.add(
         "CellType",
-        PyModule::import(py, "enum")?
-            .getattr("Enum")?
-            .call1(("CellType", "EMPTY TEXT NUMBER BOOLEAN DATE DATETIME"))?,
+        PyModule::import(py, "enum")?.getattr("Enum")?.call1((
+            "CellType",
+            "EMPTY TEXT NUMBER BOOLEAN DATE DATETIME FORMULA",
+        ))?,
     )
 }

@@ -35,3 +35,4 @@
 - [16 — Boolean values](issues/16-boolean-values.md): boolean сериализуется отдельно от number и читается через `cell.boolean`.
 - [17 — Blank, null и пустая строка](issues/17-blank-null-and-empty-text.md): blank/None различаются с `text=""` по типу ячейки.
 - [18 — Date и datetime values](issues/18-date-and-datetime-values.md): date/datetime сериализуются через 1900 Excel serial и typed accessors.
+- [19 — Formula values](issues/19-formula-values.md): Formula сохраняется нативно и доступна через `cell.formula`.
