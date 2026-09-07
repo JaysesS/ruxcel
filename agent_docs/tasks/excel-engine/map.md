@@ -1,0 +1,30 @@
+# Excel Engine — карта задач
+
+Нормативный контекст для всех задач: [спецификация Excel Engine](spec.md), [глоссарий Ruxcel](../../CONTEXT.md) и ADR в [agent_docs/adr](../../adr/).
+
+Задачи упорядочены по приоритету функционала. Блокеры указаны в файлах задач; начинать следует с наименьшей незаблокированной задачи со статусом `ready-for-agent`.
+
+## Основа и Cell API
+
+01–20: импортируемый пакет, дистрибутив, Workbook I/O, ReadWorkbook, Worksheet, Cell, text/number и остальные scalar values.
+
+## Редактирование и массовые данные
+
+21–31: best-effort editing, стили, layout, merge/clear, Range, buffers и DataFrame adapters.
+
+## Продвинутый Excel и выпуск
+
+32–42: streaming, Formula groups, строки, Tables, Pivot/sortState, Template, compatibility verification и PyPI.
+
+## Выполнено
+
+- [01 — Импортируемый пакет ruxcel](issues/01-importable-package.md): PyO3 wheel импортируется в чистом Python-окружении и предоставляет версию дистрибутива.
+- [02 — Сборка wheel и sdist](issues/02-build-wheel-and-sdist.md): `uv build` выпускает оба дистрибутива, а wheel устанавливается и импортируется в чистом окружении.
+- [04 — Явный Worksheet](issues/04-add-explicit-worksheet.md): `Workbook.add_worksheet(name)` создаёт именованный Worksheet без active sheet.
+- [05 — Сериализация нового Workbook в bytes](issues/05-serialize-new-workbook-to-bytes.md): `Workbook.to_bytes()` возвращает XLSX в памяти с созданными Worksheet.
+- [06 — Сохранение нового Workbook в файл](issues/06-save-new-workbook-to-path.md): `Workbook.save(path)` сохраняет XLSX через временный файл рядом с целью.
+- [07 — Открытие Workbook из bytes в read-only режиме](issues/07-open-read-workbook-from-bytes.md): `Workbook.open_read_bytes()` возвращает неизменяемый `ReadWorkbook`.
+- [08 — Открытие Workbook из файла в read-only режиме](issues/08-open-read-workbook-from-path.md): `Workbook.open_read(path)` возвращает неизменяемый `ReadWorkbook`.
+- [09 — Получение Worksheet из ReadWorkbook](issues/09-get-worksheet-from-read-workbook.md): `ReadWorkbook.worksheet(name)` возвращает явно выбранный лист.
+- [10 — Получение Cell и пустого raw value](issues/10-get-cell-and-empty-raw-value.md): `Worksheet.cell(address)` возвращает `Cell` с пустым raw value для blank.
+- [11 — Чтение text raw value из XLSX](issues/11-read-text-raw-value.md): `cell.value` возвращает текст ячейки из открытого XLSX.

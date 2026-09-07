@@ -1,8 +1,9 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use calamine::{Reader, Xlsx};
+use calamine::{Data, Reader, Xlsx};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
@@ -15,6 +16,7 @@ struct Workbook {
 
 struct WorkbookState {
     worksheets: Vec<String>,
+    values: HashMap<(usize, usize, usize), String>,
 }
 
 #[pyclass(unsendable)]
@@ -29,7 +31,9 @@ struct Worksheet {
 }
 
 #[pyclass(unsendable)]
-struct Cell;
+struct Cell {
+    value: String,
+}
 
 #[pymethods]
 impl Workbook {
@@ -38,32 +42,29 @@ impl Workbook {
         Self {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: Vec::new(),
+                values: HashMap::new(),
             })),
         }
     }
 
     #[classmethod]
     fn open_read_bytes(_: &Bound<'_, PyType>, bytes: &[u8]) -> PyResult<ReadWorkbook> {
-        Xlsx::new(std::io::Cursor::new(bytes))
-            .map(|workbook| ReadWorkbook {
-                state: Rc::new(RefCell::new(WorkbookState {
-                    worksheets: workbook.sheet_names().to_vec(),
-                })),
-            })
-            .map_err(|error| PyValueError::new_err(error.to_string()))
+        let mut workbook = Xlsx::new(std::io::Cursor::new(bytes))
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(ReadWorkbook {
+            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(&mut workbook)?)),
+        })
     }
 
     #[classmethod]
     fn open_read(_: &Bound<'_, PyType>, path: PathBuf) -> PyResult<ReadWorkbook> {
         let file =
             std::fs::File::open(path).map_err(|error| PyValueError::new_err(error.to_string()))?;
-        Xlsx::new(file)
-            .map(|workbook| ReadWorkbook {
-                state: Rc::new(RefCell::new(WorkbookState {
-                    worksheets: workbook.sheet_names().to_vec(),
-                })),
-            })
-            .map_err(|error| PyValueError::new_err(error.to_string()))
+        let mut workbook =
+            Xlsx::new(file).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(ReadWorkbook {
+            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(&mut workbook)?)),
+        })
     }
 
     fn add_worksheet(&mut self, name: String) -> PyResult<Worksheet> {
@@ -123,6 +124,39 @@ impl Workbook {
     }
 }
 
+impl WorkbookState {
+    fn from_xlsx<R: std::io::Read + std::io::Seek>(workbook: &mut Xlsx<R>) -> PyResult<Self> {
+        let worksheets = workbook.sheet_names().to_vec();
+        let mut values = HashMap::new();
+
+        for (worksheet, name) in worksheets.iter().enumerate() {
+            let range = workbook
+                .worksheet_range(name)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            let Some((start_row, start_column)) = range.start() else {
+                continue;
+            };
+
+            for (row, cells) in range.rows().enumerate() {
+                for (column, cell) in cells.iter().enumerate() {
+                    if let Data::String(value) = cell {
+                        values.insert(
+                            (
+                                worksheet,
+                                start_row as usize + row,
+                                start_column as usize + column,
+                            ),
+                            value.clone(),
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(Self { worksheets, values })
+    }
+}
+
 #[pymethods]
 impl ReadWorkbook {
     fn worksheet(&self, name: String) -> PyResult<Worksheet> {
@@ -151,8 +185,15 @@ impl Worksheet {
     }
 
     fn cell(&self, address: String) -> PyResult<Cell> {
-        validate_cell_address(&address)?;
-        Ok(Cell)
+        let (row, column) = cell_position(&address)?;
+        let value = self
+            .state
+            .borrow()
+            .values
+            .get(&(self.index, row, column))
+            .cloned()
+            .unwrap_or_default();
+        Ok(Cell { value })
     }
 }
 
@@ -160,7 +201,7 @@ impl Worksheet {
 impl Cell {
     #[getter]
     fn value(&self) -> String {
-        String::new()
+        self.value.clone()
     }
 }
 
@@ -180,7 +221,7 @@ fn validate_worksheet_name(name: &str, worksheets: &[String]) -> PyResult<()> {
     Ok(())
 }
 
-fn validate_cell_address(address: &str) -> PyResult<()> {
+fn cell_position(address: &str) -> PyResult<(usize, usize)> {
     let split = address
         .find(|character: char| character.is_ascii_digit())
         .unwrap_or(0);
@@ -204,7 +245,10 @@ fn validate_cell_address(address: &str) -> PyResult<()> {
         && column_number.is_some_and(|number| number <= 16_384);
 
     if valid {
-        Ok(())
+        Ok((
+            row.parse::<usize>().unwrap() - 1,
+            column_number.unwrap() - 1,
+        ))
     } else {
         Err(PyValueError::new_err(format!(
             "cell: invalid address: {address}"
@@ -215,10 +259,12 @@ fn validate_cell_address(address: &str) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::HashMap;
     use std::io::Cursor;
     use std::rc::Rc;
 
     use calamine::{Reader, Xlsx};
+    use rust_xlsxwriter::Workbook as XlsxWorkbook;
 
     use super::{Workbook, WorkbookState};
 
@@ -227,6 +273,7 @@ mod tests {
         let workbook = Workbook {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: vec!["Report".to_owned()],
+                values: HashMap::new(),
             })),
         };
 
@@ -241,6 +288,7 @@ mod tests {
         let workbook = Workbook {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: vec!["Report".to_owned()],
+                values: HashMap::new(),
             })),
         };
         let path = std::env::temp_dir().join(format!("ruxcel-save-{}.xlsx", std::process::id()));
@@ -257,6 +305,7 @@ mod tests {
         let workbook = Workbook {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: vec!["Report".to_owned(), "REPORT".to_owned()],
+                values: HashMap::new(),
             })),
         };
         let path =
@@ -267,6 +316,23 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"existing workbook");
 
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reads_text_cell() {
+        let mut workbook = XlsxWorkbook::new();
+        workbook
+            .add_worksheet()
+            .set_name("Report")
+            .unwrap()
+            .write_string(0, 0, "Hello")
+            .unwrap();
+        let bytes = workbook.save_to_buffer().unwrap();
+        let mut reader = Xlsx::new(Cursor::new(bytes)).unwrap();
+
+        let state = WorkbookState::from_xlsx(&mut reader).unwrap();
+
+        assert_eq!(state.values.get(&(0, 0, 0)), Some(&"Hello".to_owned()));
     }
 }
 
