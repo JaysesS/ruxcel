@@ -1,3 +1,4 @@
+from datetime import UTC, date, datetime
 from importlib.metadata import version
 from pathlib import Path
 from zipfile import ZipFile
@@ -98,6 +99,26 @@ def test_worksheet_distinguishes_blank_from_empty_text() -> None:
     assert worksheet.cell("A1").value == ""
     assert worksheet.cell("A2").type is ruxcel.CellType.EMPTY
     assert worksheet.cell("A3").type is ruxcel.CellType.EMPTY
+
+
+def test_worksheet_writes_dates_and_datetimes() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    moment = datetime(2026, 9, 7, 12, 30, tzinfo=UTC)
+
+    # Act
+    worksheet.write("A1", date=date(2026, 9, 7))
+    worksheet.write("A2", datetime=moment)
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+
+    # Assert
+    assert worksheet.cell("A1").type is ruxcel.CellType.DATE
+    assert worksheet.cell("A1").date == date(2026, 9, 7)
+    assert worksheet.cell("A2").type is ruxcel.CellType.DATETIME
+    assert worksheet.cell("A2").datetime == moment.replace(tzinfo=None)
+    assert reopened.worksheet("Report").cell("A1").date == date(2026, 9, 7)
+    assert reopened.worksheet("Report").cell("A2").datetime == moment.replace(tzinfo=None)
 
 
 def test_workbook_serializes_to_bytes() -> None:

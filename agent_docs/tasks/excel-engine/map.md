@@ -34,3 +34,4 @@
 - [15 — CellType и typed number accessor](issues/15-cell-type-and-number-accessor.md): numeric Cell предоставляет `CellType.NUMBER` и `cell.number`.
 - [16 — Boolean values](issues/16-boolean-values.md): boolean сериализуется отдельно от number и читается через `cell.boolean`.
 - [17 — Blank, null и пустая строка](issues/17-blank-null-and-empty-text.md): blank/None различаются с `text=""` по типу ячейки.
+- [18 — Date и datetime values](issues/18-date-and-datetime-values.md): date/datetime сериализуются через 1900 Excel serial и typed accessors.

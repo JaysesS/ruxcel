@@ -7,7 +7,7 @@ use calamine::{Data, Reader, Xlsx};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
-use rust_xlsxwriter::{Workbook as XlsxWorkbook, XlsxError};
+use rust_xlsxwriter::{Format, Workbook as XlsxWorkbook, XlsxError};
 
 #[pyclass(unsendable)]
 struct Workbook {
@@ -25,6 +25,24 @@ enum CellValue {
     Number(f64),
     Boolean(bool),
     Blank,
+    Date(DateValue),
+    DateTime(DateTimeValue),
+}
+
+#[derive(Clone)]
+struct DateValue {
+    year: i32,
+    month: u8,
+    day: u8,
+}
+
+#[derive(Clone)]
+struct DateTimeValue {
+    date: DateValue,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    microsecond: u32,
 }
 
 #[pyclass(unsendable)]
@@ -43,6 +61,8 @@ struct Cell {
     value: String,
     number: Option<f64>,
     boolean: Option<bool>,
+    date: Option<DateValue>,
+    datetime: Option<DateTimeValue>,
     kind: &'static str,
 }
 
@@ -123,6 +143,24 @@ impl Workbook {
                             worksheet.write_boolean(row as u32, column as u16, *value)?;
                         }
                         CellValue::Blank => {}
+                        CellValue::Date(value) => {
+                            let format = Format::new().set_num_format("yyyy-mm-dd");
+                            worksheet.write_with_format(
+                                row as u32,
+                                column as u16,
+                                date_to_serial(value),
+                                &format,
+                            )?;
+                        }
+                        CellValue::DateTime(value) => {
+                            let format = Format::new().set_num_format("yyyy-mm-dd hh:mm:ss");
+                            worksheet.write_with_format(
+                                row as u32,
+                                column as u16,
+                                datetime_to_serial(value),
+                                &format,
+                            )?;
+                        }
                     }
                 }
             }
@@ -172,6 +210,21 @@ impl WorkbookState {
                         Data::Int(value) => Some(CellValue::Number(*value as f64)),
                         Data::Float(value) => Some(CellValue::Number(*value)),
                         Data::Bool(value) => Some(CellValue::Boolean(*value)),
+                        Data::DateTime(value) => {
+                            let serial = value.as_f64();
+                            match serial_to_datetime(serial) {
+                                Some(datetime)
+                                    if datetime.hour == 0
+                                        && datetime.minute == 0
+                                        && datetime.second == 0
+                                        && datetime.microsecond == 0 =>
+                                {
+                                    Some(CellValue::Date(datetime.date))
+                                }
+                                Some(datetime) => Some(CellValue::DateTime(datetime)),
+                                None => Some(CellValue::Number(serial)),
+                            }
+                        }
                         _ => None,
                     };
                     if let Some(value) = value {
@@ -232,30 +285,56 @@ impl Worksheet {
                 value,
                 number: None,
                 boolean: None,
+                date: None,
+                datetime: None,
                 kind: "TEXT",
             },
             Some(CellValue::Number(number)) => Cell {
                 value: number.to_string(),
                 number: Some(number),
                 boolean: None,
+                date: None,
+                datetime: None,
                 kind: "NUMBER",
             },
             Some(CellValue::Boolean(boolean)) => Cell {
                 value: boolean.to_string().to_uppercase(),
                 number: None,
                 boolean: Some(boolean),
+                date: None,
+                datetime: None,
                 kind: "BOOLEAN",
             },
             Some(CellValue::Blank) => Cell {
                 value: String::new(),
                 number: None,
                 boolean: None,
+                date: None,
+                datetime: None,
                 kind: "EMPTY",
+            },
+            Some(CellValue::Date(date)) => Cell {
+                value: format_date(&date),
+                number: None,
+                boolean: None,
+                date: Some(date),
+                datetime: None,
+                kind: "DATE",
+            },
+            Some(CellValue::DateTime(datetime)) => Cell {
+                value: format_datetime(&datetime),
+                number: None,
+                boolean: None,
+                date: None,
+                datetime: Some(datetime),
+                kind: "DATETIME",
             },
             None => Cell {
                 value: String::new(),
                 number: None,
                 boolean: None,
+                date: None,
+                datetime: None,
                 kind: "EMPTY",
             },
         })
@@ -285,6 +364,10 @@ impl Worksheet {
             "boolean" => CellValue::Boolean(value.extract::<bool>()?),
             "blank" if value.extract::<bool>()? => CellValue::Blank,
             "blank" => return Err(PyTypeError::new_err("write: blank must be True")),
+            "date" if value.is_none() => CellValue::Blank,
+            "date" => CellValue::Date(date_from_python(&value)?),
+            "datetime" if value.is_none() => CellValue::Blank,
+            "datetime" => CellValue::DateTime(datetime_from_python(&value)?),
             _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
         };
         self.state
@@ -319,6 +402,125 @@ fn number_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
     Ok(number)
 }
 
+fn date_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateValue> {
+    let datetime = PyModule::import(value.py(), "datetime")?;
+    if !value.is_instance(&datetime.getattr("date")?)?
+        || value.is_instance(&datetime.getattr("datetime")?)?
+    {
+        return Err(PyTypeError::new_err("write: date must be datetime.date"));
+    }
+    Ok(DateValue {
+        year: value.getattr("year")?.extract()?,
+        month: value.getattr("month")?.extract()?,
+        day: value.getattr("day")?.extract()?,
+    })
+}
+
+fn datetime_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateTimeValue> {
+    let datetime = PyModule::import(value.py(), "datetime")?;
+    if !value.is_instance(&datetime.getattr("datetime")?)? {
+        return Err(PyTypeError::new_err(
+            "write: datetime must be datetime.datetime",
+        ));
+    }
+    let value = if value.getattr("tzinfo")?.is_none() {
+        value.clone()
+    } else {
+        value.call_method1(
+            "astimezone",
+            (datetime.getattr("timezone")?.getattr("utc")?,),
+        )?
+    };
+    Ok(DateTimeValue {
+        date: DateValue {
+            year: value.getattr("year")?.extract()?,
+            month: value.getattr("month")?.extract()?,
+            day: value.getattr("day")?.extract()?,
+        },
+        hour: value.getattr("hour")?.extract()?,
+        minute: value.getattr("minute")?.extract()?,
+        second: value.getattr("second")?.extract()?,
+        microsecond: value.getattr("microsecond")?.extract()?,
+    })
+}
+
+fn date_to_serial(date: &DateValue) -> f64 {
+    let mut serial =
+        days_from_civil(date.year, date.month, date.day) - days_from_civil(1899, 12, 31);
+    if (date.year, date.month, date.day) >= (1900, 3, 1) {
+        serial += 1;
+    }
+    serial as f64
+}
+
+fn datetime_to_serial(datetime: &DateTimeValue) -> f64 {
+    date_to_serial(&datetime.date)
+        + (f64::from(datetime.hour) * 3_600.0
+            + f64::from(datetime.minute) * 60.0
+            + f64::from(datetime.second)
+            + f64::from(datetime.microsecond) / 1_000_000.0)
+            / 86_400.0
+}
+
+fn serial_to_datetime(serial: f64) -> Option<DateTimeValue> {
+    let whole_days = serial.floor() as i64;
+    if !serial.is_finite() || whole_days == 60 || whole_days < 1 {
+        return None;
+    }
+    let days = days_from_civil(1899, 12, 31) + whole_days - i64::from(whole_days > 60);
+    let (year, month, day) = civil_from_days(days);
+    let seconds = ((serial - whole_days as f64) * 86_400.0).round() as u32;
+    Some(DateTimeValue {
+        date: DateValue { year, month, day },
+        hour: (seconds / 3_600) as u8,
+        minute: ((seconds % 3_600) / 60) as u8,
+        second: (seconds % 60) as u8,
+        microsecond: 0,
+    })
+}
+
+fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let year = i64::from(year) - i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let month = i64::from(month);
+    let day = i64::from(day);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i32, u8, u8) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let doe = days - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let month_index = (5 * doy + 2) / 153;
+    let day = doy - (153 * month_index + 2) / 5 + 1;
+    let month = month_index + if month_index < 10 { 3 } else { -9 };
+    (
+        (year + i64::from(month <= 2)) as i32,
+        month as u8,
+        day as u8,
+    )
+}
+
+fn format_date(date: &DateValue) -> String {
+    format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)
+}
+
+fn format_datetime(datetime: &DateTimeValue) -> String {
+    format!(
+        "{}T{:02}:{:02}:{:02}",
+        format_date(&datetime.date),
+        datetime.hour,
+        datetime.minute,
+        datetime.second
+    )
+}
+
 #[pymethods]
 impl Cell {
     #[getter]
@@ -344,6 +546,38 @@ impl Cell {
     fn boolean(&self) -> PyResult<bool> {
         self.boolean
             .ok_or_else(|| PyTypeError::new_err("cell.boolean: cell is not BOOLEAN"))
+    }
+
+    #[getter]
+    fn date(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let date = self
+            .date
+            .as_ref()
+            .ok_or_else(|| PyTypeError::new_err("cell.date: cell is not DATE"))?;
+        Ok(PyModule::import(py, "datetime")?
+            .getattr("date")?
+            .call1((date.year, date.month, date.day))?
+            .unbind())
+    }
+
+    #[getter]
+    fn datetime(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let datetime = self
+            .datetime
+            .as_ref()
+            .ok_or_else(|| PyTypeError::new_err("cell.datetime: cell is not DATETIME"))?;
+        Ok(PyModule::import(py, "datetime")?
+            .getattr("datetime")?
+            .call1((
+                datetime.date.year,
+                datetime.date.month,
+                datetime.date.day,
+                datetime.hour,
+                datetime.minute,
+                datetime.second,
+                datetime.microsecond,
+            ))?
+            .unbind())
     }
 }
 
@@ -492,6 +726,6 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         "CellType",
         PyModule::import(py, "enum")?
             .getattr("Enum")?
-            .call1(("CellType", "EMPTY TEXT NUMBER BOOLEAN"))?,
+            .call1(("CellType", "EMPTY TEXT NUMBER BOOLEAN DATE DATETIME"))?,
     )
 }
