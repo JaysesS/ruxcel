@@ -33,6 +33,16 @@ struct WorkbookState {
     column_widths: HashMap<(usize, usize), f64>,
     row_heights: HashMap<(usize, usize), f64>,
     freeze_panes: HashMap<usize, (usize, usize)>,
+    merges: Vec<Merge>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Merge {
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
 }
 
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
@@ -162,6 +172,7 @@ impl Workbook {
                 column_widths: HashMap::new(),
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
+                merges: Vec::new(),
             })),
             origin: None,
         })
@@ -537,6 +548,7 @@ impl Workbook {
                 &state.column_widths,
                 &state.row_heights,
                 &state.freeze_panes,
+                &state.merges,
             );
         }
         let bytes = self
@@ -554,7 +566,10 @@ impl Workbook {
             })
             .collect::<Vec<_>>();
 
-        write_error_cells(bytes, &errors)
+        write_merges(
+            write_error_cells(bytes, &errors)?,
+            &self.state.borrow().merges,
+        )
     }
 
     fn save_to_path(&self, path: &Path) -> Result<(), String> {
@@ -585,6 +600,7 @@ impl WorkbookState {
         let mut column_widths = HashMap::new();
         let mut row_heights = HashMap::new();
         let mut freeze_panes = HashMap::new();
+        let mut merges = Vec::new();
 
         for (worksheet, name) in worksheets.iter().enumerate() {
             let range = workbook
@@ -675,6 +691,7 @@ impl WorkbookState {
             if let Some(panes) = panes {
                 freeze_panes.insert(worksheet, panes);
             }
+            merges.extend(read_merges(bytes, worksheet)?);
         }
 
         Ok(Self {
@@ -686,6 +703,7 @@ impl WorkbookState {
             column_widths,
             row_heights,
             freeze_panes,
+            merges,
         })
     }
 }
@@ -740,6 +758,7 @@ fn patch_xlsx(
     column_widths: &HashMap<(usize, usize), f64>,
     row_heights: &HashMap<(usize, usize), f64>,
     freeze_panes: &HashMap<usize, (usize, usize)>,
+    merges: &[Merge],
 ) -> Result<Vec<u8>, String> {
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
@@ -771,6 +790,7 @@ fn patch_xlsx(
                 row_heights,
                 freeze_panes,
             )?;
+            patch_merges(&mut xml, sheet - 1, merges);
             contents = xml.into_bytes();
         }
         output
@@ -950,6 +970,92 @@ fn read_layout(bytes: &[u8], worksheet: usize) -> PyResult<Layout> {
         Some((rows, columns))
     });
     Ok((columns, rows, panes))
+}
+
+fn read_merges(bytes: &[u8], worksheet: usize) -> PyResult<Vec<Merge>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let xml = zip_text(
+        &mut archive,
+        &format!("xl/worksheets/sheet{}.xml", worksheet + 1),
+    )?;
+    Ok(xml
+        .split("<mergeCell ")
+        .skip(1)
+        .filter_map(|tag| xml_attribute(tag, "ref"))
+        .filter_map(|range| cell_range(&range).ok())
+        .map(|(first_row, first_column, last_row, last_column)| Merge {
+            sheet: worksheet,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+        })
+        .collect())
+}
+
+fn write_merges(bytes: Vec<u8>, merges: &[Merge]) -> Result<Vec<u8>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let (name, mut contents) = {
+            let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+            let name = file.name().to_owned();
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents)
+                .map_err(|error| error.to_string())?;
+            (name, contents)
+        };
+        if let Some(sheet) = name
+            .strip_prefix("xl/worksheets/sheet")
+            .and_then(|name| name.strip_suffix(".xml"))
+            .and_then(|name| name.parse::<usize>().ok())
+        {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            patch_merges(&mut xml, sheet - 1, merges);
+            contents = xml.into_bytes();
+        }
+        output
+            .start_file(name, SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        output
+            .write_all(&contents)
+            .map_err(|error| error.to_string())?;
+    }
+    output
+        .finish()
+        .map(|cursor| cursor.into_inner())
+        .map_err(|error| error.to_string())
+}
+
+fn patch_merges(xml: &mut String, worksheet: usize, merges: &[Merge]) {
+    if let Some(start) = xml.find("<mergeCells") {
+        if let Some(end) = xml[start..].find("</mergeCells>") {
+            xml.replace_range(start..start + end + 13, "");
+        }
+    }
+    let merges = merges
+        .iter()
+        .filter(|merge| merge.sheet == worksheet)
+        .map(|merge| {
+            format!(
+                "<mergeCell ref=\"{}:{}\"/>",
+                cell_reference(merge.first_row, merge.first_column),
+                cell_reference(merge.last_row, merge.last_column)
+            )
+        })
+        .collect::<String>();
+    if !merges.is_empty() {
+        let merge_cells = format!(
+            "<mergeCells count=\"{}\">{merges}</mergeCells>",
+            merges.matches("<mergeCell ").count()
+        );
+        if let Some(start) = xml.find("<hyperlinks") {
+            xml.insert_str(start, &merge_cells);
+        } else if let Some(start) = xml.find("</worksheet>") {
+            xml.insert_str(start, &merge_cells);
+        }
+    }
 }
 
 fn patch_layout(
@@ -1156,6 +1262,58 @@ impl Worksheet {
         self.state.borrow().freeze_panes.get(&self.index).copied()
     }
 
+    fn merge(&self, range: String) -> PyResult<()> {
+        let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
+        if first_row == last_row && first_column == last_column {
+            return Err(PyValueError::new_err(
+                "merge: range must contain multiple cells",
+            ));
+        }
+        let merge = Merge {
+            sheet: self.index,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+        };
+        let mut state = self.state.borrow_mut();
+        if state
+            .merges
+            .iter()
+            .any(|existing| merges_intersect(existing, &merge))
+        {
+            return Err(PyValueError::new_err(
+                "merge: range intersects an existing merge",
+            ));
+        }
+        for row in first_row..=last_row {
+            for column in first_column..=last_column {
+                if row != first_row || column != first_column {
+                    state.values.remove(&(self.index, row, column));
+                    state.styles.remove(&(self.index, row, column));
+                }
+            }
+        }
+        state.merges.push(merge);
+        Ok(())
+    }
+
+    fn unmerge(&self, range: String) -> PyResult<()> {
+        let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
+        let mut state = self.state.borrow_mut();
+        let Some(index) = state.merges.iter().position(|merge| {
+            merge.sheet == self.index
+                && merge.first_row == first_row
+                && merge.first_column == first_column
+                && merge.last_row == last_row
+                && merge.last_column == last_column
+        }) else {
+            return Err(PyValueError::new_err("unmerge: range is not merged"));
+        };
+        state.merges.remove(index);
+        Ok(())
+    }
+
     fn cell(&self, address: String) -> PyResult<Cell> {
         let (row, column) = cell_position(&address)?;
         let state = self.state.borrow();
@@ -1359,6 +1517,18 @@ impl Worksheet {
         };
         let mut state = self.state.borrow_mut();
         let position = (self.index, row, column);
+        if state.merges.iter().any(|merge| {
+            merge.sheet == self.index
+                && row >= merge.first_row
+                && row <= merge.last_row
+                && column >= merge.first_column
+                && column <= merge.last_column
+                && (row != merge.first_row || column != merge.first_column)
+        }) {
+            return Err(PyValueError::new_err(
+                "write: cannot write to a non-anchor merged cell",
+            ));
+        }
         let format = style.or_else(|| match alias.as_str() {
             "money" => Some(StyleData {
                 number_format: "#,##0.00".to_owned(),
@@ -1742,6 +1912,28 @@ fn cell_position(address: &str) -> PyResult<(usize, usize)> {
     }
 }
 
+fn cell_range(range: &str) -> PyResult<(usize, usize, usize, usize)> {
+    let (first, last) = range
+        .split_once(':')
+        .ok_or_else(|| PyValueError::new_err(format!("merge: invalid range: {range}")))?;
+    let (first_row, first_column) = cell_position(first)?;
+    let (last_row, last_column) = cell_position(last)?;
+    if first_row > last_row || first_column > last_column {
+        return Err(PyValueError::new_err(format!(
+            "merge: invalid range: {range}"
+        )));
+    }
+    Ok((first_row, first_column, last_row, last_column))
+}
+
+fn merges_intersect(first: &Merge, second: &Merge) -> bool {
+    first.sheet == second.sheet
+        && first.first_row <= second.last_row
+        && second.first_row <= first.last_row
+        && first.first_column <= second.last_column
+        && second.first_column <= first.last_column
+}
+
 fn cell_reference(row: usize, column: usize) -> String {
     let mut column = column + 1;
     let mut letters = String::new();
@@ -1777,6 +1969,7 @@ mod tests {
                 column_widths: HashMap::new(),
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
+                merges: Vec::new(),
             })),
             origin: None,
         };
@@ -1799,6 +1992,7 @@ mod tests {
                 column_widths: HashMap::new(),
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
+                merges: Vec::new(),
             })),
             origin: None,
         };
@@ -1823,6 +2017,7 @@ mod tests {
                 column_widths: HashMap::new(),
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
+                merges: Vec::new(),
             })),
             origin: None,
         };

@@ -42,3 +42,4 @@
 - [23 — Базовый Style и number formats](issues/23-basic-style-and-number-formats.md): Direct Style и number formats доступны через Cell API.
 - [24 — Patch Style и named styles](issues/24-patch-style-and-named-styles.md): Разреженные Style patches и library-only named styles доступны через Cell API.
 - [25 — Размеры строк/колонок и freeze panes](issues/25-layout-dimensions-and-freeze-panes.md): Layout сохраняется и восстанавливается при round-trip новых и открытых Workbook.
+- [26 — Merge и unmerge](issues/26-merge-and-unmerge.md): Merge сохраняет anchor, запрещает запись в неякорные ячейки и сериализуется в XLSX.

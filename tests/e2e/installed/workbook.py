@@ -294,6 +294,29 @@ def test_worksheet_serializes_layout_and_freeze_panes() -> None:
     assert reopened.frozen_panes() == (1, 1)
 
 
+def test_worksheet_merges_and_unmerges_cells() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write("A1", text="Anchor")
+    worksheet.write("B1", text="Removed")
+
+    # Act
+    worksheet.merge("A1:B1")
+
+    # Assert
+    assert worksheet.cell("A1").value == "Anchor"
+    assert worksheet.cell("B1").value == ""
+    with pytest.raises(ValueError, match="non-anchor"):
+        worksheet.write("B1", text="Blocked")
+    with ZipFile(BytesIO(workbook.to_bytes())) as archive:
+        assert b'<mergeCell ref="A1:B1"/>' in archive.read("xl/worksheets/sheet1.xml")
+
+    worksheet.unmerge("A1:B1")
+    worksheet.write("B1", text="New")
+    assert worksheet.cell("B1").value == "New"
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")
