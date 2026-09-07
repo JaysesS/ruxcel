@@ -39,6 +39,8 @@ struct Worksheet {
 #[pyclass(unsendable)]
 struct Cell {
     value: String,
+    number: Option<f64>,
+    kind: &'static str,
 }
 
 #[pymethods]
@@ -216,13 +218,24 @@ impl Worksheet {
             .borrow()
             .values
             .get(&(self.index, row, column))
-            .cloned()
-            .map(|value| match value {
-                CellValue::Text(value) => value,
-                CellValue::Number(value) => value.to_string(),
-            })
-            .unwrap_or_default();
-        Ok(Cell { value })
+            .cloned();
+        Ok(match value {
+            Some(CellValue::Text(value)) => Cell {
+                value,
+                number: None,
+                kind: "TEXT",
+            },
+            Some(CellValue::Number(number)) => Cell {
+                value: number.to_string(),
+                number: Some(number),
+                kind: "NUMBER",
+            },
+            None => Cell {
+                value: String::new(),
+                number: None,
+                kind: "EMPTY",
+            },
+        })
     }
 
     #[pyo3(signature = (address, *, text=None, number=None))]
@@ -279,6 +292,20 @@ impl Cell {
     #[getter]
     fn value(&self) -> String {
         self.value.clone()
+    }
+
+    #[getter]
+    fn get_type(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyModule::import(py, "ruxcel")?
+            .getattr("CellType")?
+            .getattr(self.kind)?
+            .unbind())
+    }
+
+    #[getter]
+    fn number(&self) -> PyResult<f64> {
+        self.number
+            .ok_or_else(|| PyTypeError::new_err("cell.number: cell is not NUMBER"))
     }
 }
 
@@ -417,10 +444,16 @@ mod tests {
 }
 
 #[pymodule]
-fn ruxcel(module: &Bound<'_, PyModule>) -> PyResult<()> {
+fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_class::<ReadWorkbook>()?;
     module.add_class::<Workbook>()?;
     module.add_class::<Worksheet>()?;
-    module.add_class::<Cell>()
+    module.add_class::<Cell>()?;
+    module.add(
+        "CellType",
+        PyModule::import(py, "enum")?
+            .getattr("Enum")?
+            .call1(("CellType", "EMPTY TEXT NUMBER"))?,
+    )
 }

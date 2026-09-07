@@ -58,6 +58,10 @@ def test_worksheet_writes_number() -> None:
     # Assert
     assert worksheet.cell("A1").value == "12.5"
     assert reopened.worksheet("Report").cell("A1").value == "12.5"
+    assert worksheet.cell("A1").type is ruxcel.CellType.NUMBER
+    assert worksheet.cell("A1").number == 12.5
+    with pytest.raises(TypeError):
+        _ = worksheet.cell("A2").number
     with pytest.raises(ValueError):
         worksheet.write("A2", number=1234567890123456)
     with pytest.raises(ValueError):
