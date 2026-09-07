@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use calamine::{Reader, Xlsx};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
@@ -15,6 +16,9 @@ struct Workbook {
 struct WorkbookState {
     worksheets: Vec<String>,
 }
+
+#[pyclass]
+struct ReadWorkbook;
 
 #[pyclass(unsendable)]
 struct Worksheet {
@@ -31,6 +35,13 @@ impl Workbook {
                 worksheets: Vec::new(),
             })),
         }
+    }
+
+    #[classmethod]
+    fn open_read_bytes(_: &Bound<'_, PyType>, bytes: &[u8]) -> PyResult<ReadWorkbook> {
+        Xlsx::new(std::io::Cursor::new(bytes))
+            .map(|_| ReadWorkbook)
+            .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
     fn add_worksheet(&mut self, name: String) -> PyResult<Worksheet> {
@@ -175,6 +186,7 @@ mod tests {
 #[pymodule]
 fn ruxcel(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    module.add_class::<ReadWorkbook>()?;
     module.add_class::<Workbook>()?;
     module.add_class::<Worksheet>()
 }

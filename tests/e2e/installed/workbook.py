@@ -29,6 +29,17 @@ def test_workbook_serializes_to_bytes() -> None:
     assert result
 
 
+def test_workbook_opens_read_only_from_bytes() -> None:
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+
+    read_workbook = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+
+    assert type(read_workbook) is ruxcel.ReadWorkbook
+    assert not hasattr(read_workbook, "add_worksheet")
+    assert not hasattr(read_workbook, "save")
+
+
 def test_workbook_saves_to_path(tmp_path: Path) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

@@ -8,8 +8,6 @@ rust-version = "1.83"
 crate-type = ["cdylib"]
 
 [dependencies]
+calamine = "0.26.1"
 pyo3 = { version = "0.29.2", features = ["extension-module"] }
 rust_xlsxwriter = "0.79.0"
-
-[dev-dependencies]
-calamine = "0.26.1"
