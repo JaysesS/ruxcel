@@ -268,6 +268,32 @@ def test_cell_patches_nested_font_values() -> None:
     assert worksheet.cell("A1").style.font.color == "#112233"
 
 
+def test_worksheet_serializes_layout_and_freeze_panes() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    worksheet.set_column_width("A", 20)
+    worksheet.set_row_height(1, 30)
+    worksheet.freeze_panes(1, 1)
+    result = workbook.to_bytes()
+
+    # Assert
+    assert worksheet.column_width("A") == 20
+    assert worksheet.row_height(1) == 30
+    with ZipFile(BytesIO(result)) as archive:
+        sheet = archive.read("xl/worksheets/sheet1.xml")
+    assert b"width=" in sheet
+    assert b'ht="30"' in sheet
+    assert b"<pane" in sheet
+
+    reopened = ruxcel.Workbook.open_edit_bytes(result).worksheet("Report")
+    assert reopened.column_width("A") is not None
+    assert reopened.row_height(1) == 30
+    assert reopened.frozen_panes() == (1, 1)
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

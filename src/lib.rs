@@ -30,7 +30,12 @@ struct WorkbookState {
     patches: HashMap<(usize, usize, usize), CellValue>,
     styles: HashMap<(usize, usize, usize), StyleData>,
     named_styles: HashMap<String, StyleData>,
+    column_widths: HashMap<(usize, usize), f64>,
+    row_heights: HashMap<(usize, usize), f64>,
+    freeze_panes: HashMap<usize, (usize, usize)>,
 }
+
+type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
 
 #[derive(Clone)]
 struct StyleData {
@@ -154,6 +159,9 @@ impl Workbook {
                 patches: HashMap::new(),
                 styles: HashMap::new(),
                 named_styles: styles,
+                column_widths: HashMap::new(),
+                row_heights: HashMap::new(),
+                freeze_panes: HashMap::new(),
             })),
             origin: None,
         })
@@ -441,6 +449,19 @@ impl Workbook {
         for (index, name) in state.worksheets.iter().enumerate() {
             let worksheet = workbook.add_worksheet();
             worksheet.set_name(name)?;
+            for (&(sheet, column), &width) in &state.column_widths {
+                if sheet == index {
+                    worksheet.set_column_width(column as u16, width)?;
+                }
+            }
+            for (&(sheet, row), &height) in &state.row_heights {
+                if sheet == index {
+                    worksheet.set_row_height(row as u32, height)?;
+                }
+            }
+            if let Some(&(rows, columns)) = state.freeze_panes.get(&index) {
+                worksheet.set_freeze_panes(rows as u32, columns as u16)?;
+            }
             for (&(worksheet_index, row, column), value) in &state.values {
                 if worksheet_index == index {
                     match value {
@@ -509,7 +530,14 @@ impl Workbook {
 
     fn to_xlsx_bytes(&self) -> Result<Vec<u8>, String> {
         if let Some(origin) = &self.origin {
-            return patch_xlsx(origin, &self.state.borrow().patches);
+            let state = self.state.borrow();
+            return patch_xlsx(
+                origin,
+                &state.patches,
+                &state.column_widths,
+                &state.row_heights,
+                &state.freeze_panes,
+            );
         }
         let bytes = self
             .build_xlsx()
@@ -554,6 +582,9 @@ impl WorkbookState {
     fn from_xlsx<R: Read + std::io::Seek>(workbook: &mut Xlsx<R>, bytes: &[u8]) -> PyResult<Self> {
         let worksheets = workbook.sheet_names().to_vec();
         let mut values = HashMap::new();
+        let mut column_widths = HashMap::new();
+        let mut row_heights = HashMap::new();
+        let mut freeze_panes = HashMap::new();
 
         for (worksheet, name) in worksheets.iter().enumerate() {
             let range = workbook
@@ -631,6 +662,19 @@ impl WorkbookState {
             for (row, column, target) in read_links(bytes, worksheet)? {
                 values.insert((worksheet, row, column), CellValue::Link(target));
             }
+            let (columns, rows, panes) = read_layout(bytes, worksheet)?;
+            column_widths.extend(
+                columns
+                    .into_iter()
+                    .map(|(column, width)| ((worksheet, column), width)),
+            );
+            row_heights.extend(
+                rows.into_iter()
+                    .map(|(row, height)| ((worksheet, row), height)),
+            );
+            if let Some(panes) = panes {
+                freeze_panes.insert(worksheet, panes);
+            }
         }
 
         Ok(Self {
@@ -639,6 +683,9 @@ impl WorkbookState {
             patches: HashMap::new(),
             styles: HashMap::new(),
             named_styles: HashMap::new(),
+            column_widths,
+            row_heights,
+            freeze_panes,
         })
     }
 }
@@ -690,6 +737,9 @@ fn write_error_cells(
 fn patch_xlsx(
     origin: &[u8],
     patches: &HashMap<(usize, usize, usize), CellValue>,
+    column_widths: &HashMap<(usize, usize), f64>,
+    row_heights: &HashMap<(usize, usize), f64>,
+    freeze_panes: &HashMap<usize, (usize, usize)>,
 ) -> Result<Vec<u8>, String> {
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
@@ -714,6 +764,13 @@ fn patch_xlsx(
             {
                 patch_cell(&mut xml, &cell_reference(row, column), value)?;
             }
+            patch_layout(
+                &mut xml,
+                sheet - 1,
+                column_widths,
+                row_heights,
+                freeze_panes,
+            )?;
             contents = xml.into_bytes();
         }
         output
@@ -855,6 +912,129 @@ fn zip_text(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> PyResult<Str
     String::from_utf8(bytes).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
+fn read_layout(bytes: &[u8], worksheet: usize) -> PyResult<Layout> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let xml = zip_text(
+        &mut archive,
+        &format!("xl/worksheets/sheet{}.xml", worksheet + 1),
+    )?;
+    let mut columns = Vec::new();
+    for tag in xml.split("<col ").skip(1) {
+        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+        let (Some(min), Some(max), Some(width)) = (
+            xml_attribute(tag, "min").and_then(|value| value.parse::<usize>().ok()),
+            xml_attribute(tag, "max").and_then(|value| value.parse::<usize>().ok()),
+            xml_attribute(tag, "width").and_then(|value| value.parse::<f64>().ok()),
+        ) else {
+            continue;
+        };
+        columns.extend((min..=max).map(|column| (column - 1, width)));
+    }
+    let mut rows = Vec::new();
+    for tag in xml.split("<row ").skip(1) {
+        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+        if let (Some(row), Some(height)) = (
+            xml_attribute(tag, "r").and_then(|value| value.parse::<usize>().ok()),
+            xml_attribute(tag, "ht").and_then(|value| value.parse::<f64>().ok()),
+        ) {
+            rows.push((row - 1, height));
+        }
+    }
+    let panes = xml.split("<pane ").nth(1).and_then(|tag| {
+        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+        let rows = xml_attribute(tag, "ySplit")?.parse::<f64>().ok()? as usize;
+        let columns = xml_attribute(tag, "xSplit")
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or_default() as usize;
+        Some((rows, columns))
+    });
+    Ok((columns, rows, panes))
+}
+
+fn patch_layout(
+    xml: &mut String,
+    worksheet: usize,
+    column_widths: &HashMap<(usize, usize), f64>,
+    row_heights: &HashMap<(usize, usize), f64>,
+    freeze_panes: &HashMap<usize, (usize, usize)>,
+) -> Result<(), String> {
+    let columns = column_widths
+        .iter()
+        .filter(|((sheet, _), _)| *sheet == worksheet)
+        .map(|((_, column), width)| (*column, *width))
+        .collect::<Vec<_>>();
+    if !columns.is_empty() {
+        let columns = columns
+            .into_iter()
+            .map(|(column, width)| {
+                format!(
+                    "<col min=\"{}\" max=\"{}\" width=\"{width}\" customWidth=\"1\"/>",
+                    column + 1,
+                    column + 1
+                )
+            })
+            .collect::<String>();
+        let replacement = format!("<cols>{columns}</cols>");
+        if let Some(start) = xml.find("<cols>") {
+            let end = xml[start..]
+                .find("</cols>")
+                .map(|end| start + end + 7)
+                .ok_or_else(|| "invalid columns".to_owned())?;
+            xml.replace_range(start..end, &replacement);
+        } else if let Some(start) = xml.find("<sheetData") {
+            xml.insert_str(start, &replacement);
+        }
+    }
+    for ((_, row), height) in row_heights
+        .iter()
+        .filter(|((sheet, _), _)| *sheet == worksheet)
+    {
+        let marker = format!("<row r=\"{}\"", row + 1);
+        let start = xml
+            .find(&marker)
+            .ok_or_else(|| format!("missing row for edit: {}", row + 1))?;
+        let end = xml[start..]
+            .find('>')
+            .map(|end| start + end + 1)
+            .ok_or_else(|| "invalid row".to_owned())?;
+        let tag = replace_xml_attribute(&xml[start..end], "ht", &height.to_string());
+        let tag = replace_xml_attribute(&tag, "customHeight", "1");
+        xml.replace_range(start..end, &tag);
+    }
+    if let Some(&(rows, columns)) = freeze_panes.get(&worksheet) {
+        let pane = format!("<pane xSplit=\"{columns}\" ySplit=\"{rows}\" state=\"frozen\"/>");
+        if let Some(start) = xml.find("<pane ") {
+            let end = xml[start..]
+                .find('>')
+                .map(|end| start + end + 1)
+                .ok_or_else(|| "invalid pane".to_owned())?;
+            xml.replace_range(start..end, &pane);
+        } else if let Some(start) = xml.find("<sheetView") {
+            let end = xml[start..]
+                .find('>')
+                .map(|end| start + end + 1)
+                .ok_or_else(|| "invalid sheet view".to_owned())?;
+            xml.insert_str(end, &pane);
+        }
+    }
+    Ok(())
+}
+
+fn replace_xml_attribute(tag: &str, name: &str, value: &str) -> String {
+    let marker = format!("{name}=\"");
+    if let Some(start) = tag.find(&marker) {
+        let value_start = start + marker.len();
+        if let Some(end) = tag[value_start..].find('"') {
+            let mut tag = tag.to_owned();
+            tag.replace_range(value_start..value_start + end, value);
+            return tag;
+        }
+    }
+    let end = tag.rfind('>').unwrap_or(tag.len());
+    format!("{} {name}=\"{value}\"{}", &tag[..end], &tag[end..])
+}
+
 fn relationship_target(xml: &str, id: &str) -> Option<String> {
     xml.split("<Relationship ").find_map(|tag| {
         (xml_attribute(tag, "Id").as_deref() == Some(id))
@@ -913,6 +1093,67 @@ impl Worksheet {
             .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
         state.styles.insert((self.index, row, column), style);
         Ok(())
+    }
+
+    fn set_column_width(&self, column: String, width: f64) -> PyResult<()> {
+        if !width.is_finite() || width <= 0.0 {
+            return Err(PyValueError::new_err(
+                "set_column_width: width must be positive",
+            ));
+        }
+        let (_, column) = cell_position(&format!("{column}1"))?;
+        self.state
+            .borrow_mut()
+            .column_widths
+            .insert((self.index, column), width);
+        Ok(())
+    }
+
+    fn set_row_height(&self, row: usize, height: f64) -> PyResult<()> {
+        if !(1..=1_048_576).contains(&row) || !height.is_finite() || height <= 0.0 {
+            return Err(PyValueError::new_err(
+                "set_row_height: invalid row or height",
+            ));
+        }
+        self.state
+            .borrow_mut()
+            .row_heights
+            .insert((self.index, row - 1), height);
+        Ok(())
+    }
+
+    fn freeze_panes(&self, rows: usize, columns: usize) -> PyResult<()> {
+        self.state
+            .borrow_mut()
+            .freeze_panes
+            .insert(self.index, (rows, columns));
+        Ok(())
+    }
+
+    fn column_width(&self, column: String) -> PyResult<Option<f64>> {
+        let (_, column) = cell_position(&format!("{column}1"))?;
+        Ok(self
+            .state
+            .borrow()
+            .column_widths
+            .get(&(self.index, column))
+            .copied())
+    }
+
+    fn row_height(&self, row: usize) -> PyResult<Option<f64>> {
+        if !(1..=1_048_576).contains(&row) {
+            return Err(PyValueError::new_err("row_height: invalid row"));
+        }
+        Ok(self
+            .state
+            .borrow()
+            .row_heights
+            .get(&(self.index, row - 1))
+            .copied())
+    }
+
+    fn frozen_panes(&self) -> Option<(usize, usize)> {
+        self.state.borrow().freeze_panes.get(&self.index).copied()
     }
 
     fn cell(&self, address: String) -> PyResult<Cell> {
@@ -1533,6 +1774,9 @@ mod tests {
                 patches: HashMap::new(),
                 styles: HashMap::new(),
                 named_styles: HashMap::new(),
+                column_widths: HashMap::new(),
+                row_heights: HashMap::new(),
+                freeze_panes: HashMap::new(),
             })),
             origin: None,
         };
@@ -1552,6 +1796,9 @@ mod tests {
                 patches: HashMap::new(),
                 styles: HashMap::new(),
                 named_styles: HashMap::new(),
+                column_widths: HashMap::new(),
+                row_heights: HashMap::new(),
+                freeze_panes: HashMap::new(),
             })),
             origin: None,
         };
@@ -1573,6 +1820,9 @@ mod tests {
                 patches: HashMap::new(),
                 styles: HashMap::new(),
                 named_styles: HashMap::new(),
+                column_widths: HashMap::new(),
+                row_heights: HashMap::new(),
+                freeze_panes: HashMap::new(),
             })),
             origin: None,
         };
