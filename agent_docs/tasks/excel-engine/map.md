@@ -45,3 +45,4 @@
 - [26 — Merge и unmerge](issues/26-merge-and-unmerge.md): Merge сохраняет anchor, запрещает запись в неякорные ячейки и сериализуется в XLSX.
 - [27 — Cell clear и Worksheet clear](issues/27-cell-clear-and-worksheet-clear.md): Очистка ячейки и листа удаляет содержимое, прямой стиль и layout по контракту.
 - [28 — Range и запись row/column/matrix](issues/28-range-row-column-and-matrix-write.md): Row, column и matrix записи создают snapshot входа и сохраняют значения после round-trip.
+- [29 — fill_range и ленивые style-blocks](issues/29-fill-range-and-lazy-style-blocks.md): Range заполняет значения и применяет style-операции в порядке вызовов.

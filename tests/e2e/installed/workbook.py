@@ -367,6 +367,27 @@ def test_worksheet_batch_writes_snapshot_values() -> None:
     assert opened.cell("B3").number == 4
 
 
+def test_range_fill_and_style_operations_preserve_order() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    values = worksheet.range("A1:B2")
+
+    # Act
+    values.fill(1)
+    values.set_style(ruxcel.Style(number_format="0.00"))
+    worksheet.range("B1:B2").patch_style(ruxcel.Style(number_format="0.000"))
+    workbook.commit()
+
+    # Assert
+    assert worksheet.cell("A1").number == 1
+    assert worksheet.cell("B2").number == 1
+    assert worksheet.cell("A1").style.number_format == "0.00"
+    assert worksheet.cell("B1").style.number_format == "0.000"
+    assert worksheet.fill_range("C1:C2", 2) is None
+    assert worksheet.cell("C2").number == 2
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

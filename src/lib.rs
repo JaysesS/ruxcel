@@ -135,6 +135,16 @@ struct Worksheet {
 }
 
 #[pyclass(unsendable)]
+struct Range {
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+    state: Rc<RefCell<WorkbookState>>,
+}
+
+#[pyclass(unsendable)]
 struct Cell {
     value: String,
     number: Option<f64>,
@@ -295,6 +305,8 @@ impl Workbook {
     fn save(&self, path: PathBuf) -> PyResult<()> {
         self.save_to_path(&path).map_err(PyRuntimeError::new_err)
     }
+
+    fn commit(&self) {}
 }
 
 #[pymethods]
@@ -1385,6 +1397,22 @@ impl Worksheet {
         state.clear_sheets.insert(self.index);
     }
 
+    fn range(&self, address: String) -> PyResult<Range> {
+        let (first_row, first_column, last_row, last_column) = cell_range(&address)?;
+        Ok(Range {
+            sheet: self.index,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+            state: Rc::clone(&self.state),
+        })
+    }
+
+    fn fill_range(&self, address: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.range(address)?.fill(value)
+    }
+
     fn cell(&self, address: String) -> PyResult<Cell> {
         let (row, column) = cell_position(&address)?;
         let state = self.state.borrow();
@@ -1734,6 +1762,51 @@ fn write_batch(
         }
     }
     Ok(())
+}
+
+#[pymethods]
+impl Range {
+    fn fill(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value = cell_value_from_python(value)?;
+        let width = self.last_column - self.first_column + 1;
+        let rows = (self.first_row..=self.last_row)
+            .map(|_| vec![value.clone(); width])
+            .collect();
+        write_batch(
+            self.sheet,
+            &self.state,
+            self.first_row,
+            self.first_column,
+            rows,
+        )
+    }
+
+    fn set_style(&self, style: &Style) {
+        let style = style.resolve_full();
+        let mut state = self.state.borrow_mut();
+        for row in self.first_row..=self.last_row {
+            for column in self.first_column..=self.last_column {
+                state
+                    .styles
+                    .insert((self.sheet, row, column), style.clone());
+            }
+        }
+    }
+
+    fn patch_style(&self, style: &Style) {
+        let mut state = self.state.borrow_mut();
+        for row in self.first_row..=self.last_row {
+            for column in self.first_column..=self.last_column {
+                let position = (self.sheet, row, column);
+                let current = state
+                    .styles
+                    .get(&position)
+                    .cloned()
+                    .unwrap_or_else(default_style);
+                state.styles.insert(position, style.apply_to(current));
+            }
+        }
+    }
 }
 
 fn number_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
@@ -2262,6 +2335,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Style>()?;
     module.add_class::<Font>()?;
     module.add_class::<Worksheet>()?;
+    module.add_class::<Range>()?;
     module.add_class::<Cell>()?;
     module.add(
         "CellType",
