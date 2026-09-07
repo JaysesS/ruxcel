@@ -7,4 +7,20 @@
 ## Открытые
 
 - [01 — Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md):
-  font и number format из `Style` теряются в созданном XLSX.
+  font и number format из `Style` теряются в созданном XLSX и при best-effort edit.
+- [02 — Best-effort edit не записывает новые ячейки и типы](issues/02-open-edit-write-cells-and-types.md):
+  сохранение поддерживает лишь замену существующих text/number ячеек.
+- [03 — Clear с последующей записью теряет данные при best-effort edit](issues/03-open-edit-clear-then-write.md):
+  флаг очистки листа подавляет новые patches.
+- [04 — Reset number format сбрасывает font](issues/04-number-format-reset-keeps-font.md):
+  patch одного поля `Style` меняет несвязанный font.
+- [05 — Merge открытой книги не очищает внутренние XML-ячейки](issues/05-open-edit-merge-clears-interior-cells.md):
+  Workbook IR и исходный OOXML расходятся после merge.
+- [06 — Range.fill допускает неограниченную промежуточную аллокацию](issues/06-range-fill-resource-limits.md):
+  допустимый диапазон способен исчерпать память до проверки операции.
+- [07 — Округление Excel serial datetime создаёт 24-й час](issues/07-datetime-serial-rounding-carry.md):
+  дробная часть serial может округлиться до следующих суток.
+- [08 — Строковый OOXML-патчер зависит от представления XML](issues/08-ooxml-patcher-accepts-valid-xml.md):
+  корректный порядок атрибутов и пробелы текста могут нарушить edit.
+- [09 — Layout patch не создаёт пустую строку и не валидирует panes](issues/09-layout-patch-and-freeze-validation.md):
+  best-effort edit не задаёт высоту пустой строки, а panes могут обрезаться.

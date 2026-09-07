@@ -24,6 +24,7 @@ wb.save("test.xlsx")
 Текст записывается без заданного font. Root cause: writer сохраняет `Style` в
 Workbook state, но при serializing text вызывает `write_string` без Excel
 `Format`; numeric writer передаёт только `number_format` и также теряет font.
+В режиме best-effort edit `patch_xlsx` вовсе не применяет `state.styles`.
 
 ## Acceptance criteria
 
@@ -35,3 +36,5 @@ Workbook state, но при serializing text вызывает `write_string` б�
 - [ ] Regression-тест открывает созданный XLSX независимым reader-ом и
   проверяет style text-ячейки из reproduction, а также number с font и number
   format.
+- [ ] Та же проверка проходит для ячейки, изменённой через
+  `Workbook.open_edit(...).worksheet(...).write(..., style=...)`.
