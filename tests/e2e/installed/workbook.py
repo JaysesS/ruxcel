@@ -30,14 +30,24 @@ def test_workbook_serializes_to_bytes() -> None:
 
 
 def test_workbook_opens_read_only_from_bytes() -> None:
+    # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")
 
+    # Act
     read_workbook = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+    worksheet = read_workbook.worksheet("Report")
 
+    # Assert
     assert type(read_workbook) is ruxcel.ReadWorkbook
+    assert type(worksheet) is ruxcel.Worksheet
+    assert worksheet.name == "Report"
     assert not hasattr(read_workbook, "add_worksheet")
     assert not hasattr(read_workbook, "save")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="worksheet: worksheet not found: Missing"):
+        read_workbook.worksheet("Missing")
 
 
 def test_workbook_opens_read_only_from_path(tmp_path: Path) -> None:

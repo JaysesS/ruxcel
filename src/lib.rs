@@ -17,8 +17,10 @@ struct WorkbookState {
     worksheets: Vec<String>,
 }
 
-#[pyclass]
-struct ReadWorkbook;
+#[pyclass(unsendable)]
+struct ReadWorkbook {
+    state: Rc<RefCell<WorkbookState>>,
+}
 
 #[pyclass(unsendable)]
 struct Worksheet {
@@ -40,7 +42,11 @@ impl Workbook {
     #[classmethod]
     fn open_read_bytes(_: &Bound<'_, PyType>, bytes: &[u8]) -> PyResult<ReadWorkbook> {
         Xlsx::new(std::io::Cursor::new(bytes))
-            .map(|_| ReadWorkbook)
+            .map(|workbook| ReadWorkbook {
+                state: Rc::new(RefCell::new(WorkbookState {
+                    worksheets: workbook.sheet_names().to_vec(),
+                })),
+            })
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
@@ -49,7 +55,11 @@ impl Workbook {
         let file =
             std::fs::File::open(path).map_err(|error| PyValueError::new_err(error.to_string()))?;
         Xlsx::new(file)
-            .map(|_| ReadWorkbook)
+            .map(|workbook| ReadWorkbook {
+                state: Rc::new(RefCell::new(WorkbookState {
+                    worksheets: workbook.sheet_names().to_vec(),
+                })),
+            })
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
@@ -106,6 +116,26 @@ impl Workbook {
         std::fs::rename(&temporary_path, path).map_err(|error| {
             let _ = std::fs::remove_file(&temporary_path);
             error.to_string()
+        })
+    }
+}
+
+#[pymethods]
+impl ReadWorkbook {
+    fn worksheet(&self, name: String) -> PyResult<Worksheet> {
+        let index = self
+            .state
+            .borrow()
+            .worksheets
+            .iter()
+            .position(|worksheet| worksheet == &name)
+            .ok_or_else(|| {
+                PyValueError::new_err(format!("worksheet: worksheet not found: {name}"))
+            })?;
+
+        Ok(Worksheet {
+            index,
+            state: Rc::clone(&self.state),
         })
     }
 }
