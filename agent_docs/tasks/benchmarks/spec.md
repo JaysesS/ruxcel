@@ -33,6 +33,10 @@ Status: needs-info
 - Первый набор ограничен свободными библиотеками без установленного Excel.
   Прямые кандидаты для записи: openpyxl, XlsxWriter, PyExcelerate.
   python-calamine и fastexcel остаются кандидатами для будущих сценариев чтения.
+- Матрица пересечения покрывает целевой контракт всей спецификации Excel Engine
+  и ведётся отдельными таблицами `Ruxcel ↔ аналог` для всех пяти кандидатов.
+  Начальные отметки основаны на документации; общий benchmark-case отмечается
+  отдельно от наличия возможности.
 - Для каждой библиотеки сравнивается максимально оптимизированный вариант
   исполнения. Отдельное сравнение стандартного режима с оптимизированным
   в основной отчёт не требуется; выбранные API и настройки явно фиксируются.
@@ -90,6 +94,119 @@ Status: needs-info
 python-calamine/fastexcel может показывать затраты представления данных,
 метаданных и Python API поверх общего семейства reader-ов. Это интерпретация
 архитектуры, а не установленный результат измерений.
+
+## Матрица пересечения функционала
+
+Матрица задаёт карту возможных benchmark-сценариев, а не рейтинг библиотек.
+Строки сгруппированы по задачам [Excel Engine](../excel-engine/map.md).
+Столбец с названием аналога отражает заявленную поддержку по его публичной
+документации, а не проверку на зафиксированной версии. `Да` — есть прямой API;
+`Да, вручную` — задачу можно собрать прикладным кодом поверх API; `Да, с
+ограничениями` — API есть, но его документированные границы важны для case;
+`Частично` — доступна только часть case; `Нет` — у библиотеки нет необходимого
+пути чтения или записи. «Результат» объясняет, какой общий benchmark-case
+возможен. Для Ruxcel указан целевой контракт спецификации, а не готовность
+реализации.
+
+### Ruxcel ↔ openpyxl
+
+Источник: [openpyxl](https://openpyxl.readthedocs.io/en/stable/), включая
+[optimised modes](https://openpyxl.readthedocs.io/en/stable/optimized.html),
+[tables](https://openpyxl.readthedocs.io/en/stable/worksheet_tables.html) и
+[вставку строк](https://openpyxl.readthedocs.io/en/stable/editing_worksheets.html).
+
+| Функциональность | Общий benchmark-case | openpyxl | Результат |
+| --- | --- | --- | --- |
+| Новая книга и I/O | Создать книгу, сохранить и открыть XLSX через bytes/path. | Да | Сравниваем время, память и корректность итогового XLSX. |
+| Значения ячеек | Записать и прочитать text, number, bool, date/datetime, formula, link и error. | Да | Сверяем значения и Excel-типы в итоговом XLSX. |
+| Редактирование открытой книги | Открыть XLSX, изменить ячейки и сохранить. | Да | Сравниваем изменения и заданный набор сохранённых объектов; предупреждения Ruxcel не сравниваются. |
+| Styles и layout | Записать styles, formats, размеры и freeze panes. | Да | Сверяем оформление после round-trip, не внутреннюю модель styles. |
+| Merge, clear и ranges | Объединить, очистить и заполнить диапазоны. | Да | Возможен case записи и merge; семантику clear надо ограничить fixture-ом. |
+| Табличные адаптеры | Принять NumPy, Arrow, pandas или Polars. | Да, вручную | Ручная реализация на openpyxl: развернуть данные в строки; прямой adapter case не включать в общий рейтинг. |
+| Streaming | Прочитать лист последовательно с ограниченной памятью. | Да | Нужен отдельный case: iterator openpyxl не равен RowBatch Ruxcel. |
+| Вставка строк и formulas | Вставить строки в лист с formulas и Tables. | Да, вручную | Ручная реализация на openpyxl: обновить formulas и ссылки Table после вставки. |
+| Excel Tables | Создать и прочитать Excel Table. | Да | Базовый case возможен; totals, sort и зависимости требуют отдельной проверки. |
+| Pivot tables | Открыть, изменить ячейку и сохранить книгу с Pivot table. | Да, с ограничениями | Сравнение ограничено сохранностью существующей сводки, без её создания. |
+| Templates | Заполнить XLSX-шаблон данными. | Да, вручную | Ручная реализация на openpyxl: заполнить ячейки шаблона; compile/reuse Template — отдельный case только Ruxcel. |
+| Compatibility | Открыть и сохранить набор сложных XLSX fixtures. | Да, с ограничениями | Нужен явно заданный список обязательных для сохранения объектов. |
+
+### Ruxcel ↔ XlsxWriter
+
+Источник: [XlsxWriter](https://xlsxwriter.readthedocs.io/),
+[FAQ](https://xlsxwriter.readthedocs.io/faq.html),
+[tables](https://xlsxwriter.readthedocs.io/working_with_tables.html) и
+[constant-memory mode](https://xlsxwriter.readthedocs.io/working_with_memory.html).
+
+| Функциональность | Общий benchmark-case | XlsxWriter | Результат |
+| --- | --- | --- | --- |
+| Новая книга и I/O | Создать новую книгу и получить XLSX через BytesIO/path. | Да | Сравниваем массовую запись нового XLSX. |
+| Чтение XLSX | Открыть существующую книгу и прочитать ячейки. | Нет | Общего benchmark-case нет: XlsxWriter writer-only. |
+| Значения, formulas и links | Записать values, formats, formulas и hyperlinks. | Да | Сравниваем запись нового XLSX и его итоговые значения. |
+| Редактирование открытой книги | Открыть, изменить и сохранить существующий XLSX. | Нет | Общего benchmark-case нет. |
+| Styles, layout и merge | Оформить и объединить ячейки новой книги. | Да | Case возможен вне constant_memory; этот режим ограничивает merge. |
+| Range и массовая запись | Записать matrix в диапазон. | Да | Подходит для записи нового XLSX; clear существующей книги не сравнивается. |
+| Табличные адаптеры | Принять NumPy, Arrow, pandas или Polars. | Да, вручную | Ручная реализация на XlsxWriter: преобразовать вход в строки и записать их через API. |
+| Streaming | Читать строки с ограниченной памятью. | Нет | Общего benchmark-case нет: библиотека только пишет XLSX. |
+| Вставка строк и formulas | Изменить структуру листа с formulas. | Частично | Формулы можно записать, но edit/insertion workflow отсутствует. |
+| Excel Tables | Создать Excel Table. | Да | Case создания возможен вне constant_memory; edit открытой Table не сравнивается. |
+| Pivot tables | Сохранить Pivot table после edit. | Нет | Общего benchmark-case нет. |
+| Templates и compatibility | Отрендерить шаблон или безопасно пересохранить XLSX. | Нет | Общего benchmark-case нет. |
+
+### Ruxcel ↔ PyExcelerate
+
+Источник: [PyExcelerate README](https://github.com/kz26/PyExcelerate), включая
+примеры массовой записи, range, merge и styles.
+
+| Функциональность | Общий benchmark-case | PyExcelerate | Результат |
+| --- | --- | --- | --- |
+| Новая книга и I/O | Создать XLSX и получить его bytes. | Да, вручную | Ручная реализация на PyExcelerate: сохранить по path и прочитать готовый файл в bytes. |
+| Чтение XLSX | Открыть существующую книгу и прочитать ячейки. | Нет | Общего benchmark-case нет: PyExcelerate writer-only. |
+| Значения и formulas | Записать values, date/datetime и formulas. | Да | Сравниваем запись нового XLSX и его итоговые значения. |
+| Links и errors | Записать hyperlinks и error values. | Частично | Добавлять только после проверки конкретного value contract. |
+| Редактирование открытой книги | Открыть, изменить и сохранить существующий XLSX. | Нет | Общего benchmark-case нет. |
+| Styles и размеры | Записать styles, formats, ширины и высоты. | Да | Возможен case оформления новой книги, без сравнения style patch. |
+| Merge и ranges | Объединить ячейки и записать matrix в диапазон. | Да | Прямой кандидат для массовой записи и range case. |
+| Табличные адаптеры | Принять NumPy, Arrow, pandas или Polars. | Да, вручную | Ручная реализация на PyExcelerate: преобразовать вход в двумерные Python-данные. |
+| Streaming и вставка строк | Читать или изменять существующий лист. | Нет | Общего benchmark-case нет. |
+| Tables и Pivot tables | Создать или изменить нативную Table/Pivot table. | Нет | Общего benchmark-case нет. |
+| Templates и compatibility | Отрендерить шаблон или безопасно пересохранить XLSX. | Нет | Общего benchmark-case нет. |
+
+### Ruxcel ↔ python-calamine
+
+Источник: [python-calamine README](https://github.com/dimastbk/python-calamine) и
+[публичные типы API](https://github.com/dimastbk/python-calamine/blob/master/python/python_calamine/_python_calamine.pyi).
+
+| Функциональность | Общий benchmark-case | python-calamine | Результат |
+| --- | --- | --- | --- |
+| Открытие XLSX и листы | Открыть книгу и выбрать лист по имени или индексу. | Да | Возможен общий case чтения. |
+| Значения ячеек | Прочитать typed values из листа. | Частично | Сверяем materialized values/types, не ленивый Cell read view. |
+| Новая книга и edit | Создать, сохранить или изменить XLSX. | Нет | Общего benchmark-case нет: библиотека reader-only. |
+| Layout и merge metadata | Прочитать размеры, freeze panes и merge ranges. | Частично | Сравнение ограничено чтением доступных metadata. |
+| Python rows | Преобразовать лист в list-of-lists. | Да | Возможен отдельный case чтения Python rows. |
+| Streaming | Прочитать строки последовательно. | Частично | `iter_rows()` есть; размер буфера и latency надо подтвердить замером. |
+| Formulas | Прочитать expression, cached value и formula groups. | Частично | Общего case нет, пока не подтверждён нужный formula contract. |
+| Excel Tables | Прочитать XLSX Table. | Да | Возможен read-only case. |
+| Pivot tables, templates и compatibility | Изменить книгу и сохранить сложные объекты. | Нет | Общего benchmark-case нет. |
+
+### Ruxcel ↔ fastexcel
+
+Источник: [fastexcel README](https://github.com/ToucanToco/fastexcel) и
+[публичный Python API](https://github.com/ToucanToco/fastexcel/blob/main/python/fastexcel/__init__.py).
+
+| Функциональность | Общий benchmark-case | fastexcel | Результат |
+| --- | --- | --- | --- |
+| Открытие XLSX и листы | Открыть книгу и загрузить лист по имени или индексу. | Да | Возможен общий case чтения. |
+| Значения ячеек | Прочитать materialized tabular values и inferred types. | Да | Сверяем табличный результат, не Cell read view и Excel metadata. |
+| Новая книга и edit | Создать, сохранить или изменить XLSX. | Нет | Общего benchmark-case нет: библиотека reader-only. |
+| Arrow, pandas и Polars | Выдать лист как Arrow или DataFrame. | Да | Возможен отдельный case Arrow/DataFrame, не смешивать с Python rows. |
+| Streaming | Лениво загрузить и прочитать табличные данные. | Частично | Размер буфера, RowBatch и latency первой строки надо подтвердить замером. |
+| Formulas, layout и merge metadata | Прочитать Workbook metadata и formulas. | Частично | Общего case нет: API ориентирован на табличные данные. |
+| Excel Tables | Перечислить и загрузить XLSX Table. | Да | Возможен read-only case. |
+| Pivot tables, templates и compatibility | Изменить книгу и сохранить сложные объекты. | Нет | Общего benchmark-case нет. |
+
+Матрица проверена по документации 2026-09-08. При добавлении benchmark-case
+нужно зафиксировать версии библиотек, заменить относящиеся к нему ячейки на
+`проверено` и приложить ссылку на fixture и исходный результат.
 
 ## Предлагаемая структура сценариев
 
