@@ -23,6 +23,7 @@ struct WorkbookState {
 enum CellValue {
     Text(String),
     Number(f64),
+    Boolean(bool),
 }
 
 #[pyclass(unsendable)]
@@ -40,6 +41,7 @@ struct Worksheet {
 struct Cell {
     value: String,
     number: Option<f64>,
+    boolean: Option<bool>,
     kind: &'static str,
 }
 
@@ -116,6 +118,9 @@ impl Workbook {
                         CellValue::Number(value) => {
                             worksheet.write_number(row as u32, column as u16, *value)?;
                         }
+                        CellValue::Boolean(value) => {
+                            worksheet.write_boolean(row as u32, column as u16, *value)?;
+                        }
                     }
                 }
             }
@@ -164,6 +169,7 @@ impl WorkbookState {
                         Data::String(value) => Some(CellValue::Text(value.clone())),
                         Data::Int(value) => Some(CellValue::Number(*value as f64)),
                         Data::Float(value) => Some(CellValue::Number(*value)),
+                        Data::Bool(value) => Some(CellValue::Boolean(*value)),
                         _ => None,
                     };
                     if let Some(value) = value {
@@ -223,32 +229,43 @@ impl Worksheet {
             Some(CellValue::Text(value)) => Cell {
                 value,
                 number: None,
+                boolean: None,
                 kind: "TEXT",
             },
             Some(CellValue::Number(number)) => Cell {
                 value: number.to_string(),
                 number: Some(number),
+                boolean: None,
                 kind: "NUMBER",
+            },
+            Some(CellValue::Boolean(boolean)) => Cell {
+                value: boolean.to_string().to_uppercase(),
+                number: None,
+                boolean: Some(boolean),
+                kind: "BOOLEAN",
             },
             None => Cell {
                 value: String::new(),
                 number: None,
+                boolean: None,
                 kind: "EMPTY",
             },
         })
     }
 
-    #[pyo3(signature = (address, *, text=None, number=None))]
+    #[pyo3(signature = (address, *, text=None, number=None, boolean=None))]
     fn write(
         &self,
         address: String,
         text: Option<String>,
         number: Option<&Bound<'_, PyAny>>,
+        boolean: Option<bool>,
     ) -> PyResult<()> {
         let (row, column) = cell_position(&address)?;
-        let value = match (text, number) {
-            (Some(text), None) => CellValue::Text(text),
-            (None, Some(number)) => CellValue::Number(number_from_python(number)?),
+        let value = match (text, number, boolean) {
+            (Some(text), None, None) => CellValue::Text(text),
+            (None, Some(number), None) => CellValue::Number(number_from_python(number)?),
+            (None, None, Some(boolean)) => CellValue::Boolean(boolean),
             _ => {
                 return Err(PyTypeError::new_err(
                     "write: exactly one semantic alias is required",
@@ -306,6 +323,12 @@ impl Cell {
     fn number(&self) -> PyResult<f64> {
         self.number
             .ok_or_else(|| PyTypeError::new_err("cell.number: cell is not NUMBER"))
+    }
+
+    #[getter]
+    fn boolean(&self) -> PyResult<bool> {
+        self.boolean
+            .ok_or_else(|| PyTypeError::new_err("cell.boolean: cell is not BOOLEAN"))
     }
 }
 
@@ -454,6 +477,6 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         "CellType",
         PyModule::import(py, "enum")?
             .getattr("Enum")?
-            .call1(("CellType", "EMPTY TEXT NUMBER"))?,
+            .call1(("CellType", "EMPTY TEXT NUMBER BOOLEAN"))?,
     )
 }

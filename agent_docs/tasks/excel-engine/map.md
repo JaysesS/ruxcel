@@ -32,3 +32,4 @@
 - [13 — Немедленное чтение результата write](issues/13-read-write-result-before-save.md): текст доступен через `cell.value` сразу и после round-trip.
 - [14 — Запись и чтение number](issues/14-write-and-read-number.md): `number` сериализуется как Excel number и читается через raw string.
 - [15 — CellType и typed number accessor](issues/15-cell-type-and-number-accessor.md): numeric Cell предоставляет `CellType.NUMBER` и `cell.number`.
+- [16 — Boolean values](issues/16-boolean-values.md): boolean сериализуется отдельно от number и читается через `cell.boolean`.

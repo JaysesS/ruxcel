@@ -68,6 +68,21 @@ def test_worksheet_writes_number() -> None:
         worksheet.write("A2", number=float("nan"))
 
 
+def test_worksheet_writes_boolean() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    worksheet.write("A1", boolean=True)
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+
+    # Assert
+    assert worksheet.cell("A1").type is ruxcel.CellType.BOOLEAN
+    assert worksheet.cell("A1").boolean is True
+    assert reopened.worksheet("Report").cell("A1").boolean is True
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")
