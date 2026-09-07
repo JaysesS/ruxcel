@@ -317,6 +317,34 @@ def test_worksheet_merges_and_unmerges_cells() -> None:
     assert worksheet.cell("B1").value == "New"
 
 
+def test_cell_and_worksheet_clear_remove_content_and_layout() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write("A1", number=1, style=ruxcel.Style(number_format="0.00"))
+    worksheet.write("B1", text="Merged")
+    worksheet.merge("A1:B1")
+
+    # Act
+    worksheet.cell("A1").clear()
+
+    # Assert
+    assert worksheet.cell("A1").value == ""
+    assert worksheet.cell("A1").style.number_format == "General"
+    worksheet.write("B1", text="Unmerged")
+
+    worksheet.set_column_width("A", 20)
+    worksheet.set_row_height(1, 30)
+    worksheet.freeze_panes(1, 1)
+    worksheet.clear()
+
+    assert worksheet.name == "Report"
+    assert worksheet.cell("B1").value == ""
+    assert worksheet.column_width("A") is None
+    assert worksheet.row_height(1) is None
+    assert worksheet.frozen_panes() is None
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

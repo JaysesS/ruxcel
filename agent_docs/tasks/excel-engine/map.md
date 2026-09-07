@@ -43,3 +43,4 @@
 - [24 — Patch Style и named styles](issues/24-patch-style-and-named-styles.md): Разреженные Style patches и library-only named styles доступны через Cell API.
 - [25 — Размеры строк/колонок и freeze panes](issues/25-layout-dimensions-and-freeze-panes.md): Layout сохраняется и восстанавливается при round-trip новых и открытых Workbook.
 - [26 — Merge и unmerge](issues/26-merge-and-unmerge.md): Merge сохраняет anchor, запрещает запись в неякорные ячейки и сериализуется в XLSX.
+- [27 — Cell clear и Worksheet clear](issues/27-cell-clear-and-worksheet-clear.md): Очистка ячейки и листа удаляет содержимое, прямой стиль и layout по контракту.

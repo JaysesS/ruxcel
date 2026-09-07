@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -34,6 +34,8 @@ struct WorkbookState {
     row_heights: HashMap<(usize, usize), f64>,
     freeze_panes: HashMap<usize, (usize, usize)>,
     merges: Vec<Merge>,
+    clears: HashSet<(usize, usize, usize)>,
+    clear_sheets: HashSet<usize>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -173,6 +175,8 @@ impl Workbook {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                clears: HashSet::new(),
+                clear_sheets: HashSet::new(),
             })),
             origin: None,
         })
@@ -542,14 +546,7 @@ impl Workbook {
     fn to_xlsx_bytes(&self) -> Result<Vec<u8>, String> {
         if let Some(origin) = &self.origin {
             let state = self.state.borrow();
-            return patch_xlsx(
-                origin,
-                &state.patches,
-                &state.column_widths,
-                &state.row_heights,
-                &state.freeze_panes,
-                &state.merges,
-            );
+            return patch_xlsx(origin, &state);
         }
         let bytes = self
             .build_xlsx()
@@ -704,6 +701,8 @@ impl WorkbookState {
             row_heights,
             freeze_panes,
             merges,
+            clears: HashSet::new(),
+            clear_sheets: HashSet::new(),
         })
     }
 }
@@ -752,14 +751,7 @@ fn write_error_cells(
         .map_err(|error| error.to_string())
 }
 
-fn patch_xlsx(
-    origin: &[u8],
-    patches: &HashMap<(usize, usize, usize), CellValue>,
-    column_widths: &HashMap<(usize, usize), f64>,
-    row_heights: &HashMap<(usize, usize), f64>,
-    freeze_panes: &HashMap<usize, (usize, usize)>,
-    merges: &[Merge],
-) -> Result<Vec<u8>, String> {
+fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -777,20 +769,34 @@ fn patch_xlsx(
             .and_then(|name| name.parse::<usize>().ok())
         {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
-            for (&(_, row, column), value) in patches
-                .iter()
-                .filter(|((index, ..), _)| *index + 1 == sheet)
-            {
-                patch_cell(&mut xml, &cell_reference(row, column), value)?;
+            let worksheet = sheet - 1;
+            if state.clear_sheets.contains(&worksheet) {
+                clear_sheet_data(&mut xml)?;
+            } else {
+                for (&(_, row, column), value) in state
+                    .patches
+                    .iter()
+                    .filter(|((index, ..), _)| *index + 1 == sheet)
+                {
+                    patch_cell(&mut xml, &cell_reference(row, column), value)?;
+                }
+                for &(_, row, column) in state
+                    .clears
+                    .iter()
+                    .filter(|(index, ..)| *index + 1 == sheet)
+                {
+                    remove_cell(&mut xml, &cell_reference(row, column))?;
+                }
             }
             patch_layout(
                 &mut xml,
-                sheet - 1,
-                column_widths,
-                row_heights,
-                freeze_panes,
+                worksheet,
+                &state.column_widths,
+                &state.row_heights,
+                &state.freeze_panes,
+                state.clear_sheets.contains(&worksheet),
             )?;
-            patch_merges(&mut xml, sheet - 1, merges);
+            patch_merges(&mut xml, worksheet, &state.merges);
             contents = xml.into_bytes();
         }
         output
@@ -1064,6 +1070,7 @@ fn patch_layout(
     column_widths: &HashMap<(usize, usize), f64>,
     row_heights: &HashMap<(usize, usize), f64>,
     freeze_panes: &HashMap<usize, (usize, usize)>,
+    clear: bool,
 ) -> Result<(), String> {
     let columns = column_widths
         .iter()
@@ -1091,6 +1098,8 @@ fn patch_layout(
         } else if let Some(start) = xml.find("<sheetData") {
             xml.insert_str(start, &replacement);
         }
+    } else if clear {
+        remove_xml_element(xml, "<cols>", "</cols>");
     }
     for ((_, row), height) in row_heights
         .iter()
@@ -1123,8 +1132,51 @@ fn patch_layout(
                 .ok_or_else(|| "invalid sheet view".to_owned())?;
             xml.insert_str(end, &pane);
         }
+    } else if clear {
+        remove_xml_element(xml, "<pane ", ">");
     }
     Ok(())
+}
+
+fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
+    let start = xml
+        .find("<sheetData")
+        .ok_or_else(|| "missing sheet data".to_owned())?;
+    let end = xml[start..]
+        .find("</sheetData>")
+        .map(|end| start + end + 12)
+        .ok_or_else(|| "invalid sheet data".to_owned())?;
+    xml.replace_range(start..end, "<sheetData/>");
+    Ok(())
+}
+
+fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
+    let marker = format!("<c r=\"{reference}\"");
+    let start = xml
+        .find(&marker)
+        .ok_or_else(|| format!("missing cell for clear: {reference}"))?;
+    let tag_end = xml[start..]
+        .find('>')
+        .map(|end| start + end)
+        .ok_or_else(|| format!("invalid cell: {reference}"))?;
+    let end = if xml[start..=tag_end].ends_with("/>") {
+        tag_end + 1
+    } else {
+        xml[tag_end..]
+            .find("</c>")
+            .map(|end| tag_end + end + 4)
+            .ok_or_else(|| format!("invalid cell: {reference}"))?
+    };
+    xml.replace_range(start..end, "");
+    Ok(())
+}
+
+fn remove_xml_element(xml: &mut String, start_marker: &str, end_marker: &str) {
+    if let Some(start) = xml.find(start_marker) {
+        if let Some(end) = xml[start..].find(end_marker) {
+            xml.replace_range(start..start + end + end_marker.len(), "");
+        }
+    }
 }
 
 fn replace_xml_attribute(tag: &str, name: &str, value: &str) -> String {
@@ -1312,6 +1364,25 @@ impl Worksheet {
         };
         state.merges.remove(index);
         Ok(())
+    }
+
+    fn clear(&self) {
+        let mut state = self.state.borrow_mut();
+        state.values.retain(|(sheet, _, _), _| *sheet != self.index);
+        state
+            .patches
+            .retain(|(sheet, _, _), _| *sheet != self.index);
+        state.styles.retain(|(sheet, _, _), _| *sheet != self.index);
+        state.clears.retain(|(sheet, _, _)| *sheet != self.index);
+        state
+            .column_widths
+            .retain(|(sheet, _), _| *sheet != self.index);
+        state
+            .row_heights
+            .retain(|(sheet, _), _| *sheet != self.index);
+        state.freeze_panes.remove(&self.index);
+        state.merges.retain(|merge| merge.sheet != self.index);
+        state.clear_sheets.insert(self.index);
     }
 
     fn cell(&self, address: String) -> PyResult<Cell> {
@@ -1553,6 +1624,7 @@ impl Worksheet {
         }
         state.values.insert(position, value.clone());
         state.patches.insert(position, value);
+        state.clears.remove(&position);
         Ok(())
     }
 }
@@ -1783,6 +1855,22 @@ impl Cell {
         Ok(())
     }
 
+    fn clear(&self) {
+        let mut state = self.state.borrow_mut();
+        state.values.remove(&self.position);
+        state.patches.remove(&self.position);
+        state.styles.remove(&self.position);
+        state.clears.insert(self.position);
+        let (sheet, row, column) = self.position;
+        state.merges.retain(|merge| {
+            merge.sheet != sheet
+                || row < merge.first_row
+                || row > merge.last_row
+                || column < merge.first_column
+                || column > merge.last_column
+        });
+    }
+
     #[getter]
     fn get_type(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(PyModule::import(py, "ruxcel")?
@@ -1948,7 +2036,7 @@ fn cell_reference(row: usize, column: usize) -> String {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::io::Cursor;
     use std::rc::Rc;
 
@@ -1970,6 +2058,8 @@ mod tests {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                clears: HashSet::new(),
+                clear_sheets: HashSet::new(),
             })),
             origin: None,
         };
@@ -1993,6 +2083,8 @@ mod tests {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                clears: HashSet::new(),
+                clear_sheets: HashSet::new(),
             })),
             origin: None,
         };
@@ -2018,6 +2110,8 @@ mod tests {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                clears: HashSet::new(),
+                clear_sheets: HashSet::new(),
             })),
             origin: None,
         };
