@@ -1627,6 +1627,113 @@ impl Worksheet {
         state.clears.remove(&position);
         Ok(())
     }
+
+    fn write_row(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (row, column) = cell_position(&address)?;
+        write_batch(
+            self.index,
+            &self.state,
+            row,
+            column,
+            vec![cell_values(values)?],
+        )
+    }
+
+    fn write_column(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (row, column) = cell_position(&address)?;
+        write_batch(
+            self.index,
+            &self.state,
+            row,
+            column,
+            cell_values(values)?
+                .into_iter()
+                .map(|value| vec![value])
+                .collect(),
+        )
+    }
+
+    fn write_matrix(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (row, column) = cell_position(&address)?;
+        let rows = values
+            .try_iter()?
+            .map(|value| cell_values(&value?))
+            .collect::<PyResult<Vec<_>>>()?;
+        if rows.windows(2).any(|pair| pair[0].len() != pair[1].len()) {
+            return Err(PyValueError::new_err(
+                "write_matrix: matrix must be rectangular",
+            ));
+        }
+        write_batch(self.index, &self.state, row, column, rows)
+    }
+}
+
+fn cell_values(values: &Bound<'_, PyAny>) -> PyResult<Vec<CellValue>> {
+    values
+        .try_iter()?
+        .map(|value| cell_value_from_python(&value?))
+        .collect()
+}
+
+fn cell_value_from_python(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
+    if value.is_none() {
+        return Ok(CellValue::Blank);
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Ok(CellValue::Boolean(value.extract()?));
+    }
+    if let Ok(value) = value.extract::<String>() {
+        return Ok(CellValue::Text(value));
+    }
+    if let Ok(value) = number_from_python(value) {
+        return Ok(CellValue::Number(value));
+    }
+    Err(PyTypeError::new_err("write: unsupported batch value"))
+}
+
+fn write_batch(
+    sheet: usize,
+    state: &Rc<RefCell<WorkbookState>>,
+    first_row: usize,
+    first_column: usize,
+    rows: Vec<Vec<CellValue>>,
+) -> PyResult<()> {
+    let last_row = first_row + rows.len().saturating_sub(1);
+    let width = rows.first().map_or(0, Vec::len);
+    let last_column = first_column + width.saturating_sub(1);
+    if last_row >= 1_048_576 || last_column >= 16_384 {
+        return Err(PyValueError::new_err(
+            "write: range exceeds worksheet bounds",
+        ));
+    }
+    let mut state = state.borrow_mut();
+    for (row_offset, values) in rows.iter().enumerate() {
+        for column_offset in 0..values.len() {
+            let row = first_row + row_offset;
+            let column = first_column + column_offset;
+            if state.merges.iter().any(|merge| {
+                merge.sheet == sheet
+                    && row >= merge.first_row
+                    && row <= merge.last_row
+                    && column >= merge.first_column
+                    && column <= merge.last_column
+                    && (row != merge.first_row || column != merge.first_column)
+            }) {
+                return Err(PyValueError::new_err(
+                    "write: cannot write to a non-anchor merged cell",
+                ));
+            }
+        }
+    }
+    for (row_offset, values) in rows.into_iter().enumerate() {
+        for (column_offset, value) in values.into_iter().enumerate() {
+            let position = (sheet, first_row + row_offset, first_column + column_offset);
+            state.values.insert(position, value.clone());
+            state.patches.insert(position, value);
+            state.clears.remove(&position);
+        }
+    }
+    Ok(())
 }
 
 fn number_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {

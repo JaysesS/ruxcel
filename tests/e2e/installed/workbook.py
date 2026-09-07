@@ -345,6 +345,28 @@ def test_cell_and_worksheet_clear_remove_content_and_layout() -> None:
     assert worksheet.frozen_panes() is None
 
 
+def test_worksheet_batch_writes_snapshot_values() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    row = ["first", 2]
+
+    # Act
+    worksheet.write_row("A1", row)
+    worksheet.write_column("A2", [True, "last"])
+    worksheet.write_matrix("B2", [[3, "matrix"], [4, None]])
+    row[0] = "changed"
+    opened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert opened.cell("A1").value == "first"
+    assert opened.cell("B1").number == 2
+    assert opened.cell("A2").boolean is True
+    assert opened.cell("B2").number == 3
+    assert opened.cell("C2").value == "matrix"
+    assert opened.cell("B3").number == 4
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")
