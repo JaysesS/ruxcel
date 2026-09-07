@@ -1,5 +1,3 @@
-agent_docs/
-AGENTS.md
 .pytest_cache/
 .venv/
 __pycache__/
