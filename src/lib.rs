@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyType;
+use pyo3::types::{PyBytes, PyType};
+use rust_xlsxwriter::{Workbook as XlsxWorkbook, XlsxError};
 
 #[pyclass(unsendable)]
 struct Workbook {
@@ -41,6 +42,26 @@ impl Workbook {
             state: Rc::clone(&self.state),
         })
     }
+
+    fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = self
+            .serialize()
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+}
+
+impl Workbook {
+    fn serialize(&self) -> Result<Vec<u8>, XlsxError> {
+        let state = self.state.borrow();
+        let mut workbook = XlsxWorkbook::new();
+
+        for name in &state.worksheets {
+            workbook.add_worksheet().set_name(name)?;
+        }
+
+        workbook.save_to_buffer()
+    }
 }
 
 #[pymethods]
@@ -65,6 +86,31 @@ fn validate_worksheet_name(name: &str, worksheets: &[String]) -> PyResult<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::io::Cursor;
+    use std::rc::Rc;
+
+    use calamine::{Reader, Xlsx};
+
+    use super::{Workbook, WorkbookState};
+
+    #[test]
+    fn serializes_named_worksheet() {
+        let workbook = Workbook {
+            state: Rc::new(RefCell::new(WorkbookState {
+                worksheets: vec!["Report".to_owned()],
+            })),
+        };
+
+        let bytes = workbook.serialize().unwrap();
+        let reader = Xlsx::new(Cursor::new(bytes)).unwrap();
+
+        assert_eq!(reader.sheet_names(), ["Report"]);
+    }
 }
 
 #[pymodule]

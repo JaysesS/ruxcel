@@ -15,3 +15,13 @@ def test_workbook_creates_named_worksheet() -> None:
     assert worksheet.name == "Report"
     with pytest.raises(ValueError):
         workbook.add_worksheet("Report")
+
+
+def test_workbook_serializes_to_bytes() -> None:
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+
+    result = workbook.to_bytes()
+
+    assert type(result) is bytes
+    assert result
