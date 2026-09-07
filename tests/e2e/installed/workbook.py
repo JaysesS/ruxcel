@@ -83,6 +83,23 @@ def test_worksheet_writes_boolean() -> None:
     assert reopened.worksheet("Report").cell("A1").boolean is True
 
 
+def test_worksheet_distinguishes_blank_from_empty_text() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    worksheet.write("A1", text="")
+    worksheet.write("A2", blank=True)
+    worksheet.write("A3", text=None)
+
+    # Assert
+    assert worksheet.cell("A1").type is ruxcel.CellType.TEXT
+    assert worksheet.cell("A1").value == ""
+    assert worksheet.cell("A2").type is ruxcel.CellType.EMPTY
+    assert worksheet.cell("A3").type is ruxcel.CellType.EMPTY
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

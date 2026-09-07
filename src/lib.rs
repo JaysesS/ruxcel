@@ -6,7 +6,7 @@ use std::rc::Rc;
 use calamine::{Data, Reader, Xlsx};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyBool, PyBytes, PyType};
+use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
 use rust_xlsxwriter::{Workbook as XlsxWorkbook, XlsxError};
 
 #[pyclass(unsendable)]
@@ -24,6 +24,7 @@ enum CellValue {
     Text(String),
     Number(f64),
     Boolean(bool),
+    Blank,
 }
 
 #[pyclass(unsendable)]
@@ -121,6 +122,7 @@ impl Workbook {
                         CellValue::Boolean(value) => {
                             worksheet.write_boolean(row as u32, column as u16, *value)?;
                         }
+                        CellValue::Blank => {}
                     }
                 }
             }
@@ -244,6 +246,12 @@ impl Worksheet {
                 boolean: Some(boolean),
                 kind: "BOOLEAN",
             },
+            Some(CellValue::Blank) => Cell {
+                value: String::new(),
+                number: None,
+                boolean: None,
+                kind: "EMPTY",
+            },
             None => Cell {
                 value: String::new(),
                 number: None,
@@ -253,24 +261,31 @@ impl Worksheet {
         })
     }
 
-    #[pyo3(signature = (address, *, text=None, number=None, boolean=None))]
-    fn write(
-        &self,
-        address: String,
-        text: Option<String>,
-        number: Option<&Bound<'_, PyAny>>,
-        boolean: Option<bool>,
-    ) -> PyResult<()> {
+    #[pyo3(signature = (address, **aliases))]
+    fn write(&self, address: String, aliases: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
         let (row, column) = cell_position(&address)?;
-        let value = match (text, number, boolean) {
-            (Some(text), None, None) => CellValue::Text(text),
-            (None, Some(number), None) => CellValue::Number(number_from_python(number)?),
-            (None, None, Some(boolean)) => CellValue::Boolean(boolean),
-            _ => {
-                return Err(PyTypeError::new_err(
-                    "write: exactly one semantic alias is required",
-                ));
-            }
+        let Some(aliases) = aliases else {
+            return Err(PyTypeError::new_err(
+                "write: exactly one semantic alias is required",
+            ));
+        };
+        if aliases.len() != 1 {
+            return Err(PyTypeError::new_err(
+                "write: exactly one semantic alias is required",
+            ));
+        }
+        let (alias, value) = aliases.iter().next().unwrap();
+        let alias = alias.extract::<String>()?;
+        let value = match alias.as_str() {
+            "text" if value.is_none() => CellValue::Blank,
+            "text" => CellValue::Text(value.extract::<String>()?),
+            "number" if value.is_none() => CellValue::Blank,
+            "number" => CellValue::Number(number_from_python(&value)?),
+            "boolean" if value.is_none() => CellValue::Blank,
+            "boolean" => CellValue::Boolean(value.extract::<bool>()?),
+            "blank" if value.extract::<bool>()? => CellValue::Blank,
+            "blank" => return Err(PyTypeError::new_err("write: blank must be True")),
+            _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
         };
         self.state
             .borrow_mut()
