@@ -38,3 +38,4 @@
 - [19 — Formula values](issues/19-formula-values.md): Formula сохраняется нативно и доступна через `cell.formula`.
 - [20 — Link и ExcelError values](issues/20-link-and-excel-error-values.md): Link и ExcelError сохраняются нативно и доступны через типизированные accessors.
 - [21 — Минимальное редактирование открытого XLSX](issues/21-open-edit-and-patch-basic-values.md): Открытый XLSX допускает изменение text и number через OOXML patcher.
+- [22 — Предупреждения best-effort editing](issues/22-best-effort-edit-warnings.md): Неподдерживаемые OOXML-артефакты предупреждают при open_edit и могут быть отключены опцией.

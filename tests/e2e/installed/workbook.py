@@ -1,3 +1,4 @@
+import warnings
 from datetime import UTC, date, datetime
 from importlib.metadata import version
 from io import BytesIO
@@ -185,6 +186,25 @@ def test_workbook_opens_existing_file_for_editing(tmp_path: Path) -> None:
     assert type(from_bytes) is ruxcel.Workbook
     assert reopened.worksheet("Report").cell("A1").value == "new"
     assert reopened.worksheet("Report").cell("A2").number == 2
+
+
+def test_open_edit_warns_for_unsupported_ooxml_artifacts() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    package = BytesIO(source.to_bytes())
+    with ZipFile(package, "a") as archive:
+        archive.writestr("xl/charts/chart1.xml", "<chartSpace/>")
+
+    # Act / Assert
+    with pytest.warns(UserWarning, match="unsupported OOXML"):
+        ruxcel.Workbook.open_edit_bytes(package.getvalue())
+    with warnings.catch_warnings(record=True) as captured:
+        ruxcel.Workbook.open_edit_bytes(
+            package.getvalue(),
+            ruxcel.OpenOptions(warn_on_unsupported_artifacts=False),
+        )
+    assert not captured
 
 
 def test_workbook_serializes_to_bytes() -> None:

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use calamine::{Data, Reader, Xlsx};
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
+use pyo3::PyTypeInfo;
 use rust_xlsxwriter::{Format, Formula, Workbook as XlsxWorkbook, XlsxError};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -16,6 +17,11 @@ use zip::{ZipArchive, ZipWriter};
 struct Workbook {
     state: Rc<RefCell<WorkbookState>>,
     origin: Option<Vec<u8>>,
+}
+
+#[pyclass]
+struct OpenOptions {
+    warn_on_unsupported_artifacts: bool,
 }
 
 struct WorkbookState {
@@ -119,8 +125,19 @@ impl Workbook {
     }
 
     #[classmethod]
-    fn open_edit_bytes(_: &Bound<'_, PyType>, bytes: &[u8]) -> PyResult<Self> {
+    #[pyo3(signature = (bytes, options=None))]
+    fn open_edit_bytes(
+        _: &Bound<'_, PyType>,
+        bytes: &[u8],
+        options: Option<&OpenOptions>,
+        py: Python<'_>,
+    ) -> PyResult<Self> {
         let origin = bytes.to_vec();
+        warn_unsupported_artifacts(
+            py,
+            &origin,
+            options.is_none_or(|options| options.warn_on_unsupported_artifacts),
+        )?;
         let mut workbook = Xlsx::new(Cursor::new(&origin))
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(Self {
@@ -133,9 +150,20 @@ impl Workbook {
     }
 
     #[classmethod]
-    fn open_edit(_: &Bound<'_, PyType>, path: PathBuf) -> PyResult<Self> {
+    #[pyo3(signature = (path, options=None))]
+    fn open_edit(
+        _: &Bound<'_, PyType>,
+        path: PathBuf,
+        options: Option<&OpenOptions>,
+        py: Python<'_>,
+    ) -> PyResult<Self> {
         let origin =
             std::fs::read(path).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        warn_unsupported_artifacts(
+            py,
+            &origin,
+            options.is_none_or(|options| options.warn_on_unsupported_artifacts),
+        )?;
         let mut workbook = Xlsx::new(Cursor::new(&origin))
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(Self {
@@ -181,6 +209,17 @@ impl Workbook {
 
     fn save(&self, path: PathBuf) -> PyResult<()> {
         self.save_to_path(&path).map_err(PyRuntimeError::new_err)
+    }
+}
+
+#[pymethods]
+impl OpenOptions {
+    #[new]
+    #[pyo3(signature = (warn_on_unsupported_artifacts=true))]
+    fn new(warn_on_unsupported_artifacts: bool) -> Self {
+        Self {
+            warn_on_unsupported_artifacts,
+        }
     }
 }
 
@@ -462,6 +501,33 @@ fn patch_xlsx(
         .finish()
         .map(|cursor| cursor.into_inner())
         .map_err(|error| error.to_string())
+}
+
+fn warn_unsupported_artifacts(py: Python<'_>, bytes: &[u8], enabled: bool) -> PyResult<()> {
+    if !enabled {
+        return Ok(());
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    if (0..archive.len()).any(|index| {
+        archive.by_index(index).is_ok_and(|file| {
+            [
+                "xl/charts/",
+                "xl/slicers/",
+                "xl/activeX/",
+                "xl/externalLinks/",
+                "xl/drawings/",
+            ]
+            .iter()
+            .any(|prefix| file.name().starts_with(prefix))
+        })
+    }) {
+        PyModule::import(py, "warnings")?.getattr("warn")?.call1((
+            "open_edit: unsupported OOXML artifacts may not round-trip",
+            PyUserWarning::type_object(py),
+        ))?;
+    }
+    Ok(())
 }
 
 fn patch_cell(xml: &mut String, reference: &str, value: &CellValue) -> Result<(), String> {
@@ -1197,6 +1263,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_class::<ReadWorkbook>()?;
     module.add_class::<Workbook>()?;
+    module.add_class::<OpenOptions>()?;
     module.add_class::<Worksheet>()?;
     module.add_class::<Cell>()?;
     module.add(
