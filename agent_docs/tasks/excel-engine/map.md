@@ -40,3 +40,4 @@
 - [21 — Минимальное редактирование открытого XLSX](issues/21-open-edit-and-patch-basic-values.md): Открытый XLSX допускает изменение text и number через OOXML patcher.
 - [22 — Предупреждения best-effort editing](issues/22-best-effort-edit-warnings.md): Неподдерживаемые OOXML-артефакты предупреждают при open_edit и могут быть отключены опцией.
 - [23 — Базовый Style и number formats](issues/23-basic-style-and-number-formats.md): Direct Style и number formats доступны через Cell API.
+- [24 — Patch Style и named styles](issues/24-patch-style-and-named-styles.md): Разреженные Style patches и library-only named styles доступны через Cell API.

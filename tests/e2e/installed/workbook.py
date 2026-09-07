@@ -224,6 +224,50 @@ def test_worksheet_applies_direct_number_formats() -> None:
     assert worksheet.cell("A3").style.number_format == "0.00%"
 
 
+def test_worksheet_applies_named_styles() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new(
+        named_styles={"amount": ruxcel.Style(number_format="0.000")},
+    )
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    worksheet.write("A1", number=1)
+    worksheet.cell("A1").set_named_style("amount")
+
+    # Assert
+    assert worksheet.cell("A1").style.number_format == "0.000"
+    with pytest.raises(KeyError):
+        worksheet.cell("A1").set_named_style("missing")
+
+
+def test_cell_patches_and_resets_number_format() -> None:
+    # Arrange
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+    worksheet.write("A1", number=1, style=ruxcel.Style(number_format="0.000"))
+
+    # Act
+    worksheet.cell("A1").patch_style(ruxcel.Style())
+
+    # Assert
+    assert worksheet.cell("A1").style.number_format == "0.000"
+    worksheet.cell("A1").patch_style(ruxcel.Style(number_format=None))
+    assert worksheet.cell("A1").style.number_format == "General"
+
+
+def test_cell_patches_nested_font_values() -> None:
+    # Arrange
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+    worksheet.write("A1", number=1, style=ruxcel.Style(font=ruxcel.Font(color="#112233")))
+
+    # Act
+    worksheet.cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+
+    # Assert
+    assert worksheet.cell("A1").style.font.bold is True
+    assert worksheet.cell("A1").style.font.color == "#112233"
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

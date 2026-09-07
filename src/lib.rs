@@ -29,17 +29,52 @@ struct WorkbookState {
     values: HashMap<(usize, usize, usize), CellValue>,
     patches: HashMap<(usize, usize, usize), CellValue>,
     styles: HashMap<(usize, usize, usize), StyleData>,
+    named_styles: HashMap<String, StyleData>,
 }
 
 #[derive(Clone)]
 struct StyleData {
     number_format: String,
+    font: FontData,
+}
+
+#[derive(Clone)]
+struct FontData {
+    bold: bool,
+    color: Option<String>,
+}
+
+#[derive(Clone)]
+enum NumberFormatPatch {
+    Unset,
+    Reset,
+    Set(String),
+}
+
+#[derive(Clone)]
+struct FontPatch {
+    bold: Option<Option<bool>>,
+    color: Option<Option<String>>,
+}
+
+#[derive(Clone)]
+enum FontStylePatch {
+    Unset,
+    Reset,
+    Set(FontPatch),
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct Font {
+    patch: FontPatch,
 }
 
 #[pyclass(skip_from_py_object)]
 #[derive(Clone)]
 struct Style {
-    data: StyleData,
+    patch: NumberFormatPatch,
+    font: FontStylePatch,
 }
 
 #[derive(Clone)]
@@ -93,22 +128,35 @@ struct Cell {
     link: Option<String>,
     error: Option<&'static str>,
     style: StyleData,
+    position: (usize, usize, usize),
+    state: Rc<RefCell<WorkbookState>>,
     kind: &'static str,
 }
 
 #[pymethods]
 impl Workbook {
     #[classmethod]
-    fn new(_: &Bound<'_, PyType>) -> Self {
-        Self {
+    #[pyo3(signature = (named_styles=None))]
+    fn new(_: &Bound<'_, PyType>, named_styles: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let mut styles = HashMap::new();
+        if let Some(named_styles) = named_styles {
+            for (name, style) in named_styles.iter() {
+                styles.insert(
+                    name.extract::<String>()?,
+                    style.extract::<PyRef<'_, Style>>()?.resolve_full(),
+                );
+            }
+        }
+        Ok(Self {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: Vec::new(),
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
+                named_styles: styles,
             })),
             origin: None,
-        }
+        })
     }
 
     #[classmethod]
@@ -240,27 +288,148 @@ impl OpenOptions {
 #[pymethods]
 impl Style {
     #[new]
-    #[pyo3(signature = (number_format="General".to_owned()))]
-    fn new(number_format: String) -> PyResult<Self> {
-        if number_format.is_empty() {
-            return Err(PyValueError::new_err(
-                "Style: number_format must not be empty",
-            ));
+    #[pyo3(signature = (**kwargs))]
+    fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let patch = match kwargs.and_then(|kwargs| kwargs.get_item("number_format").ok().flatten())
+        {
+            None => NumberFormatPatch::Unset,
+            Some(value) if value.is_none() => NumberFormatPatch::Reset,
+            Some(value) => {
+                let number_format = value.extract::<String>()?;
+                if number_format.is_empty() {
+                    return Err(PyValueError::new_err(
+                        "Style: number_format must not be empty",
+                    ));
+                }
+                NumberFormatPatch::Set(number_format)
+            }
+        };
+        let font = match kwargs.and_then(|kwargs| kwargs.get_item("font").ok().flatten()) {
+            None => FontStylePatch::Unset,
+            Some(value) if value.is_none() => FontStylePatch::Reset,
+            Some(value) => FontStylePatch::Set(value.extract::<PyRef<'_, Font>>()?.patch.clone()),
+        };
+        Ok(Self { patch, font })
+    }
+
+    #[getter]
+    fn number_format(&self) -> Option<String> {
+        match &self.patch {
+            NumberFormatPatch::Unset => None,
+            NumberFormatPatch::Reset => Some("General".to_owned()),
+            NumberFormatPatch::Set(number_format) => Some(number_format.clone()),
         }
+    }
+
+    #[getter]
+    fn font(&self) -> Option<Font> {
+        match &self.font {
+            FontStylePatch::Unset => None,
+            FontStylePatch::Reset => Some(Font {
+                patch: full_font_patch(&default_font()),
+            }),
+            FontStylePatch::Set(patch) => Some(Font {
+                patch: patch.clone(),
+            }),
+        }
+    }
+
+    fn apply(&self, patch: &Style) -> Self {
+        let data = patch.apply_to(self.resolve_full());
+        Self {
+            patch: NumberFormatPatch::Set(data.number_format.clone()),
+            font: FontStylePatch::Set(full_font_patch(&data.font)),
+        }
+    }
+}
+
+#[pymethods]
+impl Font {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        let bold = value("bold")
+            .map(|item| {
+                if item.is_none() {
+                    Ok(None)
+                } else {
+                    item.extract::<bool>().map(Some)
+                }
+            })
+            .transpose()?;
+        let color = value("color")
+            .map(|item| {
+                if item.is_none() {
+                    Ok(None)
+                } else {
+                    item.extract::<String>().map(Some)
+                }
+            })
+            .transpose()?;
         Ok(Self {
-            data: StyleData { number_format },
+            patch: FontPatch { bold, color },
         })
     }
 
     #[getter]
-    fn number_format(&self) -> String {
-        self.data.number_format.clone()
+    fn bold(&self) -> Option<bool> {
+        self.patch.bold.flatten()
+    }
+
+    #[getter]
+    fn color(&self) -> Option<String> {
+        self.patch.color.clone().flatten()
+    }
+}
+
+impl Style {
+    fn resolve_full(&self) -> StyleData {
+        self.apply_to(default_style())
+    }
+
+    fn apply_to(&self, mut style: StyleData) -> StyleData {
+        match &self.patch {
+            NumberFormatPatch::Unset => {}
+            NumberFormatPatch::Reset => style = default_style(),
+            NumberFormatPatch::Set(number_format) => style.number_format = number_format.clone(),
+        }
+        match &self.font {
+            FontStylePatch::Unset => {}
+            FontStylePatch::Reset => style.font = default_font(),
+            FontStylePatch::Set(patch) => apply_font_patch(&mut style.font, patch),
+        }
+        style
     }
 }
 
 fn default_style() -> StyleData {
     StyleData {
         number_format: "General".to_owned(),
+        font: default_font(),
+    }
+}
+
+fn default_font() -> FontData {
+    FontData {
+        bold: false,
+        color: None,
+    }
+}
+
+fn full_font_patch(font: &FontData) -> FontPatch {
+    FontPatch {
+        bold: Some(Some(font.bold)),
+        color: Some(font.color.clone()),
+    }
+}
+
+fn apply_font_patch(font: &mut FontData, patch: &FontPatch) {
+    if let Some(bold) = patch.bold {
+        font.bold = bold.unwrap_or(false);
+    }
+    if let Some(color) = &patch.color {
+        font.color = color.clone();
     }
 }
 
@@ -469,6 +638,7 @@ impl WorkbookState {
             values,
             patches: HashMap::new(),
             styles: HashMap::new(),
+            named_styles: HashMap::new(),
         })
     }
 }
@@ -733,6 +903,18 @@ impl Worksheet {
         self.state.borrow().worksheets[self.index].clone()
     }
 
+    fn set_named_style(&self, address: String, name: String) -> PyResult<()> {
+        let (row, column) = cell_position(&address)?;
+        let mut state = self.state.borrow_mut();
+        let style = state
+            .named_styles
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
+        state.styles.insert((self.index, row, column), style);
+        Ok(())
+    }
+
     fn cell(&self, address: String) -> PyResult<Cell> {
         let (row, column) = cell_position(&address)?;
         let state = self.state.borrow();
@@ -753,6 +935,8 @@ impl Worksheet {
                 link: None,
                 error: None,
                 style: style.clone(),
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "TEXT",
             },
             Some(CellValue::Number(number)) => Cell {
@@ -765,6 +949,8 @@ impl Worksheet {
                 link: None,
                 error: None,
                 style: style.clone(),
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "NUMBER",
             },
             Some(CellValue::Boolean(boolean)) => Cell {
@@ -777,6 +963,8 @@ impl Worksheet {
                 link: None,
                 error: None,
                 style: style.clone(),
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "BOOLEAN",
             },
             Some(CellValue::Blank) => Cell {
@@ -789,6 +977,8 @@ impl Worksheet {
                 link: None,
                 error: None,
                 style: style.clone(),
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "EMPTY",
             },
             Some(CellValue::Date(date)) => Cell {
@@ -801,6 +991,8 @@ impl Worksheet {
                 link: None,
                 error: None,
                 style: style.clone(),
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "DATE",
             },
             Some(CellValue::DateTime(datetime)) => Cell {
@@ -813,6 +1005,8 @@ impl Worksheet {
                 link: None,
                 error: None,
                 style: style.clone(),
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "DATETIME",
             },
             Some(CellValue::Formula(formula)) => Cell {
@@ -825,6 +1019,8 @@ impl Worksheet {
                 link: None,
                 error: None,
                 style: style.clone(),
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "FORMULA",
             },
             Some(CellValue::Link(link)) => Cell {
@@ -837,6 +1033,8 @@ impl Worksheet {
                 link: Some(link),
                 error: None,
                 style: style.clone(),
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "LINK",
             },
             Some(CellValue::Error(error)) => Cell {
@@ -849,6 +1047,8 @@ impl Worksheet {
                 link: None,
                 error: Some(error),
                 style: style.clone(),
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "ERROR",
             },
             None => Cell {
@@ -861,6 +1061,8 @@ impl Worksheet {
                 link: None,
                 error: None,
                 style,
+                position: (self.index, row, column),
+                state: Rc::clone(&self.state),
                 kind: "EMPTY",
             },
         })
@@ -879,7 +1081,7 @@ impl Worksheet {
         for (alias, value) in aliases.iter() {
             let alias = alias.extract::<String>()?;
             if alias == "style" {
-                style = Some(value.extract::<PyRef<'_, Style>>()?.data.clone());
+                style = Some(value.extract::<PyRef<'_, Style>>()?.resolve_full());
             } else if semantic.replace((alias, value)).is_some() {
                 return Err(PyTypeError::new_err(
                     "write: exactly one semantic alias is required",
@@ -919,15 +1121,19 @@ impl Worksheet {
         let format = style.or_else(|| match alias.as_str() {
             "money" => Some(StyleData {
                 number_format: "#,##0.00".to_owned(),
+                font: default_font(),
             }),
             "percent" => Some(StyleData {
                 number_format: "0.00%".to_owned(),
+                font: default_font(),
             }),
             "date" => Some(StyleData {
                 number_format: "yyyy-mm-dd".to_owned(),
+                font: default_font(),
             }),
             "datetime" => Some(StyleData {
                 number_format: "yyyy-mm-dd hh:mm:ss".to_owned(),
+                font: default_font(),
             }),
             _ => None,
         });
@@ -1128,8 +1334,42 @@ impl Cell {
     #[getter]
     fn style(&self) -> Style {
         Style {
-            data: self.style.clone(),
+            patch: NumberFormatPatch::Set(self.style.number_format.clone()),
+            font: FontStylePatch::Set(full_font_patch(&self.style.font)),
         }
+    }
+
+    fn set_style(&self, style: &Style) {
+        self.state
+            .borrow_mut()
+            .styles
+            .insert(self.position, style.resolve_full());
+    }
+
+    fn patch_style(&self, style: &Style) {
+        let current = self
+            .state
+            .borrow()
+            .styles
+            .get(&self.position)
+            .cloned()
+            .unwrap_or_else(default_style);
+        self.state
+            .borrow_mut()
+            .styles
+            .insert(self.position, style.apply_to(current));
+    }
+
+    fn set_named_style(&self, name: String) -> PyResult<()> {
+        let style = self
+            .state
+            .borrow()
+            .named_styles
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
+        self.state.borrow_mut().styles.insert(self.position, style);
+        Ok(())
     }
 
     #[getter]
@@ -1292,6 +1532,7 @@ mod tests {
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
+                named_styles: HashMap::new(),
             })),
             origin: None,
         };
@@ -1310,6 +1551,7 @@ mod tests {
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
+                named_styles: HashMap::new(),
             })),
             origin: None,
         };
@@ -1330,6 +1572,7 @@ mod tests {
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
+                named_styles: HashMap::new(),
             })),
             origin: None,
         };
@@ -1371,6 +1614,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Workbook>()?;
     module.add_class::<OpenOptions>()?;
     module.add_class::<Style>()?;
+    module.add_class::<Font>()?;
     module.add_class::<Worksheet>()?;
     module.add_class::<Cell>()?;
     module.add(
