@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -8,6 +9,8 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
 use rust_xlsxwriter::{Format, Formula, Workbook as XlsxWorkbook, XlsxError};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 #[pyclass(unsendable)]
 struct Workbook {
@@ -28,6 +31,8 @@ enum CellValue {
     Date(DateValue),
     DateTime(DateTimeValue),
     Formula(String),
+    Link(String),
+    Error(&'static str),
 }
 
 #[derive(Clone)]
@@ -65,6 +70,8 @@ struct Cell {
     date: Option<DateValue>,
     datetime: Option<DateTimeValue>,
     formula: Option<String>,
+    link: Option<String>,
+    error: Option<&'static str>,
     kind: &'static str,
 }
 
@@ -82,21 +89,28 @@ impl Workbook {
 
     #[classmethod]
     fn open_read_bytes(_: &Bound<'_, PyType>, bytes: &[u8]) -> PyResult<ReadWorkbook> {
-        let mut workbook = Xlsx::new(std::io::Cursor::new(bytes))
+        let bytes = bytes.to_vec();
+        let mut workbook = Xlsx::new(Cursor::new(&bytes))
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(ReadWorkbook {
-            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(&mut workbook)?)),
+            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(
+                &mut workbook,
+                &bytes,
+            )?)),
         })
     }
 
     #[classmethod]
     fn open_read(_: &Bound<'_, PyType>, path: PathBuf) -> PyResult<ReadWorkbook> {
-        let file =
-            std::fs::File::open(path).map_err(|error| PyValueError::new_err(error.to_string()))?;
-        let mut workbook =
-            Xlsx::new(file).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let bytes =
+            std::fs::read(path).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let mut workbook = Xlsx::new(Cursor::new(&bytes))
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(ReadWorkbook {
-            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(&mut workbook)?)),
+            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(
+                &mut workbook,
+                &bytes,
+            )?)),
         })
     }
 
@@ -112,10 +126,7 @@ impl Workbook {
     }
 
     fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes = self
-            .build_xlsx()
-            .and_then(|mut workbook| workbook.save_to_buffer())
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        let bytes = self.to_xlsx_bytes().map_err(PyRuntimeError::new_err)?;
         Ok(PyBytes::new(py, &bytes))
     }
 
@@ -170,12 +181,37 @@ impl Workbook {
                                 Formula::new(value),
                             )?;
                         }
+                        CellValue::Link(value) => {
+                            worksheet.write_url(row as u32, column as u16, value.as_str())?;
+                        }
+                        CellValue::Error(value) => {
+                            worksheet.write_string(row as u32, column as u16, *value)?;
+                        }
                     }
                 }
             }
         }
 
         Ok(workbook)
+    }
+
+    fn to_xlsx_bytes(&self) -> Result<Vec<u8>, String> {
+        let bytes = self
+            .build_xlsx()
+            .and_then(|mut workbook| workbook.save_to_buffer())
+            .map_err(|error| error.to_string())?;
+        let errors = self
+            .state
+            .borrow()
+            .values
+            .iter()
+            .filter_map(|(&(sheet, row, column), value)| match value {
+                CellValue::Error(error) => Some((sheet, row, column, *error)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        write_error_cells(bytes, &errors)
     }
 
     fn save_to_path(&self, path: &Path) -> Result<(), String> {
@@ -185,11 +221,11 @@ impl Workbook {
                 .and_then(|extension| extension.to_str())
                 .unwrap_or_default()
         ));
-        let mut workbook = self.build_xlsx().map_err(|error| error.to_string())?;
-
-        if let Err(error) = workbook.save(&temporary_path) {
+        if let Err(error) = self.to_xlsx_bytes().and_then(|bytes| {
+            std::fs::write(&temporary_path, bytes).map_err(|error| error.to_string())
+        }) {
             let _ = std::fs::remove_file(&temporary_path);
-            return Err(error.to_string());
+            return Err(error);
         }
 
         std::fs::rename(&temporary_path, path).map_err(|error| {
@@ -200,7 +236,7 @@ impl Workbook {
 }
 
 impl WorkbookState {
-    fn from_xlsx<R: std::io::Read + std::io::Seek>(workbook: &mut Xlsx<R>) -> PyResult<Self> {
+    fn from_xlsx<R: Read + std::io::Seek>(workbook: &mut Xlsx<R>, bytes: &[u8]) -> PyResult<Self> {
         let worksheets = workbook.sheet_names().to_vec();
         let mut values = HashMap::new();
 
@@ -219,6 +255,9 @@ impl WorkbookState {
                         Data::Int(value) => Some(CellValue::Number(*value as f64)),
                         Data::Float(value) => Some(CellValue::Number(*value)),
                         Data::Bool(value) => Some(CellValue::Boolean(*value)),
+                        Data::Error(value) => {
+                            excel_error_from_code(&value.to_string()).map(CellValue::Error)
+                        }
                         Data::DateTime(value) => {
                             let serial = value.as_f64();
                             match serial_to_datetime(serial) {
@@ -273,10 +312,138 @@ impl WorkbookState {
                     }
                 }
             }
+
+            for (row, column, target) in read_links(bytes, worksheet)? {
+                values.insert((worksheet, row, column), CellValue::Link(target));
+            }
         }
 
         Ok(Self { worksheets, values })
     }
+}
+
+fn write_error_cells(
+    bytes: Vec<u8>,
+    errors: &[(usize, usize, usize, &'static str)],
+) -> Result<Vec<u8>, String> {
+    if errors.is_empty() {
+        return Ok(bytes);
+    }
+
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let (name, mut contents) = {
+            let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+            let name = file.name().to_owned();
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents)
+                .map_err(|error| error.to_string())?;
+            (name, contents)
+        };
+        if let Some(sheet) = name
+            .strip_prefix("xl/worksheets/sheet")
+            .and_then(|name| name.strip_suffix(".xml"))
+            .and_then(|name| name.parse::<usize>().ok())
+        {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            for &(_, row, column, error) in errors.iter().filter(|(index, ..)| *index + 1 == sheet)
+            {
+                replace_error_cell(&mut xml, &cell_reference(row, column), error)?;
+            }
+            contents = xml.into_bytes();
+        }
+        output
+            .start_file(name, SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        output
+            .write_all(&contents)
+            .map_err(|error| error.to_string())?;
+    }
+    output
+        .finish()
+        .map(|cursor| cursor.into_inner())
+        .map_err(|error| error.to_string())
+}
+
+fn replace_error_cell(xml: &mut String, reference: &str, error: &str) -> Result<(), String> {
+    let marker = format!("<c r=\"{reference}\"");
+    let start = xml
+        .find(&marker)
+        .ok_or_else(|| format!("missing error cell: {reference}"))?;
+    let end = xml[start..]
+        .find("</c>")
+        .map(|end| start + end + 4)
+        .ok_or_else(|| format!("invalid error cell: {reference}"))?;
+    xml.replace_range(
+        start..end,
+        &format!("<c r=\"{reference}\" t=\"e\"><v>{error}</v></c>"),
+    );
+    Ok(())
+}
+
+fn read_links(bytes: &[u8], worksheet: usize) -> PyResult<Vec<(usize, usize, String)>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let sheet = worksheet + 1;
+    let xml = zip_text(&mut archive, &format!("xl/worksheets/sheet{sheet}.xml"))?;
+    let relationships = zip_text(
+        &mut archive,
+        &format!("xl/worksheets/_rels/sheet{sheet}.xml.rels"),
+    )
+    .unwrap_or_default();
+    let mut links = Vec::new();
+    let mut remaining = xml.as_str();
+    while let Some(start) = remaining.find("<hyperlink ") {
+        remaining = &remaining[start..];
+        let Some(end) = remaining.find('>') else {
+            break;
+        };
+        let tag = &remaining[..=end];
+        if let Some(reference) = xml_attribute(tag, "ref") {
+            let target = xml_attribute(tag, "location").or_else(|| {
+                xml_attribute(tag, "r:id").and_then(|id| relationship_target(&relationships, &id))
+            });
+            if let Some(target) = target {
+                if let Ok((row, column)) = cell_position(reference.split(':').next().unwrap()) {
+                    links.push((row, column, target));
+                }
+            }
+        }
+        remaining = &remaining[end + 1..];
+    }
+    Ok(links)
+}
+
+fn zip_text(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> PyResult<String> {
+    let mut file = archive
+        .by_name(name)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    String::from_utf8(bytes).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+fn relationship_target(xml: &str, id: &str) -> Option<String> {
+    xml.split("<Relationship ").find_map(|tag| {
+        (xml_attribute(tag, "Id").as_deref() == Some(id))
+            .then(|| xml_attribute(tag, "Target"))
+            .flatten()
+    })
+}
+
+fn xml_attribute(tag: &str, name: &str) -> Option<String> {
+    let marker = format!("{name}=\"");
+    let value = tag.split_once(&marker)?.1.split_once('"')?.0;
+    Some(
+        value
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
 }
 
 #[pymethods]
@@ -322,6 +489,8 @@ impl Worksheet {
                 date: None,
                 datetime: None,
                 formula: None,
+                link: None,
+                error: None,
                 kind: "TEXT",
             },
             Some(CellValue::Number(number)) => Cell {
@@ -331,6 +500,8 @@ impl Worksheet {
                 date: None,
                 datetime: None,
                 formula: None,
+                link: None,
+                error: None,
                 kind: "NUMBER",
             },
             Some(CellValue::Boolean(boolean)) => Cell {
@@ -340,6 +511,8 @@ impl Worksheet {
                 date: None,
                 datetime: None,
                 formula: None,
+                link: None,
+                error: None,
                 kind: "BOOLEAN",
             },
             Some(CellValue::Blank) => Cell {
@@ -349,6 +522,8 @@ impl Worksheet {
                 date: None,
                 datetime: None,
                 formula: None,
+                link: None,
+                error: None,
                 kind: "EMPTY",
             },
             Some(CellValue::Date(date)) => Cell {
@@ -358,6 +533,8 @@ impl Worksheet {
                 date: Some(date),
                 datetime: None,
                 formula: None,
+                link: None,
+                error: None,
                 kind: "DATE",
             },
             Some(CellValue::DateTime(datetime)) => Cell {
@@ -367,6 +544,8 @@ impl Worksheet {
                 date: None,
                 datetime: Some(datetime),
                 formula: None,
+                link: None,
+                error: None,
                 kind: "DATETIME",
             },
             Some(CellValue::Formula(formula)) => Cell {
@@ -376,7 +555,31 @@ impl Worksheet {
                 date: None,
                 datetime: None,
                 formula: Some(formula),
+                link: None,
+                error: None,
                 kind: "FORMULA",
+            },
+            Some(CellValue::Link(link)) => Cell {
+                value: link.clone(),
+                number: None,
+                boolean: None,
+                date: None,
+                datetime: None,
+                formula: None,
+                link: Some(link),
+                error: None,
+                kind: "LINK",
+            },
+            Some(CellValue::Error(error)) => Cell {
+                value: error.to_owned(),
+                number: None,
+                boolean: None,
+                date: None,
+                datetime: None,
+                formula: None,
+                link: None,
+                error: Some(error),
+                kind: "ERROR",
             },
             None => Cell {
                 value: String::new(),
@@ -385,6 +588,8 @@ impl Worksheet {
                 date: None,
                 datetime: None,
                 formula: None,
+                link: None,
+                error: None,
                 kind: "EMPTY",
             },
         })
@@ -420,6 +625,10 @@ impl Worksheet {
             "datetime" => CellValue::DateTime(datetime_from_python(&value)?),
             "formula" if value.is_none() => CellValue::Blank,
             "formula" => CellValue::Formula(value.extract::<String>()?),
+            "link" if value.is_none() => CellValue::Blank,
+            "link" => CellValue::Link(value.extract::<String>()?),
+            "error" if value.is_none() => CellValue::Blank,
+            "error" => CellValue::Error(error_from_python(&value)?),
             _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
         };
         self.state
@@ -452,6 +661,41 @@ fn number_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
         ));
     }
     Ok(number)
+}
+
+fn error_from_python(value: &Bound<'_, PyAny>) -> PyResult<&'static str> {
+    let errors = PyModule::import(value.py(), "ruxcel")?.getattr("ExcelError")?;
+    if !value.is_instance(&errors)? {
+        return Err(PyTypeError::new_err("write: error must be ExcelError"));
+    }
+    excel_error_from_code(&value.getattr("value")?.extract::<String>()?)
+        .ok_or_else(|| PyValueError::new_err("write: unsupported ExcelError"))
+}
+
+fn excel_error_from_code(code: &str) -> Option<&'static str> {
+    match code {
+        "#NULL!" => Some("#NULL!"),
+        "#DIV/0!" => Some("#DIV/0!"),
+        "#VALUE!" => Some("#VALUE!"),
+        "#REF!" => Some("#REF!"),
+        "#NAME?" => Some("#NAME?"),
+        "#NUM!" => Some("#NUM!"),
+        "#N/A" => Some("#N/A"),
+        _ => None,
+    }
+}
+
+fn excel_error_name(error: &str) -> &'static str {
+    match error {
+        "#NULL!" => "NULL",
+        "#DIV/0!" => "DIV0",
+        "#VALUE!" => "VALUE",
+        "#REF!" => "REF",
+        "#NAME?" => "NAME",
+        "#NUM!" => "NUM",
+        "#N/A" => "NA",
+        _ => unreachable!(),
+    }
 }
 
 fn date_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateValue> {
@@ -638,6 +882,24 @@ impl Cell {
             .clone()
             .ok_or_else(|| PyTypeError::new_err("cell.formula: cell is not FORMULA"))
     }
+
+    #[getter]
+    fn link(&self) -> PyResult<String> {
+        self.link
+            .clone()
+            .ok_or_else(|| PyTypeError::new_err("cell.link: cell is not LINK"))
+    }
+
+    #[getter]
+    fn error(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let error = self
+            .error
+            .ok_or_else(|| PyTypeError::new_err("cell.error: cell is not ERROR"))?;
+        Ok(PyModule::import(py, "ruxcel")?
+            .getattr("ExcelError")?
+            .getattr(excel_error_name(error))?
+            .unbind())
+    }
 }
 
 fn validate_worksheet_name(name: &str, worksheets: &[String]) -> PyResult<()> {
@@ -689,6 +951,17 @@ fn cell_position(address: &str) -> PyResult<(usize, usize)> {
             "cell: invalid address: {address}"
         )))
     }
+}
+
+fn cell_reference(row: usize, column: usize) -> String {
+    let mut column = column + 1;
+    let mut letters = String::new();
+    while column > 0 {
+        column -= 1;
+        letters.insert(0, char::from(b'A' + (column % 26) as u8));
+        column /= 26;
+    }
+    format!("{letters}{}", row + 1)
 }
 
 #[cfg(test)]
@@ -763,9 +1036,9 @@ mod tests {
             .write_string(0, 0, "Hello")
             .unwrap();
         let bytes = workbook.save_to_buffer().unwrap();
-        let mut reader = Xlsx::new(Cursor::new(bytes)).unwrap();
+        let mut reader = Xlsx::new(Cursor::new(&bytes)).unwrap();
 
-        let state = WorkbookState::from_xlsx(&mut reader).unwrap();
+        let state = WorkbookState::from_xlsx(&mut reader, &bytes).unwrap();
 
         assert!(matches!(
             state.values.get(&(0, 0, 0)),
@@ -785,7 +1058,21 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         "CellType",
         PyModule::import(py, "enum")?.getattr("Enum")?.call1((
             "CellType",
-            "EMPTY TEXT NUMBER BOOLEAN DATE DATETIME FORMULA",
+            "EMPTY TEXT NUMBER BOOLEAN DATE DATETIME FORMULA LINK ERROR",
         ))?,
+    )?;
+    let errors = PyDict::new(py);
+    errors.set_item("NULL", "#NULL!")?;
+    errors.set_item("DIV0", "#DIV/0!")?;
+    errors.set_item("VALUE", "#VALUE!")?;
+    errors.set_item("REF", "#REF!")?;
+    errors.set_item("NAME", "#NAME?")?;
+    errors.set_item("NUM", "#NUM!")?;
+    errors.set_item("NA", "#N/A")?;
+    module.add(
+        "ExcelError",
+        PyModule::import(py, "enum")?
+            .getattr("Enum")?
+            .call1(("ExcelError", errors))?,
     )
 }

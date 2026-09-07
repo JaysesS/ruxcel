@@ -1,5 +1,6 @@
 from datetime import UTC, date, datetime
 from importlib.metadata import version
+from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -134,6 +135,32 @@ def test_worksheet_writes_formula() -> None:
     assert worksheet.cell("A1").type is ruxcel.CellType.FORMULA
     assert worksheet.cell("A1").formula == "=SUM(1, 2)"
     assert reopened.worksheet("Report").cell("A1").formula == "=SUM(1, 2)"
+
+
+def test_worksheet_writes_links_and_excel_errors() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    worksheet.write("A1", link="https://example.com")
+    worksheet.write("A2", error=ruxcel.ExcelError.NA)
+    result = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(result)
+
+    # Assert
+    assert worksheet.cell("A1").type is ruxcel.CellType.LINK
+    assert worksheet.cell("A1").value == "https://example.com"
+    assert worksheet.cell("A1").link == "https://example.com"
+    assert reopened.worksheet("Report").cell("A1").link == "https://example.com"
+    assert worksheet.cell("A2").type is ruxcel.CellType.ERROR
+    assert worksheet.cell("A2").value == "#N/A"
+    assert worksheet.cell("A2").error is ruxcel.ExcelError.NA
+    assert reopened.worksheet("Report").cell("A2").error is ruxcel.ExcelError.NA
+    with ZipFile(BytesIO(result)) as archive:
+        assert b'<c r="A2" t="e"><v>#N/A</v></c>' in archive.read("xl/worksheets/sheet1.xml")
+    with pytest.raises(TypeError):
+        worksheet.write("A3", error="#N/A")
 
 
 def test_workbook_serializes_to_bytes() -> None:

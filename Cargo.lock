@@ -284,6 +284,7 @@ dependencies = [
  "calamine",
  "pyo3",
  "rust_xlsxwriter",
+ "zip",
 ]
 
 [[package]]

@@ -36,3 +36,4 @@
 - [17 — Blank, null и пустая строка](issues/17-blank-null-and-empty-text.md): blank/None различаются с `text=""` по типу ячейки.
 - [18 — Date и datetime values](issues/18-date-and-datetime-values.md): date/datetime сериализуются через 1900 Excel serial и typed accessors.
 - [19 — Formula values](issues/19-formula-values.md): Formula сохраняется нативно и доступна через `cell.formula`.
+- [20 — Link и ExcelError values](issues/20-link-and-excel-error-values.md): Link и ExcelError сохраняются нативно и доступны через типизированные accessors.
