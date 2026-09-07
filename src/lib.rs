@@ -615,46 +615,44 @@ impl WorkbookState {
             let range = workbook
                 .worksheet_range(name)
                 .map_err(|error| PyValueError::new_err(error.to_string()))?;
-            let Some((start_row, start_column)) = range.start() else {
-                continue;
-            };
-
-            for (row, cells) in range.rows().enumerate() {
-                for (column, cell) in cells.iter().enumerate() {
-                    let value = match cell {
-                        Data::String(value) => Some(CellValue::Text(value.clone())),
-                        Data::Int(value) => Some(CellValue::Number(*value as f64)),
-                        Data::Float(value) => Some(CellValue::Number(*value)),
-                        Data::Bool(value) => Some(CellValue::Boolean(*value)),
-                        Data::Error(value) => {
-                            excel_error_from_code(&value.to_string()).map(CellValue::Error)
-                        }
-                        Data::DateTime(value) => {
-                            let serial = value.as_f64();
-                            match serial_to_datetime(serial) {
-                                Some(datetime)
-                                    if datetime.hour == 0
-                                        && datetime.minute == 0
-                                        && datetime.second == 0
-                                        && datetime.microsecond == 0 =>
-                                {
-                                    Some(CellValue::Date(datetime.date))
-                                }
-                                Some(datetime) => Some(CellValue::DateTime(datetime)),
-                                None => Some(CellValue::Number(serial)),
+            if let Some((start_row, start_column)) = range.start() {
+                for (row, cells) in range.rows().enumerate() {
+                    for (column, cell) in cells.iter().enumerate() {
+                        let value = match cell {
+                            Data::String(value) => Some(CellValue::Text(value.clone())),
+                            Data::Int(value) => Some(CellValue::Number(*value as f64)),
+                            Data::Float(value) => Some(CellValue::Number(*value)),
+                            Data::Bool(value) => Some(CellValue::Boolean(*value)),
+                            Data::Error(value) => {
+                                excel_error_from_code(&value.to_string()).map(CellValue::Error)
                             }
+                            Data::DateTime(value) => {
+                                let serial = value.as_f64();
+                                match serial_to_datetime(serial) {
+                                    Some(datetime)
+                                        if datetime.hour == 0
+                                            && datetime.minute == 0
+                                            && datetime.second == 0
+                                            && datetime.microsecond == 0 =>
+                                    {
+                                        Some(CellValue::Date(datetime.date))
+                                    }
+                                    Some(datetime) => Some(CellValue::DateTime(datetime)),
+                                    None => Some(CellValue::Number(serial)),
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(value) = value {
+                            values.insert(
+                                (
+                                    worksheet,
+                                    start_row as usize + row,
+                                    start_column as usize + column,
+                                ),
+                                value,
+                            );
                         }
-                        _ => None,
-                    };
-                    if let Some(value) = value {
-                        values.insert(
-                            (
-                                worksheet,
-                                start_row as usize + row,
-                                start_column as usize + column,
-                            ),
-                            value,
-                        );
                     }
                 }
             }
