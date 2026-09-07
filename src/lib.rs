@@ -19,7 +19,7 @@ struct Workbook {
     origin: Option<Vec<u8>>,
 }
 
-#[pyclass]
+#[pyclass(skip_from_py_object)]
 struct OpenOptions {
     warn_on_unsupported_artifacts: bool,
 }
@@ -28,6 +28,18 @@ struct WorkbookState {
     worksheets: Vec<String>,
     values: HashMap<(usize, usize, usize), CellValue>,
     patches: HashMap<(usize, usize, usize), CellValue>,
+    styles: HashMap<(usize, usize, usize), StyleData>,
+}
+
+#[derive(Clone)]
+struct StyleData {
+    number_format: String,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct Style {
+    data: StyleData,
 }
 
 #[derive(Clone)]
@@ -80,6 +92,7 @@ struct Cell {
     formula: Option<String>,
     link: Option<String>,
     error: Option<&'static str>,
+    style: StyleData,
     kind: &'static str,
 }
 
@@ -92,6 +105,7 @@ impl Workbook {
                 worksheets: Vec::new(),
                 values: HashMap::new(),
                 patches: HashMap::new(),
+                styles: HashMap::new(),
             })),
             origin: None,
         }
@@ -223,6 +237,33 @@ impl OpenOptions {
     }
 }
 
+#[pymethods]
+impl Style {
+    #[new]
+    #[pyo3(signature = (number_format="General".to_owned()))]
+    fn new(number_format: String) -> PyResult<Self> {
+        if number_format.is_empty() {
+            return Err(PyValueError::new_err(
+                "Style: number_format must not be empty",
+            ));
+        }
+        Ok(Self {
+            data: StyleData { number_format },
+        })
+    }
+
+    #[getter]
+    fn number_format(&self) -> String {
+        self.data.number_format.clone()
+    }
+}
+
+fn default_style() -> StyleData {
+    StyleData {
+        number_format: "General".to_owned(),
+    }
+}
+
 impl Workbook {
     fn build_xlsx(&self) -> Result<XlsxWorkbook, XlsxError> {
         let state = self.state.borrow();
@@ -238,7 +279,21 @@ impl Workbook {
                             worksheet.write_string(row as u32, column as u16, value)?;
                         }
                         CellValue::Number(value) => {
-                            worksheet.write_number(row as u32, column as u16, *value)?;
+                            let style = state
+                                .styles
+                                .get(&(worksheet_index, row, column))
+                                .cloned()
+                                .unwrap_or_else(default_style);
+                            if style.number_format == "General" {
+                                worksheet.write_number(row as u32, column as u16, *value)?;
+                            } else {
+                                worksheet.write_with_format(
+                                    row as u32,
+                                    column as u16,
+                                    *value,
+                                    &Format::new().set_num_format(&style.number_format),
+                                )?;
+                            }
                         }
                         CellValue::Boolean(value) => {
                             worksheet.write_boolean(row as u32, column as u16, *value)?;
@@ -413,6 +468,7 @@ impl WorkbookState {
             worksheets,
             values,
             patches: HashMap::new(),
+            styles: HashMap::new(),
         })
     }
 }
@@ -679,12 +735,13 @@ impl Worksheet {
 
     fn cell(&self, address: String) -> PyResult<Cell> {
         let (row, column) = cell_position(&address)?;
-        let value = self
-            .state
-            .borrow()
-            .values
+        let state = self.state.borrow();
+        let value = state.values.get(&(self.index, row, column)).cloned();
+        let style = state
+            .styles
             .get(&(self.index, row, column))
-            .cloned();
+            .cloned()
+            .unwrap_or_else(default_style);
         Ok(match value {
             Some(CellValue::Text(value)) => Cell {
                 value,
@@ -695,6 +752,7 @@ impl Worksheet {
                 formula: None,
                 link: None,
                 error: None,
+                style: style.clone(),
                 kind: "TEXT",
             },
             Some(CellValue::Number(number)) => Cell {
@@ -706,6 +764,7 @@ impl Worksheet {
                 formula: None,
                 link: None,
                 error: None,
+                style: style.clone(),
                 kind: "NUMBER",
             },
             Some(CellValue::Boolean(boolean)) => Cell {
@@ -717,6 +776,7 @@ impl Worksheet {
                 formula: None,
                 link: None,
                 error: None,
+                style: style.clone(),
                 kind: "BOOLEAN",
             },
             Some(CellValue::Blank) => Cell {
@@ -728,6 +788,7 @@ impl Worksheet {
                 formula: None,
                 link: None,
                 error: None,
+                style: style.clone(),
                 kind: "EMPTY",
             },
             Some(CellValue::Date(date)) => Cell {
@@ -739,6 +800,7 @@ impl Worksheet {
                 formula: None,
                 link: None,
                 error: None,
+                style: style.clone(),
                 kind: "DATE",
             },
             Some(CellValue::DateTime(datetime)) => Cell {
@@ -750,6 +812,7 @@ impl Worksheet {
                 formula: None,
                 link: None,
                 error: None,
+                style: style.clone(),
                 kind: "DATETIME",
             },
             Some(CellValue::Formula(formula)) => Cell {
@@ -761,6 +824,7 @@ impl Worksheet {
                 formula: Some(formula),
                 link: None,
                 error: None,
+                style: style.clone(),
                 kind: "FORMULA",
             },
             Some(CellValue::Link(link)) => Cell {
@@ -772,6 +836,7 @@ impl Worksheet {
                 formula: None,
                 link: Some(link),
                 error: None,
+                style: style.clone(),
                 kind: "LINK",
             },
             Some(CellValue::Error(error)) => Cell {
@@ -783,6 +848,7 @@ impl Worksheet {
                 formula: None,
                 link: None,
                 error: Some(error),
+                style: style.clone(),
                 kind: "ERROR",
             },
             None => Cell {
@@ -794,6 +860,7 @@ impl Worksheet {
                 formula: None,
                 link: None,
                 error: None,
+                style,
                 kind: "EMPTY",
             },
         })
@@ -807,18 +874,30 @@ impl Worksheet {
                 "write: exactly one semantic alias is required",
             ));
         };
-        if aliases.len() != 1 {
+        let mut semantic = None;
+        let mut style = None;
+        for (alias, value) in aliases.iter() {
+            let alias = alias.extract::<String>()?;
+            if alias == "style" {
+                style = Some(value.extract::<PyRef<'_, Style>>()?.data.clone());
+            } else if semantic.replace((alias, value)).is_some() {
+                return Err(PyTypeError::new_err(
+                    "write: exactly one semantic alias is required",
+                ));
+            }
+        }
+        let Some((alias, value)) = semantic else {
             return Err(PyTypeError::new_err(
                 "write: exactly one semantic alias is required",
             ));
-        }
-        let (alias, value) = aliases.iter().next().unwrap();
-        let alias = alias.extract::<String>()?;
+        };
         let value = match alias.as_str() {
             "text" if value.is_none() => CellValue::Blank,
             "text" => CellValue::Text(value.extract::<String>()?),
             "number" if value.is_none() => CellValue::Blank,
             "number" => CellValue::Number(number_from_python(&value)?),
+            "money" => CellValue::Number(number_from_python(&value)?),
+            "percent" => CellValue::Number(number_from_python(&value)?),
             "boolean" if value.is_none() => CellValue::Blank,
             "boolean" => CellValue::Boolean(value.extract::<bool>()?),
             "blank" if value.extract::<bool>()? => CellValue::Blank,
@@ -836,10 +915,27 @@ impl Worksheet {
             _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
         };
         let mut state = self.state.borrow_mut();
-        state
-            .values
-            .insert((self.index, row, column), value.clone());
-        state.patches.insert((self.index, row, column), value);
+        let position = (self.index, row, column);
+        let format = style.or_else(|| match alias.as_str() {
+            "money" => Some(StyleData {
+                number_format: "#,##0.00".to_owned(),
+            }),
+            "percent" => Some(StyleData {
+                number_format: "0.00%".to_owned(),
+            }),
+            "date" => Some(StyleData {
+                number_format: "yyyy-mm-dd".to_owned(),
+            }),
+            "datetime" => Some(StyleData {
+                number_format: "yyyy-mm-dd hh:mm:ss".to_owned(),
+            }),
+            _ => None,
+        });
+        if let Some(style) = format {
+            state.styles.insert(position, style);
+        }
+        state.values.insert(position, value.clone());
+        state.patches.insert(position, value);
         Ok(())
     }
 }
@@ -1030,6 +1126,13 @@ impl Cell {
     }
 
     #[getter]
+    fn style(&self) -> Style {
+        Style {
+            data: self.style.clone(),
+        }
+    }
+
+    #[getter]
     fn get_type(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(PyModule::import(py, "ruxcel")?
             .getattr("CellType")?
@@ -1188,6 +1291,7 @@ mod tests {
                 worksheets: vec!["Report".to_owned()],
                 values: HashMap::new(),
                 patches: HashMap::new(),
+                styles: HashMap::new(),
             })),
             origin: None,
         };
@@ -1205,6 +1309,7 @@ mod tests {
                 worksheets: vec!["Report".to_owned()],
                 values: HashMap::new(),
                 patches: HashMap::new(),
+                styles: HashMap::new(),
             })),
             origin: None,
         };
@@ -1224,6 +1329,7 @@ mod tests {
                 worksheets: vec!["Report".to_owned(), "REPORT".to_owned()],
                 values: HashMap::new(),
                 patches: HashMap::new(),
+                styles: HashMap::new(),
             })),
             origin: None,
         };
@@ -1264,6 +1370,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ReadWorkbook>()?;
     module.add_class::<Workbook>()?;
     module.add_class::<OpenOptions>()?;
+    module.add_class::<Style>()?;
     module.add_class::<Worksheet>()?;
     module.add_class::<Cell>()?;
     module.add(

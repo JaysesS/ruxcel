@@ -207,6 +207,23 @@ def test_open_edit_warns_for_unsupported_ooxml_artifacts() -> None:
     assert not captured
 
 
+def test_worksheet_applies_direct_number_formats() -> None:
+    # Arrange
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+    custom = ruxcel.Style(number_format="0.000")
+
+    # Act
+    worksheet.write("A1", number=1.5, style=custom)
+    worksheet.write("A2", money=2)
+    worksheet.write("A3", percent=0.5)
+    worksheet.write("A1", number=3)
+
+    # Assert
+    assert worksheet.cell("A1").style.number_format == "0.000"
+    assert worksheet.cell("A2").style.number_format == "#,##0.00"
+    assert worksheet.cell("A3").style.number_format == "0.00%"
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")
