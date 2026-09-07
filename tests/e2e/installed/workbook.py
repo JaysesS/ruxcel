@@ -40,6 +40,17 @@ def test_workbook_opens_read_only_from_bytes() -> None:
     assert not hasattr(read_workbook, "save")
 
 
+def test_workbook_opens_read_only_from_path(tmp_path: Path) -> None:
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    path = tmp_path / "report.xlsx"
+    workbook.save(path)
+
+    read_workbook = ruxcel.Workbook.open_read(path)
+
+    assert type(read_workbook) is ruxcel.ReadWorkbook
+
+
 def test_workbook_saves_to_path(tmp_path: Path) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

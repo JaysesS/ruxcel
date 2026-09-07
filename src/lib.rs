@@ -44,6 +44,15 @@ impl Workbook {
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
+    #[classmethod]
+    fn open_read(_: &Bound<'_, PyType>, path: PathBuf) -> PyResult<ReadWorkbook> {
+        let file =
+            std::fs::File::open(path).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Xlsx::new(file)
+            .map(|_| ReadWorkbook)
+            .map_err(|error| PyValueError::new_err(error.to_string()))
+    }
+
     fn add_worksheet(&mut self, name: String) -> PyResult<Worksheet> {
         let mut state = self.state.borrow_mut();
         validate_worksheet_name(&name, &state.worksheets)?;
