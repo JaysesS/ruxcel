@@ -46,6 +46,24 @@ def test_worksheet_writes_text() -> None:
         worksheet.write("A1", text="Hello", number=1)
 
 
+def test_worksheet_writes_number() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    worksheet.write("A1", number=12.5)
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+
+    # Assert
+    assert worksheet.cell("A1").value == "12.5"
+    assert reopened.worksheet("Report").cell("A1").value == "12.5"
+    with pytest.raises(ValueError):
+        worksheet.write("A2", number=1234567890123456)
+    with pytest.raises(ValueError):
+        worksheet.write("A2", number=float("nan"))
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

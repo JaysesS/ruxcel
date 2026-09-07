@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use calamine::{Data, Reader, Xlsx};
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyType};
+use pyo3::types::{PyAny, PyBool, PyBytes, PyType};
 use rust_xlsxwriter::{Workbook as XlsxWorkbook, XlsxError};
 
 #[pyclass(unsendable)]
@@ -16,7 +16,13 @@ struct Workbook {
 
 struct WorkbookState {
     worksheets: Vec<String>,
-    values: HashMap<(usize, usize, usize), String>,
+    values: HashMap<(usize, usize, usize), CellValue>,
+}
+
+#[derive(Clone)]
+enum CellValue {
+    Text(String),
+    Number(f64),
 }
 
 #[pyclass(unsendable)]
@@ -101,7 +107,14 @@ impl Workbook {
             worksheet.set_name(name)?;
             for (&(worksheet_index, row, column), value) in &state.values {
                 if worksheet_index == index {
-                    worksheet.write_string(row as u32, column as u16, value)?;
+                    match value {
+                        CellValue::Text(value) => {
+                            worksheet.write_string(row as u32, column as u16, value)?;
+                        }
+                        CellValue::Number(value) => {
+                            worksheet.write_number(row as u32, column as u16, *value)?;
+                        }
+                    }
                 }
             }
         }
@@ -145,14 +158,20 @@ impl WorkbookState {
 
             for (row, cells) in range.rows().enumerate() {
                 for (column, cell) in cells.iter().enumerate() {
-                    if let Data::String(value) = cell {
+                    let value = match cell {
+                        Data::String(value) => Some(CellValue::Text(value.clone())),
+                        Data::Int(value) => Some(CellValue::Number(*value as f64)),
+                        Data::Float(value) => Some(CellValue::Number(*value)),
+                        _ => None,
+                    };
+                    if let Some(value) = value {
                         values.insert(
                             (
                                 worksheet,
                                 start_row as usize + row,
                                 start_column as usize + column,
                             ),
-                            value.clone(),
+                            value,
                         );
                     }
                 }
@@ -198,19 +217,61 @@ impl Worksheet {
             .values
             .get(&(self.index, row, column))
             .cloned()
+            .map(|value| match value {
+                CellValue::Text(value) => value,
+                CellValue::Number(value) => value.to_string(),
+            })
             .unwrap_or_default();
         Ok(Cell { value })
     }
 
-    #[pyo3(signature = (address, *, text))]
-    fn write(&self, address: String, text: String) -> PyResult<()> {
+    #[pyo3(signature = (address, *, text=None, number=None))]
+    fn write(
+        &self,
+        address: String,
+        text: Option<String>,
+        number: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
         let (row, column) = cell_position(&address)?;
+        let value = match (text, number) {
+            (Some(text), None) => CellValue::Text(text),
+            (None, Some(number)) => CellValue::Number(number_from_python(number)?),
+            _ => {
+                return Err(PyTypeError::new_err(
+                    "write: exactly one semantic alias is required",
+                ));
+            }
+        };
         self.state
             .borrow_mut()
             .values
-            .insert((self.index, row, column), text);
+            .insert((self.index, row, column), value);
         Ok(())
     }
+}
+
+fn number_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
+    if value.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err("write: number must not be bool"));
+    }
+    let number = value.extract::<f64>()?;
+    let digits = value
+        .str()?
+        .to_str()?
+        .split(['e', 'E'])
+        .next()
+        .unwrap()
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>();
+    let significant_digits = digits.trim_start_matches('0').trim_end_matches('0').len();
+
+    if !number.is_finite() || significant_digits > 15 {
+        return Err(PyValueError::new_err(
+            "write: number must be finite with at most 15 significant digits",
+        ));
+    }
+    Ok(number)
 }
 
 #[pymethods]
@@ -282,7 +343,7 @@ mod tests {
     use calamine::{Reader, Xlsx};
     use rust_xlsxwriter::Workbook as XlsxWorkbook;
 
-    use super::{Workbook, WorkbookState};
+    use super::{CellValue, Workbook, WorkbookState};
 
     #[test]
     fn serializes_named_worksheet() {
@@ -348,7 +409,10 @@ mod tests {
 
         let state = WorkbookState::from_xlsx(&mut reader).unwrap();
 
-        assert_eq!(state.values.get(&(0, 0, 0)), Some(&"Hello".to_owned()));
+        assert!(matches!(
+            state.values.get(&(0, 0, 0)),
+            Some(CellValue::Text(value)) if value == "Hello"
+        ));
     }
 }
 

@@ -30,3 +30,4 @@
 - [11 — Чтение text raw value из XLSX](issues/11-read-text-raw-value.md): `cell.value` возвращает текст ячейки из открытого XLSX.
 - [12 — Запись text в Cell](issues/12-write-text-to-cell.md): `Worksheet.write(address, text=...)` записывает text и сохраняет его в XLSX.
 - [13 — Немедленное чтение результата write](issues/13-read-write-result-before-save.md): текст доступен через `cell.value` сразу и после round-trip.
+- [14 — Запись и чтение number](issues/14-write-and-read-number.md): `number` сериализуется как Excel number и читается через raw string.
