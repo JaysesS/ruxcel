@@ -28,6 +28,24 @@ def test_worksheet_returns_blank_cell_view() -> None:
     assert cell.value == ""
 
 
+def test_worksheet_writes_text() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    worksheet.write("A1", text="Hello")
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+
+    # Assert
+    assert worksheet.cell("A1").value == "Hello"
+    assert reopened.worksheet("Report").cell("A1").value == "Hello"
+    with pytest.raises(TypeError):
+        worksheet.write("A1")
+    with pytest.raises(TypeError):
+        worksheet.write("A1", text="Hello", number=1)
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

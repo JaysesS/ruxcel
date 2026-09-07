@@ -28,3 +28,4 @@
 - [09 — Получение Worksheet из ReadWorkbook](issues/09-get-worksheet-from-read-workbook.md): `ReadWorkbook.worksheet(name)` возвращает явно выбранный лист.
 - [10 — Получение Cell и пустого raw value](issues/10-get-cell-and-empty-raw-value.md): `Worksheet.cell(address)` возвращает `Cell` с пустым raw value для blank.
 - [11 — Чтение text raw value из XLSX](issues/11-read-text-raw-value.md): `cell.value` возвращает текст ячейки из открытого XLSX.
+- [12 — Запись text в Cell](issues/12-write-text-to-cell.md): `Worksheet.write(address, text=...)` записывает text и сохраняет его в XLSX.

@@ -96,8 +96,14 @@ impl Workbook {
         let state = self.state.borrow();
         let mut workbook = XlsxWorkbook::new();
 
-        for name in &state.worksheets {
-            workbook.add_worksheet().set_name(name)?;
+        for (index, name) in state.worksheets.iter().enumerate() {
+            let worksheet = workbook.add_worksheet();
+            worksheet.set_name(name)?;
+            for (&(worksheet_index, row, column), value) in &state.values {
+                if worksheet_index == index {
+                    worksheet.write_string(row as u32, column as u16, value)?;
+                }
+            }
         }
 
         Ok(workbook)
@@ -194,6 +200,16 @@ impl Worksheet {
             .cloned()
             .unwrap_or_default();
         Ok(Cell { value })
+    }
+
+    #[pyo3(signature = (address, *, text))]
+    fn write(&self, address: String, text: String) -> PyResult<()> {
+        let (row, column) = cell_position(&address)?;
+        self.state
+            .borrow_mut()
+            .values
+            .insert((self.index, row, column), text);
+        Ok(())
     }
 }
 
