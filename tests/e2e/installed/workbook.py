@@ -19,6 +19,15 @@ def test_workbook_creates_named_worksheet() -> None:
         workbook.add_worksheet("Report")
 
 
+def test_worksheet_returns_blank_cell_view() -> None:
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+
+    cell = worksheet.cell("A1")
+
+    assert type(cell) is ruxcel.Cell
+    assert cell.value == ""
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

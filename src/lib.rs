@@ -28,6 +28,9 @@ struct Worksheet {
     state: Rc<RefCell<WorkbookState>>,
 }
 
+#[pyclass(unsendable)]
+struct Cell;
+
 #[pymethods]
 impl Workbook {
     #[classmethod]
@@ -146,6 +149,19 @@ impl Worksheet {
     fn name(&self) -> String {
         self.state.borrow().worksheets[self.index].clone()
     }
+
+    fn cell(&self, address: String) -> PyResult<Cell> {
+        validate_cell_address(&address)?;
+        Ok(Cell)
+    }
+}
+
+#[pymethods]
+impl Cell {
+    #[getter]
+    fn value(&self) -> String {
+        String::new()
+    }
 }
 
 fn validate_worksheet_name(name: &str, worksheets: &[String]) -> PyResult<()> {
@@ -162,6 +178,38 @@ fn validate_worksheet_name(name: &str, worksheets: &[String]) -> PyResult<()> {
     }
 
     Ok(())
+}
+
+fn validate_cell_address(address: &str) -> PyResult<()> {
+    let split = address
+        .find(|character: char| character.is_ascii_digit())
+        .unwrap_or(0);
+    let (column, row) = address.split_at(split);
+    let valid_column = !column.is_empty()
+        && column.len() <= 3
+        && column
+            .bytes()
+            .all(|character| character.is_ascii_uppercase());
+    let column_number = valid_column.then(|| {
+        column.bytes().fold(0_usize, |number, character| {
+            number * 26 + usize::from(character - b'A' + 1)
+        })
+    });
+    let valid = valid_column
+        && !row.is_empty()
+        && row.bytes().all(|character| character.is_ascii_digit())
+        && row
+            .parse::<u32>()
+            .is_ok_and(|number| (1..=1_048_576).contains(&number))
+        && column_number.is_some_and(|number| number <= 16_384);
+
+    if valid {
+        Ok(())
+    } else {
+        Err(PyValueError::new_err(format!(
+            "cell: invalid address: {address}"
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -227,5 +275,6 @@ fn ruxcel(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_class::<ReadWorkbook>()?;
     module.add_class::<Workbook>()?;
-    module.add_class::<Worksheet>()
+    module.add_class::<Worksheet>()?;
+    module.add_class::<Cell>()
 }
