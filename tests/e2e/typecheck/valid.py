@@ -1,3 +1,4 @@
+from array import array
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import assert_type
@@ -69,6 +70,8 @@ worksheet.fill_range("C1:C2", "text")
 worksheet.write_row("A1", ["text", 1, True, None])
 worksheet.write_column("A2", ["text", 1, True, None])
 worksheet.write_matrix("B2", [["text", 1], [True, None]])
+buffer = memoryview(array("i", [1, 2, 3, 4])).cast("B").cast("i", shape=(2, 2))
+worksheet.write_matrix("D2", buffer)
 
 assert_type(workbook.to_bytes(), bytes)
 workbook.save(Path("report.xlsx"))

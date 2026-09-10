@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use calamine::{Data, Reader, Xlsx};
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyUserWarning, PyValueError};
+use pyo3::exceptions::{
+    PyAttributeError, PyRuntimeError, PyTypeError, PyUserWarning, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
 use pyo3::PyTypeInfo;
@@ -1681,6 +1683,9 @@ impl Worksheet {
 
     fn write_matrix(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
         let (row, column) = cell_position(&address)?;
+        if let Some(rows) = buffer_matrix(values)? {
+            return write_batch(self.index, &self.state, row, column, rows);
+        }
         let rows = values
             .try_iter()?
             .map(|value| cell_values(&value?))
@@ -1692,6 +1697,64 @@ impl Worksheet {
         }
         write_batch(self.index, &self.state, row, column, rows)
     }
+}
+
+fn buffer_matrix(values: &Bound<'_, PyAny>) -> PyResult<Option<Vec<Vec<CellValue>>>> {
+    let memoryview = PyModule::import(values.py(), "builtins")?.getattr("memoryview")?;
+    let view = match memoryview.call1((values,)) {
+        Ok(view) => view,
+        Err(error) if error.is_instance_of::<PyTypeError>(values.py()) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if has_temporal_dtype(&view.getattr("obj")?)? {
+        return Err(PyValueError::new_err(
+            "write_matrix: datetime64 and timedelta64 buffers are not supported",
+        ));
+    }
+    let format = view.getattr("format")?.extract::<String>()?;
+    if view.getattr("ndim")?.extract::<usize>()? != 2
+        || !view.getattr("c_contiguous")?.extract::<bool>()?
+        || !supported_buffer_format(&format)
+    {
+        return Err(PyValueError::new_err(
+            "write_matrix: buffer must be two-dimensional C-contiguous native-endian bool, integer, float32, or float64",
+        ));
+    }
+    view.call_method0("tolist")
+        .and_then(|rows| rows.try_iter()?.map(|row| cell_values(&row?)).collect())
+        .map(Some)
+}
+
+fn has_temporal_dtype(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let dtype = match value.getattr("dtype") {
+        Ok(dtype) => dtype,
+        Err(error) if error.is_instance_of::<PyAttributeError>(value.py()) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let kind = match dtype.getattr("kind") {
+        Ok(kind) => kind,
+        Err(error) if error.is_instance_of::<PyAttributeError>(value.py()) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(kind
+        .extract::<String>()
+        .is_ok_and(|kind| kind == "M" || kind == "m"))
+}
+
+fn supported_buffer_format(format: &str) -> bool {
+    let (byte_order, code) = match format.as_bytes().first() {
+        Some(b'@' | b'=' | b'<' | b'>' | b'!') => (&format[..1], &format[1..]),
+        _ => ("", format),
+    };
+    if (byte_order == "<" && cfg!(target_endian = "big"))
+        || ((byte_order == ">" || byte_order == "!") && cfg!(target_endian = "little"))
+    {
+        return false;
+    }
+    matches!(
+        code,
+        "?" | "b" | "B" | "h" | "H" | "i" | "I" | "l" | "L" | "q" | "Q" | "f" | "d"
+    )
 }
 
 fn cell_values(values: &Bound<'_, PyAny>) -> PyResult<Vec<CellValue>> {

@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Buffer, Iterable, Mapping
 from datetime import date as _date
 from datetime import datetime as _datetime
 from enum import Enum
@@ -159,7 +159,11 @@ class Worksheet:
 
     def write_row(self, address: str, values: Iterable[_Scalar]) -> None: ...
     def write_column(self, address: str, values: Iterable[_Scalar]) -> None: ...
-    def write_matrix(self, address: str, values: Iterable[Iterable[_Scalar]]) -> None: ...
+    def write_matrix(
+        self,
+        address: str,
+        values: Iterable[Iterable[_Scalar]] | Buffer,
+    ) -> None: ...
 
 
 class Range:

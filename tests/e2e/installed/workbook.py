@@ -1,4 +1,5 @@
 import warnings
+from array import array
 from datetime import UTC, date, datetime
 from importlib.metadata import version
 from io import BytesIO
@@ -6,6 +7,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
+import numpy
 
 import ruxcel
 
@@ -366,6 +368,89 @@ def test_worksheet_batch_writes_snapshot_values() -> None:
     assert opened.cell("B2").number == 3
     assert opened.cell("C2").value == "matrix"
     assert opened.cell("B3").number == 4
+
+
+def test_worksheet_writes_two_dimensional_memoryview() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    source = array("i", [1, 2, 3, 4])
+    values = memoryview(source).cast("B").cast("i", shape=(2, 2))
+
+    # Act
+    worksheet.write_matrix("A1", values)
+    source[0] = 9
+    opened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert opened.cell("A1").number == 1
+    assert opened.cell("B1").number == 2
+    assert opened.cell("A2").number == 3
+    assert opened.cell("B2").number == 4
+
+
+@pytest.mark.parametrize(
+    ("dtype", "expected_value", "expected_type"),
+    [
+        ("bool", True, ruxcel.CellType.BOOLEAN),
+        ("int32", 1, ruxcel.CellType.NUMBER),
+        ("uint32", 1, ruxcel.CellType.NUMBER),
+        ("float32", 1.5, ruxcel.CellType.NUMBER),
+        ("float64", 1.5, ruxcel.CellType.NUMBER),
+    ],
+)
+def test_worksheet_writes_numpy_matrix_scalars(
+    dtype: str,
+    expected_value: bool | float | int,
+    expected_type: ruxcel.CellType,
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    values = numpy.array([[expected_value]], dtype=dtype)
+
+    # Act
+    worksheet.write_matrix("A1", values)
+    actual_cell = (
+        ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+        .worksheet("Report")
+        .cell("A1")
+    )
+
+    # Assert
+    assert actual_cell.type is expected_type
+    if expected_type is ruxcel.CellType.BOOLEAN:
+        assert actual_cell.boolean is expected_value
+    else:
+        assert actual_cell.number == expected_value
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        numpy.array([[object()]], dtype=object),
+        numpy.array([["text"]]),
+        numpy.array([["2026-09-10"]], dtype="datetime64[D]"),
+        numpy.array([[1]], dtype="timedelta64[D]"),
+        numpy.arange(4, dtype="int32").reshape(2, 2)[:, ::-1],
+        numpy.array([[1]], dtype=">i4"),
+    ],
+    ids=[
+        "object",
+        "string",
+        "datetime64",
+        "timedelta64",
+        "non_contiguous",
+        "big_endian",
+    ],
+)
+def test_worksheet_rejects_unsupported_numpy_buffers(values) -> None:
+    # Arrange
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(ValueError):
+        worksheet.write_matrix("A1", values)
 
 
 def test_range_fill_and_style_operations_preserve_order() -> None:

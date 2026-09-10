@@ -1,7 +1,7 @@
 # 30: NumPy и memoryview matrix input
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 28
 
 ## What to build
@@ -16,3 +16,7 @@ Blocked by: 28
 
 - [ ] Поддерживаемый buffer записывается как matrix с корректным scalar mapping.
 - [ ] Object/string/datetime64, non-contiguous и big-endian inputs завершаются ValueError.
+
+## Answer
+
+`Worksheet.write_matrix()` принимает двумерные C-contiguous native-endian primitive buffers, включая NumPy и memoryview, фиксирует их snapshot и отклоняет неподдерживаемые dtype/shape/layout через `ValueError`.
