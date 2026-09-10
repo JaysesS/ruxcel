@@ -389,6 +389,61 @@ def test_worksheet_writes_two_dimensional_memoryview() -> None:
     assert opened.cell("B2").number == 4
 
 
+def test_worksheet_writes_arrow_pandas_and_polars_dataframes() -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    pandas = pytest.importorskip("pandas")
+    polars = pytest.importorskip("polars")
+    values = [
+        pyarrow.table({"name": ["Ada", "Lin"], "count": [1, 2]}),
+        pandas.DataFrame({"name": ["Ada", "Lin"], "count": [1, 2]}),
+        polars.DataFrame({"name": ["Ada", "Lin"], "count": [1, 2]}),
+    ]
+
+    # Act
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    for column, dataframe in zip(("A", "D", "G"), values, strict=True):
+        worksheet.write_dataframe(f"{column}1", dataframe)
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    for column in ("A", "D", "G"):
+        assert reopened.cell(f"{column}1").value == "name"
+        assert reopened.cell(f"{column}2").value == "Ada"
+        assert reopened.cell(f"{column}3").value == "Lin"
+
+
+def test_worksheet_rejects_unsupported_arrow_schema() -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+    values = pyarrow.table({"items": [["nested"]]})
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="write_dataframe: unsupported Arrow type"):
+        worksheet.write_dataframe("A1", values)
+
+
+def test_worksheet_rejects_dataframe_values_that_lose_excel_precision() -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    pandas = pytest.importorskip("pandas")
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+    values = [
+        pyarrow.table({"value": [9_007_199_254_740_993]}),
+        pandas.DataFrame(
+            {"value": [1]},
+            index=pandas.MultiIndex.from_tuples([("group", 1)]),
+        ),
+    ]
+
+    # Act / Assert
+    for dataframe in values:
+        with pytest.raises(ValueError):
+            worksheet.write_dataframe("A1", dataframe)
+
+
 @pytest.mark.parametrize(
     ("dtype", "expected_value", "expected_type"),
     [

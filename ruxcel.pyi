@@ -164,6 +164,7 @@ class Worksheet:
         address: str,
         values: Iterable[Iterable[_Scalar]] | Buffer,
     ) -> None: ...
+    def write_dataframe(self, address: str, values: object) -> None: ...
 
 
 class Range:

@@ -4,13 +4,22 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array,
+    Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, Int8Array, LargeStringArray,
+    StringArray, TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+};
+use arrow_cast::cast;
+use arrow_schema::{DataType, TimeUnit};
 use calamine::{Data, Reader, Xlsx};
 use pyo3::exceptions::{
-    PyAttributeError, PyRuntimeError, PyTypeError, PyUserWarning, PyValueError,
+    PyAttributeError, PyImportError, PyRuntimeError, PyTypeError, PyUserWarning, PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
 use pyo3::PyTypeInfo;
+use pyo3_arrow::PyTable;
 use rust_xlsxwriter::{Format, Formula, Workbook as XlsxWorkbook, XlsxError};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -1697,6 +1706,221 @@ impl Worksheet {
         }
         write_batch(self.index, &self.state, row, column, rows)
     }
+
+    fn write_dataframe(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (row, column) = cell_position(&address)?;
+        let module = values
+            .get_type()
+            .getattr("__module__")?
+            .extract::<String>()?;
+        let extra = if module == "pandas" || module.starts_with("pandas.") {
+            "pandas"
+        } else if module.starts_with("polars.") {
+            "polars"
+        } else {
+            "arrow"
+        };
+        let pyarrow = PyModule::import(values.py(), "pyarrow").map_err(|_| {
+            PyImportError::new_err(format!("write_dataframe: install ruxcel[{extra}]"))
+        })?;
+        let table_type = pyarrow.getattr("Table")?;
+        let record_batch_type = pyarrow.getattr("RecordBatch")?;
+        let table = if module == "pandas" || module.starts_with("pandas.") {
+            let pandas = PyModule::import(values.py(), "pandas")?;
+            if values
+                .getattr("index")?
+                .is_instance(&pandas.getattr("MultiIndex")?)?
+            {
+                return Err(PyValueError::new_err(
+                    "write_dataframe: pandas MultiIndex is not supported",
+                ));
+            }
+            let kwargs = PyDict::new(values.py());
+            kwargs.set_item("preserve_index", false)?;
+            table_type.call_method("from_pandas", (values,), Some(&kwargs))?
+        } else if module.starts_with("polars.") {
+            values.call_method0("to_arrow")?
+        } else if values.is_instance(&record_batch_type)? {
+            table_type.call_method1("from_batches", (vec![values],))?
+        } else if values.is_instance(&table_type)? {
+            values.clone()
+        } else {
+            return Err(PyTypeError::new_err(
+                "write_dataframe: expected pyarrow.Table or RecordBatch, pandas.DataFrame, or polars.DataFrame",
+            ));
+        };
+        let table = table.extract::<PyTable>()?;
+        write_batch(
+            self.index,
+            &self.state,
+            row,
+            column,
+            arrow_table_values(table)?,
+        )
+    }
+}
+
+fn arrow_table_values(table: PyTable) -> PyResult<Vec<Vec<CellValue>>> {
+    let (batches, schema) = table.into_inner();
+    if schema.fields().is_empty() {
+        return Err(PyValueError::new_err(
+            "write_dataframe: dataframe must have at least one column",
+        ));
+    }
+    let mut rows = vec![schema
+        .fields()
+        .iter()
+        .map(|field| CellValue::Text(field.name().to_owned()))
+        .collect()];
+    for batch in batches {
+        for row in 0..batch.num_rows() {
+            rows.push(
+                batch
+                    .columns()
+                    .iter()
+                    .zip(schema.fields())
+                    .map(|(array, field)| arrow_cell_value(array, field.data_type(), row))
+                    .collect::<PyResult<Vec<_>>>()?,
+            );
+        }
+    }
+    Ok(rows)
+}
+
+fn arrow_cell_value(array: &ArrayRef, data_type: &DataType, row: usize) -> PyResult<CellValue> {
+    if array.is_null(row) {
+        return Ok(CellValue::Blank);
+    }
+    match data_type {
+        DataType::Null => Ok(CellValue::Blank),
+        DataType::Boolean => Ok(CellValue::Boolean(
+            arrow_array::<BooleanArray>(array)?.value(row),
+        )),
+        DataType::Int8 => arrow_number(arrow_array::<Int8Array>(array)?.value(row)),
+        DataType::Int16 => arrow_number(arrow_array::<Int16Array>(array)?.value(row)),
+        DataType::Int32 => arrow_number(arrow_array::<Int32Array>(array)?.value(row)),
+        DataType::Int64 => arrow_number(arrow_array::<Int64Array>(array)?.value(row)),
+        DataType::UInt8 => arrow_number(arrow_array::<UInt8Array>(array)?.value(row)),
+        DataType::UInt16 => arrow_number(arrow_array::<UInt16Array>(array)?.value(row)),
+        DataType::UInt32 => arrow_number(arrow_array::<UInt32Array>(array)?.value(row)),
+        DataType::UInt64 => arrow_number(arrow_array::<UInt64Array>(array)?.value(row)),
+        DataType::Float32 => arrow_number(arrow_array::<Float32Array>(array)?.value(row)),
+        DataType::Float64 => arrow_number(arrow_array::<Float64Array>(array)?.value(row)),
+        DataType::Utf8 => Ok(CellValue::Text(
+            arrow_array::<StringArray>(array)?.value(row).to_owned(),
+        )),
+        DataType::LargeUtf8 => Ok(CellValue::Text(
+            arrow_array::<LargeStringArray>(array)?
+                .value(row)
+                .to_owned(),
+        )),
+        DataType::Date32 => {
+            date_from_arrow_days(i64::from(arrow_array::<Date32Array>(array)?.value(row)))
+        }
+        DataType::Date64 => date_from_arrow_days(
+            arrow_array::<Date64Array>(array)?
+                .value(row)
+                .div_euclid(86_400_000),
+        ),
+        DataType::Timestamp(unit, _) => datetime_from_arrow_timestamp(array, *unit, row),
+        DataType::Decimal128(_, scale) => arrow_decimal(
+            &arrow_array::<Decimal128Array>(array)?
+                .value(row)
+                .to_string(),
+            *scale,
+        ),
+        DataType::Decimal256(_, scale) => arrow_decimal(
+            &arrow_array::<Decimal256Array>(array)?
+                .value(row)
+                .to_string(),
+            *scale,
+        ),
+        DataType::Dictionary(_, value_type) => {
+            let flattened = cast(array, value_type.as_ref())
+                .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            arrow_cell_value(&flattened, value_type, row)
+        }
+        _ => Err(PyValueError::new_err(format!(
+            "write_dataframe: unsupported Arrow type: {data_type}"
+        ))),
+    }
+}
+
+fn arrow_number(value: impl ToString) -> PyResult<CellValue> {
+    Ok(CellValue::Number(number_from_text(
+        &value.to_string(),
+        "write_dataframe",
+    )?))
+}
+
+fn arrow_decimal(unscaled: &str, scale: i8) -> PyResult<CellValue> {
+    let negative = unscaled.starts_with('-');
+    let digits = unscaled.trim_start_matches('-');
+    let value = if scale <= 0 {
+        format!("{unscaled}{}", "0".repeat(scale.unsigned_abs() as usize))
+    } else if digits.len() > scale as usize {
+        let split = digits.len() - scale as usize;
+        format!(
+            "{}{}.{}",
+            if negative { "-" } else { "" },
+            &digits[..split],
+            &digits[split..]
+        )
+    } else {
+        format!(
+            "{}0.{}{}",
+            if negative { "-" } else { "" },
+            "0".repeat(scale as usize - digits.len()),
+            digits
+        )
+    };
+    Ok(CellValue::Number(number_from_text(
+        &value,
+        "write_dataframe",
+    )?))
+}
+
+fn arrow_array<T: Array + 'static>(array: &ArrayRef) -> PyResult<&T> {
+    array.as_any().downcast_ref::<T>().ok_or_else(|| {
+        PyValueError::new_err("write_dataframe: Arrow array does not match its schema")
+    })
+}
+
+fn date_from_arrow_days(days: i64) -> PyResult<CellValue> {
+    let (year, month, day) = civil_from_days(days_from_civil(1970, 1, 1) + days);
+    Ok(CellValue::Date(DateValue { year, month, day }))
+}
+
+fn datetime_from_arrow_timestamp(
+    array: &ArrayRef,
+    unit: TimeUnit,
+    row: usize,
+) -> PyResult<CellValue> {
+    let micros = match unit {
+        TimeUnit::Second => arrow_array::<TimestampSecondArray>(array)?
+            .value(row)
+            .checked_mul(1_000_000),
+        TimeUnit::Millisecond => arrow_array::<TimestampMillisecondArray>(array)?
+            .value(row)
+            .checked_mul(1_000),
+        TimeUnit::Microsecond => Some(arrow_array::<TimestampMicrosecondArray>(array)?.value(row)),
+        TimeUnit::Nanosecond => Some(
+            arrow_array::<TimestampNanosecondArray>(array)?
+                .value(row)
+                .div_euclid(1_000),
+        ),
+    }
+    .ok_or_else(|| PyValueError::new_err("write_dataframe: timestamp is out of range"))?;
+    let days = micros.div_euclid(86_400_000_000);
+    let time = micros.rem_euclid(86_400_000_000);
+    let (year, month, day) = civil_from_days(days_from_civil(1970, 1, 1) + days);
+    Ok(CellValue::DateTime(DateTimeValue {
+        date: DateValue { year, month, day },
+        hour: (time / 3_600_000_000) as u8,
+        minute: ((time / 60_000_000) % 60) as u8,
+        second: ((time / 1_000_000) % 60) as u8,
+        microsecond: (time % 1_000_000) as u32,
+    }))
 }
 
 fn buffer_matrix(values: &Bound<'_, PyAny>) -> PyResult<Option<Vec<Vec<CellValue>>>> {
@@ -1874,10 +2098,14 @@ fn number_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
     if value.is_instance_of::<PyBool>() {
         return Err(PyTypeError::new_err("write: number must not be bool"));
     }
-    let number = value.extract::<f64>()?;
+    number_from_text(value.str()?.to_str()?, "write")
+}
+
+fn number_from_text(value: &str, operation: &str) -> PyResult<f64> {
+    let number = value
+        .parse::<f64>()
+        .map_err(|_| PyTypeError::new_err(format!("{operation}: number is invalid")))?;
     let digits = value
-        .str()?
-        .to_str()?
         .split(['e', 'E'])
         .next()
         .unwrap()
@@ -1887,9 +2115,9 @@ fn number_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
     let significant_digits = digits.trim_start_matches('0').trim_end_matches('0').len();
 
     if !number.is_finite() || significant_digits > 15 {
-        return Err(PyValueError::new_err(
-            "write: number must be finite with at most 15 significant digits",
-        ));
+        return Err(PyValueError::new_err(format!(
+            "{operation}: number must be finite with at most 15 significant digits"
+        )));
     }
     Ok(number)
 }

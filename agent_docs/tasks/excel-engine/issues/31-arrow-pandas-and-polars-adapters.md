@@ -1,7 +1,7 @@
 # 31: Arrow, pandas и Polars adapters
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 28
 
 ## What to build
@@ -14,5 +14,10 @@ Blocked by: 28
 
 ## Acceptance criteria
 
-- [ ] Поддерживаемые Arrow/pandas/Polars данные записываются с оговорёнными headers без индекса.
-- [ ] Отсутствующий extra и неподдерживаемая schema завершаются понятной ошибкой.
+- [x] Поддерживаемые Arrow/pandas/Polars данные записываются с оговорёнными headers без индекса.
+- [x] Отсутствующий extra и неподдерживаемая schema завершаются понятной ошибкой.
+
+## Answer
+
+`Worksheet.write_dataframe()` принимает Arrow Table/RecordBatch, pandas и Polars,
+передаёт данные через Arrow C Data Interface и записывает headers без индекса.
