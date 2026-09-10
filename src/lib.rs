@@ -1,8 +1,15 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read, Write};
+use std::io::{BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{sync_channel, Receiver, SyncSender, TrySendError},
+    Arc,
+};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array,
@@ -20,6 +27,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
 use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::Reader as XmlReader;
 use rust_xlsxwriter::{Format, Formula, Workbook as XlsxWorkbook, XlsxError};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -169,6 +178,53 @@ struct Cell {
     position: (usize, usize, usize),
     state: Rc<RefCell<WorkbookState>>,
     kind: &'static str,
+}
+
+#[pyclass(skip_from_py_object)]
+struct BatchConfig {
+    start_row: usize,
+    start_column: usize,
+    end_column: usize,
+    batch_size: usize,
+    metadata: bool,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct BatchCell {
+    value: String,
+    number: Option<f64>,
+    boolean: Option<bool>,
+    date: Option<DateValue>,
+    datetime: Option<DateTimeValue>,
+    formula: Option<String>,
+    cached_value: Option<String>,
+    link: Option<String>,
+    error: Option<&'static str>,
+    kind: &'static str,
+}
+
+struct BatchRows {
+    start_row: usize,
+    rows: Vec<Vec<BatchCell>>,
+}
+
+#[pyclass(skip_from_py_object)]
+struct RowBatch {
+    start_row: usize,
+    rows: Vec<Vec<BatchCell>>,
+}
+
+#[pyclass(unsendable)]
+struct BatchScanner {
+    receiver: Receiver<Result<BatchRows, String>>,
+    closed: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+enum BatchSource {
+    Bytes(Vec<u8>),
+    Path(PathBuf),
 }
 
 #[pymethods]
@@ -329,6 +385,241 @@ impl OpenOptions {
             warn_on_unsupported_artifacts,
         }
     }
+}
+
+#[pymethods]
+impl BatchConfig {
+    #[new]
+    #[pyo3(signature = (start_row=1, start_column=None, *, end_column, batch_size=1000, metadata=false))]
+    fn new(
+        start_row: usize,
+        start_column: Option<String>,
+        end_column: String,
+        batch_size: usize,
+        metadata: bool,
+    ) -> PyResult<Self> {
+        if start_row == 0 || batch_size == 0 {
+            return Err(PyValueError::new_err(
+                "BatchConfig: start_row and batch_size must be positive",
+            ));
+        }
+        let start_column = start_column.unwrap_or_else(|| "A".to_owned());
+        let (_, start_column) = cell_position(&format!("{start_column}1"))?;
+        let (_, end_column) = cell_position(&format!("{end_column}1"))?;
+        if start_column > end_column {
+            return Err(PyValueError::new_err(
+                "BatchConfig: start_column must not exceed end_column",
+            ));
+        }
+        Ok(Self {
+            start_row,
+            start_column,
+            end_column,
+            batch_size,
+            metadata,
+        })
+    }
+}
+
+#[pymethods]
+impl BatchCell {
+    #[getter]
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    #[getter]
+    fn get_type(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyModule::import(py, "ruxcel")?
+            .getattr("CellType")?
+            .getattr(self.kind)?
+            .unbind())
+    }
+
+    #[getter]
+    fn number(&self) -> PyResult<f64> {
+        self.number
+            .ok_or_else(|| PyTypeError::new_err("cell is not NUMBER"))
+    }
+    #[getter]
+    fn boolean(&self) -> PyResult<bool> {
+        self.boolean
+            .ok_or_else(|| PyTypeError::new_err("cell is not BOOLEAN"))
+    }
+    #[getter]
+    fn date(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let date = self
+            .date
+            .as_ref()
+            .ok_or_else(|| PyTypeError::new_err("cell.date: cell is not DATE"))?;
+        Ok(PyModule::import(py, "datetime")?
+            .getattr("date")?
+            .call1((date.year, date.month, date.day))?
+            .unbind())
+    }
+    #[getter]
+    fn datetime(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let datetime = self
+            .datetime
+            .as_ref()
+            .ok_or_else(|| PyTypeError::new_err("cell.datetime: cell is not DATETIME"))?;
+        Ok(PyModule::import(py, "datetime")?
+            .getattr("datetime")?
+            .call1((
+                datetime.date.year,
+                datetime.date.month,
+                datetime.date.day,
+                datetime.hour,
+                datetime.minute,
+                datetime.second,
+                datetime.microsecond,
+            ))?
+            .unbind())
+    }
+    #[getter]
+    fn formula(&self) -> PyResult<String> {
+        self.formula
+            .clone()
+            .ok_or_else(|| PyTypeError::new_err("cell is not FORMULA"))
+    }
+    #[getter]
+    fn cached_value(&self) -> PyResult<String> {
+        self.cached_value
+            .clone()
+            .ok_or_else(|| PyTypeError::new_err("cell.cached_value: formula has no cached value"))
+    }
+    #[getter]
+    fn has_cached_value(&self) -> bool {
+        self.cached_value.is_some()
+    }
+    #[getter]
+    fn link(&self) -> PyResult<String> {
+        self.link
+            .clone()
+            .ok_or_else(|| PyTypeError::new_err("cell is not LINK"))
+    }
+    #[getter]
+    fn error(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let error = self
+            .error
+            .ok_or_else(|| PyTypeError::new_err("cell is not ERROR"))?;
+        Ok(PyModule::import(py, "ruxcel")?
+            .getattr("ExcelError")?
+            .getattr(excel_error_name(error))?
+            .unbind())
+    }
+
+    fn __setattr__(&self, _name: &str, _value: &Bound<'_, PyAny>) -> PyResult<()> {
+        Err(PyTypeError::new_err("BatchCell is immutable"))
+    }
+}
+
+#[pymethods]
+impl RowBatch {
+    #[getter]
+    fn start_row(&self) -> usize {
+        self.start_row
+    }
+
+    #[getter]
+    fn rows(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let rows = self
+            .rows
+            .iter()
+            .map(|row| {
+                let cells = row
+                    .iter()
+                    .cloned()
+                    .map(|cell| Py::new(py, cell))
+                    .collect::<PyResult<Vec<_>>>()?;
+                Ok(pyo3::types::PyTuple::new(py, cells)?)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(pyo3::types::PyTuple::new(py, rows)?.unbind().into())
+    }
+}
+
+#[pymethods]
+impl BatchScanner {
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+    fn __exit__(
+        &mut self,
+        exc_type: &Bound<'_, PyAny>,
+        exc_value: &Bound<'_, PyAny>,
+        traceback: &Bound<'_, PyAny>,
+    ) {
+        let _ = (exc_type, exc_value, traceback);
+        self.close();
+    }
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+    fn __next__(&self) -> PyResult<RowBatch> {
+        match self.receiver.recv() {
+            Ok(Ok(batch)) => Ok(RowBatch {
+                start_row: batch.start_row,
+                rows: batch.rows,
+            }),
+            Ok(Err(error)) => Err(PyValueError::new_err(error)),
+            Err(_) => Err(pyo3::exceptions::PyStopIteration::new_err("")),
+        }
+    }
+    fn close(&mut self) {
+        self.closed.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for BatchScanner {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (source, *, sheet, config))]
+fn scan_batches(
+    source: &Bound<'_, PyAny>,
+    sheet: String,
+    config: &BatchConfig,
+) -> PyResult<BatchScanner> {
+    let source = if let Ok(bytes) = source.extract::<Vec<u8>>() {
+        BatchSource::Bytes(bytes)
+    } else {
+        BatchSource::Path(source.extract::<PathBuf>()?)
+    };
+    let config = (
+        config.start_row,
+        config.start_column,
+        config.end_column,
+        config.batch_size,
+        config.metadata,
+    );
+    let closed = Arc::new(AtomicBool::new(false));
+    let worker_closed = Arc::clone(&closed);
+    let (sender, receiver) = sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        let result = match source {
+            BatchSource::Bytes(bytes) => {
+                scan_batch_rows(Cursor::new(bytes), &sheet, config, &worker_closed, &sender)
+            }
+            BatchSource::Path(path) => std::fs::File::open(path)
+                .map_err(|error| error.to_string())
+                .and_then(|file| scan_batch_rows(file, &sheet, config, &worker_closed, &sender)),
+        };
+        if let Err(error) = result {
+            send_batch(&sender, &worker_closed, Err(error));
+        }
+    });
+    Ok(BatchScanner {
+        receiver,
+        closed,
+        worker: Some(worker),
+    })
 }
 
 #[pymethods]
@@ -949,7 +1240,7 @@ fn read_links(bytes: &[u8], worksheet: usize) -> PyResult<Vec<(usize, usize, Str
     Ok(links)
 }
 
-fn zip_text(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> PyResult<String> {
+fn zip_text<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, name: &str) -> PyResult<String> {
     let mut file = archive
         .by_name(name)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -1880,6 +2171,752 @@ fn arrow_decimal(unscaled: &str, scale: i8) -> PyResult<CellValue> {
     )?))
 }
 
+fn scan_batch_rows<R: Read + std::io::Seek>(
+    source: R,
+    sheet: &str,
+    (start_row, start_column, end_column, batch_size, metadata): (usize, usize, usize, usize, bool),
+    closed: &AtomicBool,
+    sender: &SyncSender<Result<BatchRows, String>>,
+) -> Result<(), String> {
+    let mut archive = ZipArchive::new(source).map_err(|error| error.to_string())?;
+    let (sheet_part, date_1904) = sheet_part(&mut archive, sheet)?;
+    let shared_strings = read_shared_strings(&mut archive)?;
+    let date_styles = read_date_styles(&mut archive)?;
+    let links = if metadata {
+        read_links_part(&mut archive, &sheet_part)?
+    } else {
+        Vec::new()
+    };
+    let links = links
+        .into_iter()
+        .map(|(row, column, link)| ((row, column), link))
+        .collect::<HashMap<_, _>>();
+    let sheet_file = archive
+        .by_name(&sheet_part)
+        .map_err(|error| error.to_string())?;
+    let mut reader = XmlReader::from_reader(BufReader::new(sheet_file));
+    reader.config_mut().trim_text(false);
+    let mut buffer = Vec::new();
+    let mut row_number: usize = 0;
+    let mut current_row = None;
+    let mut current_cell = None;
+    let mut text_target = None;
+    let mut shared_formulas = HashMap::new();
+    let mut rows = Vec::new();
+    let mut next_row = start_row;
+    let mut first_row = start_row;
+    loop {
+        if closed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        match reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| error.to_string())?
+        {
+            Event::Start(event) => match event.name().as_ref() {
+                b"row" => {
+                    row_number = xml_event_attribute(&event, b"r")
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(row_number + 1);
+                    current_row = Some(HashMap::new());
+                }
+                b"c" => {
+                    let reference = xml_event_attribute(&event, b"r")
+                        .ok_or_else(|| "scan_batches: cell without reference".to_owned())?;
+                    let (_row, column) =
+                        cell_position(&reference).map_err(|error| error.to_string())?;
+                    if column + 1 >= start_column && column + 1 <= end_column {
+                        current_cell = Some(XmlCell {
+                            row: _row,
+                            column,
+                            kind: xml_event_attribute(&event, b"t"),
+                            style: xml_event_attribute(&event, b"s")
+                                .and_then(|value| value.parse().ok()),
+                            value: String::new(),
+                            formula: None,
+                            shared_index: None,
+                            text_target: None,
+                        });
+                    }
+                }
+                b"f" => {
+                    text_target = Some(event.name().as_ref().to_vec());
+                    if let Some(cell) = &mut current_cell {
+                        cell.formula.get_or_insert_with(String::new);
+                        cell.shared_index =
+                            xml_event_attribute(&event, b"si").and_then(|value| value.parse().ok());
+                        cell.text_target = text_target.clone();
+                    }
+                }
+                b"v" | b"t" => {
+                    text_target = Some(event.name().as_ref().to_vec());
+                    if let Some(cell) = &mut current_cell {
+                        cell.text_target = text_target.clone();
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(event) => {
+                if let (Some(cell), Some(target)) = (&mut current_cell, &text_target) {
+                    let text = String::from_utf8_lossy(event.as_ref());
+                    if target.as_slice() == b"f" {
+                        cell.formula.get_or_insert_with(String::new).push_str(&text);
+                    } else if target.as_slice() == b"v" || target.as_slice() == b"t" {
+                        cell.value.push_str(&text);
+                    }
+                }
+            }
+            Event::CData(event) => {
+                if let (Some(cell), Some(target)) = (&mut current_cell, &text_target) {
+                    let text = String::from_utf8_lossy(event.as_ref());
+                    if target.as_slice() == b"f" {
+                        cell.formula.get_or_insert_with(String::new).push_str(&text);
+                    } else if target.as_slice() == b"v" || target.as_slice() == b"t" {
+                        cell.value.push_str(&text);
+                    }
+                }
+            }
+            Event::Empty(event) if event.name().as_ref() == b"f" => {
+                if let Some(cell) = &mut current_cell {
+                    cell.formula.get_or_insert_with(String::new);
+                    cell.shared_index =
+                        xml_event_attribute(&event, b"si").and_then(|value| value.parse().ok());
+                }
+            }
+            Event::End(event) => match event.name().as_ref() {
+                b"f" | b"v" | b"t" => text_target = None,
+                b"c" => {
+                    if let Some(cell) = current_cell.take() {
+                        let value = xml_batch_cell(
+                            cell,
+                            &shared_strings,
+                            &date_styles,
+                            date_1904,
+                            &mut shared_formulas,
+                        )?;
+                        if let Some(row) = &mut current_row {
+                            row.insert(value.0, value.1);
+                        }
+                    }
+                }
+                b"row" => {
+                    let cells = current_row.take().unwrap_or_default();
+                    let row = row_number.saturating_sub(1);
+                    let values = (start_column - 1..end_column)
+                        .map(|column| {
+                            if let Some(link) = links.get(&(row, column)) {
+                                link_batch_cell(link)
+                            } else {
+                                cells.get(&column).cloned().unwrap_or_else(blank_batch_cell)
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    if values.iter().any(|cell| cell.kind != "EMPTY") {
+                        while next_row < row + 1 {
+                            rows.push(blank_batch_row(end_column - start_column + 1));
+                            next_row += 1;
+                            flush_batch(
+                                &mut rows,
+                                &mut first_row,
+                                next_row,
+                                batch_size,
+                                closed,
+                                sender,
+                            )?;
+                        }
+                        rows.push(values);
+                        next_row += 1;
+                        flush_batch(
+                            &mut rows,
+                            &mut first_row,
+                            next_row,
+                            batch_size,
+                            closed,
+                            sender,
+                        )?;
+                    }
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    if !rows.is_empty() && !closed.load(Ordering::Relaxed) {
+        send_batch(
+            sender,
+            closed,
+            Ok(BatchRows {
+                start_row: first_row,
+                rows,
+            }),
+        );
+    }
+    Ok(())
+}
+
+struct XmlCell {
+    row: usize,
+    column: usize,
+    kind: Option<String>,
+    style: Option<usize>,
+    value: String,
+    formula: Option<String>,
+    shared_index: Option<usize>,
+    text_target: Option<Vec<u8>>,
+}
+
+fn flush_batch(
+    rows: &mut Vec<Vec<BatchCell>>,
+    first_row: &mut usize,
+    next_row: usize,
+    batch_size: usize,
+    closed: &AtomicBool,
+    sender: &SyncSender<Result<BatchRows, String>>,
+) -> Result<(), String> {
+    if rows.len() == batch_size {
+        let batch = BatchRows {
+            start_row: *first_row,
+            rows: std::mem::take(rows),
+        };
+        if !send_batch(sender, closed, Ok(batch)) {
+            return Err("scan_batches: scanner closed".to_owned());
+        }
+        *first_row = next_row;
+    }
+    Ok(())
+}
+
+fn send_batch(
+    sender: &SyncSender<Result<BatchRows, String>>,
+    closed: &AtomicBool,
+    value: Result<BatchRows, String>,
+) -> bool {
+    let mut value = Some(value);
+    loop {
+        if closed.load(Ordering::Relaxed) {
+            return false;
+        }
+        match sender.try_send(
+            value
+                .take()
+                .expect("batch is retained after a full channel"),
+        ) {
+            Ok(()) => return true,
+            Err(TrySendError::Full(item)) => {
+                value = Some(item);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(TrySendError::Disconnected(_)) => return false,
+        }
+    }
+}
+
+fn blank_batch_row(width: usize) -> Vec<BatchCell> {
+    (0..width).map(|_| blank_batch_cell()).collect()
+}
+
+fn blank_batch_cell() -> BatchCell {
+    BatchCell {
+        value: String::new(),
+        number: None,
+        boolean: None,
+        date: None,
+        datetime: None,
+        formula: None,
+        cached_value: None,
+        link: None,
+        error: None,
+        kind: "EMPTY",
+    }
+}
+
+fn link_batch_cell(link: &str) -> BatchCell {
+    BatchCell {
+        value: link.to_owned(),
+        number: None,
+        boolean: None,
+        date: None,
+        datetime: None,
+        formula: None,
+        cached_value: None,
+        link: Some(link.to_owned()),
+        error: None,
+        kind: "LINK",
+    }
+}
+
+fn xml_batch_cell(
+    cell: XmlCell,
+    shared_strings: &[String],
+    date_styles: &HashMap<usize, bool>,
+    date_1904: bool,
+    shared_formulas: &mut HashMap<usize, (usize, usize, String)>,
+) -> Result<(usize, BatchCell), String> {
+    let cached_value = cell
+        .formula
+        .as_ref()
+        .and_then(|_| (!cell.value.is_empty()).then(|| cell.value.clone()));
+    if let Some(formula) = cell.formula {
+        let formula = xml_unescape(&formula);
+        let formula = if formula.is_empty() {
+            let (source_row, source_column, source) = shared_formulas
+                .get(
+                    &cell
+                        .shared_index
+                        .ok_or_else(|| "scan_batches: empty formula")?,
+                )
+                .ok_or_else(|| "scan_batches: shared formula anchor is missing")?;
+            translate_formula(
+                source,
+                cell.row as isize - *source_row as isize,
+                cell.column as isize - *source_column as isize,
+            )?
+        } else if formula.starts_with('=') {
+            formula
+        } else {
+            format!("={formula}")
+        };
+        if let Some(index) = cell.shared_index {
+            shared_formulas.insert(index, (cell.row, cell.column, formula.clone()));
+        }
+        return Ok((
+            cell.column,
+            BatchCell {
+                value: formula.clone(),
+                number: None,
+                boolean: None,
+                date: None,
+                datetime: None,
+                formula: Some(formula),
+                cached_value,
+                link: None,
+                error: None,
+                kind: "FORMULA",
+            },
+        ));
+    }
+    let kind = cell.kind.as_deref().unwrap_or_default();
+    let value = xml_unescape(&cell.value);
+    let result = match kind {
+        "s" => BatchCell {
+            value: shared_strings
+                .get(
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| "scan_batches: invalid shared string index")?,
+                )
+                .cloned()
+                .ok_or_else(|| "scan_batches: shared string index out of range".to_owned())?,
+            number: None,
+            boolean: None,
+            date: None,
+            datetime: None,
+            formula: None,
+            cached_value: None,
+            link: None,
+            error: None,
+            kind: "TEXT",
+        },
+        "b" => BatchCell {
+            value: if value == "0" { "FALSE" } else { "TRUE" }.to_owned(),
+            number: None,
+            boolean: Some(value != "0"),
+            date: None,
+            datetime: None,
+            formula: None,
+            cached_value: None,
+            link: None,
+            error: None,
+            kind: "BOOLEAN",
+        },
+        "e" => BatchCell {
+            error: excel_error_from_code(&value),
+            value,
+            number: None,
+            boolean: None,
+            date: None,
+            datetime: None,
+            formula: None,
+            cached_value: None,
+            link: None,
+            kind: "ERROR",
+        },
+        "inlineStr" | "str" => BatchCell {
+            value,
+            number: None,
+            boolean: None,
+            date: None,
+            datetime: None,
+            formula: None,
+            cached_value: None,
+            link: None,
+            error: None,
+            kind: "TEXT",
+        },
+        _ if value.is_empty() => blank_batch_cell(),
+        _ => {
+            let number = value
+                .parse::<f64>()
+                .map_err(|_| "scan_batches: invalid numeric cell")?;
+            if let Some(is_datetime) = cell
+                .style
+                .and_then(|style| date_styles.get(&style))
+                .copied()
+            {
+                let datetime = serial_to_datetime(number + if date_1904 { 1462.0 } else { 0.0 });
+                if let Some(datetime) = datetime {
+                    BatchCell {
+                        value,
+                        number: None,
+                        boolean: None,
+                        date: (!is_datetime).then(|| datetime.date.clone()),
+                        datetime: is_datetime.then_some(datetime),
+                        formula: None,
+                        cached_value: None,
+                        link: None,
+                        error: None,
+                        kind: if is_datetime { "DATETIME" } else { "DATE" },
+                    }
+                } else {
+                    BatchCell {
+                        value,
+                        number: Some(number),
+                        boolean: None,
+                        date: None,
+                        datetime: None,
+                        formula: None,
+                        cached_value: None,
+                        link: None,
+                        error: None,
+                        kind: "NUMBER",
+                    }
+                }
+            } else {
+                BatchCell {
+                    value,
+                    number: Some(number),
+                    boolean: None,
+                    date: None,
+                    datetime: None,
+                    formula: None,
+                    cached_value: None,
+                    link: None,
+                    error: None,
+                    kind: "NUMBER",
+                }
+            }
+        }
+    };
+    Ok((cell.column, result))
+}
+
+fn xml_event_attribute(event: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+    event
+        .attributes()
+        .filter_map(Result::ok)
+        .find(|attribute| attribute.key.as_ref() == name)
+        .map(|attribute| xml_unescape(&String::from_utf8_lossy(attribute.value.as_ref())))
+}
+
+fn xml_unescape(value: &str) -> String {
+    value
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn translate_formula(
+    formula: &str,
+    row_delta: isize,
+    column_delta: isize,
+) -> Result<String, String> {
+    let bytes = formula.as_bytes();
+    let mut output = String::with_capacity(formula.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'"' {
+            let start = index;
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == b'"' {
+                    index += 1;
+                    if index == bytes.len() || bytes[index] != b'"' {
+                        break;
+                    }
+                    index += 1;
+                } else {
+                    index += 1;
+                }
+            }
+            output.push_str(&formula[start..index]);
+            continue;
+        }
+        let start = index;
+        let absolute_column = bytes[index] == b'$';
+        if absolute_column {
+            index += 1;
+        }
+        let letters_start = index;
+        while index < bytes.len() && bytes[index].is_ascii_uppercase() {
+            index += 1;
+        }
+        let letters_end = index;
+        let absolute_row = index < bytes.len() && bytes[index] == b'$';
+        if absolute_row {
+            index += 1;
+        }
+        let digits_start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if letters_start == letters_end
+            || digits_start == index
+            || (start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_'))
+            || (index < bytes.len()
+                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_'))
+        {
+            output.push_str(&formula[start..index.max(start + 1)]);
+            index = index.max(start + 1);
+            continue;
+        }
+        let column = cell_position(&format!("{}1", &formula[letters_start..letters_end]))
+            .map_err(|error| error.to_string())?
+            .1 as isize;
+        let row = formula[digits_start..index]
+            .parse::<isize>()
+            .map_err(|_| "scan_batches: invalid shared formula reference")?
+            - 1;
+        let column = if absolute_column {
+            column
+        } else {
+            column + column_delta
+        };
+        let row = if absolute_row { row } else { row + row_delta };
+        if row < 0 || column < 0 {
+            return Err(
+                "scan_batches: shared formula reference moved outside worksheet".to_owned(),
+            );
+        }
+        let reference = cell_reference(row as usize, column as usize);
+        if absolute_column {
+            output.push('$');
+        }
+        let split = reference
+            .find(|character: char| character.is_ascii_digit())
+            .unwrap_or(reference.len());
+        output.push_str(&reference[..split]);
+        if absolute_row {
+            output.push('$');
+        }
+        output.push_str(&reference[split..]);
+    }
+    Ok(output)
+}
+
+fn sheet_part<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    sheet: &str,
+) -> Result<(String, bool), String> {
+    let workbook = zip_text(archive, "xl/workbook.xml").map_err(|error| error.to_string())?;
+    let relation = workbook
+        .split("<sheet")
+        .skip(1)
+        .find_map(|tag| {
+            let tag = tag.split_once('>').map(|(tag, _)| tag)?;
+            (xml_attribute(tag, "name").is_some_and(|name| xml_unescape(&name) == sheet))
+                .then(|| xml_attribute(tag, "r:id"))
+                .flatten()
+        })
+        .ok_or_else(|| format!("scan_batches: worksheet not found: {sheet}"))?;
+    let relationships =
+        zip_text(archive, "xl/_rels/workbook.xml.rels").map_err(|error| error.to_string())?;
+    let target = relationships
+        .split("<Relationship")
+        .skip(1)
+        .find_map(|tag| {
+            let tag = tag.split_once('>').map(|(tag, _)| tag)?;
+            (xml_attribute(tag, "Id").as_deref() == Some(&relation))
+                .then(|| xml_attribute(tag, "Target"))
+                .flatten()
+        })
+        .ok_or_else(|| "scan_batches: worksheet relationship is missing".to_owned())?;
+    let date_1904 = workbook
+        .split("<workbookPr")
+        .nth(1)
+        .and_then(|tag| tag.split_once('>').map(|(tag, _)| tag))
+        .and_then(|tag| xml_attribute(tag, "date1904"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+    Ok((normalize_part("xl", &target), date_1904))
+}
+
+fn normalize_part(base: &str, target: &str) -> String {
+    let mut parts = base.split('/').collect::<Vec<_>>();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+fn read_links_part<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    sheet_part: &str,
+) -> Result<Vec<(usize, usize, String)>, String> {
+    let (directory, name) = sheet_part
+        .rsplit_once('/')
+        .ok_or_else(|| "scan_batches: invalid worksheet part".to_owned())?;
+    let relationships =
+        zip_text(archive, &format!("{directory}/_rels/{name}.rels")).unwrap_or_default();
+    let sheet = archive
+        .by_name(sheet_part)
+        .map_err(|error| error.to_string())?;
+    let mut reader = XmlReader::from_reader(BufReader::new(sheet));
+    let mut buffer = Vec::new();
+    let mut links = Vec::new();
+    loop {
+        match reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| error.to_string())?
+        {
+            Event::Start(event) if event.name().as_ref() == b"hyperlink" => {
+                append_link(&mut links, &event, &relationships);
+            }
+            Event::Empty(event) if event.name().as_ref() == b"hyperlink" => {
+                append_link(&mut links, &event, &relationships);
+            }
+            Event::Eof => return Ok(links),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+fn append_link(links: &mut Vec<(usize, usize, String)>, tag: &BytesStart<'_>, relationships: &str) {
+    let Some(reference) = xml_event_attribute(tag, b"ref") else {
+        return;
+    };
+    let target = xml_event_attribute(tag, b"location").or_else(|| {
+        xml_event_attribute(tag, b"r:id").and_then(|id| relationship_target(relationships, &id))
+    });
+    let Some(target) = target else {
+        return;
+    };
+    let (first, last) = reference
+        .split_once(':')
+        .unwrap_or((&reference, &reference));
+    if let (Ok((first_row, first_column)), Ok((last_row, last_column))) =
+        (cell_position(first), cell_position(last))
+    {
+        for row in first_row..=last_row {
+            for column in first_column..=last_column {
+                links.push((row, column, target.clone()));
+            }
+        }
+    }
+}
+
+fn read_shared_strings<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+) -> Result<Vec<String>, String> {
+    let xml = match zip_text(archive, "xl/sharedStrings.xml") {
+        Ok(xml) => xml,
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut reader = XmlReader::from_str(&xml);
+    reader.config_mut().trim_text(false);
+    let mut buffer = Vec::new();
+    let mut values = Vec::new();
+    let mut value = String::new();
+    let mut in_string = false;
+    loop {
+        match reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| error.to_string())?
+        {
+            Event::Start(event) if event.name().as_ref() == b"si" => {
+                in_string = true;
+                value.clear();
+            }
+            Event::Text(event) if in_string => {
+                value.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())))
+            }
+            Event::CData(event) if in_string => {
+                value.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())))
+            }
+            Event::End(event) if event.name().as_ref() == b"si" => {
+                values.push(value.clone());
+                in_string = false;
+            }
+            Event::Eof => return Ok(values),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+fn read_date_styles<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+) -> Result<HashMap<usize, bool>, String> {
+    let xml = match zip_text(archive, "xl/styles.xml") {
+        Ok(xml) => xml,
+        Err(_) => return Ok(HashMap::new()),
+    };
+    let mut formats = HashMap::new();
+    for tag in xml.split("<numFmt ").skip(1) {
+        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+        if let (Some(id), Some(code)) = (
+            xml_attribute(tag, "numFmtId"),
+            xml_attribute(tag, "formatCode"),
+        ) {
+            formats.insert(id, code);
+        }
+    }
+    let Some((_, xfs)) = xml.split_once("<cellXfs") else {
+        return Ok(HashMap::new());
+    };
+    let xfs = xfs
+        .split_once("</cellXfs>")
+        .map(|(xfs, _)| xfs)
+        .unwrap_or(xfs);
+    Ok(xfs
+        .split("<xf")
+        .skip(1)
+        .enumerate()
+        .filter_map(|(index, tag)| {
+            let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+            let id = xml_attribute(tag, "numFmtId")?;
+            let builtin = id
+                .parse::<u32>()
+                .is_ok_and(|id| (14..=22).contains(&id) || (45..=47).contains(&id));
+            let custom = formats.get(&id).is_some_and(|code| is_date_format(code));
+            let is_datetime = id
+                .parse::<u32>()
+                .is_ok_and(|id| (18..=22).contains(&id) || (45..=47).contains(&id))
+                || formats.get(&id).is_some_and(|code| is_time_format(code));
+            (builtin || custom).then_some((index, is_datetime))
+        })
+        .collect())
+}
+
+fn is_date_format(format: &str) -> bool {
+    let format = format.to_ascii_lowercase();
+    format.contains('y') || format.contains('d') || format.contains('h') || format.contains('s')
+}
+
+fn is_time_format(format: &str) -> bool {
+    let format = format.to_ascii_lowercase();
+    format.contains('h') || format.contains('s') || format.contains(':')
+}
+
 fn arrow_array<T: Array + 'static>(array: &ArrayRef) -> PyResult<&T> {
     array.as_any().downcast_ref::<T>().ok_or_else(|| {
         PyValueError::new_err("write_dataframe: Arrow array does not match its schema")
@@ -2512,7 +3549,15 @@ mod tests {
     use calamine::{Reader, Xlsx};
     use rust_xlsxwriter::Workbook as XlsxWorkbook;
 
-    use super::{CellValue, Workbook, WorkbookState};
+    use super::{translate_formula, CellValue, Workbook, WorkbookState};
+
+    #[test]
+    fn expands_shared_formula_references() {
+        assert_eq!(
+            translate_formula("=SUM(A1:$B1)", 2, 3).unwrap(),
+            "=SUM(D3:$B3)"
+        );
+    }
 
     #[test]
     fn serializes_named_worksheet() {
@@ -2617,6 +3662,11 @@ mod tests {
 
 #[pymodule]
 fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<BatchConfig>()?;
+    module.add_class::<BatchCell>()?;
+    module.add_class::<RowBatch>()?;
+    module.add_class::<BatchScanner>()?;
+    module.add_function(wrap_pyfunction!(scan_batches, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_class::<ReadWorkbook>()?;
     module.add_class::<Workbook>()?;

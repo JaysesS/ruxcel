@@ -1,7 +1,7 @@
 # 32: Streaming row reader
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 20
 
 ## What to build
@@ -14,5 +14,9 @@ Blocked by: 20
 
 ## Acceptance criteria
 
-- [ ] `scan_batches` выдаёт RowBatch в заданных row/column границах и закрывает источник context manager-ом.
-- [ ] Режимы metadata=False/True различают TEXT и LINK по контракту.
+- [x] `scan_batches` выдаёт RowBatch в заданных row/column границах и закрывает источник context manager-ом.
+- [x] Режимы metadata=False/True различают TEXT и LINK по контракту.
+
+## Answer
+
+`scan_batches()` создаёт закрываемый поток `RowBatch` с read-only `BatchCell`.

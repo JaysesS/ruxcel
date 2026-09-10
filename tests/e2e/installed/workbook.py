@@ -444,6 +444,56 @@ def test_worksheet_rejects_dataframe_values_that_lose_excel_precision() -> None:
             worksheet.write_dataframe("A1", dataframe)
 
 
+def test_scan_batches_preserves_gaps_and_link_metadata(tmp_path: Path) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write("A2", text="first")
+    worksheet.write("B4", link="https://example.com")
+    data = workbook.to_bytes()
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(data)
+    config = ruxcel.BatchConfig(start_row=2, end_column="B", batch_size=2)
+
+    # Act
+    with ruxcel.scan_batches(path, sheet="Report", config=config) as batches:
+        plain = list(batches)
+    with ruxcel.scan_batches(
+        data,
+        sheet="Report",
+        config=ruxcel.BatchConfig(start_row=2, end_column="B", metadata=True),
+    ) as batches:
+        linked = list(batches)
+
+    # Assert
+    assert plain[0].start_row == 2
+    assert plain[0].rows[0][0].value == "first"
+    assert plain[0].rows[1][0].value == ""
+    assert plain[1].rows[0][1].type is ruxcel.CellType.TEXT
+    assert linked[0].rows[2][1].type is ruxcel.CellType.LINK
+    assert linked[0].rows[2][1].link == "https://example.com"
+
+
+def test_scan_batches_reads_formula_and_closes_early() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write("A1", formula="=1+1")
+    worksheet.write("A3", text="last")
+    config = ruxcel.BatchConfig(end_column="A", batch_size=1)
+
+    # Act
+    with ruxcel.scan_batches(workbook.to_bytes(), sheet="Report", config=config) as batches:
+        formula = next(batches).rows[0][0]
+
+    # Assert
+    assert formula.type is ruxcel.CellType.FORMULA
+    assert formula.formula == "=1+1"
+    assert formula.has_cached_value
+    with pytest.raises(TypeError):
+        formula.value = "changed"
+
+
 @pytest.mark.parametrize(
     ("dtype", "expected_value", "expected_type"),
     [
