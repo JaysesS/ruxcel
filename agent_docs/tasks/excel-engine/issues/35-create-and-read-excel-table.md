@@ -1,8 +1,8 @@
 # 35: Создание и чтение Excel Table
 
 Type: task
-Status: resolved
-Blocked by: 28, 24
+Status: needs-info
+Blocked by: 28, 24, bug-fixes/14, 47
 
 ## What to build
 
@@ -14,12 +14,30 @@ Blocked by: 28, 24
 
 ## Acceptance criteria
 
-- [x] `write_matrix`/`write_dataframe` с TableSpec и `add_table` создают нативную Excel Table.
-- [x] `tables()` и `table(name)` дают доступ к Table после XLSX round-trip.
+- [ ] `write_matrix`/`write_dataframe` с TableSpec и `add_table` создают нативную Excel Table.
+- [ ] `tables()` и `table(name)` дают доступ к Table после XLSX round-trip.
 
-## Answer
+## Предыдущая реализация
 
 `TableSpec`, `Worksheet.add_table`, `write_matrix(..., table=...)` и
 `write_dataframe(..., table=...)` создают native Excel Table. `tables()` и
 `table(name)` возвращают Table с именем, диапазоном и headers после round-trip.
 Структурная вставка строк не может пересекать Table и сдвигает Table целиком.
+
+## Аудит 2026-09-11
+
+Новые Tables из open_edit не сериализуются. TableSpec не имеет column_formats (src/lib.rs:151); чтение и запись полного набора Table metadata требуют повторной приёмки.
+
+Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
+часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+
+## Blocking questions
+
+- [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
+- [47 Q2 — Formula/Link/Template](47-public-api-decisions.md#q2--formula-link-и-template-options).
+- [47 Q3 — TableSpec](47-public-api-decisions.md#q3--tablespec).
+- [47 Q4 — сортировка](47-public-api-decisions.md#q4--сортировка-matrix-и-dataframe).
+
+После ответов снять информационную блокировку; незавершённые технические
+зависимости остаются в Blocked by. Уже определённые части можно выполнять
+в соответствующих bug-задачах независимо.

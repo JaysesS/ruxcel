@@ -1,6 +1,6 @@
 # Excel Engine
 
-Status: release preparation; production gate unresolved
+Status: implementation incomplete; acceptance and release decisions pending
 
 ## Problem Statement
 
@@ -389,8 +389,17 @@ headers; DataFrame без колонок завершается `ValueError`. Du
 
 ## Текущий статус решений
 
-Согласованные выше contracts и Implementation Decisions являются актуальным
-scope. Историческое ревью ниже сохраняет обоснования; открытых FN не осталось.
+Согласованные выше contracts и Implementation Decisions остаются целевым
+scope. Исторические FN закрывали решения, а не доказывали реализацию.
+Аудит 2026-09-11 выявил незавершённые contracts и переоткрыл задачи; см.
+[сводку](../release-readiness.md) и [карту](map.md).
+
+До реализации недостающих сигнатур нужны ответы
+[47 — публичный API](issues/47-public-api-decisions.md). Для выпуска остаются
+[44 — release gate](issues/44-production-release-gate.md),
+[45 — матрица сред](issues/45-release-support-matrix.md) и
+[copyright MIT](../tech-debt/issues/04-add-mit-license.md#q1--copyright-notice).
+Рекомендации в вопросах не заменяют решения владельца и не изменяют scope.
 
 ## Implementation Decisions
 
@@ -494,7 +503,8 @@ scope. Историческое ревью ниже сохраняет обос�
 - Template-тесты покрывают typed replacement, interpolation, dotted paths, отсутствующие ключи, игнорируемые лишние ключи, повтор групп строк, безопасную подстановку formulas и links.
 - Streaming-тесты проверяют, что `scan_batches` — закрываемый read-only iterator без создания Workbook IR: он читает только прямоугольные `RowBatch(start_row, rows)`, применяет 1-based start/end column к выдаче, сохраняет blank cells и gaps между релевантными строками, но не выдаёт trailing blank rows и не materializes values правее end column. Он выдаёт Formula как expression с optional cached value без formula-group metadata и закрывает ресурс при досрочном выходе. Отдельно проверяются оба режима metadata: TEXT без prefetch и LINK с URL при `metadata=True`, а также ячейки только правее end column в дальней строке. Тесты чтения ячеек проверяют ленивую загрузку number format и formula-group metadata. Для control fixtures фиксируются пиковая память и latency первой строки.
 - Для WriteBlock и materialization фиксируются baseline пиковых памяти и времени на контролируемых fixtures. До появления воспроизводимых измерений числовой лимит не вводится; изменения не должны ухудшать зафиксированный baseline без документированного обоснования.
-- В репозитории нет существующей реализации или test suite, поэтому спецификация устанавливает первый test seam и стиль fixtures.
+- Реализация и test suite существуют; тесты пока подтверждают лишь часть
+  согласованной матрицы. Полная приёмка ведётся в задаче 40, ручная — в 46.
 
 ## Out of Scope
 

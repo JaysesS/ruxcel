@@ -1,7 +1,8 @@
 # 11: Cell formula не предоставляет cached value
 
 Type: task
-Status: ready-for-agent
+Status: needs-info
+Blocked by: excel-engine/47
 
 ## Reproduction
 
@@ -25,3 +26,17 @@ Status: ready-for-agent
   `has_cached_value`.
 - [ ] Cached value сохраняет distinction между отсутствующим и пустым значением.
 - [ ] Регрессии покрывают formula с cache и без него.
+
+## Blocking question
+
+[excel-engine/47, Q2 — Formula API](../../excel-engine/issues/47-public-api-decisions.md#q2--formula-link-и-template-options).
+Expression/cache обязательны; ответ определяет публичный объект и тип cache.
+После ответа дополнить regression-примеры без повторного выбора scope.
+
+## Ответы, необходимые для закрытия задачи
+
+- [47 Q2 — Formula/Link/Template](../../excel-engine/issues/47-public-api-decisions.md#q2--formula-link-и-template-options).
+
+После ответов снять информационную блокировку; незавершённые технические
+зависимости остаются в Blocked by. Уже определённые части можно выполнять
+в соответствующих bug-задачах независимо.

@@ -9,8 +9,13 @@ Status: needs-info
 
 ## Blocking question
 
+### Q1 — Сжатие parts
+
 - Использовать ли явный deterministic deflate для переписанных parts,
   сохраняя неизменённые parts без перекодирования?
+
+Рекомендация: да, если round-trip и benchmark подтверждают корректность и
+выигрыш; параметры кодирования явно фиксируются в результате замера.
 
 ## Exit criteria
 

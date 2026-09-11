@@ -24,3 +24,9 @@ Reader сопоставляет worksheet с OOXML part по resolved relationsh
 - [ ] Все OOXML reader и patcher-операции используют resolved part URI.
 - [ ] Regression fixture использует неплотное или переименованное имя sheet part.
 - [ ] Связывание по SheetId/package part URI проверяется до изменения Workbook.
+
+## Аудит 2026-09-11
+
+Resolver worksheet_part_paths/sheet_part уже существует (src/lib.rs:4644)
+и используется streaming/formula reader. Переиспользовать его при исправлении
+остальных reader/patcher путей.

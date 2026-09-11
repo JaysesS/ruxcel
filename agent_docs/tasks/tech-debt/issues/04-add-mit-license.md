@@ -15,6 +15,8 @@ Status: needs-info
 
 ## Question to resolve
 
+### Q1 — Copyright notice
+
 - Какое точное copyright notice (правообладатель и первый год) поместить в
   текст MIT License? Его нельзя достоверно вывести из технических файлов.
 

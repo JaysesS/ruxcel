@@ -2,7 +2,6 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 23
 
 ## Reproduction
 
@@ -38,3 +37,10 @@ Workbook state, но при serializing text вызывает `write_string` б�
   format.
 - [ ] Та же проверка проходит для ячейки, изменённой через
   `Workbook.open_edit(...).worksheet(...).write(..., style=...)`.
+
+## Аудит 2026-09-11
+
+Исправление уже поддержанных Font/number_format не ждёт расширения Style API.
+[excel-engine/23](../../excel-engine/issues/23-basic-style-and-number-formats.md)
+использует этот фикс при полной приёмке; обратная зависимость убрана, чтобы
+не образовался цикл. Добавляемые Style-поля сериализуются в рамках задачи 23.

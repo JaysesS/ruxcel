@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: benchmarks/02, 03
+Blocked by: benchmarks/02, 03, bug-fixes/12
 
 ## Problem
 
@@ -23,3 +23,21 @@ best-effort edit и структуры XLSX.
 - [ ] XML листа не распаковывается повторно для независимых readers без нужды.
 - [ ] Выбранный метод ZIP-сжатия задан явно и проверен по размеру результата.
 - [ ] Изменение не ухудшает round-trip существующих e2e сценариев.
+
+## Blocking questions
+
+- [Fixture, benchmarks/02 Q1](../../benchmarks/issues/02-multisheet-io-benchmark-method.md#q1--многолистовой-fixture).
+- [Сжатие, 03 Q1](03-zip-compression-policy.md#q1--сжатие-parts).
+
+Сначала исправить разрешение worksheet parts в bug-fixes/12 и проверить
+семантику оптимизируемых сценариев. Замеры размера и скорости ещё не сделаны;
+текущие ZIP defaults сами по себе не доказывают регрессию размера.
+
+## Ответы, необходимые для закрытия задачи
+
+- [benchmarks/02 Q1 — I/O fixture](../../benchmarks/issues/02-multisheet-io-benchmark-method.md#q1--многолистовой-fixture).
+- [optimization/03 Q1 — ZIP](03-zip-compression-policy.md#q1--сжатие-parts).
+
+После ответов снять информационную блокировку; незавершённые технические
+зависимости остаются в Blocked by. Уже определённые части можно выполнять
+в соответствующих bug-задачах независимо.

@@ -1,6 +1,6 @@
 # 01: Docstrings для публичных методов stub API
 
-Type: grilling
+Type: task
 Status: ready-for-agent
 
 ## Goal
@@ -28,3 +28,11 @@ IDE показывала назначение, ключевые правила �
 
 - Каждый выбранный public API в `ruxcel.pyi` имеет docstring без изменения его
   type signature или runtime behavior.
+
+## Аудит 2026-09-11
+
+Docstrings отсутствуют. Перечень Known facts выше исторический: scope охватывает
+весь текущий ruxcel.pyi, включая WorkbookDefaults, streaming, Tables и Template.
+Исправление signatures вынесено в [bug-fixes/19](../../bug-fixes/issues/19-complete-installed-type-contract.md).
+Документирование существующего API можно начать сейчас; новые API документируются
+вместе с реализацией соответствующих feature-задач.

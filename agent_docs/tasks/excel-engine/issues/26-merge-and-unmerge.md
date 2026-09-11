@@ -1,8 +1,8 @@
 # 26: Merge и unmerge
 
 Type: task
-Status: resolved
-Blocked by: 14, 21
+Status: ready-for-agent
+Blocked by: 14, 21, bug-fixes/05
 
 ## What to build
 
@@ -14,9 +14,16 @@ Blocked by: 14, 21
 
 ## Acceptance criteria
 
-- [x] Merge корректно сохраняется в XLSX и запрещает запись в неякорную Cell.
-- [x] Пересечение merge с другим merge или Table завершается ValueError до изменения.
+- [ ] Merge корректно сохраняется в XLSX и запрещает запись в неякорную Cell.
+- [ ] Пересечение merge с другим merge или Table завершается ValueError до изменения.
 
-## Answer
+## Предыдущая реализация
 
 `Worksheet.merge()` и `unmerge()` поддерживают непересекающиеся A1-диапазоны, сохраняют anchor, удаляют остальные ячейки и сериализуют merge-разметку XLSX.
+
+## Аудит 2026-09-11
+
+Merge изменяет IR, но не удаляет внутренние XML-cell открытой книги (src/lib.rs:3385, :2600).
+
+Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
+часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

@@ -1,8 +1,8 @@
 # 21: Минимальное редактирование открытого XLSX
 
 Type: task
-Status: resolved
-Blocked by: 14
+Status: ready-for-agent
+Blocked by: 14, bug-fixes/02, bug-fixes/08, bug-fixes/12
 
 ## What to build
 
@@ -14,10 +14,17 @@ Blocked by: 14
 
 ## Acceptance criteria
 
-- [x] `open_edit` и `open_edit_bytes` возвращают редактируемый Workbook.
-- [x] Изменение text/number в открытом XLSX сохраняется и доступно после повторного открытия.
+- [ ] `open_edit` и `open_edit_bytes` возвращают редактируемый Workbook.
+- [ ] Изменение text/number в открытом XLSX сохраняется и доступно после повторного открытия.
 
-## Answer
+## Предыдущая реализация
 
 Добавлены `Workbook.open_edit` и `Workbook.open_edit_bytes`. Их сохранение
 патчит исходный XLSX-пакет и заменяет только изменённые text/number ячейки.
+
+## Аудит 2026-09-11
+
+patch_cell требует существующую XML-cell; не все типы и корректные XML-представления поддержаны (src/lib.rs:2678).
+
+Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
+часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

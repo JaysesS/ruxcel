@@ -1,8 +1,8 @@
 # 25: Размеры строк/колонок и freeze panes
 
 Type: task
-Status: resolved
-Blocked by: 21
+Status: ready-for-agent
+Blocked by: 21, bug-fixes/09
 
 ## What to build
 
@@ -14,9 +14,16 @@ Blocked by: 21
 
 ## Acceptance criteria
 
-- [x] Размеры строк и колонок сохраняются в XLSX и читаются после round-trip.
-- [x] Freeze panes сохраняются для нового и открытого Workbook.
+- [ ] Размеры строк и колонок сохраняются в XLSX и читаются после round-trip.
+- [ ] Freeze panes сохраняются для нового и открытого Workbook.
 
-## Answer
+## Предыдущая реализация
 
 Worksheet хранит ширины колонок, высоты строк и freeze panes в Workbook IR, читает их из XLSX и сохраняет при создании или patch-save открытой книги.
+
+## Аудит 2026-09-11
+
+Высота отсутствующей строки не сериализуется в open_edit; freeze_panes не проверяет границы (src/lib.rs:3039, :3207).
+
+Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
+часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

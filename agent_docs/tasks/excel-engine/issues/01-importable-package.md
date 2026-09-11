@@ -10,7 +10,7 @@ Blocked by: None (can start immediately)
 
 ## Context
 
-Перед началом полностью прочитать [спецификацию Excel Engine](../spec.md), [глоссарий Ruxcel](../../../CONTEXT.md) и [ADR-0001](../../../adr/0001-full-excel-engine-in-first-release.md). В этом репозитории ещё нет исходной реализации или test suite; соблюдать требования спецификации к `uv`, `maturin` и PyO3.
+Перед началом полностью прочитать [спецификацию Excel Engine](../spec.md), [глоссарий Ruxcel](../../../CONTEXT.md) и [ADR-0001](../../../adr/0001-full-excel-engine-in-first-release.md). На старте задачи исходной реализации и test suite не было; соблюдать требования спецификации к `uv`, `maturin` и PyO3.
 
 ## Acceptance criteria
 

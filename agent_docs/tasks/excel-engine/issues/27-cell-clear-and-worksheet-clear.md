@@ -1,8 +1,8 @@
 # 27: Cell clear и Worksheet clear
 
 Type: task
-Status: resolved
-Blocked by: 24, 26
+Status: needs-info
+Blocked by: 24, 26, bug-fixes/03, bug-fixes/15
 
 ## What to build
 
@@ -14,9 +14,24 @@ Blocked by: 24, 26
 
 ## Acceptance criteria
 
-- [x] Очистка Cell удаляет её value/style и снимает пересекающийся merge.
-- [x] Очистка Worksheet удаляет его содержимое и layout, но сохраняет имя.
+- [ ] Очистка Cell удаляет её value/style и снимает пересекающийся merge.
+- [ ] Очистка Worksheet удаляет его содержимое и layout, но сохраняет имя.
 
-## Answer
+## Предыдущая реализация
 
 `Cell.clear()` удаляет value и direct style, отменяя пересекающийся merge; `Worksheet.clear()` очищает содержимое, размеры и freeze panes, сохраняя имя листа.
+
+## Аудит 2026-09-11
+
+clear_sheets подавляет последующие patches; Worksheet.clear не проверяет межлистовые Pivot dependencies (src/lib.rs:2573, :3413).
+
+Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
+часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+
+## Ответы, необходимые для закрытия задачи
+
+- [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
+
+После ответов снять информационную блокировку; незавершённые технические
+зависимости остаются в Blocked by. Уже определённые части можно выполнять
+в соответствующих bug-задачах независимо.

@@ -25,3 +25,16 @@ table package parts. Новая Table остаётся только в Workbook 
 
 - [ ] `open_edit` сериализует добавленную Table как согласованный OOXML package.
 - [ ] Regression покрывает `open_edit_bytes(...).add_table(...).to_bytes()`.
+
+## Расширение того же дефекта package lifecycle — 2026-09-11
+
+patch_xlsx обходит только исходные entries; существующий table XML меняется
+только при pivot_renames (src/lib.rs:2619). Обычный apply_spec также теряется
+при save; это исправляется в той же table-part сериализации.
+
+- [ ] Создание и изменение headers/range/name/style/totals согласуют table XML,
+  worksheet cells, relationships и content types.
+- [ ] Проверены существующая и новая Table, no-op/repeated save и оба writer пути.
+
+Удаление после появления ExcelTable.delete проверяется в excel-engine/36;
+исправление существующих add/apply_spec не ждёт нового API.

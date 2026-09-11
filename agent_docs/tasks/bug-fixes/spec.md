@@ -25,6 +25,13 @@ Status: needs-info
 
 - Какой лимит materialized-ячеек допустим для `Range.fill` в v1? См.
   [задачу 17](issues/17-range-fill-limit.md); она блокирует исправление 06.
+- Точная форма Formula/cache API вынесена в
+  [excel-engine/47 Q2](../excel-engine/issues/47-public-api-decisions.md#q2--formula-link-и-template-options);
+  до ответа задача 11 имеет needs-info. Само требование чтения cache уже принято.
+
+Аудит 2026-09-11: существующие ошибки не закрыты; добавлены 18 (date system
+1904) и 19 (runtime/stubs), расширены проверки Table/Pivot lifecycle и точности
+datetime. [Карта](map.md) отражает статусы и зависимости.
 
 Best-effort edit обязан поддерживать публичные `CellValue` по контракту Excel
 Engine; выбор внутренней стратегии OOXML patcher-а — задача реализации, а не

@@ -15,6 +15,8 @@ Status: needs-info
 
 ## Blocking question
 
+### Q1 — Лимит fill
+
 - Какое максимальное число materialized-ячеек допускает одна `Range.fill`
   операция до `ValueError`?
 

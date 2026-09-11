@@ -1,8 +1,8 @@
 # 08: Открытие Workbook из файла в read-only режиме
 
 Type: task
-Status: resolved
-Blocked by: 07
+Status: ready-for-agent
+Blocked by: 07, bug-fixes/10
 
 ## What to build
 
@@ -14,10 +14,17 @@ Blocked by: 07
 
 ## Acceptance criteria
 
-- [x] `open_read(path)` возвращает ReadWorkbook для валидного XLSX-файла.
-- [x] Открытие одного и того же XLSX из path и bytes даёт одинаковый набор листов.
+- [ ] `open_read(path)` возвращает ReadWorkbook для валидного XLSX-файла.
+- [ ] Открытие одного и того же XLSX из path и bytes даёт одинаковый набор листов.
 
-## Answer
+## Предыдущая реализация
 
 `Workbook.open_read(path)` валидирует XLSX через тот же calamine reader, что и
 `open_read_bytes()`, и возвращает неизменяемый `ReadWorkbook`.
+
+## Аудит 2026-09-11
+
+Path-open реализован, но Worksheet из ReadWorkbook допускает mutation (src/lib.rs:3141).
+
+Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
+часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

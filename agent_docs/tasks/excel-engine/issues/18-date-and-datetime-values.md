@@ -1,8 +1,8 @@
 # 18: Date и datetime values
 
 Type: task
-Status: resolved
-Blocked by: 15
+Status: ready-for-agent
+Blocked by: 15, bug-fixes/07, bug-fixes/18
 
 ## What to build
 
@@ -14,9 +14,16 @@ Blocked by: 15
 
 ## Acceptance criteria
 
-- [x] Date и datetime переживают bytes round-trip с корректными type-specific accessors.
-- [x] Используются правила UTC/default date system и отказы для неподдерживаемых serial/date значений.
+- [ ] Date и datetime переживают bytes round-trip с корректными type-specific accessors.
+- [ ] Используются правила UTC/default date system и отказы для неподдерживаемых serial/date значений.
 
-## Answer
+## Предыдущая реализация
 
 Date и datetime сериализуются как Excel serial с 1900 date system и number format; aware datetime нормализуется в UTC, а serial 60 остаётся NUMBER.
+
+## Аудит 2026-09-11
+
+Workbook reader использует epoch 1900 и целые секунды (src/lib.rs:2064, :5817), вопреки поддержке 1904 и микросекунд.
+
+Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
+часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

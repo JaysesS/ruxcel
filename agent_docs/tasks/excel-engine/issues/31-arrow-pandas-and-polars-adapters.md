@@ -1,8 +1,8 @@
 # 31: Arrow, pandas и Polars adapters
 
 Type: task
-Status: resolved
-Blocked by: 28
+Status: needs-info
+Blocked by: 28, 47
 
 ## What to build
 
@@ -14,10 +14,27 @@ Blocked by: 28
 
 ## Acceptance criteria
 
-- [x] Поддерживаемые Arrow/pandas/Polars данные записываются с оговорёнными headers без индекса.
-- [x] Отсутствующий extra и неподдерживаемая schema завершаются понятной ошибкой.
+- [ ] Поддерживаемые Arrow/pandas/Polars данные записываются с оговорёнными headers без индекса.
+- [ ] Отсутствующий extra и неподдерживаемая schema завершаются понятной ошибкой.
 
-## Answer
+## Предыдущая реализация
 
 `Worksheet.write_dataframe()` принимает Arrow Table/RecordBatch, pandas и Polars,
 передаёт данные через Arrow C Data Interface и записывает headers без индекса.
+
+## Аудит 2026-09-11
+
+Базовый Arrow/pandas/Polars путь реализован. Полная приёмка блокируется противоречием контракта сортировки: runtime write_dataframe не имеет независимого sort_by, SortKey принимает только строку (src/lib.rs:3833, :877).
+
+Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
+часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+
+## Blocking questions
+
+- [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
+- [47 Q2 — Formula/Link/Template](47-public-api-decisions.md#q2--formula-link-и-template-options).
+- [47 Q4 — сортировка](47-public-api-decisions.md#q4--сортировка-matrix-и-dataframe).
+
+После ответов снять информационную блокировку; незавершённые технические
+зависимости остаются в Blocked by. Уже определённые части можно выполнять
+в соответствующих bug-задачах независимо.

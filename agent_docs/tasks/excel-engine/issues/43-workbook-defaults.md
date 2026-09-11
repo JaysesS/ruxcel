@@ -1,8 +1,8 @@
 # 43: WorkbookDefaults и форматы semantic values
 
 Type: task
-Status: resolved
-Blocked by: 03, 18, 23
+Status: needs-info
+Blocked by: 03, 18, 23, bug-fixes/01, bug-fixes/19
 
 ## What to build
 
@@ -21,20 +21,35 @@ alias — над существующим форматом ячейки.
 
 ## Acceptance criteria
 
-- [x] `WorkbookDefaults` экспортируется в Python API и type stubs, а
+- [ ] `WorkbookDefaults` экспортируется в Python API и type stubs, а
   `Workbook.new(defaults=..., named_styles=...)` принимает его без изменения
   текущего поведения `named_styles`.
-- [x] Без `defaults` используются UTC и текущие дефолты semantic values, кроме
+- [ ] Без `defaults` используются UTC и текущие дефолты semantic values, кроме
   `money`, чей формат по умолчанию содержит долларовый символ: `$#,##0.00`.
-- [x] `WorkbookDefaults` позволяет переопределить Excel format string каждого
+- [ ] `WorkbookDefaults` позволяет переопределить Excel format string каждого
   поддержанного semantic type: `number`, `money`, `percent`, `date`,
   `datetime` и `time`.
-- [x] `write(time=...)` поддерживает time-only значение и применяет заданный
+- [ ] `write(time=...)` поддерживает time-only значение и применяет заданный
   `time` format; остальные aliases сохраняют действующую семантику значений.
-- [x] Regression-тесты проверяют долларовый money default, каждый override,
+- [ ] Regression-тесты проверяют долларовый money default, каждый override,
   приоритет явного Style и bytes round-trip.
 
-## Answer
+## Предыдущая реализация
 
 `WorkbookDefaults` задаёт timezone и semantic number formats только для новой
 Workbook; `time` записывается как Excel time serial с заданным format.
+
+## Аудит 2026-09-11
+
+Defaults в runtime реализованы, но time overload отсутствует в ruxcel.pyi;
+writer Date/DateTime задаёт встроенный format вместо полного Style
+(src/lib.rs:1935, :1944). Требуется повторная приёмка всех format overrides
+через bytes и установленный typing contract, а не только IR.
+
+## Blocking questions
+
+- [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
+
+После ответов снять информационную блокировку; незавершённые технические
+зависимости остаются в Blocked by. Уже определённые части можно выполнять
+в соответствующих bug-задачах независимо.

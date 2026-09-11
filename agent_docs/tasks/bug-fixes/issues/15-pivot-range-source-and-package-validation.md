@@ -23,3 +23,12 @@ Pivot с обычным `worksheetSource/@sheet` и `@ref` не попадает
 синтезирует `pivotCacheDefinition1.xml` без relationship и content type. Его
 нельзя включить в независимую package validation, пока Pivot fixture не станет
 согласованным OOXML package.
+
+## Дополнение 2026-09-11
+
+- [ ] Worksheet.clear отказывает, если удаляемая source Table нужна Pivot
+  другого листа; допустимая очистка удаляет Pivot parts и неиспользуемые caches
+  с согласованными relationships/content types (ADR-0003).
+- [ ] insert_rows проверяет также область вывода Pivot.
+- [ ] Неполный cache fixture заменён валидным связанным package; независимая
+  ZIP/XML проверка выполняется после сохранения.

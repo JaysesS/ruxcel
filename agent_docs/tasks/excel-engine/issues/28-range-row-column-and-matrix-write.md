@@ -1,8 +1,8 @@
 # 28: Range и запись row/column/matrix
 
 Type: task
-Status: resolved
-Blocked by: 20, 24
+Status: needs-info
+Blocked by: 20, 24, 47
 
 ## What to build
 
@@ -14,9 +14,26 @@ Blocked by: 20, 24
 
 ## Acceptance criteria
 
-- [x] `write_row`, `write_column` и `write_matrix` создают ожидаемые ячейки после round-trip.
-- [x] Последующая мутация переданного списка не меняет запланированный результат.
+- [ ] `write_row`, `write_column` и `write_matrix` создают ожидаемые ячейки после round-trip.
+- [ ] Последующая мутация переданного списка не меняет запланированный результат.
 
-## Answer
+## Предыдущая реализация
 
 `Worksheet.write_row()`, `write_column()` и `write_matrix()` фиксируют входные scalar-значения при вызове, валидируют matrix и сериализуют их через Workbook IR.
+
+## Аудит 2026-09-11
+
+Batch snapshot реализован, но запись eager (src/lib.rs:5538), WriteBlock отсутствует; Range.merge отсутствует. Общий batch scalar converter (:4929) не принимает date/datetime и ExcelError вопреки общему scalar contract; Formula/Link зависят от новых value objects.
+
+Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
+часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+
+## Blocking questions
+
+- [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
+- [47 Q2 — Formula/Link/Template](47-public-api-decisions.md#q2--formula-link-и-template-options).
+- [47 Q4 — сортировка](47-public-api-decisions.md#q4--сортировка-matrix-и-dataframe).
+
+После ответов снять информационную блокировку; незавершённые технические
+зависимости остаются в Blocked by. Уже определённые части можно выполнять
+в соответствующих bug-задачах независимо.
