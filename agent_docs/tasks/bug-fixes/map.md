@@ -16,6 +16,8 @@
   structural edit не переносится из Workbook IR в исходный OOXML package.
 - [14 — open_edit не создаёт parts для новой Excel Table](issues/14-open-edit-does-not-create-excel-table-parts.md):
   новая Table не сериализуется в исходный OOXML package.
+- [15 — Pivot range source и package consistency не валидируются](issues/15-pivot-range-source-and-package-validation.md):
+  обычный Pivot source range и связи Pivot parts не моделируются полностью.
 
 - [01 — Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md):
   font и number format из `Style` теряются в созданном XLSX и при best-effort edit.

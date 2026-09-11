@@ -58,6 +58,8 @@ struct WorkbookState {
     freeze_panes: HashMap<usize, (usize, usize)>,
     merges: Vec<Merge>,
     tables: Vec<TableData>,
+    pivot_sources: HashSet<String>,
+    pivot_renames: Vec<(String, String)>,
     formula_groups: Vec<FormulaGroup>,
     formula_group_source: Option<Vec<u8>>,
     requires_commit: bool,
@@ -335,6 +337,8 @@ impl Workbook {
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
                 tables: Vec::new(),
+                pivot_sources: HashSet::new(),
+                pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 requires_commit: false,
@@ -699,6 +703,18 @@ impl ExcelTable {
                 "ExcelTable.apply_spec: totals must name existing columns",
             ));
         }
+        let pivot_source = state.pivot_sources.contains(&current.name);
+        if pivot_source
+            && (current.headers != updated.headers
+                || current.first_row != updated.first_row
+                || current.first_column != updated.first_column
+                || current.last_row != updated.last_row
+                || current.last_column != updated.last_column)
+        {
+            return Err(PyValueError::new_err(
+                "ExcelTable.apply_spec: cannot change a Pivot source schema",
+            ));
+        }
         if updated.name.is_empty()
             || !updated
                 .name
@@ -736,6 +752,13 @@ impl ExcelTable {
             ));
         }
         sort_table_rows(&mut state, &updated)?;
+        if pivot_source && current.name != updated.name {
+            state.pivot_sources.remove(&current.name);
+            state.pivot_sources.insert(updated.name.clone());
+            state
+                .pivot_renames
+                .push((current.name.clone(), updated.name.clone()));
+        }
         state.tables[self.index] = updated;
         Ok(())
     }
@@ -1388,6 +1411,7 @@ impl WorkbookState {
         }
 
         let tables = read_tables(bytes, &worksheets)?;
+        let pivot_sources = read_pivot_sources(bytes)?;
         Ok(Self {
             worksheets,
             values,
@@ -1399,6 +1423,8 @@ impl WorkbookState {
             freeze_panes,
             merges,
             tables,
+            pivot_sources,
+            pivot_renames: Vec::new(),
             formula_groups: Vec::new(),
             formula_group_source: Some(bytes.to_vec()),
             requires_commit: false,
@@ -1837,6 +1863,41 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             )?;
             patch_merges(&mut xml, worksheet, &state.merges);
             contents = xml.into_bytes();
+        } else if name.starts_with("xl/pivotCache/pivotCacheDefinition") && name.ends_with(".xml") {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            let start = xml
+                .find("<pivotCacheDefinition")
+                .ok_or_else(|| "invalid pivot cache definition".to_owned())?;
+            let end = xml[start..]
+                .find('>')
+                .map(|end| start + end + 1)
+                .ok_or_else(|| "invalid pivot cache definition".to_owned())?;
+            let tag = replace_xml_attribute(&xml[start..end], "refreshOnLoad", "1");
+            xml.replace_range(start..end, &tag);
+            for (old, new) in &state.pivot_renames {
+                xml = xml.replace(
+                    &format!("name=\"{}\"", xml_escape(old)),
+                    &format!("name=\"{}\"", xml_escape(new)),
+                );
+            }
+            contents = xml.into_bytes();
+        } else if name.starts_with("xl/tables/table") && name.ends_with(".xml") {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            if let Some(start) = xml.find("<table ") {
+                let end = xml[start..]
+                    .find('>')
+                    .map(|end| start + end + 1)
+                    .ok_or_else(|| "invalid table definition".to_owned())?;
+                let mut tag = xml[start..end].to_owned();
+                for (old, new) in &state.pivot_renames {
+                    if xml_attribute(&tag, "name").as_deref() == Some(old) {
+                        tag = replace_xml_attribute(&tag, "name", new);
+                        tag = replace_xml_attribute(&tag, "displayName", new);
+                    }
+                }
+                xml.replace_range(start..end, &tag);
+            }
+            contents = xml.into_bytes();
         }
         output
             .start_file(name, SimpleFileOptions::default())
@@ -2029,6 +2090,29 @@ fn read_tables(bytes: &[u8], worksheets: &[String]) -> PyResult<Vec<TableData>> 
         }
     }
     Ok(tables)
+}
+
+fn read_pivot_sources(bytes: &[u8]) -> PyResult<HashSet<String>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let mut sources = HashSet::new();
+    for index in 0..archive.len() {
+        let name = archive
+            .by_index(index)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?
+            .name()
+            .to_owned();
+        if !name.starts_with("xl/pivotCache/pivotCacheDefinition") || !name.ends_with(".xml") {
+            continue;
+        }
+        let xml = zip_text(&mut archive, &name)?;
+        for source in xml.split("<worksheetSource ").skip(1) {
+            if let Some(name) = xml_attribute(source, "name") {
+                sources.insert(name);
+            }
+        }
+    }
+    Ok(sources)
 }
 
 fn zip_text<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, name: &str) -> PyResult<String> {

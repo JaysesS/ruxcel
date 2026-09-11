@@ -327,6 +327,49 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
         assert b'totalsRowShown="1"' in archive.read("xl/tables/table1.xml")
 
 
+def test_open_edit_marks_pivot_cache_for_refresh() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write_matrix(
+        "A1",
+        [["Amount"], [1]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
+    package = BytesIO()
+    with ZipFile(BytesIO(workbook.to_bytes())) as source, ZipFile(package, "w") as target:
+        for name in source.namelist():
+            target.writestr(name, source.read(name))
+        target.writestr(
+            "xl/pivotCache/pivotCacheDefinition1.xml",
+            '<pivotCacheDefinition><cacheSource type="worksheet"><worksheetSource name="Sales"/></cacheSource></pivotCacheDefinition>',
+        )
+    edited = ruxcel.Workbook.open_edit_bytes(package.getvalue())
+    table = edited.worksheet("Report").table("Sales")
+    invalid = table.spec
+    invalid.range = "A1:B2"
+
+    # Act
+    with pytest.raises(ValueError, match="Pivot source"):
+        table.apply_spec(invalid)
+
+    # Assert
+    assert table.name == "Sales"
+
+    # Act
+    renamed = table.spec
+    renamed.name = "Revenue"
+    table.apply_spec(renamed)
+    with ZipFile(BytesIO(edited.to_bytes())) as archive:
+        pivot = archive.read("xl/pivotCache/pivotCacheDefinition1.xml")
+        table_xml = archive.read("xl/tables/table1.xml")
+
+    # Assert
+    assert b'refreshOnLoad="1"' in pivot
+    assert b'name="Revenue"' in pivot
+    assert b'displayName="Revenue"' in table_xml
+
+
 def test_worksheet_writes_links_and_excel_errors() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

@@ -58,3 +58,4 @@
 - [34 — Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md): поддерживаемые A1-ссылки и row metadata сдвигаются после `commit()`.
 - [35 — Создание и чтение Excel Table](issues/35-create-and-read-excel-table.md): native Table создаётся над данными и читается после round-trip.
 - [36 — Изменение, totals и сортировка Excel Table](issues/36-edit-totals-and-sort-excel-table.md): TableSpec применяется атомарно, totals и стабильная сортировка поддержаны.
+- [37 — Совместимость Pivot table и sortState](issues/37-preserve-pivot-tables-and-sort-state.md): Pivot parts и sortState сохраняются, cache обновляется для refresh.
