@@ -18,6 +18,8 @@
   новая Table не сериализуется в исходный OOXML package.
 - [15 — Pivot range source и package consistency не валидируются](issues/15-pivot-range-source-and-package-validation.md):
   обычный Pivot source range и связи Pivot parts не моделируются полностью.
+- [16 — Template.render теряет origin открытого XLSX](issues/16-template-render-loses-opened-package-origin.md):
+  результат Template из open_edit не сохраняет OOXML package origin.
 
 - [01 — Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md):
   font и number format из `Style` теряются в созданном XLSX и при best-effort edit.

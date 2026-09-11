@@ -59,3 +59,4 @@
 - [35 — Создание и чтение Excel Table](issues/35-create-and-read-excel-table.md): native Table создаётся над данными и читается после round-trip.
 - [36 — Изменение, totals и сортировка Excel Table](issues/36-edit-totals-and-sort-excel-table.md): TableSpec применяется атомарно, totals и стабильная сортировка поддержаны.
 - [37 — Совместимость Pivot table и sortState](issues/37-preserve-pivot-tables-and-sort-state.md): Pivot parts и sortState сохраняются, cache обновляется для refresh.
+- [38 — Template scalar rendering](issues/38-template-scalar-rendering.md): immutable Template рендерит typed scalars и interpolation в независимую Workbook.

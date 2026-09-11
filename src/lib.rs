@@ -47,6 +47,7 @@ struct OpenOptions {
     warn_on_unsupported_artifacts: bool,
 }
 
+#[derive(Clone)]
 struct WorkbookState {
     worksheets: Vec<String>,
     values: HashMap<(usize, usize, usize), CellValue>,
@@ -149,6 +150,11 @@ struct SortKey {
 struct ExcelTable {
     index: usize,
     state: Rc<RefCell<WorkbookState>>,
+}
+
+#[pyclass(unsendable)]
+struct Template {
+    state: WorkbookState,
 }
 
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
@@ -762,6 +768,115 @@ impl ExcelTable {
         state.tables[self.index] = updated;
         Ok(())
     }
+}
+
+#[pymethods]
+impl Template {
+    #[classmethod]
+    fn compile(_: &Bound<'_, PyType>, workbook: PyRef<'_, Workbook>) -> Self {
+        Self {
+            state: workbook.state.borrow().clone(),
+        }
+    }
+
+    fn render(&self, context: &Bound<'_, PyDict>) -> PyResult<Workbook> {
+        let mut state = self.state.clone();
+        for value in state.values.values_mut() {
+            let CellValue::Text(text) = value else {
+                continue;
+            };
+            *value = render_template_text(text, context)?;
+        }
+        Ok(Workbook {
+            state: Rc::new(RefCell::new(state)),
+            origin: None,
+        })
+    }
+}
+
+fn render_template_text(text: &str, context: &Bound<'_, PyDict>) -> PyResult<CellValue> {
+    let text = text.replace("{{{{", "\u{1}").replace("}}}}", "\u{2}");
+    let Some(_) = text.find("{{") else {
+        if text.contains("}}") {
+            return Err(PyValueError::new_err("Template: malformed placeholder"));
+        }
+        return Ok(CellValue::Text(
+            text.replace('\u{1}', "{{").replace('\u{2}', "}}"),
+        ));
+    };
+    let mut output = String::new();
+    let mut remaining = text.as_str();
+    let mut only = None;
+    while let Some(start) = remaining.find("{{") {
+        output.push_str(&remaining[..start]);
+        let after = &remaining[start + 2..];
+        let end = after
+            .find("}}")
+            .ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
+        let path = after[..end].trim();
+        if path.is_empty() || !path.starts_with("root.") {
+            return Err(PyValueError::new_err("Template: malformed placeholder"));
+        }
+        let value = template_path(context, &path[5..])?;
+        if start == 0 && end + 2 == remaining.len() && output.is_empty() && only.is_none() {
+            only = Some(value);
+        } else {
+            output.push_str(&template_interpolation(&value)?);
+        }
+        remaining = &after[end + 2..];
+    }
+    if remaining.contains("}}") {
+        return Err(PyValueError::new_err("Template: malformed placeholder"));
+    }
+    output.push_str(remaining);
+    match only {
+        Some(value) if output.is_empty() => template_cell_value(&value),
+        _ => Ok(CellValue::Text(
+            output.replace('\u{1}', "{{").replace('\u{2}', "}}"),
+        )),
+    }
+}
+
+fn template_cell_value(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
+    let datetime = PyModule::import(value.py(), "datetime")?;
+    if value.is_instance(&datetime.getattr("datetime")?)? {
+        return Ok(CellValue::DateTime(datetime_from_python(value)?));
+    }
+    if value.is_instance(&datetime.getattr("date")?)? {
+        return Ok(CellValue::Date(date_from_python(value)?));
+    }
+    cell_value_from_python(value)
+}
+
+fn template_path<'py>(context: &Bound<'py, PyDict>, path: &str) -> PyResult<Bound<'py, PyAny>> {
+    let mut value: Bound<'py, PyAny> = context
+        .get_item(path.split('.').next().unwrap())?
+        .ok_or_else(|| PyValueError::new_err("Template: missing path"))?;
+    for part in path.split('.').skip(1) {
+        value = value
+            .cast::<PyDict>()?
+            .get_item(part)?
+            .ok_or_else(|| PyValueError::new_err("Template: missing path"))?;
+    }
+    Ok(value)
+}
+
+fn template_interpolation(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    if value.is_none() {
+        return Ok(String::new());
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Ok(if value.extract::<bool>()? {
+            "TRUE"
+        } else {
+            "FALSE"
+        }
+        .to_owned());
+    }
+    if value.is_instance(&PyModule::import(value.py(), "datetime")?.getattr("datetime")?)? {
+        return value.call_method0("isoformat")?.extract();
+    }
+    Ok(value.str()?.to_str()?.to_owned())
 }
 
 #[pymethods]
@@ -5485,6 +5600,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<TableSpec>()?;
     module.add_class::<SortKey>()?;
     module.add_class::<ExcelTable>()?;
+    module.add_class::<Template>()?;
     module.add_class::<Style>()?;
     module.add_class::<Font>()?;
     module.add_class::<Worksheet>()?;

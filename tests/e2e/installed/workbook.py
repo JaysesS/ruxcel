@@ -370,6 +370,28 @@ def test_open_edit_marks_pivot_cache_for_refresh() -> None:
     assert b'displayName="Revenue"' in table_xml
 
 
+def test_template_renders_scalar_placeholders() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", text="{{ root.customer.name }}")
+    worksheet.write("A2", text="Total: {{ root.amount }}")
+    worksheet.write("A3", text="{{ root.amount }}")
+    template = ruxcel.Template.compile(source)
+
+    # Act
+    rendered = template.render({"customer": {"name": "Ada"}, "amount": 7, "unused": True})
+
+    # Assert
+    result = rendered.worksheet("Report")
+    assert result.cell("A1").value == "Ada"
+    assert result.cell("A2").value == "Total: 7"
+    assert result.cell("A3").number == 7
+    assert source.worksheet("Report").cell("A3").value == "{{ root.amount }}"
+    with pytest.raises(ValueError, match="missing path"):
+        template.render({"customer": {"name": "Ada"}})
+
+
 def test_worksheet_writes_links_and_excel_errors() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
