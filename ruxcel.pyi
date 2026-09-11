@@ -33,8 +33,23 @@ class ExcelError(Enum):
     NA = "#N/A"
 
 
+class LoadLimits:
+    def __init__(
+        self,
+        *,
+        max_compressed_bytes: int = 100 * 1024 * 1024,
+        max_uncompressed_bytes: int = 1024 * 1024 * 1024,
+        max_compression_ratio: int = 100,
+        max_xml_depth: int = 128,
+    ) -> None: ...
+
+
 class OpenOptions:
-    def __init__(self, warn_on_unsupported_artifacts: bool = True) -> None: ...
+    def __init__(
+        self,
+        warn_on_unsupported_artifacts: bool = True,
+        load_limits: LoadLimits | None = None,
+    ) -> None: ...
 
 
 class BatchConfig:
@@ -189,10 +204,12 @@ class Workbook:
     def new(cls, named_styles: Mapping[str, Style] | None = None) -> Workbook: ...
 
     @classmethod
-    def open_read_bytes(cls, bytes: bytes) -> ReadWorkbook: ...
+    def open_read_bytes(
+        cls, bytes: bytes, options: OpenOptions | None = None
+    ) -> ReadWorkbook: ...
 
     @classmethod
-    def open_read(cls, path: _Path) -> ReadWorkbook: ...
+    def open_read(cls, path: _Path, options: OpenOptions | None = None) -> ReadWorkbook: ...
 
     @classmethod
     def open_edit_bytes(

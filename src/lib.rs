@@ -22,7 +22,8 @@ use arrow_cast::cast;
 use arrow_schema::{DataType, TimeUnit};
 use calamine::{Data, Reader, Xlsx};
 use pyo3::exceptions::{
-    PyAttributeError, PyImportError, PyRuntimeError, PyTypeError, PyUserWarning, PyValueError,
+    PyAttributeError, PyImportError, PyOSError, PyRuntimeError, PyTypeError, PyUserWarning,
+    PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
@@ -45,6 +46,16 @@ struct Workbook {
 #[pyclass(skip_from_py_object)]
 struct OpenOptions {
     warn_on_unsupported_artifacts: bool,
+    load_limits: LoadLimits,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct LoadLimits {
+    max_compressed_bytes: u64,
+    max_uncompressed_bytes: u64,
+    max_compression_ratio: u64,
+    max_xml_depth: usize,
 }
 
 #[derive(Clone)]
@@ -363,29 +374,49 @@ impl Workbook {
     }
 
     #[classmethod]
-    fn open_read_bytes(_: &Bound<'_, PyType>, bytes: &[u8]) -> PyResult<ReadWorkbook> {
+    #[pyo3(signature = (bytes, options=None))]
+    fn open_read_bytes(
+        _: &Bound<'_, PyType>,
+        bytes: &[u8],
+        options: Option<&OpenOptions>,
+    ) -> PyResult<ReadWorkbook> {
         let bytes = bytes.to_vec();
+        validate_load_limits(
+            &bytes,
+            options.map_or(&LoadLimits::default(), |options| &options.load_limits),
+            "open_read",
+        )?;
         let mut workbook = Xlsx::new(Cursor::new(&bytes))
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
         Ok(ReadWorkbook {
-            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(
-                &mut workbook,
-                &bytes,
-            )?)),
+            state: Rc::new(RefCell::new(
+                WorkbookState::from_xlsx(&mut workbook, &bytes)
+                    .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?,
+            )),
         })
     }
 
     #[classmethod]
-    fn open_read(_: &Bound<'_, PyType>, path: PathBuf) -> PyResult<ReadWorkbook> {
-        let bytes =
-            std::fs::read(path).map_err(|error| PyValueError::new_err(error.to_string()))?;
+    #[pyo3(signature = (path, options=None))]
+    fn open_read(
+        _: &Bound<'_, PyType>,
+        path: PathBuf,
+        options: Option<&OpenOptions>,
+    ) -> PyResult<ReadWorkbook> {
+        let bytes = std::fs::read(path)
+            .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
+        validate_load_limits(
+            &bytes,
+            options.map_or(&LoadLimits::default(), |options| &options.load_limits),
+            "open_read",
+        )?;
         let mut workbook = Xlsx::new(Cursor::new(&bytes))
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
         Ok(ReadWorkbook {
-            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(
-                &mut workbook,
-                &bytes,
-            )?)),
+            state: Rc::new(RefCell::new(
+                WorkbookState::from_xlsx(&mut workbook, &bytes)
+                    .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?,
+            )),
         })
     }
 
@@ -398,18 +429,23 @@ impl Workbook {
         py: Python<'_>,
     ) -> PyResult<Self> {
         let origin = bytes.to_vec();
+        validate_load_limits(
+            &origin,
+            options.map_or(&LoadLimits::default(), |options| &options.load_limits),
+            "open_edit",
+        )?;
         warn_unsupported_artifacts(
             py,
             &origin,
             options.is_none_or(|options| options.warn_on_unsupported_artifacts),
         )?;
         let mut workbook = Xlsx::new(Cursor::new(&origin))
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
         Ok(Self {
-            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(
-                &mut workbook,
-                &origin,
-            )?)),
+            state: Rc::new(RefCell::new(
+                WorkbookState::from_xlsx(&mut workbook, &origin)
+                    .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?,
+            )),
             origin: Some(origin),
         })
     }
@@ -422,20 +458,25 @@ impl Workbook {
         options: Option<&OpenOptions>,
         py: Python<'_>,
     ) -> PyResult<Self> {
-        let origin =
-            std::fs::read(path).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let origin = std::fs::read(path)
+            .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
+        validate_load_limits(
+            &origin,
+            options.map_or(&LoadLimits::default(), |options| &options.load_limits),
+            "open_edit",
+        )?;
         warn_unsupported_artifacts(
             py,
             &origin,
             options.is_none_or(|options| options.warn_on_unsupported_artifacts),
         )?;
         let mut workbook = Xlsx::new(Cursor::new(&origin))
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
         Ok(Self {
-            state: Rc::new(RefCell::new(WorkbookState::from_xlsx(
-                &mut workbook,
-                &origin,
-            )?)),
+            state: Rc::new(RefCell::new(
+                WorkbookState::from_xlsx(&mut workbook, &origin)
+                    .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?,
+            )),
             origin: Some(origin),
         })
     }
@@ -484,11 +525,132 @@ impl Workbook {
 #[pymethods]
 impl OpenOptions {
     #[new]
-    #[pyo3(signature = (warn_on_unsupported_artifacts=true))]
-    fn new(warn_on_unsupported_artifacts: bool) -> Self {
+    #[pyo3(signature = (warn_on_unsupported_artifacts=true, load_limits=None))]
+    fn new(
+        warn_on_unsupported_artifacts: bool,
+        load_limits: Option<PyRef<'_, LoadLimits>>,
+    ) -> Self {
         Self {
             warn_on_unsupported_artifacts,
+            load_limits: load_limits.map_or_else(LoadLimits::default, |limits| limits.clone()),
         }
+    }
+}
+
+impl Default for LoadLimits {
+    fn default() -> Self {
+        Self {
+            max_compressed_bytes: 100 * 1024 * 1024,
+            max_uncompressed_bytes: 1024 * 1024 * 1024,
+            max_compression_ratio: 100,
+            max_xml_depth: 128,
+        }
+    }
+}
+
+#[pymethods]
+impl LoadLimits {
+    #[new]
+    #[pyo3(signature = (max_compressed_bytes=100 * 1024 * 1024, max_uncompressed_bytes=1024 * 1024 * 1024, max_compression_ratio=100, max_xml_depth=128))]
+    fn new(
+        max_compressed_bytes: u64,
+        max_uncompressed_bytes: u64,
+        max_compression_ratio: u64,
+        max_xml_depth: usize,
+    ) -> PyResult<Self> {
+        if max_compressed_bytes == 0
+            || max_uncompressed_bytes == 0
+            || max_compression_ratio == 0
+            || max_xml_depth == 0
+        {
+            return Err(PyValueError::new_err("LoadLimits: values must be positive"));
+        }
+        Ok(Self {
+            max_compressed_bytes,
+            max_uncompressed_bytes,
+            max_compression_ratio,
+            max_xml_depth,
+        })
+    }
+}
+
+fn validate_load_limits(bytes: &[u8], limits: &LoadLimits, operation: &str) -> PyResult<()> {
+    if bytes.len() as u64 > limits.max_compressed_bytes {
+        return Err(PyOSError::new_err(format!(
+            "{operation}: XLSX exceeds compressed size limit"
+        )));
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyOSError::new_err(format!("{operation}: invalid XLSX: {error}")))?;
+    let mut uncompressed = 0_u64;
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index(index)
+            .map_err(|error| PyOSError::new_err(format!("{operation}: invalid XLSX: {error}")))?;
+        if file.size()
+            > file
+                .compressed_size()
+                .saturating_mul(limits.max_compression_ratio)
+        {
+            return Err(PyOSError::new_err(format!(
+                "{operation}: XLSX exceeds compression ratio limit"
+            )));
+        }
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = file.read(&mut buffer).map_err(|error| {
+                PyOSError::new_err(format!("{operation}: invalid XLSX: {error}"))
+            })?;
+            if read == 0 {
+                break;
+            }
+            uncompressed = uncompressed.checked_add(read as u64).ok_or_else(|| {
+                PyOSError::new_err(format!("{operation}: XLSX exceeds uncompressed size limit"))
+            })?;
+            if uncompressed > limits.max_uncompressed_bytes {
+                return Err(PyOSError::new_err(format!(
+                    "{operation}: XLSX exceeds uncompressed size limit"
+                )));
+            }
+        }
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyOSError::new_err(format!("{operation}: invalid XLSX: {error}")))?;
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index(index)
+            .map_err(|error| PyOSError::new_err(format!("{operation}: invalid XLSX: {error}")))?;
+        if file.name().ends_with(".xml") || file.name().ends_with(".rels") {
+            validate_xml_depth(file, limits.max_xml_depth, operation)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_xml_depth<R: Read>(source: R, limit: usize, operation: &str) -> PyResult<()> {
+    let mut reader = XmlReader::from_reader(BufReader::new(source));
+    let mut depth = 0_usize;
+    let mut buffer = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buffer) {
+            Ok(Event::Start(_)) => {
+                depth += 1;
+                if depth > limit {
+                    return Err(PyOSError::new_err(format!(
+                        "{operation}: XML exceeds nesting depth limit"
+                    )));
+                }
+            }
+            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::Eof) => return Ok(()),
+            Err(error) => {
+                return Err(PyOSError::new_err(format!(
+                    "{operation}: invalid XML: {error}"
+                )))
+            }
+            _ => {}
+        }
+        buffer.clear();
     }
 }
 
@@ -5975,6 +6137,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ReadWorkbook>()?;
     module.add_class::<Workbook>()?;
     module.add_class::<OpenOptions>()?;
+    module.add_class::<LoadLimits>()?;
     module.add_class::<TableSpec>()?;
     module.add_class::<SortKey>()?;
     module.add_class::<ExcelTable>()?;

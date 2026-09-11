@@ -61,3 +61,4 @@
 - [37 — Совместимость Pivot table и sortState](issues/37-preserve-pivot-tables-and-sort-state.md): Pivot parts и sortState сохраняются, cache обновляется для refresh.
 - [38 — Template scalar rendering](issues/38-template-scalar-rendering.md): immutable Template рендерит typed scalars и interpolation в независимую Workbook.
 - [39 — Template repeating rows](issues/39-template-repeating-rows.md): Template разворачивает row blocks, включая Link, и валидирует конфликтующие структуры.
+- [40 — Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md): LoadLimits защищает Workbook open API, а ZIP/XML seam и desktop checklist фиксируют совместимость.

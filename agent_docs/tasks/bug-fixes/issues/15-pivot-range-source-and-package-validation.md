@@ -16,3 +16,10 @@ Pivot с обычным `worksheetSource/@sheet` и `@ref` не попадает
 - [ ] Reader хранит source range и output sheet Pivot по resolved OOXML parts.
 - [ ] Structural edit, затрагивающий range source Pivot, завершается ValueError до изменения.
 - [ ] Несогласованный Pivot package завершается ошибкой до сохранения.
+
+## Comments
+
+`tests/e2e/installed/workbook.py::test_open_edit_marks_pivot_cache_for_refresh`
+синтезирует `pivotCacheDefinition1.xml` без relationship и content type. Его
+нельзя включить в независимую package validation, пока Pivot fixture не станет
+согласованным OOXML package.

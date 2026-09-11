@@ -5,12 +5,49 @@ from datetime import UTC, date, datetime
 from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
+from posixpath import dirname, normpath
 from zipfile import ZipFile
+from xml.etree import ElementTree
 
 import pytest
 import numpy
 
 import ruxcel
+
+
+def assert_package_relationships(data: bytes) -> None:
+    with ZipFile(BytesIO(data)) as archive:
+        names = set(archive.namelist())
+        content_types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+        overrides = {
+            item.attrib["PartName"].lstrip("/")
+            for item in content_types
+            if item.tag.endswith("Override")
+        }
+        defaults = {
+            item.attrib["Extension"]
+            for item in content_types
+            if item.tag.endswith("Default")
+        }
+        assert all(
+            name == "[Content_Types].xml"
+            or name in overrides
+            or name.rsplit(".", 1)[-1] in defaults
+            for name in names
+        )
+        for relationship in (name for name in names if name.endswith(".rels")):
+            root = ElementTree.fromstring(archive.read(relationship))
+            base = "" if relationship == "_rels/.rels" else dirname(dirname(relationship))
+            ids: set[str] = set()
+            for item in root:
+                identifier = item.attrib["Id"]
+                assert identifier not in ids
+                ids.add(identifier)
+                if item.get("TargetMode") == "External":
+                    continue
+                target = item.attrib["Target"]
+                target = target.lstrip("/") if target.startswith("/") else normpath(f"{base}/{target}")
+                assert target in names
 
 
 def test_workbook_creates_named_worksheet() -> None:
@@ -503,6 +540,43 @@ def test_open_edit_warns_for_unsupported_ooxml_artifacts() -> None:
             ruxcel.OpenOptions(warn_on_unsupported_artifacts=False),
         )
     assert not captured
+
+
+def test_open_rejects_load_limit_excesses() -> None:
+    # Arrange
+    package = BytesIO()
+    with ZipFile(package, "w") as archive:
+        archive.writestr("xl/large.xml", "x" * 128)
+    options = ruxcel.OpenOptions(
+        load_limits=ruxcel.LoadLimits(max_uncompressed_bytes=64),
+    )
+
+    # Act / Assert
+    with pytest.raises(OSError, match="open_read: XLSX exceeds uncompressed size limit"):
+        ruxcel.Workbook.open_read_bytes(package.getvalue(), options)
+    with pytest.raises(ValueError, match="values must be positive"):
+        ruxcel.LoadLimits(max_xml_depth=0)
+
+
+def test_workbook_packages_have_consistent_relationships() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", text="source")
+
+    # Act
+    created = source.to_bytes()
+    no_op = ruxcel.Workbook.open_edit_bytes(created).to_bytes()
+    edited = ruxcel.Workbook.open_edit_bytes(no_op)
+    edited.worksheet("Report").write("A1", text="edited")
+    edited_once = edited.to_bytes()
+    edited_twice = ruxcel.Workbook.open_edit_bytes(edited_once).to_bytes()
+
+    # Assert
+    assert_package_relationships(created)
+    assert_package_relationships(no_op)
+    assert_package_relationships(edited_once)
+    assert_package_relationships(edited_twice)
 
 
 def test_worksheet_applies_direct_number_formats() -> None:
