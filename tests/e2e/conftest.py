@@ -40,8 +40,18 @@ def installed_python(
         check=True,
         env=environment,
     )
+    distribution = distributions[request.param].as_uri()
     subprocess.run(
-        ["uv", "pip", "install", "--python", str(python), str(distributions[request.param])],
+        [
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            str(python),
+            f"ruxcel[pandas,polars] @ {distribution}",
+            "pandas-stubs",
+            "pyarrow-stubs",
+        ],
         check=True,
         env=environment,
     )

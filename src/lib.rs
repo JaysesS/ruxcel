@@ -1190,7 +1190,7 @@ fn render_template_block(
                 (CellValue::Text(text), Some(index)) => render_template_text_with_item(
                     text,
                     context,
-                    Some(&items[index].bind(context.py())),
+                    Some(items[index].bind(context.py())),
                 )?,
                 _ => value.clone(),
             };
@@ -1643,7 +1643,7 @@ impl RowBatch {
                     .cloned()
                     .map(|cell| Py::new(py, cell))
                     .collect::<PyResult<Vec<_>>>()?;
-                Ok(pyo3::types::PyTuple::new(py, cells)?)
+                pyo3::types::PyTuple::new(py, cells)
             })
             .collect::<PyResult<Vec<_>>>()?;
         Ok(pyo3::types::PyTuple::new(py, rows)?.unbind().into())
@@ -4110,7 +4110,7 @@ fn scan_batch_rows<R: Read + std::io::Seek>(
                         .ok_or_else(|| "scan_batches: cell without reference".to_owned())?;
                     let (_row, column) =
                         cell_position(&reference).map_err(|error| error.to_string())?;
-                    if column + 1 >= start_column && column + 1 <= end_column {
+                    if column + 1 >= start_column && column < end_column {
                         current_cell = Some(XmlCell {
                             row: _row,
                             column,
@@ -4347,12 +4347,8 @@ fn xml_batch_cell(
         let formula = xml_unescape(&formula);
         let formula = if formula.is_empty() {
             let (source_row, source_column, source) = shared_formulas
-                .get(
-                    &cell
-                        .shared_index
-                        .ok_or_else(|| "scan_batches: empty formula")?,
-                )
-                .ok_or_else(|| "scan_batches: shared formula anchor is missing")?;
+                .get(&cell.shared_index.ok_or("scan_batches: empty formula")?)
+                .ok_or("scan_batches: shared formula anchor is missing")?;
             translate_formula(
                 source,
                 cell.row as isize - *source_row as isize,
@@ -6124,7 +6120,7 @@ mod tests {
     use calamine::{Reader, Xlsx};
     use rust_xlsxwriter::Workbook as XlsxWorkbook;
 
-    use super::{translate_formula, CellValue, Workbook, WorkbookState};
+    use super::{translate_formula, CellValue, Workbook, WorkbookDefaults, WorkbookState};
 
     #[test]
     fn expands_shared_formula_references() {
@@ -6148,11 +6144,14 @@ mod tests {
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
                 tables: Vec::new(),
+                pivot_sources: HashSet::new(),
+                pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
+                defaults: WorkbookDefaults::default(),
             })),
             origin: None,
         };
@@ -6177,11 +6176,14 @@ mod tests {
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
                 tables: Vec::new(),
+                pivot_sources: HashSet::new(),
+                pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
+                defaults: WorkbookDefaults::default(),
             })),
             origin: None,
         };
@@ -6208,11 +6210,14 @@ mod tests {
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
                 tables: Vec::new(),
+                pivot_sources: HashSet::new(),
+                pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
+                defaults: WorkbookDefaults::default(),
             })),
             origin: None,
         };

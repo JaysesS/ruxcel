@@ -6,11 +6,12 @@ from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
 from posixpath import dirname, normpath
-from zipfile import ZipFile
+from typing import Any
 from xml.etree import ElementTree
+from zipfile import ZipFile
 
-import pytest
 import numpy
+import pytest
 
 import ruxcel
 
@@ -85,9 +86,11 @@ def test_worksheet_writes_text() -> None:
     assert worksheet.cell("A1").value == "Hello"
     assert reopened.worksheet("Report").cell("A1").value == "Hello"
     with pytest.raises(TypeError):
-        worksheet.write("A1")
+        worksheet.write("A1")  # type: ignore[call-overload]  # intentional invalid call
     with pytest.raises(TypeError):
-        worksheet.write("A1", text="Hello", number=1)
+        worksheet.write(  # type: ignore[call-overload]  # intentional invalid call
+            "A1", text="Hello", number=1
+        )
 
 
 def test_worksheet_writes_number() -> None:
@@ -182,7 +185,7 @@ def test_workbook_defaults_format_semantic_values() -> None:
     worksheet.write("A2", money=2)
     worksheet.write("A3", percent=0.5)
     worksheet.write("A4", date=date(2026, 9, 7))
-    worksheet.write("A5", datetime=datetime(2026, 9, 7, 12, 30))
+    worksheet.write("A5", datetime=datetime(2026, 9, 7, 12, 30, tzinfo=UTC))
     worksheet.write("A6", time=time(12, 30))
     worksheet.write("A7", money=2, style=ruxcel.Style(number_format="0.000"))
     restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
@@ -396,7 +399,9 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
     assert worksheet.cell("B2").link == "https://example.com"
     assert worksheet.cell("A3").number == 2
     assert worksheet.cell("B3").formula == "=1"
-    assert worksheet.cell("B3").style.font.bold is True
+    font = worksheet.cell("B3").style.font
+    assert font is not None
+    assert font.bold is True
     assert table.spec.totals == {"Rank": "sum"}
     with ZipFile(BytesIO(workbook.to_bytes())) as archive:
         assert b'totalsRowShown="1"' in archive.read("xl/tables/table1.xml")
@@ -534,7 +539,8 @@ def test_worksheet_writes_links_and_excel_errors() -> None:
     with ZipFile(BytesIO(result)) as archive:
         assert b'<c r="A2" t="e"><v>#N/A</v></c>' in archive.read("xl/worksheets/sheet1.xml")
     with pytest.raises(TypeError):
-        worksheet.write("A3", error="#N/A")
+        # The runtime error contract deliberately rejects plain strings here.
+        worksheet.write("A3", error="#N/A")  # type: ignore[call-overload]
 
 
 def test_workbook_opens_existing_file_for_editing(tmp_path: Path) -> None:
@@ -674,8 +680,10 @@ def test_cell_patches_nested_font_values() -> None:
     worksheet.cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
 
     # Assert
-    assert worksheet.cell("A1").style.font.bold is True
-    assert worksheet.cell("A1").style.font.color == "#112233"
+    font = worksheet.cell("A1").style.font
+    assert font is not None
+    assert font.bold is True
+    assert font.color == "#112233"
 
 
 def test_worksheet_serializes_layout_and_freeze_panes() -> None:
@@ -759,7 +767,7 @@ def test_worksheet_batch_writes_snapshot_values() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
-    row = ["first", 2]
+    row: list[str | int] = ["first", 2]
 
     # Act
     worksheet.write_row("A1", row)
@@ -898,7 +906,7 @@ def test_scan_batches_reads_formula_and_closes_early() -> None:
     assert formula.formula == "=1+1"
     assert formula.has_cached_value
     with pytest.raises(TypeError):
-        formula.value = "changed"
+        formula.value = "changed"  # type: ignore[misc]  # BatchCell is immutable
 
 
 @pytest.mark.parametrize(
@@ -913,7 +921,7 @@ def test_scan_batches_reads_formula_and_closes_early() -> None:
 )
 def test_worksheet_writes_numpy_matrix_scalars(
     dtype: str,
-    expected_value: bool | float | int,
+    expected_value: bool | float,
     expected_type: ruxcel.CellType,
 ) -> None:
     # Arrange
@@ -956,7 +964,7 @@ def test_worksheet_writes_numpy_matrix_scalars(
         "big_endian",
     ],
 )
-def test_worksheet_rejects_unsupported_numpy_buffers(values) -> None:
+def test_worksheet_rejects_unsupported_numpy_buffers(values: Any) -> None:
     # Arrange
     worksheet = ruxcel.Workbook.new().add_worksheet("Report")
 
@@ -982,7 +990,7 @@ def test_range_fill_and_style_operations_preserve_order() -> None:
     assert worksheet.cell("B2").number == 1
     assert worksheet.cell("A1").style.number_format == "0.00"
     assert worksheet.cell("B1").style.number_format == "0.000"
-    assert worksheet.fill_range("C1:C2", 2) is None
+    worksheet.fill_range("C1:C2", 2)
     assert worksheet.cell("C2").number == 2
 
 

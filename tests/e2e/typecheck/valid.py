@@ -1,7 +1,11 @@
 from array import array
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import assert_type
+
+import pandas
+import polars
+import pyarrow
 
 import ruxcel
 
@@ -29,9 +33,10 @@ worksheet.write("A5", boolean=True)
 worksheet.write("A6", blank=True)
 worksheet.write("A7", date=date(2026, 9, 8))
 worksheet.write("A8", datetime=datetime(2026, 9, 8, 12, 0, tzinfo=UTC))
-worksheet.write("A9", formula="=1+1")
-worksheet.write("A10", link="https://example.com")
-worksheet.write("A11", error=ruxcel.ExcelError.NA)
+worksheet.write("A9", time=time(12, 0))
+worksheet.write("A10", formula="=1+1")
+worksheet.write("A11", link="https://example.com")
+worksheet.write("A12", error=ruxcel.ExcelError.NA)
 
 cell = worksheet.cell("A2")
 assert_type(cell, ruxcel.Cell)
@@ -70,8 +75,27 @@ worksheet.fill_range("C1:C2", "text")
 worksheet.write_row("A1", ["text", 1, True, None])
 worksheet.write_column("A2", ["text", 1, True, None])
 worksheet.write_matrix("B2", [["text", 1], [True, None]])
+assert_type(
+    worksheet.write_matrix("B2", [["text"]], table=ruxcel.TableSpec(headers=["value"])),
+    ruxcel.ExcelTable,
+)
 buffer = memoryview(array("i", [1, 2, 3, 4])).cast("B").cast("i", shape=(2, 2))
 worksheet.write_matrix("D2", buffer)
+assert_type(worksheet.write_dataframe("A1", pyarrow.table({"value": [1]})), None)
+assert_type(
+    worksheet.write_dataframe(
+        "A1", pyarrow.record_batch({"value": [1]}), table=ruxcel.TableSpec(headers=["value"])
+    ),
+    ruxcel.ExcelTable,
+)
+assert_type(worksheet.write_dataframe("A1", pandas.DataFrame({"value": [1]})), None)
+assert_type(worksheet.write_dataframe("A1", polars.DataFrame({"value": [1]})), None)
+
+config = ruxcel.BatchConfig(2, "B", end_column="C")
+scanner = ruxcel.scan_batches(b"", sheet="Report", config=config)
+scanner.close()
+spec = ruxcel.TableSpec()
+spec.sort_by = [ruxcel.SortKey("value")]
 
 assert_type(workbook.to_bytes(), bytes)
 workbook.save(Path("report.xlsx"))

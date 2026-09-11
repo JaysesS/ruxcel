@@ -1,12 +1,19 @@
 from collections.abc import Buffer, Iterable, Mapping
 from datetime import date as _date
 from datetime import datetime as _datetime
+from datetime import time as _time
 from enum import Enum
 from os import PathLike
-from typing import Literal, overload
+from typing import Literal, Self, overload
+
+from pandas import DataFrame as _PandasDataFrame
+from polars import DataFrame as _PolarsDataFrame
+from pyarrow import RecordBatch as _RecordBatch
+from pyarrow import Table as _ArrowTable
 
 type _Path = str | PathLike[str]
 type _Scalar = str | int | float | bool | None
+type _DataFrame = _ArrowTable | _RecordBatch | _PandasDataFrame | _PolarsDataFrame
 
 __version__: str
 
@@ -68,9 +75,9 @@ class WorkbookDefaults:
 class BatchConfig:
     def __init__(
         self,
-        *,
         start_row: int = 1,
-        start_column: str = "A",
+        start_column: str | None = None,
+        *,
         end_column: str,
         batch_size: int = 1000,
         metadata: bool = False,
@@ -110,10 +117,11 @@ class RowBatch:
 
 
 class BatchScanner:
-    def __enter__(self) -> BatchScanner: ...
+    def __enter__(self) -> Self: ...
     def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None: ...
     def __iter__(self) -> BatchScanner: ...
     def __next__(self) -> RowBatch: ...
+    def close(self) -> None: ...
 
 
 def scan_batches(
@@ -192,6 +200,8 @@ class TableSpec:
     def range(self, value: str | None) -> None: ...
     @property
     def sort_by(self) -> list[SortKey]: ...
+    @sort_by.setter
+    def sort_by(self, value: Iterable[SortKey]) -> None: ...
 
 
 class SortKey:
@@ -307,6 +317,8 @@ class Worksheet:
         style: Style = ...,
     ) -> None: ...
     @overload
+    def write(self, address: str, *, time: _time | None, style: Style = ...) -> None: ...
+    @overload
     def write(self, address: str, *, formula: str | None, style: Style = ...) -> None: ...
     @overload
     def write(self, address: str, *, link: str | None, style: Style = ...) -> None: ...
@@ -321,15 +333,28 @@ class Worksheet:
 
     def write_row(self, address: str, values: Iterable[_Scalar]) -> None: ...
     def write_column(self, address: str, values: Iterable[_Scalar]) -> None: ...
+    @overload
     def write_matrix(
         self,
         address: str,
         values: Iterable[Iterable[_Scalar]] | Buffer,
-        table: TableSpec | None = None,
-    ) -> ExcelTable | None: ...
+        table: TableSpec,
+    ) -> ExcelTable: ...
+    @overload
+    def write_matrix(
+        self,
+        address: str,
+        values: Iterable[Iterable[_Scalar]] | Buffer,
+        table: None = None,
+    ) -> None: ...
+    @overload
     def write_dataframe(
-        self, address: str, values: object, table: TableSpec | None = None
-    ) -> ExcelTable | None: ...
+        self, address: str, values: _DataFrame, table: TableSpec
+    ) -> ExcelTable: ...
+    @overload
+    def write_dataframe(
+        self, address: str, values: _DataFrame, table: None = None
+    ) -> None: ...
 
 
 class Range:

@@ -1,7 +1,7 @@
 # 19: Публичные stubs расходятся с runtime
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Context
 
@@ -39,3 +39,10 @@ ADR-0005 требует полный и точный контракт устан
 Исправление вместе с [tech-debt/01](../../tech-debt/issues/01-public-stub-docstrings.md)
 разблокирует [tech-debt/09](../../tech-debt/issues/09-build-generated-api-docs.md),
 где `ruxcel.pyi` используется как источник API Reference.
+
+## Answer
+
+`ruxcel.pyi` синхронизирован с runtime для BatchScanner, TableSpec,
+BatchConfig, `Worksheet.write(time=...)`, matrix/dataframe return overloads и
+поддержанных dataframe classes. Положительные и отрицательные mypy/pyright
+примеры расширены и проверены через wheel и sdist с dataframe extras.

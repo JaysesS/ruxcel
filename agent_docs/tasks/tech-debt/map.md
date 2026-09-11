@@ -20,6 +20,7 @@
 
 ## Выполнено в указанном scope
 
+- [12: Make lint не проходит](issues/12-fix-make-lint.md) — resolved.
 - [02: README для пользователей и разработчиков](issues/02-readme-for-users-and-contributors.md) — resolved.
 - [03: Согласовать трекер Excel Engine](issues/03-reconcile-excel-engine-tracker.md) — resolved.
 - [05: Актуализировать трекеры фич](issues/05-audit-feature-trackers.md) — resolved.
