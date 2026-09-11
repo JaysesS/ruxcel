@@ -298,6 +298,35 @@ def test_add_table_with_headers_shifts_existing_table() -> None:
     assert worksheet.table("Later").spec.name == "Later"
 
 
+def test_excel_table_apply_spec_sorts_body_atomically() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    table = worksheet.write_matrix(
+        "A1",
+        [["Rank", "Note"], [2, "first"], [1, "second"], [2, "third"]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
+    worksheet.write("B2", formula="=1", style=ruxcel.Style(font=ruxcel.Font(bold=True)))
+    worksheet.write("B3", link="https://example.com")
+    spec = table.spec
+    spec.totals = {"Rank": "sum"}
+    spec.sort_by = [ruxcel.SortKey("Rank")]
+
+    # Act
+    table.apply_spec(spec)
+
+    # Assert
+    assert worksheet.cell("A2").number == 1
+    assert worksheet.cell("B2").link == "https://example.com"
+    assert worksheet.cell("A3").number == 2
+    assert worksheet.cell("B3").formula == "=1"
+    assert worksheet.cell("B3").style.font.bold is True
+    assert table.spec.totals == {"Rank": "sum"}
+    with ZipFile(BytesIO(workbook.to_bytes())) as archive:
+        assert b'totalsRowShown="1"' in archive.read("xl/tables/table1.xml")
+
+
 def test_worksheet_writes_links_and_excel_errors() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

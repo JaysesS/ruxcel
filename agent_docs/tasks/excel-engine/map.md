@@ -57,3 +57,4 @@
 - [33 — Formula groups](issues/33-formula-groups.md): shared groups materialize при edit, array и spill защищены проверками границ.
 - [34 — Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md): поддерживаемые A1-ссылки и row metadata сдвигаются после `commit()`.
 - [35 — Создание и чтение Excel Table](issues/35-create-and-read-excel-table.md): native Table создаётся над данными и читается после round-trip.
+- [36 — Изменение, totals и сортировка Excel Table](issues/36-edit-totals-and-sort-excel-table.md): TableSpec применяется атомарно, totals и стабильная сортировка поддержаны.

@@ -1,7 +1,7 @@
 # 36: Изменение, totals и сортировка Excel Table
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 35
 
 ## What to build
@@ -16,3 +16,11 @@ Blocked by: 35
 
 - [ ] `apply_spec` применяет допустимые totals/style/range изменения атомарно.
 - [ ] Сортировка сохраняет стабильный порядок и переносит вместе с ячейкой style, Formula и Link relationship.
+
+## Answer
+
+`ExcelTable.apply_spec()` валидирует новый range, headers, имя, totals и sort
+keys до изменения Workbook. `SortKey` стабильно сортирует body Table; blank
+всегда остаётся последним, а Formula, Error, Link и смешанные типы sort key
+отклоняются. При перемещении строки сохраняются её values, styles, formulas,
+links и pending patches; totals сериализуется в native Table metadata.

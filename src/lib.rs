@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -29,7 +30,9 @@ use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader as XmlReader;
-use rust_xlsxwriter::{Format, Formula, Table, TableColumn, Workbook as XlsxWorkbook, XlsxError};
+use rust_xlsxwriter::{
+    Format, Formula, Table, TableColumn, TableFunction, Workbook as XlsxWorkbook, XlsxError,
+};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -72,6 +75,8 @@ struct TableData {
     headers: Vec<String>,
     name: String,
     style: Option<String>,
+    totals: Option<HashMap<String, String>>,
+    sort_by: Vec<SortKeyData>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -121,6 +126,21 @@ struct TableSpec {
     header_first_row: bool,
     name: Option<String>,
     style: Option<String>,
+    totals: Option<HashMap<String, String>>,
+    range: Option<String>,
+    sort_by: Vec<SortKeyData>,
+}
+
+#[derive(Clone)]
+struct SortKeyData {
+    column: String,
+    descending: bool,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct SortKey {
+    data: SortKeyData,
 }
 
 #[pyclass(unsendable)]
@@ -458,12 +478,15 @@ impl OpenOptions {
 #[pymethods]
 impl TableSpec {
     #[new]
-    #[pyo3(signature = (headers=None, header_first_row=false, name=None, style=None))]
+    #[pyo3(signature = (headers=None, header_first_row=false, name=None, style=None, totals=None, range=None, sort_by=None))]
     fn new(
         headers: Option<Vec<String>>,
         header_first_row: bool,
         name: Option<String>,
         style: Option<String>,
+        totals: Option<HashMap<String, String>>,
+        range: Option<String>,
+        sort_by: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         if headers.is_some() && header_first_row {
             return Err(PyValueError::new_err(
@@ -478,17 +501,43 @@ impl TableSpec {
         if name.as_ref().is_some_and(String::is_empty) {
             return Err(PyValueError::new_err("TableSpec: name must not be empty"));
         }
+        if totals.as_ref().is_some_and(HashMap::is_empty) {
+            return Err(PyValueError::new_err("TableSpec: totals must not be empty"));
+        }
+        let sort_by = sort_by
+            .map(|sort_by| {
+                sort_by
+                    .try_iter()?
+                    .map(|key| Ok(key?.extract::<PyRef<'_, SortKey>>()?.data.clone()))
+                    .collect::<PyResult<Vec<_>>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             headers,
             header_first_row,
             name,
             style,
+            totals,
+            range,
+            sort_by,
         })
     }
 
     #[getter]
     fn headers(&self) -> Option<Vec<String>> {
         self.headers.clone()
+    }
+
+    #[setter]
+    fn set_headers(&mut self, headers: Option<Vec<String>>) -> PyResult<()> {
+        if headers.as_ref().is_some_and(Vec::is_empty) {
+            return Err(PyValueError::new_err(
+                "TableSpec: headers must not be empty",
+            ));
+        }
+        self.headers = headers;
+        Ok(())
     }
 
     #[getter]
@@ -501,9 +550,89 @@ impl TableSpec {
         self.name.clone()
     }
 
+    #[setter]
+    fn set_name(&mut self, name: Option<String>) -> PyResult<()> {
+        if name.as_ref().is_some_and(String::is_empty) {
+            return Err(PyValueError::new_err("TableSpec: name must not be empty"));
+        }
+        self.name = name;
+        Ok(())
+    }
+
     #[getter]
     fn style(&self) -> Option<String> {
         self.style.clone()
+    }
+
+    #[setter]
+    fn set_style(&mut self, style: Option<String>) {
+        self.style = style;
+    }
+
+    #[getter]
+    fn totals(&self) -> Option<HashMap<String, String>> {
+        self.totals.clone()
+    }
+
+    #[setter]
+    fn set_totals(&mut self, totals: Option<HashMap<String, String>>) -> PyResult<()> {
+        if totals.as_ref().is_some_and(HashMap::is_empty) {
+            return Err(PyValueError::new_err("TableSpec: totals must not be empty"));
+        }
+        self.totals = totals;
+        Ok(())
+    }
+
+    #[getter]
+    fn range(&self) -> Option<String> {
+        self.range.clone()
+    }
+
+    #[setter]
+    fn set_range(&mut self, range: Option<String>) {
+        self.range = range;
+    }
+
+    #[getter]
+    fn sort_by(&self) -> Vec<SortKey> {
+        self.sort_by
+            .iter()
+            .cloned()
+            .map(|data| SortKey { data })
+            .collect()
+    }
+
+    #[setter]
+    fn set_sort_by(&mut self, sort_by: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.sort_by = sort_by
+            .try_iter()?
+            .map(|key| Ok(key?.extract::<PyRef<'_, SortKey>>()?.data.clone()))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(())
+    }
+}
+
+#[pymethods]
+impl SortKey {
+    #[new]
+    #[pyo3(signature = (column, descending=false))]
+    fn new(column: String, descending: bool) -> PyResult<Self> {
+        if column.is_empty() {
+            return Err(PyValueError::new_err("SortKey: column must not be empty"));
+        }
+        Ok(Self {
+            data: SortKeyData { column, descending },
+        })
+    }
+
+    #[getter]
+    fn column(&self) -> String {
+        self.data.column.clone()
+    }
+
+    #[getter]
+    fn descending(&self) -> bool {
+        self.data.descending
     }
 }
 
@@ -522,6 +651,9 @@ impl ExcelTable {
             header_first_row: false,
             name: Some(table.name.clone()),
             style: table.style.clone(),
+            totals: table.totals.clone(),
+            range: Some(cell_range_reference(table)),
+            sort_by: table.sort_by.clone(),
         }
     }
 
@@ -533,6 +665,79 @@ impl ExcelTable {
             state: Rc::clone(&self.state),
         }
         .cell(cell_reference(table.first_row, table.first_column))
+    }
+
+    fn apply_spec(&self, spec: PyRef<'_, TableSpec>) -> PyResult<()> {
+        let mut state = self.state.borrow_mut();
+        let current = state.tables[self.index].clone();
+        let mut updated = current.clone();
+        if let Some(range) = &spec.range {
+            let (first_row, first_column, last_row, last_column) = cell_range(range)?;
+            updated.first_row = first_row;
+            updated.first_column = first_column;
+            updated.last_row = last_row;
+            updated.last_column = last_column;
+        }
+        if let Some(headers) = &spec.headers {
+            if headers.len() != updated.last_column - updated.first_column + 1 {
+                return Err(PyValueError::new_err(
+                    "ExcelTable.apply_spec: headers length must match range width",
+                ));
+            }
+            updated.headers = headers.clone();
+        }
+        if let Some(name) = &spec.name {
+            updated.name = name.clone();
+        }
+        updated.style = spec.style.clone();
+        updated.totals = spec.totals.clone();
+        updated.sort_by = spec.sort_by.clone();
+        if updated.totals.as_ref().is_some_and(|totals| {
+            totals.is_empty() || totals.keys().any(|name| !updated.headers.contains(name))
+        }) {
+            return Err(PyValueError::new_err(
+                "ExcelTable.apply_spec: totals must name existing columns",
+            ));
+        }
+        if updated.name.is_empty()
+            || !updated
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            || updated
+                .name
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_digit())
+            || state.tables.iter().enumerate().any(|(index, table)| {
+                index != self.index && table.name.eq_ignore_ascii_case(&updated.name)
+            })
+        {
+            return Err(PyValueError::new_err(
+                "ExcelTable.apply_spec: invalid or duplicate table name",
+            ));
+        }
+        if state.merges.iter().any(|merge| {
+            merge.sheet == updated.sheet
+                && merge.first_row <= updated.last_row
+                && updated.first_row <= merge.last_row
+                && merge.first_column <= updated.last_column
+                && updated.first_column <= merge.last_column
+        }) || state.tables.iter().enumerate().any(|(index, table)| {
+            index != self.index
+                && table.sheet == updated.sheet
+                && table.first_row <= updated.last_row
+                && updated.first_row <= table.last_row
+                && table.first_column <= updated.last_column
+                && updated.first_column <= table.last_column
+        }) {
+            return Err(PyValueError::new_err(
+                "ExcelTable.apply_spec: range intersects a merge or table",
+            ));
+        }
+        sort_table_rows(&mut state, &updated)?;
+        state.tables[self.index] = updated;
+        Ok(())
     }
 }
 
@@ -1005,10 +1210,23 @@ impl Workbook {
                 let columns = table_data
                     .headers
                     .iter()
-                    .map(|header| TableColumn::new().set_header(header))
+                    .map(|header| {
+                        let column = TableColumn::new().set_header(header);
+                        if table_data
+                            .totals
+                            .as_ref()
+                            .and_then(|totals| totals.get(header))
+                            .is_some_and(|total| total.eq_ignore_ascii_case("sum"))
+                        {
+                            column.set_total_function(TableFunction::Sum)
+                        } else {
+                            column
+                        }
+                    })
                     .collect::<Vec<_>>();
                 let table = Table::new()
                     .set_name(&table_data.name)
+                    .set_total_row(table_data.totals.is_some())
                     .set_columns(&columns);
                 worksheet.add_table(
                     table_data.first_row as u32,
@@ -1805,6 +2023,8 @@ fn read_tables(bytes: &[u8], worksheets: &[String]) -> PyResult<Vec<TableData>> 
                     .split("<tableStyleInfo ")
                     .nth(1)
                     .and_then(|style| xml_attribute(style, "name")),
+                totals: None,
+                sort_by: Vec::new(),
             });
         }
     }
@@ -2258,6 +2478,8 @@ impl Worksheet {
                 headers,
                 name: spec.name.clone().unwrap_or_default(),
                 style: spec.style.clone(),
+                totals: spec.totals.clone(),
+                sort_by: spec.sort_by.clone(),
             },
         )?;
         if let Some(headers) = &spec.headers {
@@ -2269,6 +2491,7 @@ impl Worksheet {
                 state.patches.insert(position, value);
             }
         }
+        sort_table_rows(&mut state, &table)?;
         let index = state.tables.len();
         state.tables.push(table);
         Ok(ExcelTable {
@@ -2749,6 +2972,8 @@ impl Worksheet {
                 headers: headers.clone(),
                 name: spec.name.clone().unwrap_or_default(),
                 style: spec.style.clone(),
+                totals: spec.totals.clone(),
+                sort_by: spec.sort_by.clone(),
             },
         )?;
         if spec.headers.is_some() {
@@ -2762,6 +2987,7 @@ impl Worksheet {
         drop(state);
         write_batch(self.index, &self.state, data_row, column, rows)?;
         let mut state = self.state.borrow_mut();
+        sort_table_rows(&mut state, &table)?;
         let index = state.tables.len();
         state.tables.push(table);
         Ok(Some(ExcelTable {
@@ -2860,11 +3086,14 @@ impl Worksheet {
                 headers,
                 name: spec.name.clone().unwrap_or_default(),
                 style: spec.style.clone(),
+                totals: spec.totals.clone(),
+                sort_by: spec.sort_by.clone(),
             },
         )?;
         drop(state);
         write_batch(self.index, &self.state, row, column, rows)?;
         let mut state = self.state.borrow_mut();
+        sort_table_rows(&mut state, &table)?;
         let index = state.tables.len();
         state.tables.push(table);
         Ok(Some(ExcelTable {
@@ -4117,6 +4346,147 @@ fn prepare_table(state: &WorkbookState, mut table: TableData) -> PyResult<TableD
     Ok(table)
 }
 
+#[derive(Clone)]
+enum SortValue {
+    Blank,
+    Text(String),
+    Number(f64),
+    Boolean(bool),
+    Date((i32, u8, u8)),
+    DateTime((i32, u8, u8, u8, u8, u8, u32)),
+}
+
+fn table_sort_value(value: Option<&CellValue>) -> PyResult<SortValue> {
+    Ok(match value {
+        None | Some(CellValue::Blank) => SortValue::Blank,
+        Some(CellValue::Text(value)) => SortValue::Text(value.clone()),
+        Some(CellValue::Number(value)) => SortValue::Number(*value),
+        Some(CellValue::Boolean(value)) => SortValue::Boolean(*value),
+        Some(CellValue::Date(value)) => SortValue::Date((value.year, value.month, value.day)),
+        Some(CellValue::DateTime(value)) => SortValue::DateTime((
+            value.date.year,
+            value.date.month,
+            value.date.day,
+            value.hour,
+            value.minute,
+            value.second,
+            value.microsecond,
+        )),
+        Some(CellValue::Formula(_) | CellValue::Error(_) | CellValue::Link(_)) => {
+            return Err(PyValueError::new_err(
+                "ExcelTable.apply_spec: Formula, Error, and Link cannot be sort keys",
+            ));
+        }
+    })
+}
+
+fn compare_table_sort_values(left: &SortValue, right: &SortValue) -> PyResult<CmpOrdering> {
+    Ok(match (left, right) {
+        (SortValue::Blank, SortValue::Blank) => CmpOrdering::Equal,
+        (SortValue::Blank, _) => CmpOrdering::Greater,
+        (_, SortValue::Blank) => CmpOrdering::Less,
+        (SortValue::Text(left), SortValue::Text(right)) => left.cmp(right),
+        (SortValue::Number(left), SortValue::Number(right)) => left.total_cmp(right),
+        (SortValue::Boolean(left), SortValue::Boolean(right)) => left.cmp(right),
+        (SortValue::Date(left), SortValue::Date(right)) => left.cmp(right),
+        (SortValue::DateTime(left), SortValue::DateTime(right)) => left.cmp(right),
+        _ => {
+            return Err(PyValueError::new_err(
+                "ExcelTable.apply_spec: sort key values must have one type",
+            ));
+        }
+    })
+}
+
+fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> PyResult<()> {
+    if table.sort_by.is_empty() {
+        return Ok(());
+    }
+    let sort_keys = table
+        .sort_by
+        .iter()
+        .map(|key| {
+            table
+                .headers
+                .iter()
+                .position(|header| header == &key.column)
+                .map(|column| (table.first_column + column, key.descending))
+                .ok_or_else(|| PyValueError::new_err("ExcelTable.apply_spec: unknown sort column"))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut rows = (table.first_row + 1..=table.last_row)
+        .map(|row| {
+            let keys = sort_keys
+                .iter()
+                .map(|(column, _)| table_sort_value(state.values.get(&(table.sheet, row, *column))))
+                .collect::<PyResult<Vec<_>>>()?;
+            Ok((row, keys))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    for index in 1..rows.len() {
+        let mut current = index;
+        while current > 0 {
+            let mut order = CmpOrdering::Equal;
+            for ((left, right), (_, descending)) in rows[current]
+                .1
+                .iter()
+                .zip(&rows[current - 1].1)
+                .zip(&sort_keys)
+            {
+                order = compare_table_sort_values(left, right)?;
+                if order != CmpOrdering::Equal {
+                    if *descending
+                        && !matches!(left, SortValue::Blank)
+                        && !matches!(right, SortValue::Blank)
+                    {
+                        order = order.reverse();
+                    }
+                    break;
+                }
+            }
+            if order != CmpOrdering::Less {
+                break;
+            }
+            rows.swap(current - 1, current);
+            current -= 1;
+        }
+    }
+    for column in table.first_column..=table.last_column {
+        let values = rows
+            .iter()
+            .map(|(row, _)| state.values.remove(&(table.sheet, *row, column)))
+            .collect::<Vec<_>>();
+        let styles = rows
+            .iter()
+            .map(|(row, _)| state.styles.remove(&(table.sheet, *row, column)))
+            .collect::<Vec<_>>();
+        let patches = rows
+            .iter()
+            .map(|(row, _)| state.patches.remove(&(table.sheet, *row, column)))
+            .collect::<Vec<_>>();
+        let clears = rows
+            .iter()
+            .map(|(row, _)| state.clears.remove(&(table.sheet, *row, column)))
+            .collect::<Vec<_>>();
+        for (index, _) in rows.iter().enumerate() {
+            let position = (table.sheet, table.first_row + 1 + index, column);
+            if let Some(value) = values[index].clone() {
+                state.values.insert(position, value);
+            }
+            if let Some(style) = styles[index].clone() {
+                state.styles.insert(position, style);
+            }
+            if let Some(value) = patches[index].clone() {
+                state.patches.insert(position, value);
+            }
+            if clears[index] {
+                state.clears.insert(position);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn shift_formula_rows(
     formula: &str,
     formula_sheet: &str,
@@ -4876,6 +5246,14 @@ fn cell_reference(row: usize, column: usize) -> String {
     format!("{letters}{}", row + 1)
 }
 
+fn cell_range_reference(table: &TableData) -> String {
+    format!(
+        "{}:{}",
+        cell_reference(table.first_row, table.first_column),
+        cell_reference(table.last_row, table.last_column)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -5021,6 +5399,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Workbook>()?;
     module.add_class::<OpenOptions>()?;
     module.add_class::<TableSpec>()?;
+    module.add_class::<SortKey>()?;
     module.add_class::<ExcelTable>()?;
     module.add_class::<Style>()?;
     module.add_class::<Font>()?;
