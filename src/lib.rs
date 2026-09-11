@@ -157,6 +157,13 @@ struct Template {
     state: WorkbookState,
 }
 
+struct TemplateBlock {
+    sheet: usize,
+    first_row: usize,
+    last_row: usize,
+    name: String,
+}
+
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
 
 #[derive(Clone)]
@@ -781,6 +788,11 @@ impl Template {
 
     fn render(&self, context: &Bound<'_, PyDict>) -> PyResult<Workbook> {
         let mut state = self.state.clone();
+        let mut blocks = template_blocks(&state)?;
+        blocks.sort_by_key(|block| (block.sheet, std::cmp::Reverse(block.first_row)));
+        for block in blocks {
+            render_template_block(&mut state, context, &block)?;
+        }
         for value in state.values.values_mut() {
             let CellValue::Text(text) = value else {
                 continue;
@@ -794,7 +806,357 @@ impl Template {
     }
 }
 
+fn template_blocks(state: &WorkbookState) -> PyResult<Vec<TemplateBlock>> {
+    let mut markers = state
+        .values
+        .iter()
+        .filter_map(|(&(sheet, row, _), value)| match value {
+            CellValue::Text(text) => template_marker(text).map(|marker| (sheet, row, marker)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    markers.sort_by_key(|(sheet, row, _)| (*sheet, *row));
+
+    let mut open = None;
+    let mut blocks = Vec::new();
+    for (sheet, row, (opening, name)) in markers {
+        if state
+            .values
+            .keys()
+            .filter(|(value_sheet, value_row, column)| {
+                *value_sheet == sheet
+                    && *value_row == row
+                    && !matches!(
+                        state.values.get(&(sheet, row, *column)),
+                        Some(CellValue::Blank)
+                    )
+            })
+            .count()
+            != 1
+        {
+            return Err(PyValueError::new_err(
+                "Template: marker must occupy its own row",
+            ));
+        }
+        if opening {
+            if open.is_some() {
+                return Err(PyValueError::new_err("Template: nested repeating rows"));
+            }
+            open = Some((sheet, row, name));
+        } else {
+            let Some((open_sheet, first_row, open_name)) = open.take() else {
+                return Err(PyValueError::new_err(
+                    "Template: unmatched repeating row marker",
+                ));
+            };
+            if sheet != open_sheet || name != open_name || first_row + 1 == row {
+                return Err(PyValueError::new_err("Template: invalid repeating rows"));
+            }
+            blocks.push(TemplateBlock {
+                sheet,
+                first_row,
+                last_row: row,
+                name,
+            });
+        }
+    }
+    if open.is_some() {
+        return Err(PyValueError::new_err(
+            "Template: unmatched repeating row marker",
+        ));
+    }
+    Ok(blocks)
+}
+
+fn template_marker(text: &str) -> Option<(bool, String)> {
+    let (opening, name) = if let Some(name) = text.strip_prefix("{{#") {
+        (true, name.strip_suffix("}}")?)
+    } else if let Some(name) = text.strip_prefix("{{/") {
+        (false, name.strip_suffix("}}")?)
+    } else {
+        return None;
+    };
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+    .then(|| (opening, name.to_owned()))
+}
+
+fn render_template_block(
+    state: &mut WorkbookState,
+    context: &Bound<'_, PyDict>,
+    block: &TemplateBlock,
+) -> PyResult<()> {
+    if state.merges.iter().any(|merge| {
+        merge.sheet == block.sheet
+            && merge.first_row <= block.last_row
+            && block.first_row <= merge.last_row
+    }) || state.tables.iter().any(|table| {
+        table.sheet == block.sheet
+            && table.first_row <= block.last_row
+            && block.first_row <= table.last_row
+    }) || state
+        .formula_groups
+        .iter()
+        .any(|group| group.sheet == block.sheet && group.last_row >= block.first_row)
+        || state.values.iter().any(|(&(sheet, row, _), value)| {
+            let CellValue::Formula(formula) = value else {
+                return false;
+            };
+            (sheet == block.sheet && row >= block.first_row)
+                || formula_references_block(formula, sheet, block, &state.worksheets)
+        })
+        || state.patches.iter().any(|(&(sheet, row, _), value)| {
+            let CellValue::Formula(formula) = value else {
+                return false;
+            };
+            (sheet == block.sheet && row >= block.first_row)
+                || formula_references_block(formula, sheet, block, &state.worksheets)
+        })
+    {
+        return Err(PyValueError::new_err(
+            "Template: repeating rows cannot intersect merge, table, or formula",
+        ));
+    }
+
+    let collection = context
+        .get_item(&block.name)?
+        .ok_or_else(|| PyValueError::new_err("Template: missing path"))?;
+    if collection.is_instance_of::<PyDict>() || collection.extract::<String>().is_ok() {
+        return Err(PyValueError::new_err(
+            "Template: repeating rows require a collection",
+        ));
+    }
+    let items = collection
+        .try_iter()
+        .map_err(|_| PyValueError::new_err("Template: repeating rows require a collection"))?
+        .map(|item| item.map(|item| item.unbind()))
+        .collect::<PyResult<Vec<_>>>()?;
+    let body_rows = block.last_row - block.first_row - 1;
+    if block.first_row + items.len() * body_rows > 1_048_576
+        || template_repeat_exceeds_bounds(state, block, items.len())?
+    {
+        return Err(PyValueError::new_err(
+            "Template: repeating rows exceed worksheet bounds",
+        ));
+    }
+
+    let values = std::mem::take(&mut state.values);
+    for ((sheet, row, column), value) in values {
+        for (target_row, item_index) in template_target_rows(block, sheet, row, items.len())? {
+            let value = match (&value, item_index) {
+                (CellValue::Text(text), Some(index)) => render_template_text_with_item(
+                    text,
+                    context,
+                    Some(&items[index].bind(context.py())),
+                )?,
+                _ => value.clone(),
+            };
+            state.values.insert((sheet, target_row, column), value);
+        }
+    }
+    state.styles = template_repeat_entries(std::mem::take(&mut state.styles), block, items.len())?;
+    state.patches =
+        template_repeat_entries(std::mem::take(&mut state.patches), block, items.len())?;
+    state.row_heights =
+        template_repeat_row_entries(std::mem::take(&mut state.row_heights), block, items.len())?;
+    state.clears = template_repeat_set(std::mem::take(&mut state.clears), block, items.len())?;
+    for merge in &mut state.merges {
+        if merge.sheet == block.sheet && merge.first_row > block.last_row {
+            merge.first_row = template_shifted_row(block, merge.first_row, items.len())?;
+            merge.last_row = template_shifted_row(block, merge.last_row, items.len())?;
+        }
+    }
+    for table in &mut state.tables {
+        if table.sheet == block.sheet && table.first_row > block.last_row {
+            table.first_row = template_shifted_row(block, table.first_row, items.len())?;
+            table.last_row = template_shifted_row(block, table.last_row, items.len())?;
+        }
+    }
+    Ok(())
+}
+
+fn formula_references_block(
+    formula: &str,
+    formula_sheet: usize,
+    block: &TemplateBlock,
+    worksheets: &[String],
+) -> bool {
+    let bytes = formula.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'"' {
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == b'"' {
+                    index += 1;
+                    if bytes.get(index) != Some(&b'"') {
+                        break;
+                    }
+                }
+                index += 1;
+            }
+            continue;
+        }
+        let (prefix_length, reference_sheet) = worksheet_prefix(&formula[index..], worksheets)
+            .map(|(prefix, worksheet)| {
+                (
+                    prefix.len(),
+                    worksheets
+                        .iter()
+                        .position(|name| name.eq_ignore_ascii_case(worksheet)),
+                )
+            })
+            .unwrap_or((0, Some(formula_sheet)));
+        if let Some((end, row_start, row_end)) = a1_reference(bytes, index + prefix_length) {
+            if reference_sheet == Some(block.sheet)
+                && formula[row_start..row_end]
+                    .parse::<usize>()
+                    .is_ok_and(|row| (block.first_row + 1..=block.last_row + 1).contains(&row))
+            {
+                return true;
+            }
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    false
+}
+
+fn template_repeat_exceeds_bounds(
+    state: &WorkbookState,
+    block: &TemplateBlock,
+    count: usize,
+) -> PyResult<bool> {
+    let exceeds = |row| {
+        row > block.last_row
+            && template_shifted_row(block, row, count).is_ok_and(|row| row >= 1_048_576)
+    };
+    Ok(state
+        .values
+        .keys()
+        .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row))
+        || state
+            .patches
+            .keys()
+            .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row))
+        || state
+            .styles
+            .keys()
+            .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row))
+        || state
+            .row_heights
+            .keys()
+            .any(|(sheet, row)| *sheet == block.sheet && exceeds(*row))
+        || state
+            .clears
+            .iter()
+            .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row))
+        || state
+            .merges
+            .iter()
+            .any(|merge| merge.sheet == block.sheet && exceeds(merge.last_row))
+        || state
+            .tables
+            .iter()
+            .any(|table| table.sheet == block.sheet && exceeds(table.last_row)))
+}
+
+fn template_shifted_row(block: &TemplateBlock, row: usize, count: usize) -> PyResult<usize> {
+    template_target_rows(block, block.sheet, row, count)?
+        .first()
+        .map(|(row, _)| *row)
+        .ok_or_else(|| PyValueError::new_err("Template: invalid repeating rows"))
+}
+
+fn template_target_rows(
+    block: &TemplateBlock,
+    sheet: usize,
+    row: usize,
+    count: usize,
+) -> PyResult<Vec<(usize, Option<usize>)>> {
+    if sheet != block.sheet || row < block.first_row {
+        return Ok(vec![(row, None)]);
+    }
+    if row <= block.last_row {
+        if row == block.first_row || row == block.last_row {
+            return Ok(Vec::new());
+        }
+        let body_rows = block.last_row - block.first_row - 1;
+        return Ok((0..count)
+            .map(|index| {
+                (
+                    block.first_row + index * body_rows + row - block.first_row - 1,
+                    Some(index),
+                )
+            })
+            .collect());
+    }
+    let body_rows = block.last_row - block.first_row - 1;
+    let removed = block.last_row - block.first_row + 1;
+    let added = count * body_rows;
+    let target = if added >= removed {
+        row + added - removed
+    } else {
+        row.checked_sub(removed - added)
+            .ok_or_else(|| PyValueError::new_err("Template: invalid repeating rows"))?
+    };
+    Ok(vec![(target, None)])
+}
+
+fn template_repeat_entries<T: Clone>(
+    entries: HashMap<(usize, usize, usize), T>,
+    block: &TemplateBlock,
+    count: usize,
+) -> PyResult<HashMap<(usize, usize, usize), T>> {
+    let mut repeated = HashMap::new();
+    for ((sheet, row, column), value) in entries {
+        for (target_row, _) in template_target_rows(block, sheet, row, count)? {
+            repeated.insert((sheet, target_row, column), value.clone());
+        }
+    }
+    Ok(repeated)
+}
+
+fn template_repeat_row_entries(
+    entries: HashMap<(usize, usize), f64>,
+    block: &TemplateBlock,
+    count: usize,
+) -> PyResult<HashMap<(usize, usize), f64>> {
+    let mut repeated = HashMap::new();
+    for ((sheet, row), value) in entries {
+        for (target_row, _) in template_target_rows(block, sheet, row, count)? {
+            repeated.insert((sheet, target_row), value);
+        }
+    }
+    Ok(repeated)
+}
+
+fn template_repeat_set(
+    entries: HashSet<(usize, usize, usize)>,
+    block: &TemplateBlock,
+    count: usize,
+) -> PyResult<HashSet<(usize, usize, usize)>> {
+    let mut repeated = HashSet::new();
+    for (sheet, row, column) in entries {
+        for (target_row, _) in template_target_rows(block, sheet, row, count)? {
+            repeated.insert((sheet, target_row, column));
+        }
+    }
+    Ok(repeated)
+}
+
 fn render_template_text(text: &str, context: &Bound<'_, PyDict>) -> PyResult<CellValue> {
+    render_template_text_with_item(text, context, None)
+}
+
+fn render_template_text_with_item(
+    text: &str,
+    context: &Bound<'_, PyDict>,
+    item: Option<&Bound<'_, PyAny>>,
+) -> PyResult<CellValue> {
     let text = text.replace("{{{{", "\u{1}").replace("}}}}", "\u{2}");
     let Some(_) = text.find("{{") else {
         if text.contains("}}") {
@@ -814,10 +1176,15 @@ fn render_template_text(text: &str, context: &Bound<'_, PyDict>) -> PyResult<Cel
             .find("}}")
             .ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
         let path = after[..end].trim();
-        if path.is_empty() || !path.starts_with("root.") {
+        let value = if let Some(path) = path.strip_prefix("root.") {
+            template_path(context, path)?
+        } else if let Some(path) = path.strip_prefix("item.") {
+            let item =
+                item.ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
+            template_object_path(item, path)?
+        } else {
             return Err(PyValueError::new_err("Template: malformed placeholder"));
-        }
-        let value = template_path(context, &path[5..])?;
+        };
         if start == 0 && end + 2 == remaining.len() && output.is_empty() && only.is_none() {
             only = Some(value);
         } else {
@@ -853,6 +1220,17 @@ fn template_path<'py>(context: &Bound<'py, PyDict>, path: &str) -> PyResult<Boun
         .get_item(path.split('.').next().unwrap())?
         .ok_or_else(|| PyValueError::new_err("Template: missing path"))?;
     for part in path.split('.').skip(1) {
+        value = value
+            .cast::<PyDict>()?
+            .get_item(part)?
+            .ok_or_else(|| PyValueError::new_err("Template: missing path"))?;
+    }
+    Ok(value)
+}
+
+fn template_object_path<'py>(value: &Bound<'py, PyAny>, path: &str) -> PyResult<Bound<'py, PyAny>> {
+    let mut value = value.clone();
+    for part in path.split('.') {
         value = value
             .cast::<PyDict>()?
             .get_item(part)?

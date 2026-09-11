@@ -1,7 +1,7 @@
 # 39: Template repeating rows
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 38, 25, 26
 
 ## What to build
@@ -14,5 +14,10 @@ Blocked by: 38, 25, 26
 
 ## Acceptance criteria
 
-- [ ] 0/1/N элементов создают согласованный набор строк и удаляют marker-строки.
-- [ ] Некорректные blocks и конфликт с merge/Table/Formula завершаются ValueError.
+- [x] 0/1/N элементов создают согласованный набор строк и удаляют marker-строки.
+- [x] Некорректные blocks и конфликт с merge/Table/Formula завершаются ValueError.
+
+## Answer
+
+`Template.render` разворачивает row blocks, копирует значения, стили, Link и
+metadata строк; конфликтующие блоки и Formula отклоняются до изменения результата.

@@ -392,6 +392,50 @@ def test_template_renders_scalar_placeholders() -> None:
         template.render({"customer": {"name": "Ada"}})
 
 
+def test_template_repeats_rows() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", text="{{#items}}")
+    worksheet.write("A2", text="{{ item.name }}")
+    worksheet.write("B2", text="{{ item.amount }}")
+    worksheet.write("C2", link="https://example.com")
+    worksheet.write("A3", text="{{/items}}")
+    worksheet.write("A4", text="Total: {{ root.total }}")
+    template = ruxcel.Template.compile(source)
+
+    # Act
+    rendered = template.render(
+        {"items": [{"name": "Ada", "amount": 3}, {"name": "Lin", "amount": 5}], "total": 8}
+    )
+    single = template.render({"items": [{"name": "Ada", "amount": 3}], "total": 3})
+    empty = template.render({"items": [], "total": 0})
+
+    # Assert
+    result = rendered.worksheet("Report")
+    assert result.cell("A1").value == "Ada"
+    assert result.cell("B1").number == 3
+    assert result.cell("A2").value == "Lin"
+    assert result.cell("B2").number == 5
+    assert result.cell("C1").link == "https://example.com"
+    assert result.cell("C2").link == "https://example.com"
+    assert result.cell("A3").value == "Total: 8"
+    assert single.worksheet("Report").cell("A2").value == "Total: 3"
+    assert empty.worksheet("Report").cell("A1").value == "Total: 0"
+    with pytest.raises(ValueError, match="repeating rows"):
+        source.worksheet("Report").merge("A1:A2")
+        ruxcel.Template.compile(source).render({"items": [], "total": 0})
+
+    formula_source = ruxcel.Workbook.new()
+    formula_worksheet = formula_source.add_worksheet("Report")
+    formula_worksheet.write("A1", formula="=A3")
+    formula_worksheet.write("A2", text="{{#items}}")
+    formula_worksheet.write("A3", text="{{ item.name }}")
+    formula_worksheet.write("A4", text="{{/items}}")
+    with pytest.raises(ValueError, match="formula"):
+        ruxcel.Template.compile(formula_source).render({"items": [{"name": "Ada"}]})
+
+
 def test_worksheet_writes_links_and_excel_errors() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
