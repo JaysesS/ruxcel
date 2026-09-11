@@ -243,6 +243,61 @@ def test_insert_rows_rejects_unsupported_formula_without_changes() -> None:
     assert worksheet.cell("A1").formula == "=[source.xlsx]Sheet1!A1"
 
 
+def test_excel_table_round_trip() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    table = worksheet.write_matrix(
+        "A1",
+        [["Item", "Amount"], ["Books", 3]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
+
+    # Assert
+    assert table.name == "Sales"
+    assert table.top_left.value == "Item"
+    with ZipFile(BytesIO(workbook.to_bytes())) as archive:
+        assert "xl/tables/table1.xml" in archive.namelist()
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    assert restored.table("Sales").spec.headers == ["Item", "Amount"]
+    assert [table.name for table in restored.tables()] == ["Sales"]
+
+    # Arrange
+    existing = ruxcel.Workbook.new()
+    sheet = existing.add_worksheet("Existing")
+    sheet.write_matrix("A1", [["Name", "Count"], ["Ada", 1]])
+
+    # Act
+    assert sheet.add_table(
+        "A1:B2", ruxcel.TableSpec(header_first_row=True, name="People")
+    ).name == "People"
+
+    # Assert
+    with pytest.raises(ValueError):
+        ruxcel.TableSpec(headers=["Name"], header_first_row=True)
+
+
+def test_add_table_with_headers_shifts_existing_table() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write_matrix(
+        "A5",
+        [["Later", "Value"], ["B", 2]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Later"),
+    )
+    worksheet.write_matrix("A1", [["A", 1]])
+
+    # Act
+    worksheet.add_table("A1:B1", ruxcel.TableSpec(headers=["Name", "Count"], name="First"))
+
+    # Assert
+    assert worksheet.table("Later").top_left.value == "Later"
+    assert worksheet.table("Later").spec.name == "Later"
+
+
 def test_worksheet_writes_links_and_excel_errors() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

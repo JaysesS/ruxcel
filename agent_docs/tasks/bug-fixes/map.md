@@ -14,6 +14,8 @@
   metadata и patcher не используют relationship URI worksheet part.
 - [13 — open_edit не сериализует вставку строк](issues/13-open-edit-insert-rows.md):
   structural edit не переносится из Workbook IR в исходный OOXML package.
+- [14 — open_edit не создаёт parts для новой Excel Table](issues/14-open-edit-does-not-create-excel-table-parts.md):
+  новая Table не сериализуется в исходный OOXML package.
 
 - [01 — Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md):
   font и number format из `Style` теряются в созданном XLSX и при best-effort edit.

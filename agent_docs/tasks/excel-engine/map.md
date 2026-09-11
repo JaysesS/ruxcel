@@ -56,3 +56,4 @@
 - [32 — Streaming row reader](issues/32-streaming-row-reader.md): `scan_batches` читает XLSX по RowBatch без WorkbookState.
 - [33 — Formula groups](issues/33-formula-groups.md): shared groups materialize при edit, array и spill защищены проверками границ.
 - [34 — Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md): поддерживаемые A1-ссылки и row metadata сдвигаются после `commit()`.
+- [35 — Создание и чтение Excel Table](issues/35-create-and-read-excel-table.md): native Table создаётся над данными и читается после round-trip.

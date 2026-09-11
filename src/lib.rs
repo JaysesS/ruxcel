@@ -29,7 +29,7 @@ use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader as XmlReader;
-use rust_xlsxwriter::{Format, Formula, Workbook as XlsxWorkbook, XlsxError};
+use rust_xlsxwriter::{Format, Formula, Table, TableColumn, Workbook as XlsxWorkbook, XlsxError};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -54,11 +54,24 @@ struct WorkbookState {
     row_heights: HashMap<(usize, usize), f64>,
     freeze_panes: HashMap<usize, (usize, usize)>,
     merges: Vec<Merge>,
+    tables: Vec<TableData>,
     formula_groups: Vec<FormulaGroup>,
     formula_group_source: Option<Vec<u8>>,
     requires_commit: bool,
     clears: HashSet<(usize, usize, usize)>,
     clear_sheets: HashSet<usize>,
+}
+
+#[derive(Clone)]
+struct TableData {
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+    headers: Vec<String>,
+    name: String,
+    style: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -99,6 +112,21 @@ struct FormulaXml {
     range: Option<String>,
     shared_index: Option<usize>,
     expression: String,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct TableSpec {
+    headers: Option<Vec<String>>,
+    header_first_row: bool,
+    name: Option<String>,
+    style: Option<String>,
+}
+
+#[pyclass(unsendable)]
+struct ExcelTable {
+    index: usize,
+    state: Rc<RefCell<WorkbookState>>,
 }
 
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
@@ -286,6 +314,7 @@ impl Workbook {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                tables: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 requires_commit: false,
@@ -423,6 +452,87 @@ impl OpenOptions {
         Self {
             warn_on_unsupported_artifacts,
         }
+    }
+}
+
+#[pymethods]
+impl TableSpec {
+    #[new]
+    #[pyo3(signature = (headers=None, header_first_row=false, name=None, style=None))]
+    fn new(
+        headers: Option<Vec<String>>,
+        header_first_row: bool,
+        name: Option<String>,
+        style: Option<String>,
+    ) -> PyResult<Self> {
+        if headers.is_some() && header_first_row {
+            return Err(PyValueError::new_err(
+                "TableSpec: headers and header_first_row are mutually exclusive",
+            ));
+        }
+        if headers.as_ref().is_some_and(|headers| headers.is_empty()) {
+            return Err(PyValueError::new_err(
+                "TableSpec: headers must not be empty",
+            ));
+        }
+        if name.as_ref().is_some_and(String::is_empty) {
+            return Err(PyValueError::new_err("TableSpec: name must not be empty"));
+        }
+        Ok(Self {
+            headers,
+            header_first_row,
+            name,
+            style,
+        })
+    }
+
+    #[getter]
+    fn headers(&self) -> Option<Vec<String>> {
+        self.headers.clone()
+    }
+
+    #[getter]
+    fn header_first_row(&self) -> bool {
+        self.header_first_row
+    }
+
+    #[getter]
+    fn name(&self) -> Option<String> {
+        self.name.clone()
+    }
+
+    #[getter]
+    fn style(&self) -> Option<String> {
+        self.style.clone()
+    }
+}
+
+#[pymethods]
+impl ExcelTable {
+    #[getter]
+    fn name(&self) -> String {
+        self.state.borrow().tables[self.index].name.clone()
+    }
+
+    #[getter]
+    fn spec(&self) -> TableSpec {
+        let table = &self.state.borrow().tables[self.index];
+        TableSpec {
+            headers: Some(table.headers.clone()),
+            header_first_row: false,
+            name: Some(table.name.clone()),
+            style: table.style.clone(),
+        }
+    }
+
+    #[getter]
+    fn top_left(&self) -> PyResult<Cell> {
+        let table = self.state.borrow().tables[self.index].clone();
+        Worksheet {
+            index: table.sheet,
+            state: Rc::clone(&self.state),
+        }
+        .cell(cell_reference(table.first_row, table.first_column))
     }
 }
 
@@ -891,6 +1001,23 @@ impl Workbook {
                     }
                 }
             }
+            for table_data in state.tables.iter().filter(|table| table.sheet == index) {
+                let columns = table_data
+                    .headers
+                    .iter()
+                    .map(|header| TableColumn::new().set_header(header))
+                    .collect::<Vec<_>>();
+                let table = Table::new()
+                    .set_name(&table_data.name)
+                    .set_columns(&columns);
+                worksheet.add_table(
+                    table_data.first_row as u32,
+                    table_data.first_column as u16,
+                    table_data.last_row as u32,
+                    table_data.last_column as u16,
+                    &table,
+                )?;
+            }
         }
 
         Ok(workbook)
@@ -1042,6 +1169,7 @@ impl WorkbookState {
             merges.extend(read_merges(bytes, worksheet)?);
         }
 
+        let tables = read_tables(bytes, &worksheets)?;
         Ok(Self {
             worksheets,
             values,
@@ -1052,6 +1180,7 @@ impl WorkbookState {
             row_heights,
             freeze_panes,
             merges,
+            tables,
             formula_groups: Vec::new(),
             formula_group_source: Some(bytes.to_vec()),
             requires_commit: false,
@@ -1624,6 +1753,64 @@ fn read_links(bytes: &[u8], worksheet: usize) -> PyResult<Vec<(usize, usize, Str
     Ok(links)
 }
 
+fn read_tables(bytes: &[u8], worksheets: &[String]) -> PyResult<Vec<TableData>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let mut tables = Vec::new();
+    for sheet in 0..worksheets.len() {
+        let sheet_number = sheet + 1;
+        let worksheet = zip_text(
+            &mut archive,
+            &format!("xl/worksheets/sheet{sheet_number}.xml"),
+        )?;
+        let relationships = zip_text(
+            &mut archive,
+            &format!("xl/worksheets/_rels/sheet{sheet_number}.xml.rels"),
+        )
+        .unwrap_or_default();
+        for part in worksheet.split("<tablePart ").skip(1) {
+            let Some(id) = xml_attribute(part, "r:id") else {
+                continue;
+            };
+            let Some(target) = relationship_target(&relationships, &id) else {
+                continue;
+            };
+            let target = target.strip_prefix("../").unwrap_or(&target);
+            let table_xml = zip_text(&mut archive, &format!("xl/{target}"))?;
+            let Some(table_tag) = table_xml.split("<table ").nth(1) else {
+                continue;
+            };
+            let (name, range) = match (
+                xml_attribute(table_tag, "displayName"),
+                xml_attribute(table_tag, "ref"),
+            ) {
+                (Some(name), Some(range)) => (name, range),
+                _ => continue,
+            };
+            let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
+            let headers = table_xml
+                .split("<tableColumn ")
+                .skip(1)
+                .filter_map(|column| xml_attribute(column, "name"))
+                .collect::<Vec<_>>();
+            tables.push(TableData {
+                sheet,
+                first_row,
+                first_column,
+                last_row,
+                last_column,
+                headers,
+                name,
+                style: table_xml
+                    .split("<tableStyleInfo ")
+                    .nth(1)
+                    .and_then(|style| xml_attribute(style, "name")),
+            });
+        }
+    }
+    Ok(tables)
+}
+
 fn zip_text<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, name: &str) -> PyResult<String> {
     let mut file = archive
         .by_name(name)
@@ -2032,6 +2219,92 @@ impl Worksheet {
         insert_rows(&mut state, self.index, row - 1, count, &format_from)
     }
 
+    fn add_table(&self, range: String, spec: PyRef<'_, TableSpec>) -> PyResult<ExcelTable> {
+        let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
+        let spec = spec.clone();
+        let mut state = self.state.borrow_mut();
+        let (first_row, last_row, headers) = if let Some(headers) = &spec.headers {
+            if headers.len() != last_column - first_column + 1 {
+                return Err(PyValueError::new_err(
+                    "add_table: headers length must match range width",
+                ));
+            }
+            (first_row, last_row + 1, headers.clone())
+        } else if spec.header_first_row {
+            let headers = (first_column..=last_column)
+                .map(
+                    |column| match state.values.get(&(self.index, first_row, column)) {
+                        Some(CellValue::Text(value)) if !value.is_empty() => Ok(value.clone()),
+                        _ => Err(PyValueError::new_err(
+                            "add_table: header row must contain non-empty text",
+                        )),
+                    },
+                )
+                .collect::<PyResult<Vec<_>>>()?;
+            (first_row, last_row, headers)
+        } else {
+            return Err(PyValueError::new_err(
+                "add_table: specify headers or header_first_row=True",
+            ));
+        };
+        let table = prepare_table(
+            &state,
+            TableData {
+                sheet: self.index,
+                first_row,
+                first_column,
+                last_row,
+                last_column,
+                headers,
+                name: spec.name.clone().unwrap_or_default(),
+                style: spec.style.clone(),
+            },
+        )?;
+        if let Some(headers) = &spec.headers {
+            insert_rows(&mut state, self.index, first_row, 1, "above")?;
+            for (column, header) in headers.iter().enumerate() {
+                let position = (self.index, first_row, first_column + column);
+                let value = CellValue::Text(header.clone());
+                state.values.insert(position, value.clone());
+                state.patches.insert(position, value);
+            }
+        }
+        let index = state.tables.len();
+        state.tables.push(table);
+        Ok(ExcelTable {
+            index,
+            state: Rc::clone(&self.state),
+        })
+    }
+
+    fn tables(&self) -> Vec<ExcelTable> {
+        self.state
+            .borrow()
+            .tables
+            .iter()
+            .enumerate()
+            .filter(|(_, table)| table.sheet == self.index)
+            .map(|(index, _)| ExcelTable {
+                index,
+                state: Rc::clone(&self.state),
+            })
+            .collect()
+    }
+
+    fn table(&self, name: String) -> PyResult<ExcelTable> {
+        let index = self
+            .state
+            .borrow()
+            .tables
+            .iter()
+            .position(|table| table.sheet == self.index && table.name.eq_ignore_ascii_case(&name))
+            .ok_or_else(|| PyValueError::new_err(format!("table: table not found: {name}")))?;
+        Ok(ExcelTable {
+            index,
+            state: Rc::clone(&self.state),
+        })
+    }
+
     fn merge(&self, range: String) -> PyResult<()> {
         let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
         if first_row == last_row && first_column == last_column {
@@ -2047,6 +2320,17 @@ impl Worksheet {
             last_column,
         };
         let mut state = self.state.borrow_mut();
+        if state.tables.iter().any(|table| {
+            table.sheet == self.index
+                && table.first_row <= last_row
+                && first_row <= table.last_row
+                && table.first_column <= last_column
+                && first_column <= table.last_column
+        }) {
+            return Err(PyValueError::new_err(
+                "merge: range intersects an Excel Table",
+            ));
+        }
         if state
             .merges
             .iter()
@@ -2102,6 +2386,7 @@ impl Worksheet {
             .retain(|(sheet, _), _| *sheet != self.index);
         state.freeze_panes.remove(&self.index);
         state.merges.retain(|merge| merge.sheet != self.index);
+        state.tables.retain(|table| table.sheet != self.index);
         state
             .formula_groups
             .retain(|group| group.sheet != self.index);
@@ -2397,24 +2682,101 @@ impl Worksheet {
         )
     }
 
-    fn write_matrix(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
+    #[pyo3(signature = (address, values, table=None))]
+    fn write_matrix(
+        &self,
+        address: String,
+        values: &Bound<'_, PyAny>,
+        table: Option<PyRef<'_, TableSpec>>,
+    ) -> PyResult<Option<ExcelTable>> {
         let (row, column) = cell_position(&address)?;
-        if let Some(rows) = buffer_matrix(values)? {
-            return write_batch(self.index, &self.state, row, column, rows);
-        }
-        let rows = values
-            .try_iter()?
-            .map(|value| cell_values(&value?))
-            .collect::<PyResult<Vec<_>>>()?;
+        let rows = if let Some(rows) = buffer_matrix(values)? {
+            rows
+        } else {
+            values
+                .try_iter()?
+                .map(|value| cell_values(&value?))
+                .collect::<PyResult<Vec<_>>>()?
+        };
         if rows.windows(2).any(|pair| pair[0].len() != pair[1].len()) {
             return Err(PyValueError::new_err(
                 "write_matrix: matrix must be rectangular",
             ));
         }
-        write_batch(self.index, &self.state, row, column, rows)
+        let Some(spec) = table else {
+            write_batch(self.index, &self.state, row, column, rows)?;
+            return Ok(None);
+        };
+        let spec = spec.clone();
+        if rows.is_empty() || rows[0].is_empty() {
+            return Err(PyValueError::new_err(
+                "write_matrix: table data must not be empty",
+            ));
+        }
+        let width = rows[0].len();
+        let (headers, data_row, table_last_row) = if let Some(headers) = &spec.headers {
+            if headers.len() != width {
+                return Err(PyValueError::new_err(
+                    "write_matrix: headers length must match data width",
+                ));
+            }
+            (headers.clone(), row + 1, row + rows.len())
+        } else if spec.header_first_row {
+            let headers = rows[0]
+                .iter()
+                .map(|value| match value {
+                    CellValue::Text(value) if !value.is_empty() => Ok(value.clone()),
+                    _ => Err(PyValueError::new_err(
+                        "write_matrix: header row must contain non-empty text",
+                    )),
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            (headers, row, row + rows.len() - 1)
+        } else {
+            return Err(PyValueError::new_err(
+                "write_matrix: table requires headers or header_first_row=True",
+            ));
+        };
+        let mut state = self.state.borrow_mut();
+        let table = prepare_table(
+            &state,
+            TableData {
+                sheet: self.index,
+                first_row: row,
+                first_column: column,
+                last_row: table_last_row,
+                last_column: column + width - 1,
+                headers: headers.clone(),
+                name: spec.name.clone().unwrap_or_default(),
+                style: spec.style.clone(),
+            },
+        )?;
+        if spec.headers.is_some() {
+            for (offset, header) in headers.iter().enumerate() {
+                let position = (self.index, row, column + offset);
+                let value = CellValue::Text(header.clone());
+                state.values.insert(position, value.clone());
+                state.patches.insert(position, value);
+            }
+        }
+        drop(state);
+        write_batch(self.index, &self.state, data_row, column, rows)?;
+        let mut state = self.state.borrow_mut();
+        let index = state.tables.len();
+        state.tables.push(table);
+        Ok(Some(ExcelTable {
+            index,
+            state: Rc::clone(&self.state),
+        }))
     }
 
-    fn write_dataframe(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
+    #[pyo3(signature = (address, values, table=None))]
+    fn write_dataframe(
+        &self,
+        address: String,
+        values: &Bound<'_, PyAny>,
+        table: Option<PyRef<'_, TableSpec>>,
+    ) -> PyResult<Option<ExcelTable>> {
         let (row, column) = cell_position(&address)?;
         let module = values
             .get_type()
@@ -2432,7 +2794,7 @@ impl Worksheet {
         })?;
         let table_type = pyarrow.getattr("Table")?;
         let record_batch_type = pyarrow.getattr("RecordBatch")?;
-        let table = if module == "pandas" || module.starts_with("pandas.") {
+        let dataframe = if module == "pandas" || module.starts_with("pandas.") {
             let pandas = PyModule::import(values.py(), "pandas")?;
             if values
                 .getattr("index")?
@@ -2456,14 +2818,59 @@ impl Worksheet {
                 "write_dataframe: expected pyarrow.Table or RecordBatch, pandas.DataFrame, or polars.DataFrame",
             ));
         };
-        let table = table.extract::<PyTable>()?;
-        write_batch(
-            self.index,
-            &self.state,
-            row,
-            column,
-            arrow_table_values(table)?,
-        )
+        let mut rows = arrow_table_values(dataframe.extract::<PyTable>()?)?;
+        let Some(spec) = table else {
+            write_batch(self.index, &self.state, row, column, rows)?;
+            return Ok(None);
+        };
+        let spec = spec.clone();
+        let width = rows[0].len();
+        let headers = if let Some(headers) = &spec.headers {
+            if headers.len() != width {
+                return Err(PyValueError::new_err(
+                    "write_dataframe: headers length must match dataframe width",
+                ));
+            }
+            rows[0] = headers.iter().cloned().map(CellValue::Text).collect();
+            headers.clone()
+        } else if spec.header_first_row {
+            rows[0]
+                .iter()
+                .map(|value| match value {
+                    CellValue::Text(value) if !value.is_empty() => Ok(value.clone()),
+                    _ => Err(PyValueError::new_err(
+                        "write_dataframe: header row must contain non-empty text",
+                    )),
+                })
+                .collect::<PyResult<Vec<_>>>()?
+        } else {
+            return Err(PyValueError::new_err(
+                "write_dataframe: table requires headers or header_first_row=True",
+            ));
+        };
+        let state = self.state.borrow_mut();
+        let table = prepare_table(
+            &state,
+            TableData {
+                sheet: self.index,
+                first_row: row,
+                first_column: column,
+                last_row: row + rows.len() - 1,
+                last_column: column + width - 1,
+                headers,
+                name: spec.name.clone().unwrap_or_default(),
+                style: spec.style.clone(),
+            },
+        )?;
+        drop(state);
+        write_batch(self.index, &self.state, row, column, rows)?;
+        let mut state = self.state.borrow_mut();
+        let index = state.tables.len();
+        state.tables.push(table);
+        Ok(Some(ExcelTable {
+            index,
+            state: Rc::clone(&self.state),
+        }))
     }
 }
 
@@ -3513,6 +3920,15 @@ fn insert_rows(
             "insert_rows: range intersects a merge or formula group",
         ));
     }
+    if state
+        .tables
+        .iter()
+        .any(|table| table.sheet == sheet && table.first_row < row && row <= table.last_row)
+    {
+        return Err(PyValueError::new_err(
+            "insert_rows: range intersects an Excel Table",
+        ));
+    }
     let sheet_name = &state.worksheets[sheet];
     let mut values = HashMap::new();
     for (&(value_sheet, value_row, column), value) in &state.values {
@@ -3631,6 +4047,12 @@ fn insert_rows(
             merge.last_row += count;
         }
     }
+    for table in &mut state.tables {
+        if table.sheet == sheet && table.first_row >= row {
+            table.first_row += count;
+            table.last_row += count;
+        }
+    }
     for group in &mut state.formula_groups {
         if group.sheet == sheet && group.first_row >= row {
             group.first_row += count;
@@ -3651,6 +4073,48 @@ fn insert_rows(
     state.clears = move_positions(&state.clears);
     state.requires_commit = true;
     Ok(())
+}
+
+fn prepare_table(state: &WorkbookState, mut table: TableData) -> PyResult<TableData> {
+    if table.name.is_empty() {
+        table.name = format!("Table{}", state.tables.len() + 1);
+    }
+    if !table
+        .name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        || table
+            .name
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_digit())
+        || state
+            .tables
+            .iter()
+            .any(|existing| existing.name.eq_ignore_ascii_case(&table.name))
+    {
+        return Err(PyValueError::new_err(
+            "add_table: invalid or duplicate table name",
+        ));
+    }
+    if state.merges.iter().any(|merge| {
+        merge.sheet == table.sheet
+            && merge.first_row <= table.last_row
+            && table.first_row <= merge.last_row
+            && merge.first_column <= table.last_column
+            && table.first_column <= merge.last_column
+    }) || state.tables.iter().any(|existing| {
+        existing.sheet == table.sheet
+            && existing.first_row <= table.last_row
+            && table.first_row <= existing.last_row
+            && existing.first_column <= table.last_column
+            && table.first_column <= existing.last_column
+    }) {
+        return Err(PyValueError::new_err(
+            "add_table: range intersects a merge or table",
+        ));
+    }
+    Ok(table)
 }
 
 fn shift_formula_rows(
@@ -3899,6 +4363,19 @@ impl Range {
 
     fn clear(&self) -> PyResult<()> {
         let mut state = self.state.borrow_mut();
+        if state.tables.iter().any(|table| {
+            table.sheet == self.sheet
+                && table.first_row <= self.last_row
+                && self.first_row <= table.last_row
+                && (self.first_row <= table.first_row
+                    || self.last_row > table.last_row
+                    || self.first_column < table.first_column
+                    || self.last_column > table.last_column)
+        }) {
+            return Err(PyValueError::new_err(
+                "Range.clear: cannot clear a Table header or boundary",
+            ));
+        }
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(
             self.sheet,
@@ -4432,6 +4909,7 @@ mod tests {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                tables: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 requires_commit: false,
@@ -4460,6 +4938,7 @@ mod tests {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                tables: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 requires_commit: false,
@@ -4490,6 +4969,7 @@ mod tests {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                tables: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 requires_commit: false,
@@ -4540,6 +5020,8 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ReadWorkbook>()?;
     module.add_class::<Workbook>()?;
     module.add_class::<OpenOptions>()?;
+    module.add_class::<TableSpec>()?;
+    module.add_class::<ExcelTable>()?;
     module.add_class::<Style>()?;
     module.add_class::<Font>()?;
     module.add_class::<Worksheet>()?;
