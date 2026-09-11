@@ -77,6 +77,19 @@ struct WorkbookState {
     requires_commit: bool,
     clears: HashSet<(usize, usize, usize)>,
     clear_sheets: HashSet<usize>,
+    defaults: WorkbookDefaults,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct WorkbookDefaults {
+    timezone: String,
+    number: String,
+    money: String,
+    percent: String,
+    date: String,
+    datetime: String,
+    time: String,
 }
 
 #[derive(Clone)]
@@ -338,8 +351,12 @@ enum BatchSource {
 #[pymethods]
 impl Workbook {
     #[classmethod]
-    #[pyo3(signature = (named_styles=None))]
-    fn new(_: &Bound<'_, PyType>, named_styles: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    #[pyo3(signature = (named_styles=None, *, defaults=None))]
+    fn new(
+        _: &Bound<'_, PyType>,
+        named_styles: Option<&Bound<'_, PyDict>>,
+        defaults: Option<PyRef<'_, WorkbookDefaults>>,
+    ) -> PyResult<Self> {
         let mut styles = HashMap::new();
         if let Some(named_styles) = named_styles {
             for (name, style) in named_styles.iter() {
@@ -368,6 +385,8 @@ impl Workbook {
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
+                defaults: defaults
+                    .map_or_else(WorkbookDefaults::default, |defaults| defaults.clone()),
             })),
             origin: None,
         })
@@ -570,6 +589,66 @@ impl LoadLimits {
             max_uncompressed_bytes,
             max_compression_ratio,
             max_xml_depth,
+        })
+    }
+}
+
+impl Default for WorkbookDefaults {
+    fn default() -> Self {
+        Self {
+            timezone: "UTC".to_owned(),
+            number: "General".to_owned(),
+            money: "$#,##0.00".to_owned(),
+            percent: "0.00%".to_owned(),
+            date: "yyyy-mm-dd".to_owned(),
+            datetime: "yyyy-mm-dd hh:mm:ss".to_owned(),
+            time: "hh:mm:ss".to_owned(),
+        }
+    }
+}
+
+#[pymethods]
+impl WorkbookDefaults {
+    #[new]
+    #[pyo3(signature = (timezone=None, number=None, money=None, percent=None, date=None, datetime=None, time=None))]
+    fn new(
+        timezone: Option<String>,
+        number: Option<String>,
+        money: Option<String>,
+        percent: Option<String>,
+        date: Option<String>,
+        datetime: Option<String>,
+        time: Option<String>,
+    ) -> PyResult<Self> {
+        let defaults = Self::default();
+        let timezone = timezone.unwrap_or(defaults.timezone);
+        let number = number.unwrap_or(defaults.number);
+        let money = money.unwrap_or(defaults.money);
+        let percent = percent.unwrap_or(defaults.percent);
+        let date = date.unwrap_or(defaults.date);
+        let datetime = datetime.unwrap_or(defaults.datetime);
+        let time = time.unwrap_or(defaults.time);
+        if [&number, &money, &percent, &date, &datetime, &time]
+            .iter()
+            .any(|format| format.is_empty())
+        {
+            return Err(PyValueError::new_err(
+                "WorkbookDefaults: formats must not be empty",
+            ));
+        }
+        Python::attach(|py| {
+            PyModule::import(py, "zoneinfo")?
+                .getattr("ZoneInfo")?
+                .call1((&timezone,))?;
+            Ok(Self {
+                timezone,
+                number,
+                money,
+                percent,
+                date,
+                datetime,
+                time,
+            })
         })
     }
 }
@@ -2085,6 +2164,7 @@ impl WorkbookState {
             requires_commit: false,
             clears: HashSet::new(),
             clear_sheets: HashSet::new(),
+            defaults: WorkbookDefaults::default(),
         })
     }
 }
@@ -3550,6 +3630,7 @@ impl Worksheet {
                 "write: exactly one semantic alias is required",
             ));
         };
+        let defaults = self.state.borrow().defaults.clone();
         let value = match alias.as_str() {
             "text" if value.is_none() => CellValue::Blank,
             "text" => CellValue::Text(value.extract::<String>()?),
@@ -3564,7 +3645,12 @@ impl Worksheet {
             "date" if value.is_none() => CellValue::Blank,
             "date" => CellValue::Date(date_from_python(&value)?),
             "datetime" if value.is_none() => CellValue::Blank,
-            "datetime" => CellValue::DateTime(datetime_from_python(&value)?),
+            "datetime" => CellValue::DateTime(datetime_from_python_in_timezone(
+                &value,
+                &defaults.timezone,
+            )?),
+            "time" if value.is_none() => CellValue::Blank,
+            "time" => CellValue::Number(time_from_python(&value)?),
             "formula" if value.is_none() => CellValue::Blank,
             "formula" => CellValue::Formula(value.extract::<String>()?),
             "link" if value.is_none() => CellValue::Blank,
@@ -3591,20 +3677,28 @@ impl Worksheet {
         state.validate_formula_group_change(self.index, row, column, row, column, false)?;
         state.apply_formula_group_change(self.index, row, column, row, column);
         let format = style.or_else(|| match alias.as_str() {
+            "number" => Some(StyleData {
+                number_format: defaults.number,
+                font: default_font(),
+            }),
             "money" => Some(StyleData {
-                number_format: "#,##0.00".to_owned(),
+                number_format: defaults.money,
                 font: default_font(),
             }),
             "percent" => Some(StyleData {
-                number_format: "0.00%".to_owned(),
+                number_format: defaults.percent,
                 font: default_font(),
             }),
             "date" => Some(StyleData {
-                number_format: "yyyy-mm-dd".to_owned(),
+                number_format: defaults.date,
                 font: default_font(),
             }),
             "datetime" => Some(StyleData {
-                number_format: "yyyy-mm-dd hh:mm:ss".to_owned(),
+                number_format: defaults.datetime,
+                font: default_font(),
+            }),
+            "time" => Some(StyleData {
+                number_format: defaults.time,
                 font: default_font(),
             }),
             _ => None,
@@ -5639,20 +5733,33 @@ fn date_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateValue> {
 }
 
 fn datetime_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateTimeValue> {
+    datetime_from_python_in_timezone(value, "UTC")
+}
+
+fn datetime_from_python_in_timezone(
+    value: &Bound<'_, PyAny>,
+    timezone: &str,
+) -> PyResult<DateTimeValue> {
     let datetime = PyModule::import(value.py(), "datetime")?;
     if !value.is_instance(&datetime.getattr("datetime")?)? {
         return Err(PyTypeError::new_err(
             "write: datetime must be datetime.datetime",
         ));
     }
+    let utc = datetime.getattr("timezone")?.getattr("utc")?;
     let value = if value.getattr("tzinfo")?.is_none() {
-        value.clone()
+        let kwargs = PyDict::new(value.py());
+        kwargs.set_item("tzinfo", utc)?;
+        value.call_method("replace", (), Some(&kwargs))?
     } else {
-        value.call_method1(
-            "astimezone",
-            (datetime.getattr("timezone")?.getattr("utc")?,),
-        )?
-    };
+        value.clone()
+    }
+    .call_method1(
+        "astimezone",
+        (PyModule::import(value.py(), "zoneinfo")?
+            .getattr("ZoneInfo")?
+            .call1((timezone,))?,),
+    )?;
     Ok(DateTimeValue {
         date: DateValue {
             year: value.getattr("year")?.extract()?,
@@ -5664,6 +5771,20 @@ fn datetime_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateTimeValue> {
         second: value.getattr("second")?.extract()?,
         microsecond: value.getattr("microsecond")?.extract()?,
     })
+}
+
+fn time_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
+    let datetime = PyModule::import(value.py(), "datetime")?;
+    if !value.is_instance(&datetime.getattr("time")?)? {
+        return Err(PyTypeError::new_err("write: time must be datetime.time"));
+    }
+    Ok(
+        (f64::from(value.getattr("hour")?.extract::<u8>()?) * 3_600.0
+            + f64::from(value.getattr("minute")?.extract::<u8>()?) * 60.0
+            + f64::from(value.getattr("second")?.extract::<u8>()?)
+            + f64::from(value.getattr("microsecond")?.extract::<u32>()?) / 1_000_000.0)
+            / 86_400.0,
+    )
 }
 
 fn date_to_serial(date: &DateValue) -> f64 {
@@ -6138,6 +6259,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Workbook>()?;
     module.add_class::<OpenOptions>()?;
     module.add_class::<LoadLimits>()?;
+    module.add_class::<WorkbookDefaults>()?;
     module.add_class::<TableSpec>()?;
     module.add_class::<SortKey>()?;
     module.add_class::<ExcelTable>()?;

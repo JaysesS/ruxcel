@@ -1,7 +1,7 @@
 import warnings
 from array import array
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
@@ -162,6 +162,44 @@ def test_worksheet_writes_dates_and_datetimes() -> None:
     assert worksheet.cell("A2").datetime == moment.replace(tzinfo=None)
     assert reopened.worksheet("Report").cell("A1").date == date(2026, 9, 7)
     assert reopened.worksheet("Report").cell("A2").datetime == moment.replace(tzinfo=None)
+
+
+def test_workbook_defaults_format_semantic_values() -> None:
+    # Arrange
+    defaults = ruxcel.WorkbookDefaults(
+        number="0.0",
+        money="€0.00",
+        percent="0%",
+        date="dd/mm/yyyy",
+        datetime="dd/mm/yyyy hh:mm",
+        time="hh:mm",
+    )
+    workbook = ruxcel.Workbook.new(defaults=defaults)
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    worksheet.write("A1", number=1)
+    worksheet.write("A2", money=2)
+    worksheet.write("A3", percent=0.5)
+    worksheet.write("A4", date=date(2026, 9, 7))
+    worksheet.write("A5", datetime=datetime(2026, 9, 7, 12, 30))
+    worksheet.write("A6", time=time(12, 30))
+    worksheet.write("A7", money=2, style=ruxcel.Style(number_format="0.000"))
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+    default_workbook = ruxcel.Workbook.new()
+    default_worksheet = default_workbook.add_worksheet("Default")
+    default_worksheet.write("A1", money=2)
+
+    # Assert
+    assert worksheet.cell("A1").style.number_format == "0.0"
+    assert worksheet.cell("A2").style.number_format == "€0.00"
+    assert worksheet.cell("A3").style.number_format == "0%"
+    assert worksheet.cell("A4").style.number_format == "dd/mm/yyyy"
+    assert worksheet.cell("A5").style.number_format == "dd/mm/yyyy hh:mm"
+    assert worksheet.cell("A6").style.number_format == "hh:mm"
+    assert worksheet.cell("A7").style.number_format == "0.000"
+    assert restored.worksheet("Report").cell("A1").number == 1
+    assert default_worksheet.cell("A1").style.number_format == "$#,##0.00"
 
 
 def test_worksheet_writes_formula() -> None:

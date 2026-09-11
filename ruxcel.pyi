@@ -52,6 +52,19 @@ class OpenOptions:
     ) -> None: ...
 
 
+class WorkbookDefaults:
+    def __init__(
+        self,
+        timezone: str = "UTC",
+        number: str = "General",
+        money: str = "$#,##0.00",
+        percent: str = "0.00%",
+        date: str = "yyyy-mm-dd",
+        datetime: str = "yyyy-mm-dd hh:mm:ss",
+        time: str = "hh:mm:ss",
+    ) -> None: ...
+
+
 class BatchConfig:
     def __init__(
         self,
@@ -201,7 +214,12 @@ class ExcelTable:
 
 class Workbook:
     @classmethod
-    def new(cls, named_styles: Mapping[str, Style] | None = None) -> Workbook: ...
+    def new(
+        cls,
+        named_styles: Mapping[str, Style] | None = None,
+        *,
+        defaults: WorkbookDefaults | None = None,
+    ) -> Workbook: ...
 
     @classmethod
     def open_read_bytes(

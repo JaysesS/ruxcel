@@ -62,3 +62,4 @@
 - [38 — Template scalar rendering](issues/38-template-scalar-rendering.md): immutable Template рендерит typed scalars и interpolation в независимую Workbook.
 - [39 — Template repeating rows](issues/39-template-repeating-rows.md): Template разворачивает row blocks, включая Link, и валидирует конфликтующие структуры.
 - [40 — Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md): LoadLimits защищает Workbook open API, а ZIP/XML seam и desktop checklist фиксируют совместимость.
+- [43 — WorkbookDefaults и форматы semantic values](issues/43-workbook-defaults.md): новая Workbook применяет настраиваемые semantic formats, включая time.
