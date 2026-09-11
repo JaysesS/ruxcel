@@ -14,8 +14,8 @@ Blocked by: 28, 24
 
 ## Acceptance criteria
 
-- [ ] `write_matrix`/`write_dataframe` с TableSpec и `add_table` создают нативную Excel Table.
-- [ ] `tables()` и `table(name)` дают доступ к Table после XLSX round-trip.
+- [x] `write_matrix`/`write_dataframe` с TableSpec и `add_table` создают нативную Excel Table.
+- [x] `tables()` и `table(name)` дают доступ к Table после XLSX round-trip.
 
 ## Answer
 

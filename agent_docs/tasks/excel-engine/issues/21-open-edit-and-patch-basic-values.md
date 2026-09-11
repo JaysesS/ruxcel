@@ -14,8 +14,8 @@ Blocked by: 14
 
 ## Acceptance criteria
 
-- [ ] `open_edit` и `open_edit_bytes` возвращают редактируемый Workbook.
-- [ ] Изменение text/number в открытом XLSX сохраняется и доступно после повторного открытия.
+- [x] `open_edit` и `open_edit_bytes` возвращают редактируемый Workbook.
+- [x] Изменение text/number в открытом XLSX сохраняется и доступно после повторного открытия.
 
 ## Answer
 

@@ -1,0 +1,29 @@
+# 17: Лимит materialized-ячеек для Range.fill
+
+Type: grilling
+Status: needs-info
+
+## Goal
+
+Определить публичный ресурсный предел одной операции `Range.fill` в v1.
+
+## Known facts
+
+- Полный диапазон Worksheet содержит более 17 миллиардов ячеек.
+- Текущий `Range.fill` materialize промежуточную матрицу до проверки размера.
+- `LoadLimits` защищает загрузку XLSX, но не размер write-операции.
+
+## Blocking question
+
+- Какое максимальное число materialized-ячеек допускает одна `Range.fill`
+  операция до `ValueError`?
+
+## Recommendation
+
+Начать с 1_000_000 ячеек; изменить предел можно только после benchmark-а
+памяти и времени.
+
+## Exit criteria
+
+- Лимит и текст ошибки зафиксированы.
+- [06 — Range.fill](06-range-fill-resource-limits.md) может быть реализована.

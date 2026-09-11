@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-human
-Blocked by: 02, 40
+Blocked by: 02, 40, tech-debt/04
 
 ## What to build
 
@@ -21,5 +21,5 @@ Blocked by: 02, 40
 
 Добавлены package `description` и `readme` в Python и Cargo metadata; локально
 собран sdist. Проверка wheel в чистом окружении и публикация в TestPyPI требуют
-release build и доступа владельца к TestPyPI. Лицензия в репозитории не задана
-и не была выдумана в metadata.
+release build и доступа владельца к TestPyPI. Для первого релиза выбрана MIT;
+до публикации нужно добавить её текст в `LICENSE` и metadata дистрибутива.

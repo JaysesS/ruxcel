@@ -14,8 +14,8 @@ Blocked by: 21
 
 ## Acceptance criteria
 
-- [ ] Не поддерживаемый артефакт вызывает предупреждение при открытии по умолчанию.
-- [ ] `OpenOptions(warn_on_unsupported_artifacts=False)` отключает это предупреждение.
+- [x] Не поддерживаемый артефакт вызывает предупреждение при открытии по умолчанию.
+- [x] `OpenOptions(warn_on_unsupported_artifacts=False)` отключает это предупреждение.
 
 ## Answer
 

@@ -14,8 +14,8 @@ Blocked by: 20, 24
 
 ## Acceptance criteria
 
-- [ ] `write_row`, `write_column` и `write_matrix` создают ожидаемые ячейки после round-trip.
-- [ ] Последующая мутация переданного списка не меняет запланированный результат.
+- [x] `write_row`, `write_column` и `write_matrix` создают ожидаемые ячейки после round-trip.
+- [x] Последующая мутация переданного списка не меняет запланированный результат.
 
 ## Answer
 

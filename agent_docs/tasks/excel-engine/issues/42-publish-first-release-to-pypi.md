@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-human
-Blocked by: 41
+Blocked by: 41, 44
 
 ## What to build
 
@@ -16,3 +16,8 @@ Blocked by: 41
 
 - [ ] Утверждённые wheel и sdist опубликованы владельцем в production PyPI.
 - [ ] Пакет устанавливается из PyPI в чистое окружение и проходит smoke-check импорта.
+
+## Comments
+
+Для первого публичного релиза подтверждены имя пакета `ruxcel` и версия
+`0.1.0`. Публикация ожидает завершения задачи 41 и доступа владельца к PyPI.

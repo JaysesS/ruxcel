@@ -14,8 +14,8 @@ Blocked by: 15
 
 ## Acceptance criteria
 
-- [ ] Boolean записывается и переживает XLSX round-trip как boolean.
-- [ ] `cell.type` и `cell.boolean` возвращают согласованные результаты.
+- [x] Boolean записывается и переживает XLSX round-trip как boolean.
+- [x] `cell.type` и `cell.boolean` возвращают согласованные результаты.
 
 ## Answer
 

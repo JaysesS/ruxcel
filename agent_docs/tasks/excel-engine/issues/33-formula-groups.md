@@ -14,8 +14,8 @@ Blocked by: 19, 21
 
 ## Acceptance criteria
 
-- [ ] Нарушающее границы array/spill изменение завершается ValueError до изменения Workbook.
-- [ ] Допустимая операция сохраняет корректное Formula group поведение после round-trip.
+- [x] Нарушающее границы array/spill изменение завершается ValueError до изменения Workbook.
+- [x] Допустимая операция сохраняет корректное Formula group поведение после round-trip.
 
 ## Answer
 

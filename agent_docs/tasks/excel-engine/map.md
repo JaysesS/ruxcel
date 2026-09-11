@@ -4,10 +4,15 @@
 
 Задачи упорядочены по приоритету функционала. Блокеры указаны в файлах задач; начинать следует с наименьшей незаблокированной задачи со статусом `ready-for-agent`.
 
-## Очередь
+## Следующие действия владельца
 
-- [43 — WorkbookDefaults и форматы semantic values](issues/43-workbook-defaults.md):
-  Defaults новой Workbook задают timezone и number format semantic values.
+- [44 — Барьер production PyPI-релиза](issues/44-production-release-gate.md):
+  решить, блокируют ли известные bug-fixes публикацию в production PyPI.
+- [41 — Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md): собрать
+  release-артефакты, проверить их в чистом окружении и опубликовать в TestPyPI;
+  перед этим выбрать лицензию.
+- [42 — Публикация первого релиза в PyPI](issues/42-publish-first-release-to-pypi.md):
+  после 41 опубликовать подтверждённый релиз `ruxcel` версии `0.1.0`.
 
 ## Основа и Cell API
 
@@ -25,6 +30,7 @@
 
 - [01 — Импортируемый пакет ruxcel](issues/01-importable-package.md): PyO3 wheel импортируется в чистом Python-окружении и предоставляет версию дистрибутива.
 - [02 — Сборка wheel и sdist](issues/02-build-wheel-and-sdist.md): `uv build` выпускает оба дистрибутива, а wheel устанавливается и импортируется в чистом окружении.
+- [03 — Создание пустого Workbook](issues/03-create-empty-workbook.md): `Workbook.new()` создаёт пустую редактируемую Workbook без неявного Worksheet.
 - [04 — Явный Worksheet](issues/04-add-explicit-worksheet.md): `Workbook.add_worksheet(name)` создаёт именованный Worksheet без active sheet.
 - [05 — Сериализация нового Workbook в bytes](issues/05-serialize-new-workbook-to-bytes.md): `Workbook.to_bytes()` возвращает XLSX в памяти с созданными Worksheet.
 - [06 — Сохранение нового Workbook в файл](issues/06-save-new-workbook-to-path.md): `Workbook.save(path)` сохраняет XLSX через временный файл рядом с целью.

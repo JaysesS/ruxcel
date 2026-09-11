@@ -14,8 +14,8 @@ Blocked by: 14, 21
 
 ## Acceptance criteria
 
-- [ ] Merge корректно сохраняется в XLSX и запрещает запись в неякорную Cell.
-- [ ] Пересечение merge с другим merge или Table завершается ValueError до изменения.
+- [x] Merge корректно сохраняется в XLSX и запрещает запись в неякорную Cell.
+- [x] Пересечение merge с другим merge или Table завершается ValueError до изменения.
 
 ## Answer
 

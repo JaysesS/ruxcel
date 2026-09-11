@@ -1,7 +1,7 @@
 # 04: Reset number format сбрасывает font
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 
 ## Reproduction
 

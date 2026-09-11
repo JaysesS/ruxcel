@@ -1,7 +1,7 @@
 # 03: Clear с последующей записью теряет данные при best-effort edit
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 
 ## Reproduction
 

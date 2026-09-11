@@ -1,7 +1,7 @@
 # 05: Merge открытой книги не очищает внутренние XML-ячейки
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 
 ## Reproduction
 

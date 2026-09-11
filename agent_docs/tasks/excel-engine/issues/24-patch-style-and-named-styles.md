@@ -14,8 +14,8 @@ Blocked by: 23
 
 ## Acceptance criteria
 
-- [ ] `patch_style` различает отсутствие изменения, reset и частичное изменение вложенных Style values.
-- [ ] Неизвестный named style завершает операцию KeyError до изменения Workbook.
+- [x] `patch_style` различает отсутствие изменения, reset и частичное изменение вложенных Style values.
+- [x] Неизвестный named style завершает операцию KeyError до изменения Workbook.
 
 ## Answer
 

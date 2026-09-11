@@ -14,8 +14,8 @@ Blocked by: 15
 
 ## Acceptance criteria
 
-- [ ] Formula сохраняется как нативная Excel formula и читается через typed accessor.
-- [ ] Библиотека не вычисляет formula и не обещает актуальность cached value.
+- [x] Formula сохраняется как нативная Excel formula и читается через typed accessor.
+- [x] Библиотека не вычисляет formula и не обещает актуальность cached value.
 
 ## Answer
 

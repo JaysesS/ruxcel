@@ -14,8 +14,8 @@ Blocked by: 25, 33
 
 ## Acceptance criteria
 
-- [ ] Вставка обновляет A1 ranges и absolute/mixed ссылки по контракту.
-- [ ] Неподдерживаемая формула или пересечение Table/Pivot output оставляет Workbook неизменным.
+- [x] Вставка обновляет A1 ranges и absolute/mixed ссылки по контракту.
+- [x] Неподдерживаемая формула или пересечение Table/Pivot output оставляет Workbook неизменным.
 
 ## Answer
 

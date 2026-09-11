@@ -14,8 +14,8 @@ Blocked by: 15
 
 ## Acceptance criteria
 
-- [ ] Link и ExcelError переживают XLSX round-trip с верным CellType и typed accessor.
-- [ ] URL без display text отображается как URL.
+- [x] Link и ExcelError переживают XLSX round-trip с верным CellType и typed accessor.
+- [x] URL без display text отображается как URL.
 
 ## Answer
 

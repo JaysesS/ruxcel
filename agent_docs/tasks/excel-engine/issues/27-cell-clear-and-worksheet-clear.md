@@ -14,8 +14,8 @@ Blocked by: 24, 26
 
 ## Acceptance criteria
 
-- [ ] Очистка Cell удаляет её value/style и снимает пересекающийся merge.
-- [ ] Очистка Worksheet удаляет его содержимое и layout, но сохраняет имя.
+- [x] Очистка Cell удаляет её value/style и снимает пересекающийся merge.
+- [x] Очистка Worksheet удаляет его содержимое и layout, но сохраняет имя.
 
 ## Answer
 

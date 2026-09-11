@@ -14,8 +14,8 @@ Blocked by: 20, 24, 21
 
 ## Acceptance criteria
 
-- [ ] Template render возвращает независимый Workbook с корректными scalar replacements и interpolation.
-- [ ] Отсутствующий path и malformed placeholder дают ValueError, а лишние context keys игнорируются.
+- [x] Template render возвращает независимый Workbook с корректными scalar replacements и interpolation.
+- [x] Отсутствующий path и malformed placeholder дают ValueError, а лишние context keys игнорируются.
 
 ## Answer
 

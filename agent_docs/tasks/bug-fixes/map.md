@@ -6,6 +6,9 @@
 
 ## Открытые
 
+- [17 — Лимит materialized-ячеек для Range.fill](issues/17-range-fill-limit.md):
+  единственное открытое продуктовое решение; блокирует задачу 06.
+
 - [10 — ReadWorkbook позволяет mutation](issues/10-read-workbook-allows-mutation.md):
   read-only книга возвращает изменяемый Worksheet.
 - [11 — Cell formula не предоставляет cached value](issues/11-cell-formula-cache-accessors.md):

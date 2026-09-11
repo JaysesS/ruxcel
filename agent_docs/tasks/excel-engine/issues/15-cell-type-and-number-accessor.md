@@ -14,8 +14,8 @@ Blocked by: 14
 
 ## Acceptance criteria
 
-- [ ] Numeric Cell имеет тип `CellType.NUMBER` и возвращает число через `cell.number`.
-- [ ] Вызов `cell.number` для ячейки другого типа завершается TypeError.
+- [x] Numeric Cell имеет тип `CellType.NUMBER` и возвращает число через `cell.number`.
+- [x] Вызов `cell.number` для ячейки другого типа завершается TypeError.
 
 ## Answer
 

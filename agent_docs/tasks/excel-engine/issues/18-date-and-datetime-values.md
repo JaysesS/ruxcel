@@ -14,8 +14,8 @@ Blocked by: 15
 
 ## Acceptance criteria
 
-- [ ] Date и datetime переживают bytes round-trip с корректными type-specific accessors.
-- [ ] Используются правила UTC/default date system и отказы для неподдерживаемых serial/date значений.
+- [x] Date и datetime переживают bytes round-trip с корректными type-specific accessors.
+- [x] Используются правила UTC/default date system и отказы для неподдерживаемых serial/date значений.
 
 ## Answer
 

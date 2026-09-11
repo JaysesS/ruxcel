@@ -14,8 +14,8 @@ Blocked by: 16
 
 ## Acceptance criteria
 
-- [ ] Blank и `text=""` сохраняются как разные Excel-семантики.
-- [ ] Запись blank не удаляет существующий direct style.
+- [x] Blank и `text=""` сохраняются как разные Excel-семантики.
+- [x] Запись blank не удаляет существующий direct style.
 
 ## Answer
 

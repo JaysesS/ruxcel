@@ -14,8 +14,8 @@ Blocked by: 35
 
 ## Acceptance criteria
 
-- [ ] `apply_spec` применяет допустимые totals/style/range изменения атомарно.
-- [ ] Сортировка сохраняет стабильный порядок и переносит вместе с ячейкой style, Formula и Link relationship.
+- [x] `apply_spec` применяет допустимые totals/style/range изменения атомарно.
+- [x] Сортировка сохраняет стабильный порядок и переносит вместе с ячейкой style, Formula и Link relationship.
 
 ## Answer
 

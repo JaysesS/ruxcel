@@ -14,8 +14,8 @@ Blocked by: 22, 36
 
 ## Acceptance criteria
 
-- [ ] Открытый XLSX с Pivot и sortState сохраняет согласованные package parts и запрашивает refresh.
-- [ ] У Pivot source запрещены определённые спецификацией schema-changing операции до изменения Workbook.
+- [x] Открытый XLSX с Pivot и sortState сохраняет согласованные package parts и запрашивает refresh.
+- [x] У Pivot source запрещены определённые спецификацией schema-changing операции до изменения Workbook.
 
 ## Answer
 

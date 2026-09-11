@@ -14,8 +14,8 @@ Blocked by: 10
 
 ## Acceptance criteria
 
-- [ ] `write(..., text=...)` записывает текст в указанную ячейку.
-- [ ] Передача отсутствующего либо конфликтующих semantic aliases завершается TypeError.
+- [x] `write(..., text=...)` записывает текст в указанную ячейку.
+- [x] Передача отсутствующего либо конфликтующих semantic aliases завершается TypeError.
 
 ## Answer
 

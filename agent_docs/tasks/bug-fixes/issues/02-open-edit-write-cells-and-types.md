@@ -1,7 +1,7 @@
 # 02: Best-effort edit не записывает новые ячейки и типы
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 
 ## Reproduction
 

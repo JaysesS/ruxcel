@@ -1,7 +1,7 @@
 # 08: Строковый OOXML-патчер зависит от представления XML
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 
 ## Reproduction
 

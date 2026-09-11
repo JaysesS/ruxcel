@@ -14,8 +14,8 @@ Blocked by: 21
 
 ## Acceptance criteria
 
-- [ ] Размеры строк и колонок сохраняются в XLSX и читаются после round-trip.
-- [ ] Freeze panes сохраняются для нового и открытого Workbook.
+- [x] Размеры строк и колонок сохраняются в XLSX и читаются после round-trip.
+- [x] Freeze panes сохраняются для нового и открытого Workbook.
 
 ## Answer
 

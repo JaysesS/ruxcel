@@ -1,6 +1,6 @@
 # Excel Engine
 
-Status: design review in progress
+Status: release preparation; production gate unresolved
 
 ## Problem Statement
 

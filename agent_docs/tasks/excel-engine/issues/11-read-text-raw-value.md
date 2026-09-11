@@ -14,8 +14,8 @@ Blocked by: 10
 
 ## Acceptance criteria
 
-- [ ] Текстовая ячейка из XLSX возвращает исходный текст через `cell.value`.
-- [ ] Чтение value не требует обращения к type-specific metadata.
+- [x] Текстовая ячейка из XLSX возвращает исходный текст через `cell.value`.
+- [x] Чтение value не требует обращения к type-specific metadata.
 
 ## Answer
 

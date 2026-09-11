@@ -1,7 +1,7 @@
 # 07: Округление Excel serial datetime создаёт 24-й час
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 
 ## Reproduction
 

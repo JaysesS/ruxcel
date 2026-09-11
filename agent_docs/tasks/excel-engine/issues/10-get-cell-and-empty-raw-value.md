@@ -14,8 +14,8 @@ Blocked by: 09
 
 ## Acceptance criteria
 
-- [ ] Корректный A1-адрес возвращает Cell read view.
-- [ ] У пустой ячейки `cell.value == ""`.
+- [x] Корректный A1-адрес возвращает Cell read view.
+- [x] У пустой ячейки `cell.value == ""`.
 
 ## Answer
 

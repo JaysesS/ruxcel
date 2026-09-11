@@ -14,8 +14,8 @@ Blocked by: 18, 21
 
 ## Acceptance criteria
 
-- [ ] `cell.style` возвращает полный direct Style, а `write(..., style=...)` заменяет его.
-- [ ] Приоритет style format, semantic format и существующего format соответствует спецификации.
+- [x] `cell.style` возвращает полный direct Style, а `write(..., style=...)` заменяет его.
+- [x] Приоритет style format, semantic format и существующего format соответствует спецификации.
 
 ## Answer
 

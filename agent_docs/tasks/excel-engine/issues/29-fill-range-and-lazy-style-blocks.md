@@ -14,8 +14,8 @@ Blocked by: 28
 
 ## Acceptance criteria
 
-- [ ] `fill_range` и Range Style-операции сохраняют ожидаемые значения и styles.
-- [ ] Перекрывающиеся style-blocks соблюдают порядок Python-вызовов до и после `commit()`.
+- [x] `fill_range` и Range Style-операции сохраняют ожидаемые значения и styles.
+- [x] Перекрывающиеся style-blocks соблюдают порядок Python-вызовов до и после `commit()`.
 
 ## Answer
 

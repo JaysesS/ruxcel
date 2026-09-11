@@ -1,7 +1,7 @@
 # 09: Layout patch не создаёт пустую строку и не валидирует panes
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 
 ## Reproduction
 

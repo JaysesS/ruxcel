@@ -14,8 +14,8 @@ Blocked by: 28
 
 ## Acceptance criteria
 
-- [ ] Поддерживаемый buffer записывается как matrix с корректным scalar mapping.
-- [ ] Object/string/datetime64, non-contiguous и big-endian inputs завершаются ValueError.
+- [x] Поддерживаемый buffer записывается как matrix с корректным scalar mapping.
+- [x] Object/string/datetime64, non-contiguous и big-endian inputs завершаются ValueError.
 
 ## Answer
 

@@ -1,0 +1,28 @@
+# 04: Добавить MIT-лицензию
+
+Type: grilling
+Status: needs-info
+
+## Goal
+
+Первый публичный релиз Ruxcel явно распространяется на условиях MIT License.
+
+## Known facts
+
+- Пользователь выбрал MIT License для Ruxcel 0.1.0.
+- В репозитории нет файла `LICENSE`, а metadata Python и Cargo не объявляют
+  лицензию.
+
+## Question to resolve
+
+- Какое точное copyright notice (правообладатель и первый год) поместить в
+  текст MIT License? Его нельзя достоверно вывести из технических файлов.
+
+## Exit criteria
+
+- Добавлен канонический текст MIT License с подтверждённым copyright notice.
+- Metadata дистрибутивов объявляют MIT и включают лицензию в release-артефакты.
+
+## Notes
+
+Задача не меняет публичный API.

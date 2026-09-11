@@ -14,8 +14,8 @@ Blocked by: 13
 
 ## Acceptance criteria
 
-- [ ] `write(..., number=...)` сохраняет число как Excel number.
-- [ ] После bytes round-trip `cell.value` даёт согласованное строковое представление числа.
+- [x] `write(..., number=...)` сохраняет число как Excel number.
+- [x] После bytes round-trip `cell.value` даёт согласованное строковое представление числа.
 
 ## Answer
 
