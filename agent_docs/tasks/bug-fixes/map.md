@@ -12,6 +12,8 @@
   formula accessor теряет cached value и его наличие.
 - [12 — OOXML reader привязан к `sheetN.xml`](issues/12-ooxml-reader-resolves-worksheet-part-by-name.md):
   metadata и patcher не используют relationship URI worksheet part.
+- [13 — open_edit не сериализует вставку строк](issues/13-open-edit-insert-rows.md):
+  structural edit не переносится из Workbook IR в исходный OOXML package.
 
 - [01 — Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md):
   font и number format из `Style` теряются в созданном XLSX и при best-effort edit.

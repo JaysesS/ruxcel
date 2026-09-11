@@ -55,3 +55,4 @@
 - [31 — Arrow, pandas и Polars adapters](issues/31-arrow-pandas-and-polars-adapters.md): `write_dataframe` записывает поддерживаемые Arrow/pandas/Polars данные через optional extras.
 - [32 — Streaming row reader](issues/32-streaming-row-reader.md): `scan_batches` читает XLSX по RowBatch без WorkbookState.
 - [33 — Formula groups](issues/33-formula-groups.md): shared groups materialize при edit, array и spill защищены проверками границ.
+- [34 — Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md): поддерживаемые A1-ссылки и row metadata сдвигаются после `commit()`.

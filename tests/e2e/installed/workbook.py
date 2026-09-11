@@ -213,6 +213,36 @@ def test_editing_shared_formula_materializes_the_group() -> None:
     assert reopened.cell("A2").number == 3
 
 
+def test_insert_rows_updates_a1_references() -> None:
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    other = workbook.add_worksheet("Other")
+    report.write("A1", number=1)
+    report.write("A2", formula="=$A1+A$2+$A$2")
+    other.write("A1", formula="=Report!A2")
+
+    with pytest.raises(ValueError, match="commit"):
+        report.insert_rows(2)
+    workbook.commit()
+    report.insert_rows(2, count=2)
+
+    assert report.cell("A4").formula == "=$A1+A$4+$A$4"
+    assert other.cell("A1").formula == "=Report!A4"
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+    assert reopened.worksheet("Report").cell("A4").formula == "=$A1+A$4+$A$4"
+
+
+def test_insert_rows_rejects_unsupported_formula_without_changes() -> None:
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write("A1", formula="=[source.xlsx]Sheet1!A1")
+    workbook.commit()
+
+    with pytest.raises(ValueError):
+        worksheet.insert_rows(1)
+    assert worksheet.cell("A1").formula == "=[source.xlsx]Sheet1!A1"
+
+
 def test_worksheet_writes_links_and_excel_errors() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

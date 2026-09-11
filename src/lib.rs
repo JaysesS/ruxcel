@@ -56,6 +56,7 @@ struct WorkbookState {
     merges: Vec<Merge>,
     formula_groups: Vec<FormulaGroup>,
     formula_group_source: Option<Vec<u8>>,
+    requires_commit: bool,
     clears: HashSet<(usize, usize, usize)>,
     clear_sheets: HashSet<usize>,
 }
@@ -287,6 +288,7 @@ impl Workbook {
                 merges: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
             })),
@@ -408,7 +410,9 @@ impl Workbook {
         self.save_to_path(&path).map_err(PyRuntimeError::new_err)
     }
 
-    fn commit(&self) {}
+    fn commit(&self) {
+        self.state.borrow_mut().requires_commit = false;
+    }
 }
 
 #[pymethods]
@@ -1050,6 +1054,7 @@ impl WorkbookState {
             merges,
             formula_groups: Vec::new(),
             formula_group_source: Some(bytes.to_vec()),
+            requires_commit: false,
             clears: HashSet::new(),
             clear_sheets: HashSet::new(),
         })
@@ -2007,6 +2012,26 @@ impl Worksheet {
         self.state.borrow().freeze_panes.get(&self.index).copied()
     }
 
+    #[pyo3(signature = (row, count=1, format_from="above".to_owned()))]
+    fn insert_rows(&self, row: usize, count: usize, format_from: String) -> PyResult<()> {
+        if row == 0 || count == 0 || row > 1_048_576 || count > 1_048_576 - row + 1 {
+            return Err(PyValueError::new_err("insert_rows: invalid row or count"));
+        }
+        if format_from != "above" && format_from != "below" {
+            return Err(PyValueError::new_err(
+                "insert_rows: format_from must be above or below",
+            ));
+        }
+        let mut state = self.state.borrow_mut();
+        state.ensure_formula_groups()?;
+        if state.requires_commit {
+            return Err(PyValueError::new_err(
+                "insert_rows: call workbook.commit() before a structural edit",
+            ));
+        }
+        insert_rows(&mut state, self.index, row - 1, count, &format_from)
+    }
+
     fn merge(&self, range: String) -> PyResult<()> {
         let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
         if first_row == last_row && first_column == last_column {
@@ -2343,6 +2368,7 @@ impl Worksheet {
         state.values.insert(position, value.clone());
         state.patches.insert(position, value);
         state.clears.remove(&position);
+        state.requires_commit = true;
         Ok(())
     }
 
@@ -3024,6 +3050,9 @@ fn translate_formula(
     row_delta: isize,
     column_delta: isize,
 ) -> Result<String, String> {
+    if formula.to_ascii_uppercase().contains("INDIRECT(") || formula.contains('#') {
+        return Err("insert_rows: unsupported formula construct".to_owned());
+    }
     let bytes = formula.as_bytes();
     let mut output = String::with_capacity(formula.len());
     let mut index = 0;
@@ -3444,6 +3473,357 @@ fn cell_value_from_python(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
     Err(PyTypeError::new_err("write: unsupported batch value"))
 }
 
+fn insert_rows(
+    state: &mut WorkbookState,
+    sheet: usize,
+    row: usize,
+    count: usize,
+    format_from: &str,
+) -> PyResult<()> {
+    let exceeds_bounds = |value_row: usize| value_row >= 1_048_576 - count;
+    if state.values.keys().any(|(value_sheet, value_row, _)| {
+        *value_sheet == sheet && *value_row >= row && exceeds_bounds(*value_row)
+    }) || state.styles.keys().any(|(style_sheet, style_row, _)| {
+        *style_sheet == sheet && *style_row >= row && exceeds_bounds(*style_row)
+    }) || state.row_heights.keys().any(|(height_sheet, height_row)| {
+        *height_sheet == sheet && *height_row >= row && exceeds_bounds(*height_row)
+    }) || state.patches.keys().any(|(patch_sheet, patch_row, _)| {
+        *patch_sheet == sheet && *patch_row >= row && exceeds_bounds(*patch_row)
+    }) || state.clears.iter().any(|(clear_sheet, clear_row, _)| {
+        *clear_sheet == sheet && *clear_row >= row && exceeds_bounds(*clear_row)
+    }) || state.merges.iter().any(|merge| {
+        merge.sheet == sheet && merge.last_row >= row && exceeds_bounds(merge.last_row)
+    }) || state.formula_groups.iter().any(|group| {
+        group.sheet == sheet && group.last_row >= row && exceeds_bounds(group.last_row)
+    }) {
+        return Err(PyValueError::new_err(
+            "insert_rows: insertion exceeds worksheet bounds",
+        ));
+    }
+    if state
+        .merges
+        .iter()
+        .any(|merge| merge.sheet == sheet && merge.first_row < row && row <= merge.last_row)
+        || state
+            .formula_groups
+            .iter()
+            .any(|group| group.sheet == sheet && group.first_row < row && row <= group.last_row)
+    {
+        return Err(PyValueError::new_err(
+            "insert_rows: range intersects a merge or formula group",
+        ));
+    }
+    let sheet_name = &state.worksheets[sheet];
+    let mut values = HashMap::new();
+    for (&(value_sheet, value_row, column), value) in &state.values {
+        let value = match value {
+            CellValue::Formula(formula) => CellValue::Formula(
+                shift_formula_rows(
+                    formula,
+                    &state.worksheets[value_sheet],
+                    sheet_name,
+                    row,
+                    count,
+                    &state.worksheets,
+                )
+                .map_err(PyValueError::new_err)?,
+            ),
+            value => value.clone(),
+        };
+        let value_row = if value_sheet == sheet && value_row >= row {
+            value_row + count
+        } else {
+            value_row
+        };
+        values.insert((value_sheet, value_row, column), value);
+    }
+    let move_positions = |positions: &HashSet<(usize, usize, usize)>| {
+        positions
+            .iter()
+            .map(|&(value_sheet, value_row, column)| {
+                (
+                    value_sheet,
+                    if value_sheet == sheet && value_row >= row {
+                        value_row + count
+                    } else {
+                        value_row
+                    },
+                    column,
+                )
+            })
+            .collect()
+    };
+    let mut patches = HashMap::new();
+    for (&(value_sheet, value_row, column), value) in &state.patches {
+        let value = match value {
+            CellValue::Formula(formula) => CellValue::Formula(
+                shift_formula_rows(
+                    formula,
+                    &state.worksheets[value_sheet],
+                    sheet_name,
+                    row,
+                    count,
+                    &state.worksheets,
+                )
+                .map_err(PyValueError::new_err)?,
+            ),
+            value => value.clone(),
+        };
+        let value_row = if value_sheet == sheet && value_row >= row {
+            value_row + count
+        } else {
+            value_row
+        };
+        patches.insert((value_sheet, value_row, column), value);
+    }
+    let mut styles = HashMap::new();
+    for (&(value_sheet, value_row, column), style) in &state.styles {
+        let value_row = if value_sheet == sheet && value_row >= row {
+            value_row + count
+        } else {
+            value_row
+        };
+        styles.insert((value_sheet, value_row, column), style.clone());
+    }
+    let source_row = match format_from {
+        "above" => row.checked_sub(1),
+        _ => Some(row),
+    };
+    if let Some(source_row) = source_row {
+        let copied_styles = state
+            .styles
+            .iter()
+            .filter(|((style_sheet, style_row, _), _)| {
+                *style_sheet == sheet && *style_row == source_row
+            })
+            .map(|((_, _, column), style)| (*column, style.clone()))
+            .collect::<Vec<_>>();
+        for inserted_row in row..row + count {
+            for (column, style) in &copied_styles {
+                styles.insert((sheet, inserted_row, *column), style.clone());
+            }
+        }
+    }
+    let mut row_heights = HashMap::new();
+    for (&(height_sheet, height_row), &height) in &state.row_heights {
+        row_heights.insert(
+            (
+                height_sheet,
+                if height_sheet == sheet && height_row >= row {
+                    height_row + count
+                } else {
+                    height_row
+                },
+            ),
+            height,
+        );
+    }
+    if let Some(source_row) = source_row {
+        if let Some(&height) = state.row_heights.get(&(sheet, source_row)) {
+            for inserted_row in row..row + count {
+                row_heights.insert((sheet, inserted_row), height);
+            }
+        }
+    }
+    for merge in &mut state.merges {
+        if merge.sheet == sheet && merge.first_row >= row {
+            merge.first_row += count;
+            merge.last_row += count;
+        }
+    }
+    for group in &mut state.formula_groups {
+        if group.sheet == sheet && group.first_row >= row {
+            group.first_row += count;
+            group.last_row += count;
+            group.anchor.0 += count;
+        }
+    }
+    if let Some((rows, columns)) = state.freeze_panes.get_mut(&sheet) {
+        if *rows >= row {
+            *rows += count;
+        }
+        let _ = columns;
+    }
+    state.values = values;
+    state.patches = patches;
+    state.styles = styles;
+    state.row_heights = row_heights;
+    state.clears = move_positions(&state.clears);
+    state.requires_commit = true;
+    Ok(())
+}
+
+fn shift_formula_rows(
+    formula: &str,
+    formula_sheet: &str,
+    target_sheet: &str,
+    inserted_row: usize,
+    count: usize,
+    worksheets: &[String],
+) -> Result<String, String> {
+    if !formula.is_ascii() {
+        return Err("insert_rows: non-ASCII formulas are not supported".to_owned());
+    }
+    if formula.to_ascii_uppercase().contains("INDIRECT(") || formula.contains('#') {
+        return Err("insert_rows: unsupported formula construct".to_owned());
+    }
+    if formula.contains('[') && formula.contains(']') && formula.contains('!') {
+        return Err("insert_rows: external workbook references are not supported".to_owned());
+    }
+    for worksheet in worksheets {
+        let quoted = format!("'{}':", worksheet.replace('\'', "''"));
+        if formula.contains(&format!("{worksheet}:")) || formula.contains(&quoted) {
+            return Err("insert_rows: 3D references are not supported".to_owned());
+        }
+    }
+    let bytes = formula.as_bytes();
+    let mut output = String::with_capacity(formula.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'"' {
+            let start = index;
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == b'"' {
+                    index += 1;
+                    if index == bytes.len() || bytes[index] != b'"' {
+                        break;
+                    }
+                }
+                index += 1;
+            }
+            output.push_str(&formula[start..index]);
+            continue;
+        }
+        if let Some((prefix, qualified_sheet)) = worksheet_prefix(&formula[index..], worksheets) {
+            output.push_str(prefix);
+            index += prefix.len();
+            if let Some((end, row_start, row_end)) = a1_reference(bytes, index) {
+                output.push_str(&formula[index..row_start]);
+                let current_row = formula[row_start..row_end]
+                    .parse::<usize>()
+                    .map_err(|_| "insert_rows: invalid A1 reference")?;
+                output.push_str(
+                    &(if qualified_sheet.eq_ignore_ascii_case(target_sheet)
+                        && current_row > inserted_row
+                    {
+                        current_row + count
+                    } else {
+                        current_row
+                    })
+                    .to_string(),
+                );
+                index = end;
+                if bytes.get(index) == Some(&b':') {
+                    output.push(':');
+                    index += 1;
+                    let (end, row_start, row_end) = a1_reference(bytes, index)
+                        .ok_or_else(|| "insert_rows: invalid A1 range".to_owned())?;
+                    output.push_str(&formula[index..row_start]);
+                    let current_row = formula[row_start..row_end]
+                        .parse::<usize>()
+                        .map_err(|_| "insert_rows: invalid A1 reference")?;
+                    output.push_str(
+                        &(if qualified_sheet.eq_ignore_ascii_case(target_sheet)
+                            && current_row > inserted_row
+                        {
+                            current_row + count
+                        } else {
+                            current_row
+                        })
+                        .to_string(),
+                    );
+                    index = end;
+                }
+                continue;
+            }
+            return Err("insert_rows: unsupported qualified reference".to_owned());
+        }
+        if bytes[index] == b'!' {
+            return Err("insert_rows: unsupported sheet reference".to_owned());
+        }
+        if let Some((end, row_start, row_end)) = a1_reference(bytes, index) {
+            output.push_str(&formula[index..row_start]);
+            let current_row = formula[row_start..row_end]
+                .parse::<usize>()
+                .map_err(|_| "insert_rows: invalid A1 reference")?;
+            output.push_str(
+                &(if formula_sheet.eq_ignore_ascii_case(target_sheet) && current_row > inserted_row
+                {
+                    current_row + count
+                } else {
+                    current_row
+                })
+                .to_string(),
+            );
+            index = end;
+            continue;
+        }
+        output.push(bytes[index] as char);
+        index += 1;
+    }
+    Ok(output)
+}
+
+fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&'a str, &'a str)> {
+    worksheets.iter().find_map(|worksheet| {
+        let quoted = format!("'{}'!", worksheet.replace('\'', "''"));
+        let plain = format!("{worksheet}!");
+        formula
+            .get(..quoted.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(&quoted))
+            .map(|_| (&formula[..quoted.len()], worksheet.as_str()))
+            .or_else(|| {
+                formula
+                    .get(..plain.len())
+                    .filter(|prefix| prefix.eq_ignore_ascii_case(&plain))
+                    .map(|_| (&formula[..plain.len()], worksheet.as_str()))
+            })
+    })
+}
+
+fn a1_reference(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
+    if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        return None;
+    }
+    let mut index = start;
+    if bytes.get(index) == Some(&b'$') {
+        index += 1;
+    }
+    let column_start = index;
+    while bytes.get(index).is_some_and(u8::is_ascii_alphabetic) {
+        index += 1;
+    }
+    let column_end = index;
+    if column_end == column_start || column_end - column_start > 3 {
+        return None;
+    }
+    let column = bytes[column_start..column_end]
+        .iter()
+        .fold(0usize, |column, byte| {
+            column * 26 + usize::from(byte.to_ascii_uppercase() - b'A' + 1)
+        });
+    if column > 16_384 {
+        return None;
+    }
+    if bytes.get(index) == Some(&b'$') {
+        index += 1;
+    }
+    let row_start = index;
+    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+        index += 1;
+    }
+    if row_start == index
+        || bytes.get(index) == Some(&b'(')
+        || bytes
+            .get(index)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+    {
+        return None;
+    }
+    Some((index, row_start, index))
+}
+
 fn write_batch(
     sheet: usize,
     state: &Rc<RefCell<WorkbookState>>,
@@ -3496,6 +3876,7 @@ fn write_batch(
             state.clears.remove(&position);
         }
     }
+    state.requires_commit = true;
     Ok(())
 }
 
@@ -4053,6 +4434,7 @@ mod tests {
                 merges: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
             })),
@@ -4080,6 +4462,7 @@ mod tests {
                 merges: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
             })),
@@ -4109,6 +4492,7 @@ mod tests {
                 merges: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
             })),
