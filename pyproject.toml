@@ -5,6 +5,8 @@ build-backend = "maturin"
 [project]
 name = "ruxcel"
 dynamic = ["version"]
+description = "Python library for creating, reading, and editing Excel workbooks"
+readme = "README.md"
 requires-python = ">=3.12"
 classifiers = [
     "Programming Language :: Python",
