@@ -20,6 +20,7 @@ IDE показывала назначение, ключевые правила �
 - Scope включает public callable API и properties.
 - Каждый docstring короткий, на English, и описывает поведение, существенные
   правила и exceptions; type signature не дублируется.
+- Docstrings используют Google style для последующей генерации API Reference.
 - Scope также включает class/enum docstrings и public enum members; `__version__`
   не документируется.
 - У `Worksheet.write` один общий docstring для всех semantic aliases.
@@ -36,3 +37,8 @@ Docstrings отсутствуют. Перечень Known facts выше ист�
 Исправление signatures вынесено в [bug-fixes/19](../../bug-fixes/issues/19-complete-installed-type-contract.md).
 Документирование существующего API можно начать сейчас; новые API документируются
 вместе с реализацией соответствующих feature-задач.
+
+## Downstream
+
+Задача разблокирует [09: каркас генерируемой API-документации](09-build-generated-api-docs.md)
+вместе с [bug-fixes/19](../../bug-fixes/issues/19-complete-installed-type-contract.md).

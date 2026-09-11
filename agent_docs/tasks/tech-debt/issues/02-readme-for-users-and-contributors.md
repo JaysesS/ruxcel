@@ -36,3 +36,10 @@ wheel/sdist, установку собранного wheel и выпуск на�
 Добавлен корневой `README.md`: описание API, подтверждённые команды локальной
 разработки, сборка и установка wheel/sdist, а также выпуск wheel с PEP 427
 build tag для нативных платформ.
+
+## Follow-up 2026-09-11
+
+README остаётся краткой страницей репозитория и package description. Полный
+English-only пользовательский сайт выделен в [09](09-build-generated-api-docs.md)
+и [10](10-write-user-docs-and-examples.md); README не должен дублировать весь
+API Reference и Guides.

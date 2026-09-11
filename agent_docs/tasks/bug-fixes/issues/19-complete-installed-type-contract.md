@@ -33,3 +33,9 @@ ADR-0005 требует полный и точный контракт устан
 он существует: Formula contract проходит через excel-engine/19 и bug-fixes/11.
 Выбрана bug-fixes, поскольку это воспроизводимое нарушение ADR/public typing,
 а не косметическая документация из tech-debt/01.
+
+## Downstream
+
+Исправление вместе с [tech-debt/01](../../tech-debt/issues/01-public-stub-docstrings.md)
+разблокирует [tech-debt/09](../../tech-debt/issues/09-build-generated-api-docs.md),
+где `ruxcel.pyi` используется как источник API Reference.

@@ -15,6 +15,8 @@
 ## Определены для агента
 
 - [01: Docstrings для публичных методов stub API](issues/01-public-stub-docstrings.md) — ready-for-agent.
+- [09: Собрать каркас генерируемой API-документации](issues/09-build-generated-api-docs.md) — ready-for-agent; blocked by 01, bug-fixes/19.
+- [10: Написать пользовательскую документацию и исполнимые примеры](issues/10-write-user-docs-and-examples.md) — ready-for-agent; blocked by 09.
 
 ## Выполнено в указанном scope
 
@@ -22,5 +24,7 @@
 - [03: Согласовать трекер Excel Engine](issues/03-reconcile-excel-engine-tracker.md) — resolved.
 - [05: Актуализировать трекеры фич](issues/05-audit-feature-trackers.md) — resolved.
 - [06: Сверить задачи с кодом и готовностью первого релиза](issues/06-review-first-release-readiness.md) — resolved.
+- [08: Спроектировать генерируемую пользовательскую документацию](issues/08-design-generated-api-docs.md) — resolved; результат: 09 и 10.
+- [11: Синхронизировать план пользовательской документации](issues/11-sync-generated-docs-plan.md) — resolved.
 
 Аудиты 03 и 05 сохранены как история; актуальное состояние отражает аудит 06.

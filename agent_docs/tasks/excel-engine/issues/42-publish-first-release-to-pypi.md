@@ -21,6 +21,9 @@ Blocked by: 41, 44
 
 Для первого публичного релиза подтверждены имя пакета `ruxcel` и версия
 `0.1.0`. Публикация ожидает завершения задачи 41 и доступа владельца к PyPI.
+После успешного релиза можно публично публиковать сайт из
+[tech-debt/10](../../tech-debt/issues/10-write-user-docs-and-examples.md) с
+рабочей командой `pip install ruxcel`; локальная docs build не блокирует PyPI.
 
 ## Blocking questions
 

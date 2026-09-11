@@ -30,7 +30,7 @@
 - [15: Pivot range source и package consistency не валидируются](issues/15-pivot-range-source-and-package-validation.md) — ready-for-agent.
 - [16: Template.render теряет origin открытого XLSX](issues/16-template-render-loses-opened-package-origin.md) — ready-for-agent.
 - [18: Workbook reader теряет систему дат 1904](issues/18-workbook-date-system-1904.md) — ready-for-agent.
-- [19: Публичные stubs расходятся с runtime](issues/19-complete-installed-type-contract.md) — ready-for-agent.
+- [19: Публичные stubs расходятся с runtime](issues/19-complete-installed-type-contract.md) — ready-for-agent; blocks [tech-debt/09](../tech-debt/issues/09-build-generated-api-docs.md).
 
 Полный Style/API scope остаётся в Excel Engine; bug-задачи исправляют
 подтверждённые нарушения уже существующих путей без повторного выбора scope.

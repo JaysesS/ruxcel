@@ -2,6 +2,10 @@
 
 Локальная документация для агентской разработки, отслеживаемая в Git.
 
+Это внутренняя инженерная документация. Пользовательский English-only сайт
+планируется отдельно в [tech-debt/09](tasks/tech-debt/issues/09-build-generated-api-docs.md)
+и [tech-debt/10](tasks/tech-debt/issues/10-write-user-docs-and-examples.md).
+
 ## Структура
 
 - `CONTEXT.md` — словарь, границы и правила предметной области.
