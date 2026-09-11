@@ -54,6 +54,8 @@ struct WorkbookState {
     row_heights: HashMap<(usize, usize), f64>,
     freeze_panes: HashMap<usize, (usize, usize)>,
     merges: Vec<Merge>,
+    formula_groups: Vec<FormulaGroup>,
+    formula_group_source: Option<Vec<u8>>,
     clears: HashSet<(usize, usize, usize)>,
     clear_sheets: HashSet<usize>,
 }
@@ -65,6 +67,37 @@ struct Merge {
     first_column: usize,
     last_row: usize,
     last_column: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum FormulaGroupKind {
+    Shared,
+    Array,
+    Spill,
+}
+
+#[derive(Clone)]
+struct FormulaGroup {
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+    anchor: (usize, usize),
+    kind: FormulaGroupKind,
+}
+
+struct FormulaXmlCell {
+    row: usize,
+    column: usize,
+    dynamic: bool,
+}
+
+struct FormulaXml {
+    kind: String,
+    range: Option<String>,
+    shared_index: Option<usize>,
+    expression: String,
 }
 
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
@@ -252,6 +285,8 @@ impl Workbook {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                formula_groups: Vec::new(),
+                formula_group_source: None,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
             })),
@@ -1013,10 +1048,350 @@ impl WorkbookState {
             row_heights,
             freeze_panes,
             merges,
+            formula_groups: Vec::new(),
+            formula_group_source: Some(bytes.to_vec()),
             clears: HashSet::new(),
             clear_sheets: HashSet::new(),
         })
     }
+}
+
+impl WorkbookState {
+    fn validate_formula_group_change(
+        &self,
+        sheet: usize,
+        first_row: usize,
+        first_column: usize,
+        last_row: usize,
+        last_column: usize,
+        clear: bool,
+    ) -> PyResult<()> {
+        for group in self
+            .formula_groups
+            .iter()
+            .filter(|group| group.sheet == sheet)
+        {
+            if !formula_group_intersects(group, first_row, first_column, last_row, last_column) {
+                continue;
+            }
+            match group.kind {
+                FormulaGroupKind::Shared => {}
+                FormulaGroupKind::Array
+                    if clear
+                        && formula_group_matches(
+                            group,
+                            first_row,
+                            first_column,
+                            last_row,
+                            last_column,
+                        ) => {}
+                FormulaGroupKind::Array => {
+                    return Err(PyValueError::new_err(
+                        "formula group: array formula can only be cleared as its full range",
+                    ));
+                }
+                FormulaGroupKind::Spill
+                    if first_row == last_row
+                        && first_column == last_column
+                        && (first_row, first_column) == group.anchor => {}
+                FormulaGroupKind::Spill => {
+                    return Err(PyValueError::new_err(
+                        "formula group: spill formula can only be changed through its anchor",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_formula_groups(&mut self) -> PyResult<()> {
+        if let Some(bytes) = self.formula_group_source.clone() {
+            let mut values = self.values.clone();
+            let parts = worksheet_part_paths(&bytes, &self.worksheets)?;
+            let groups = read_formula_groups(&bytes, &parts, &mut values)?;
+            self.values = values;
+            self.formula_groups = groups;
+            self.formula_group_source = None;
+        }
+        Ok(())
+    }
+
+    fn apply_formula_group_change(
+        &mut self,
+        sheet: usize,
+        first_row: usize,
+        first_column: usize,
+        last_row: usize,
+        last_column: usize,
+    ) {
+        let groups = self
+            .formula_groups
+            .iter()
+            .filter(|group| {
+                group.sheet == sheet
+                    && formula_group_intersects(
+                        group,
+                        first_row,
+                        first_column,
+                        last_row,
+                        last_column,
+                    )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for group in &groups {
+            if group.kind == FormulaGroupKind::Shared {
+                self.materialize_shared_formula_group(group);
+            } else if group.kind == FormulaGroupKind::Spill {
+                for row in group.first_row..=group.last_row {
+                    for column in group.first_column..=group.last_column {
+                        if (row, column) != group.anchor {
+                            let position = (sheet, row, column);
+                            self.values.remove(&position);
+                            self.patches.remove(&position);
+                            self.clears.insert(position);
+                        }
+                    }
+                }
+            }
+        }
+        self.formula_groups.retain(|group| {
+            !groups.iter().any(|changed| {
+                group.sheet == changed.sheet
+                    && group.anchor == changed.anchor
+                    && group.kind == changed.kind
+            })
+        });
+    }
+
+    fn materialize_shared_formula_group(&mut self, group: &FormulaGroup) {
+        for row in group.first_row..=group.last_row {
+            for column in group.first_column..=group.last_column {
+                let position = (group.sheet, row, column);
+                if let Some(CellValue::Formula(formula)) = self.values.get(&position).cloned() {
+                    self.patches.insert(position, CellValue::Formula(formula));
+                }
+            }
+        }
+    }
+}
+
+fn formula_group_intersects(
+    group: &FormulaGroup,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) -> bool {
+    group.first_row <= last_row
+        && first_row <= group.last_row
+        && group.first_column <= last_column
+        && first_column <= group.last_column
+}
+
+fn formula_group_matches(
+    group: &FormulaGroup,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) -> bool {
+    (
+        group.first_row,
+        group.first_column,
+        group.last_row,
+        group.last_column,
+    ) == (first_row, first_column, last_row, last_column)
+}
+
+fn read_formula_groups(
+    bytes: &[u8],
+    parts: &[String],
+    values: &mut HashMap<(usize, usize, usize), CellValue>,
+) -> PyResult<Vec<FormulaGroup>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let mut groups = Vec::new();
+    for (sheet, name) in parts.iter().enumerate() {
+        let xml = zip_text(&mut archive, name)?;
+        let mut shared = HashMap::new();
+        let mut reader = XmlReader::from_str(&xml);
+        reader.config_mut().trim_text(false);
+        let mut buffer = Vec::new();
+        let mut cell = None;
+        let mut formula = None;
+        loop {
+            match reader
+                .read_event_into(&mut buffer)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?
+            {
+                Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
+                    let reference = xml_event_attribute(&event, b"r").ok_or_else(|| {
+                        PyValueError::new_err("formula group: cell has no reference")
+                    })?;
+                    let (row, column) = cell_position(&reference)?;
+                    cell = Some(FormulaXmlCell {
+                        row,
+                        column,
+                        dynamic: xml_event_attribute(&event, b"cm").as_deref() == Some("1"),
+                    });
+                }
+                Event::Start(event) if xml_name(event.name().as_ref(), b"f") => {
+                    if cell.is_none() {
+                        return Err(PyValueError::new_err(
+                            "formula group: formula is outside a cell",
+                        ));
+                    }
+                    formula = Some(FormulaXml {
+                        kind: xml_event_attribute(&event, b"t").unwrap_or_default(),
+                        range: xml_event_attribute(&event, b"ref"),
+                        shared_index: xml_event_attribute(&event, b"si")
+                            .map(|index| index.parse::<usize>())
+                            .transpose()
+                            .map_err(|_| {
+                                PyValueError::new_err("formula group: invalid shared index")
+                            })?,
+                        expression: String::new(),
+                    });
+                }
+                Event::Empty(event) if xml_name(event.name().as_ref(), b"f") => {
+                    let cell = cell.as_ref().ok_or_else(|| {
+                        PyValueError::new_err("formula group: formula is outside a cell")
+                    })?;
+                    append_formula_group(
+                        sheet,
+                        cell,
+                        FormulaXml {
+                            kind: xml_event_attribute(&event, b"t").unwrap_or_default(),
+                            range: xml_event_attribute(&event, b"ref"),
+                            shared_index: xml_event_attribute(&event, b"si")
+                                .map(|index| index.parse::<usize>())
+                                .transpose()
+                                .map_err(|_| {
+                                    PyValueError::new_err("formula group: invalid shared index")
+                                })?,
+                            expression: String::new(),
+                        },
+                        &mut groups,
+                        &mut shared,
+                    )?;
+                }
+                Event::Text(event) if formula.is_some() => {
+                    formula
+                        .as_mut()
+                        .expect("formula is checked")
+                        .expression
+                        .push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())));
+                }
+                Event::CData(event) if formula.is_some() => {
+                    formula
+                        .as_mut()
+                        .expect("formula is checked")
+                        .expression
+                        .push_str(&String::from_utf8_lossy(event.as_ref()));
+                }
+                Event::End(event) if xml_name(event.name().as_ref(), b"f") => {
+                    let formula = formula.take().ok_or_else(|| {
+                        PyValueError::new_err("formula group: formula end without start")
+                    })?;
+                    let cell = cell.as_ref().ok_or_else(|| {
+                        PyValueError::new_err("formula group: formula is outside a cell")
+                    })?;
+                    append_formula_group(sheet, cell, formula, &mut groups, &mut shared)?;
+                }
+                Event::End(event) if xml_name(event.name().as_ref(), b"c") => cell = None,
+                Event::Eof => {
+                    if cell.is_some() || formula.is_some() {
+                        return Err(PyValueError::new_err("formula group: unterminated cell"));
+                    }
+                    break;
+                }
+                _ => {}
+            }
+            buffer.clear();
+        }
+        for (_, ((anchor_row, anchor_column), reference_range, expression)) in shared {
+            let (first_row, first_column, last_row, last_column) = cell_range(&reference_range)?;
+            let expression = if expression.starts_with('=') {
+                expression
+            } else {
+                format!("={expression}")
+            };
+            for row in first_row..=last_row {
+                for column in first_column..=last_column {
+                    let formula = translate_formula(
+                        &expression,
+                        row as isize - anchor_row as isize,
+                        column as isize - anchor_column as isize,
+                    )
+                    .map_err(PyValueError::new_err)?;
+                    values.insert((sheet, row, column), CellValue::Formula(formula));
+                }
+            }
+            groups.push(FormulaGroup {
+                sheet,
+                first_row,
+                first_column,
+                last_row,
+                last_column,
+                anchor: (anchor_row, anchor_column),
+                kind: FormulaGroupKind::Shared,
+            });
+        }
+    }
+    Ok(groups)
+}
+
+fn append_formula_group(
+    sheet: usize,
+    cell: &FormulaXmlCell,
+    formula: FormulaXml,
+    groups: &mut Vec<FormulaGroup>,
+    shared: &mut HashMap<usize, ((usize, usize), String, String)>,
+) -> PyResult<()> {
+    if formula.kind == "shared" {
+        if let (Some(index), Some(range)) = (formula.shared_index, formula.range) {
+            if shared
+                .insert(index, ((cell.row, cell.column), range, formula.expression))
+                .is_some()
+            {
+                return Err(PyValueError::new_err(
+                    "formula group: duplicate shared formula anchor",
+                ));
+            }
+        }
+        return Ok(());
+    }
+    if formula.kind != "array" {
+        return Ok(());
+    }
+    let range = formula
+        .range
+        .ok_or_else(|| PyValueError::new_err("formula group: array formula has no range"))?;
+    let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
+    if (first_row, first_column) != (cell.row, cell.column) {
+        return Err(PyValueError::new_err(
+            "formula group: array formula anchor is not the first cell",
+        ));
+    }
+    groups.push(FormulaGroup {
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+        anchor: (cell.row, cell.column),
+        kind: if cell.dynamic {
+            FormulaGroupKind::Spill
+        } else {
+            FormulaGroupKind::Array
+        },
+    });
+    Ok(())
+}
+
+fn xml_name(name: &[u8], expected: &[u8]) -> bool {
+    name.rsplit(|byte| *byte == b':').next() == Some(expected)
 }
 
 fn write_error_cells(
@@ -1178,6 +1553,10 @@ fn patch_cell(xml: &mut String, reference: &str, value: &CellValue) -> Result<()
             xml_escape(value)
         ),
         CellValue::Number(value) => format!("<c r=\"{reference}\"{style}><v>{value}</v></c>"),
+        CellValue::Formula(value) => format!(
+            "<c r=\"{reference}\"{style}><f>{}</f><v></v></c>",
+            xml_escape(value.trim_start_matches('='))
+        ),
         _ => return Err("open_edit: only text and number are supported".to_owned()),
     };
     xml.replace_range(start..end, &replacement);
@@ -1464,9 +1843,9 @@ fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
 
 fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
     let marker = format!("<c r=\"{reference}\"");
-    let start = xml
-        .find(&marker)
-        .ok_or_else(|| format!("missing cell for clear: {reference}"))?;
+    let Some(start) = xml.find(&marker) else {
+        return Ok(());
+    };
     let tag_end = xml[start..]
         .find('>')
         .map(|end| start + end)
@@ -1556,6 +1935,8 @@ impl Worksheet {
     fn set_named_style(&self, address: String, name: String) -> PyResult<()> {
         let (row, column) = cell_position(&address)?;
         let mut state = self.state.borrow_mut();
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(self.index, row, column, row, column, false)?;
         let style = state
             .named_styles
             .get(&name)
@@ -1678,8 +2059,10 @@ impl Worksheet {
         Ok(())
     }
 
-    fn clear(&self) {
+    fn clear(&self) -> PyResult<()> {
         let mut state = self.state.borrow_mut();
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(self.index, 0, 0, 1_048_575, 16_383, true)?;
         state.values.retain(|(sheet, _, _), _| *sheet != self.index);
         state
             .patches
@@ -1694,7 +2077,11 @@ impl Worksheet {
             .retain(|(sheet, _), _| *sheet != self.index);
         state.freeze_panes.remove(&self.index);
         state.merges.retain(|merge| merge.sheet != self.index);
+        state
+            .formula_groups
+            .retain(|group| group.sheet != self.index);
         state.clear_sheets.insert(self.index);
+        Ok(())
     }
 
     fn range(&self, address: String) -> PyResult<Range> {
@@ -1928,6 +2315,9 @@ impl Worksheet {
                 "write: cannot write to a non-anchor merged cell",
             ));
         }
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(self.index, row, column, row, column, false)?;
+        state.apply_formula_group_change(self.index, row, column, row, column);
         let format = style.or_else(|| match alias.as_str() {
             "money" => Some(StyleData {
                 number_format: "#,##0.00".to_owned(),
@@ -2753,6 +3143,19 @@ fn sheet_part<R: Read + std::io::Seek>(
     Ok((normalize_part("xl", &target), date_1904))
 }
 
+fn worksheet_part_paths(bytes: &[u8], worksheets: &[String]) -> PyResult<Vec<String>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    worksheets
+        .iter()
+        .map(|name| {
+            sheet_part(&mut archive, name)
+                .map(|(part, _)| part)
+                .map_err(PyValueError::new_err)
+        })
+        .collect()
+}
+
 fn normalize_part(base: &str, target: &str) -> String {
     let mut parts = base.split('/').collect::<Vec<_>>();
     for part in target.split('/') {
@@ -3075,6 +3478,16 @@ fn write_batch(
             }
         }
     }
+    state.ensure_formula_groups()?;
+    state.validate_formula_group_change(
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+        false,
+    )?;
+    state.apply_formula_group_change(sheet, first_row, first_column, last_row, last_column);
     for (row_offset, values) in rows.into_iter().enumerate() {
         for (column_offset, value) in values.into_iter().enumerate() {
             let position = (sheet, first_row + row_offset, first_column + column_offset);
@@ -3103,9 +3516,48 @@ impl Range {
         )
     }
 
-    fn set_style(&self, style: &Style) {
+    fn clear(&self) -> PyResult<()> {
+        let mut state = self.state.borrow_mut();
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+            true,
+        )?;
+        state.apply_formula_group_change(
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+        );
+        for row in self.first_row..=self.last_row {
+            for column in self.first_column..=self.last_column {
+                let position = (self.sheet, row, column);
+                state.values.remove(&position);
+                state.patches.remove(&position);
+                state.styles.remove(&position);
+                state.clears.insert(position);
+            }
+        }
+        Ok(())
+    }
+
+    fn set_style(&self, style: &Style) -> PyResult<()> {
         let style = style.resolve_full();
         let mut state = self.state.borrow_mut();
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+            false,
+        )?;
         for row in self.first_row..=self.last_row {
             for column in self.first_column..=self.last_column {
                 state
@@ -3113,10 +3565,20 @@ impl Range {
                     .insert((self.sheet, row, column), style.clone());
             }
         }
+        Ok(())
     }
 
-    fn patch_style(&self, style: &Style) {
+    fn patch_style(&self, style: &Style) -> PyResult<()> {
         let mut state = self.state.borrow_mut();
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+            false,
+        )?;
         for row in self.first_row..=self.last_row {
             for column in self.first_column..=self.last_column {
                 let position = (self.sheet, row, column);
@@ -3128,6 +3590,7 @@ impl Range {
                 state.styles.insert(position, style.apply_to(current));
             }
         }
+        Ok(())
     }
 }
 
@@ -3328,25 +3791,27 @@ impl Cell {
         }
     }
 
-    fn set_style(&self, style: &Style) {
-        self.state
-            .borrow_mut()
-            .styles
-            .insert(self.position, style.resolve_full());
+    fn set_style(&self, style: &Style) -> PyResult<()> {
+        let mut state = self.state.borrow_mut();
+        let (sheet, row, column) = self.position;
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(sheet, row, column, row, column, false)?;
+        state.styles.insert(self.position, style.resolve_full());
+        Ok(())
     }
 
-    fn patch_style(&self, style: &Style) {
-        let current = self
-            .state
-            .borrow()
+    fn patch_style(&self, style: &Style) -> PyResult<()> {
+        let mut state = self.state.borrow_mut();
+        let (sheet, row, column) = self.position;
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(sheet, row, column, row, column, false)?;
+        let current = state
             .styles
             .get(&self.position)
             .cloned()
             .unwrap_or_else(default_style);
-        self.state
-            .borrow_mut()
-            .styles
-            .insert(self.position, style.apply_to(current));
+        state.styles.insert(self.position, style.apply_to(current));
+        Ok(())
     }
 
     fn set_named_style(&self, name: String) -> PyResult<()> {
@@ -3357,17 +3822,24 @@ impl Cell {
             .get(&name)
             .cloned()
             .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
-        self.state.borrow_mut().styles.insert(self.position, style);
+        let mut state = self.state.borrow_mut();
+        let (sheet, row, column) = self.position;
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(sheet, row, column, row, column, false)?;
+        state.styles.insert(self.position, style);
         Ok(())
     }
 
-    fn clear(&self) {
+    fn clear(&self) -> PyResult<()> {
         let mut state = self.state.borrow_mut();
+        let (sheet, row, column) = self.position;
+        state.ensure_formula_groups()?;
+        state.validate_formula_group_change(sheet, row, column, row, column, true)?;
+        state.apply_formula_group_change(sheet, row, column, row, column);
         state.values.remove(&self.position);
         state.patches.remove(&self.position);
         state.styles.remove(&self.position);
         state.clears.insert(self.position);
-        let (sheet, row, column) = self.position;
         state.merges.retain(|merge| {
             merge.sheet != sheet
                 || row < merge.first_row
@@ -3375,6 +3847,7 @@ impl Cell {
                 || column < merge.first_column
                 || column > merge.last_column
         });
+        Ok(())
     }
 
     #[getter]
@@ -3431,9 +3904,15 @@ impl Cell {
 
     #[getter]
     fn formula(&self) -> PyResult<String> {
-        self.formula
-            .clone()
-            .ok_or_else(|| PyTypeError::new_err("cell.formula: cell is not FORMULA"))
+        let mut state = self.state.borrow_mut();
+        state.ensure_formula_groups()?;
+        match state.values.get(&self.position) {
+            Some(CellValue::Formula(formula)) => Ok(formula.clone()),
+            _ => self
+                .formula
+                .clone()
+                .ok_or_else(|| PyTypeError::new_err("cell.formula: cell is not FORMULA")),
+        }
     }
 
     #[getter]
@@ -3572,6 +4051,8 @@ mod tests {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                formula_groups: Vec::new(),
+                formula_group_source: None,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
             })),
@@ -3597,6 +4078,8 @@ mod tests {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                formula_groups: Vec::new(),
+                formula_group_source: None,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
             })),
@@ -3624,6 +4107,8 @@ mod tests {
                 row_heights: HashMap::new(),
                 freeze_panes: HashMap::new(),
                 merges: Vec::new(),
+                formula_groups: Vec::new(),
+                formula_group_source: None,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
             })),

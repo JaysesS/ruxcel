@@ -54,3 +54,4 @@
 - [30 — NumPy и memoryview matrix input](issues/30-numpy-and-memoryview-input.md): `write_matrix` принимает поддерживаемые primitive buffers без DataFrame extra и валидирует недопустимые dtype/layout.
 - [31 — Arrow, pandas и Polars adapters](issues/31-arrow-pandas-and-polars-adapters.md): `write_dataframe` записывает поддерживаемые Arrow/pandas/Polars данные через optional extras.
 - [32 — Streaming row reader](issues/32-streaming-row-reader.md): `scan_batches` читает XLSX по RowBatch без WorkbookState.
+- [33 — Formula groups](issues/33-formula-groups.md): shared groups materialize при edit, array и spill защищены проверками границ.

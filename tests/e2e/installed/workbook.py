@@ -1,5 +1,6 @@
 import warnings
 from array import array
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from importlib.metadata import version
 from io import BytesIO
@@ -139,6 +140,77 @@ def test_worksheet_writes_formula() -> None:
     assert worksheet.cell("A1").type is ruxcel.CellType.FORMULA
     assert worksheet.cell("A1").formula == "=SUM(1, 2)"
     assert reopened.worksheet("Report").cell("A1").formula == "=SUM(1, 2)"
+
+
+def _replace_sheet_xml(data: bytes, replace: Callable[[str], str]) -> bytes:
+    output = BytesIO()
+    with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
+        for item in source.infolist():
+            content = source.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                content = replace(content.decode()).encode()
+            result.writestr(item, content)
+    return output.getvalue()
+
+
+def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", formula="=SEQUENCE(2)")
+    worksheet.write("A2", number=2)
+    source_bytes = source.to_bytes()
+
+    array = _replace_sheet_xml(
+        source_bytes,
+        lambda xml: xml.replace(
+            "<f>SEQUENCE(2)</f>", '<f t="array" ref="A1:A2">SEQUENCE(2)</f>'
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(array)
+    sheet = workbook.worksheet("Report")
+    with pytest.raises(ValueError):
+        sheet.write("A2", number=3)
+    sheet.range("A1:A2").clear()
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+    assert reopened.worksheet("Report").cell("A1").type is ruxcel.CellType.EMPTY
+
+    spill = _replace_sheet_xml(
+        source_bytes,
+        lambda xml: xml.replace('<c r="A1">', '<c r="A1" cm="1">').replace(
+            "<f>SEQUENCE(2)</f>", '<f t="array" ref="A1:A2">SEQUENCE(2)</f>'
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(spill)
+    sheet = workbook.worksheet("Report")
+    with pytest.raises(ValueError):
+        sheet.write("A2", number=3)
+    sheet.cell("A1").clear()
+    assert ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report").cell(
+        "A1"
+    ).type is ruxcel.CellType.EMPTY
+
+
+def test_editing_shared_formula_materializes_the_group() -> None:
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", formula="=A3")
+    worksheet.write("A2", formula="=A4")
+    shared = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace(
+            "<f>A3</f>", '<f t="shared" ref="A1:A2" si="0">A3</f>'
+        ).replace("<f>A4</f>", '<f t="shared" si="0"/>'),
+    )
+
+    workbook = ruxcel.Workbook.open_edit_bytes(shared)
+    workbook.worksheet("Report").write("A2", number=3)
+    result = workbook.to_bytes()
+
+    with ZipFile(BytesIO(result)) as archive:
+        assert b't="shared"' not in archive.read("xl/worksheets/sheet1.xml")
+    reopened = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+    assert reopened.cell("A1").formula == "=A3"
+    assert reopened.cell("A2").number == 3
 
 
 def test_worksheet_writes_links_and_excel_errors() -> None:

@@ -1,7 +1,7 @@
 # 33: Formula groups
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 19, 21
 
 ## What to build
@@ -16,3 +16,10 @@ Blocked by: 19, 21
 
 - [ ] Нарушающее границы array/spill изменение завершается ValueError до изменения Workbook.
 - [ ] Допустимая операция сохраняет корректное Formula group поведение после round-trip.
+
+## Answer
+
+Formula group metadata лениво читается из OOXML. Shared formulas materialize в
+обычные formulas при изменении; array разрешает только `Range.clear()` полного
+диапазона, а spill — изменение или clear только anchor. Нарушающие операции
+отклоняются до изменения Workbook.

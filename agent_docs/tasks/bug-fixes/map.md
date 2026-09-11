@@ -6,6 +6,13 @@
 
 ## Открытые
 
+- [10 — ReadWorkbook позволяет mutation](issues/10-read-workbook-allows-mutation.md):
+  read-only книга возвращает изменяемый Worksheet.
+- [11 — Cell formula не предоставляет cached value](issues/11-cell-formula-cache-accessors.md):
+  formula accessor теряет cached value и его наличие.
+- [12 — OOXML reader привязан к `sheetN.xml`](issues/12-ooxml-reader-resolves-worksheet-part-by-name.md):
+  metadata и patcher не используют relationship URI worksheet part.
+
 - [01 — Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md):
   font и number format из `Style` теряются в созданном XLSX и при best-effort edit.
 - [02 — Best-effort edit не записывает новые ячейки и типы](issues/02-open-edit-write-cells-and-types.md):
