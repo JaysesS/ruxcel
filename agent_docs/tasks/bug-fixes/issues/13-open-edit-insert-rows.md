@@ -1,7 +1,7 @@
 # 13: open_edit не сериализует вставку строк
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Reproduction
 
@@ -24,6 +24,18 @@ OOXML patcher умеет заменять только существующие 
 
 ## Acceptance criteria
 
-- [ ] Patcher вставляет строки и сдвигает существующие cells в порядке rows.
-- [ ] Формулы и поддерживаемая row metadata синхронизированы с Workbook IR.
-- [ ] Regression покрывает `Workbook.open_edit_bytes(...).insert_rows(...).to_bytes()`.
+- [x] Patcher вставляет строки и сдвигает существующие cells в порядке rows.
+- [x] Формулы и поддерживаемая row metadata синхронизированы с Workbook IR.
+- [x] Regression покрывает `Workbook.open_edit_bytes(...).insert_rows(...).to_bytes()`.
+
+## Answer
+
+Patcher применяет журнал вставок строк к OOXML до cell patches: сдвигает rows,
+cells, hyperlinks и поддерживаемые Table refs; formulas и row metadata берёт из IR.
+
+## Checks
+
+- `make lint`
+- `make test` (известные несвязанные падения установленных сценариев)
+- Изолированная установленная wheel:
+  `test_open_edit_insert_rows_updates_ooxml`

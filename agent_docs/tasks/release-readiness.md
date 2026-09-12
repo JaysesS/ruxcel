@@ -10,11 +10,11 @@
 | Фича | resolved | ready-for-agent | needs-info | Всего |
 | --- | ---: | ---: | ---: | ---: |
 | [Excel Engine](excel-engine/map.md) | 21 | 6 | 20 | 47 |
-| [Bug fixes](bug-fixes/map.md) | 15 | 7 | 0 | 22 |
+| [Bug fixes](bug-fixes/map.md) | 16 | 6 | 0 | 22 |
 | [Benchmarks](benchmarks/map.md) | 0 | 0 | 2 | 2 |
 | [Optimization](optimization/map.md) | 0 | 0 | 3 | 3 |
 | [Tech debt](tech-debt/map.md) | 7 | 3 | 2 | 12 |
-| **Всего** | **43** | **16** | **27** | **86** |
+| **Всего** | **44** | **15** | **27** | **86** |
 
 Это количество задач, не процент готовности: задачи различаются по размеру,
 а в resolved входят исторические аудиты. needs-info включает как сами вопросы,
@@ -47,7 +47,6 @@ bug-задачи; повторные задачи на те же исправл�
 
 | Область | Что не завершено | Доказательство в текущем коде | Где продолжать |
 | --- | --- | --- | --- |
-| XLSX editing | Вставка строк обрабатывается неполно | `patch_xlsx`, `patch_cell`, src/lib.rs | bug-fixes/13 |
 | Style | Direct number_format, bold и color сериализуются; нет полного чтения, Fill/Border/Alignment/UNSET/default | `StyleData`, `FontData`, `from_xlsx`, src/lib.rs:194, 200, 2153 | engine/23–24 |
 | Formula/Link | Link пока строка без display text | `CellValue`, `Cell.link`, src/lib.rs | engine/19–20 |
 | Dates/defaults | Workbook не учитывает 1904; serial вне Python range не остаётся NUMBER | `serial_to_datetime`, `build_xlsx`, src/lib.rs:6397, 1935 | bug-fixes/18, 21; engine/18, 43 |

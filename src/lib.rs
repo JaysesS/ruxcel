@@ -75,6 +75,7 @@ struct WorkbookState {
     formula_groups: Vec<FormulaGroup>,
     formula_group_source: Option<Vec<u8>>,
     formula_caches: HashMap<(usize, usize, usize), CachedValue>,
+    row_insertions: Vec<(usize, usize, usize)>,
     read_only: bool,
     requires_commit: bool,
     clears: HashSet<(usize, usize, usize)>,
@@ -403,6 +404,7 @@ impl Workbook {
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 formula_caches: HashMap::new(),
+                row_insertions: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -2258,6 +2260,7 @@ impl WorkbookState {
             formula_groups: Vec::new(),
             formula_group_source: Some(bytes.to_vec()),
             formula_caches,
+            row_insertions: Vec::new(),
             read_only: false,
             requires_commit: false,
             clears: HashSet::new(),
@@ -2776,10 +2779,27 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
         }
         if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            for &(_, row, count) in state
+                .row_insertions
+                .iter()
+                .filter(|(sheet, ..)| *sheet == worksheet)
+            {
+                insert_xml_rows(&mut xml, row, count)?;
+            }
             if state.clear_sheets.contains(&worksheet) {
                 clear_sheet_data(&mut xml)?;
                 remove_xml_element(&mut xml, "<hyperlinks", "</hyperlinks>");
                 remove_xml_element(&mut xml, "<tableParts", "</tableParts>");
+            }
+            for (&(_, row, column), value) in state.values.iter().filter(|((sheet, ..), value)| {
+                *sheet == worksheet && matches!(value, CellValue::Formula(_))
+            }) {
+                patch_cell(
+                    &mut xml,
+                    &cell_reference(row, column),
+                    value,
+                    style_ids.get(&(worksheet, row, column)).copied(),
+                )?;
             }
             for (&(_, row, column), value) in state
                 .patches
@@ -2882,6 +2902,19 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                         tag = replace_xml_attribute(&tag, "name", new);
                         tag = replace_xml_attribute(&tag, "displayName", new);
                     }
+                }
+                if let Some(table) = state.tables.iter().find(|table| {
+                    xml_attribute(&tag, "displayName").as_deref() == Some(&table.name)
+                }) {
+                    tag = replace_xml_attribute(
+                        &tag,
+                        "ref",
+                        &format!(
+                            "{}:{}",
+                            cell_reference(table.first_row, table.first_column),
+                            cell_reference(table.last_row, table.last_column)
+                        ),
+                    );
                 }
                 xml.replace_range(start..end, &tag);
             }
@@ -3337,6 +3370,76 @@ fn insert_cell(xml: &mut String, reference: &str, cell: &str) -> Result<(), Stri
         cursor = row_end + 1;
     }
     xml.insert_str(end, &format!("<row r=\"{}\">{cell}</row>", row + 1));
+    Ok(())
+}
+
+fn insert_xml_rows(xml: &mut String, row: usize, count: usize) -> Result<(), String> {
+    let mut replacements = Vec::new();
+    for marker in ["<row", "<c", "<hyperlink"] {
+        let mut cursor = 0;
+        while let Some(offset) = xml[cursor..].find(marker) {
+            let start = cursor + offset;
+            if !xml
+                .as_bytes()
+                .get(start + marker.len())
+                .is_some_and(u8::is_ascii_whitespace)
+            {
+                cursor = start + marker.len();
+                continue;
+            }
+            let end = xml[start..]
+                .find('>')
+                .map(|offset| start + offset + 1)
+                .ok_or_else(|| "invalid worksheet row".to_owned())?;
+            let tag = &xml[start..end];
+            let reference = xml_attribute(tag, if marker == "<hyperlink" { "ref" } else { "r" });
+            let replacement = if marker == "<row" {
+                reference
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|value| *value > row)
+                    .map(|value| replace_xml_attribute(tag, "r", &(value + count).to_string()))
+            } else if marker == "<c" {
+                reference
+                    .and_then(|value| cell_position(&value).ok())
+                    .filter(|(value_row, _)| *value_row >= row)
+                    .map(|(value_row, column)| {
+                        replace_xml_attribute(tag, "r", &cell_reference(value_row + count, column))
+                    })
+            } else {
+                reference.and_then(|value| {
+                    cell_position(&value)
+                        .map(|(row, column)| (row, column, row, column))
+                        .or_else(|_| cell_range(&value))
+                        .ok()
+                        .map(|(first_row, first_column, last_row, last_column)| {
+                            let shift = |value_row| {
+                                if value_row >= row {
+                                    value_row + count
+                                } else {
+                                    value_row
+                                }
+                            };
+                            let first = cell_reference(shift(first_row), first_column);
+                            let last = cell_reference(shift(last_row), last_column);
+                            let reference = if first == last {
+                                first
+                            } else {
+                                format!("{first}:{last}")
+                            };
+                            replace_xml_attribute(tag, "ref", &reference)
+                        })
+                })
+            };
+            if let Some(replacement) = replacement {
+                replacements.push((start, end, replacement));
+            }
+            cursor = end;
+        }
+    }
+    replacements.sort_unstable_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+    for (start, end, replacement) in replacements {
+        xml.replace_range(start..end, &replacement);
+    }
     Ok(())
 }
 
@@ -5880,6 +5983,7 @@ fn insert_rows(
     state.formula_caches = formula_caches;
     state.row_heights = row_heights;
     state.clears = move_positions(&state.clears);
+    state.row_insertions.push((sheet, row, count));
     state.requires_commit = true;
     Ok(())
 }
@@ -7006,6 +7110,7 @@ mod tests {
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 formula_caches: HashMap::new(),
+                row_insertions: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -7040,6 +7145,7 @@ mod tests {
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 formula_caches: HashMap::new(),
+                row_insertions: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -7076,6 +7182,7 @@ mod tests {
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 formula_caches: HashMap::new(),
+                row_insertions: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),

@@ -500,6 +500,36 @@ def test_insert_rows_updates_a1_references() -> None:
     assert reopened.worksheet("Report").cell("A4").formula.expression == "=$A1+A$4+$A$4"
 
 
+def test_open_edit_insert_rows_updates_ooxml() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", text="header")
+    worksheet.write("A2", number=1)
+    worksheet.write("A3", formula="=A2")
+    worksheet.write("B3", link="https://example.com")
+    worksheet.write_matrix(
+        "C3",
+        [["Item"], ["first"]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Items"),
+    )
+    worksheet.set_row_height(3, 30)
+
+    # Act
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    edited.worksheet("Report").insert_rows(2)
+    reopened = ruxcel.Workbook.open_read_bytes(edited.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert reopened.cell("A1").value == "header"
+    assert reopened.cell("A2").type is ruxcel.CellType.EMPTY
+    assert reopened.cell("A3").number == 1
+    assert reopened.cell("A4").formula.expression == "=A3"
+    assert reopened.cell("B4").link == "https://example.com"
+    assert reopened.row_height(4) == 30
+    assert reopened.table("Items").top_left.value == "Item"
+
+
 def test_insert_rows_rejects_unsupported_formula_without_changes() -> None:
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
