@@ -1302,7 +1302,13 @@ def test_workbook_serializes_to_bytes() -> None:
 def test_workbook_opens_read_only_from_bytes() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
-    workbook.add_worksheet("Report")
+    source = workbook.add_worksheet("Report")
+    source.write("A1", text="source")
+    source.write_matrix(
+        "A3",
+        [["Name"], ["Ada"]],
+        table=ruxcel.TableSpec(header_first_row=True, name="People"),
+    )
 
     # Act
     read_workbook = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
@@ -1314,8 +1320,20 @@ def test_workbook_opens_read_only_from_bytes() -> None:
     assert worksheet.name == "Report"
     assert not hasattr(read_workbook, "add_worksheet")
     assert not hasattr(read_workbook, "save")
+    assert worksheet.cell("A1").value == "source"
 
     # Act / Assert
+    with pytest.raises(TypeError, match="read-only workbook"):
+        worksheet.write("A1", text="unexpected")
+    with pytest.raises(TypeError, match="read-only workbook"):
+        worksheet.range("A1:A2").clear()
+    with pytest.raises(TypeError, match="read-only workbook"):
+        worksheet.cell("A1").clear()
+    table = worksheet.table("People")
+    with pytest.raises(TypeError, match="read-only workbook"):
+        table.apply_spec(table.spec)
+    assert worksheet.cell("A1").value == "source"
+    assert table.name == "People"
     with pytest.raises(ValueError, match="worksheet: worksheet not found: Missing"):
         read_workbook.worksheet("Missing")
 

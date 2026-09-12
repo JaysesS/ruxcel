@@ -1,8 +1,7 @@
 # 07: Открытие Workbook из bytes в read-only режиме
 
 Type: task
-Status: ready-for-agent
-Blocked by: 05, bug-fixes/10
+Status: resolved
 
 ## What to build
 
@@ -24,7 +23,11 @@ Blocked by: 05, bug-fixes/10
 
 ## Аудит 2026-09-11
 
-Bytes-open реализован, но Worksheet из ReadWorkbook изменяем (src/lib.rs:3141).
+Bytes-open возвращает read-only состояние; mutation через Worksheet, Range,
+Cell и ExcelTable отклоняется до изменения состояния.
 
-Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
-часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+## Answer
+
+`open_read_bytes()` возвращает `ReadWorkbook` без save и mutation; детали
+защиты read-only состояния исправлены в
+[bug-fixes/10](../../bug-fixes/issues/10-read-workbook-allows-mutation.md).

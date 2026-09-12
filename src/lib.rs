@@ -74,6 +74,7 @@ struct WorkbookState {
     pivot_renames: Vec<(String, String)>,
     formula_groups: Vec<FormulaGroup>,
     formula_group_source: Option<Vec<u8>>,
+    read_only: bool,
     requires_commit: bool,
     clears: HashSet<(usize, usize, usize)>,
     clear_sheets: HashSet<usize>,
@@ -385,6 +386,7 @@ impl Workbook {
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
@@ -410,11 +412,11 @@ impl Workbook {
         )?;
         let mut workbook = Xlsx::new(Cursor::new(&bytes))
             .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
+        let mut state = WorkbookState::from_xlsx(&mut workbook, &bytes)
+            .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
+        state.read_only = true;
         Ok(ReadWorkbook {
-            state: Rc::new(RefCell::new(
-                WorkbookState::from_xlsx(&mut workbook, &bytes)
-                    .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?,
-            )),
+            state: Rc::new(RefCell::new(state)),
         })
     }
 
@@ -434,11 +436,11 @@ impl Workbook {
         )?;
         let mut workbook = Xlsx::new(Cursor::new(&bytes))
             .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
+        let mut state = WorkbookState::from_xlsx(&mut workbook, &bytes)
+            .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
+        state.read_only = true;
         Ok(ReadWorkbook {
-            state: Rc::new(RefCell::new(
-                WorkbookState::from_xlsx(&mut workbook, &bytes)
-                    .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?,
-            )),
+            state: Rc::new(RefCell::new(state)),
         })
     }
 
@@ -929,6 +931,7 @@ impl ExcelTable {
     }
 
     fn apply_spec(&self, spec: PyRef<'_, TableSpec>) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
         let current = state.tables[self.index].clone();
         let mut updated = current.clone();
@@ -2229,6 +2232,7 @@ impl WorkbookState {
             pivot_renames: Vec::new(),
             formula_groups: Vec::new(),
             formula_group_source: Some(bytes.to_vec()),
+            read_only: false,
             requires_commit: false,
             clears: HashSet::new(),
             clear_sheets: HashSet::new(),
@@ -2238,6 +2242,15 @@ impl WorkbookState {
 }
 
 impl WorkbookState {
+    fn ensure_writable(&self) -> PyResult<()> {
+        if self.read_only {
+            return Err(PyTypeError::new_err(
+                "read-only workbook: mutation is unavailable",
+            ));
+        }
+        Ok(())
+    }
+
     fn validate_formula_group_change(
         &self,
         sheet: usize,
@@ -3764,6 +3777,7 @@ impl Worksheet {
     }
 
     fn set_named_style(&self, address: String, name: String) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         let mut state = self.state.borrow_mut();
         state.ensure_formula_groups()?;
@@ -3778,6 +3792,7 @@ impl Worksheet {
     }
 
     fn set_column_width(&self, column: String, width: f64) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         if !width.is_finite() || width <= 0.0 {
             return Err(PyValueError::new_err(
                 "set_column_width: width must be positive",
@@ -3792,6 +3807,7 @@ impl Worksheet {
     }
 
     fn set_row_height(&self, row: usize, height: f64) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         if !(1..=1_048_576).contains(&row) || !height.is_finite() || height <= 0.0 {
             return Err(PyValueError::new_err(
                 "set_row_height: invalid row or height",
@@ -3805,6 +3821,7 @@ impl Worksheet {
     }
 
     fn freeze_panes(&self, rows: usize, columns: usize) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         if rows > 1_048_576 || columns > 16_384 {
             return Err(PyValueError::new_err(
                 "freeze_panes: rows or columns exceed worksheet bounds",
@@ -3845,6 +3862,7 @@ impl Worksheet {
 
     #[pyo3(signature = (row, count=1, format_from="above".to_owned()))]
     fn insert_rows(&self, row: usize, count: usize, format_from: String) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         if row == 0 || count == 0 || row > 1_048_576 || count > 1_048_576 - row + 1 {
             return Err(PyValueError::new_err("insert_rows: invalid row or count"));
         }
@@ -3864,6 +3882,7 @@ impl Worksheet {
     }
 
     fn add_table(&self, range: String, spec: PyRef<'_, TableSpec>) -> PyResult<ExcelTable> {
+        self.state.borrow().ensure_writable()?;
         let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
         let spec = spec.clone();
         let mut state = self.state.borrow_mut();
@@ -3953,6 +3972,7 @@ impl Worksheet {
     }
 
     fn merge(&self, range: String) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
         if first_row == last_row && first_column == last_column {
             return Err(PyValueError::new_err(
@@ -3997,6 +4017,7 @@ impl Worksheet {
     }
 
     fn unmerge(&self, range: String) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
         let mut state = self.state.borrow_mut();
         let Some(index) = state.merges.iter().position(|merge| {
@@ -4013,6 +4034,7 @@ impl Worksheet {
     }
 
     fn clear(&self) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(self.index, 0, 0, 1_048_575, 16_383, true)?;
@@ -4051,6 +4073,7 @@ impl Worksheet {
     }
 
     fn fill_range(&self, address: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         self.range(address)?.fill(value)
     }
 
@@ -4209,6 +4232,7 @@ impl Worksheet {
 
     #[pyo3(signature = (address, **aliases))]
     fn write(&self, address: String, aliases: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         let Some(aliases) = aliases else {
             return Err(PyTypeError::new_err(
@@ -4316,6 +4340,7 @@ impl Worksheet {
     }
 
     fn write_row(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         write_batch(
             self.index,
@@ -4327,6 +4352,7 @@ impl Worksheet {
     }
 
     fn write_column(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         write_batch(
             self.index,
@@ -4347,6 +4373,7 @@ impl Worksheet {
         values: &Bound<'_, PyAny>,
         table: Option<PyRef<'_, TableSpec>>,
     ) -> PyResult<Option<ExcelTable>> {
+        self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         let rows = if let Some(rows) = buffer_matrix(values)? {
             rows
@@ -4438,6 +4465,7 @@ impl Worksheet {
         values: &Bound<'_, PyAny>,
         table: Option<PyRef<'_, TableSpec>>,
     ) -> PyResult<Option<ExcelTable>> {
+        self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         let module = values
             .get_type()
@@ -6100,6 +6128,7 @@ fn write_batch(
     let width = rows.first().map_or(0, Vec::len);
     let last_column = first_column + width.saturating_sub(1);
     let mut state = state.borrow_mut();
+    state.ensure_writable()?;
     prepare_write_range(
         &mut state,
         sheet,
@@ -6169,6 +6198,7 @@ fn write_cell_value(state: &mut WorkbookState, position: (usize, usize, usize), 
 #[pymethods]
 impl Range {
     fn fill(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let height = self.last_row - self.first_row + 1;
         let width = self.last_column - self.first_column + 1;
         if height
@@ -6200,6 +6230,7 @@ impl Range {
     }
 
     fn clear(&self) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
         if state.tables.iter().any(|table| {
             table.sheet == self.sheet
@@ -6243,6 +6274,7 @@ impl Range {
     }
 
     fn set_style(&self, style: &Style) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let style = style.resolve_full();
         let mut state = self.state.borrow_mut();
         state.ensure_formula_groups()?;
@@ -6265,6 +6297,7 @@ impl Range {
     }
 
     fn patch_style(&self, style: &Style) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(
@@ -6520,6 +6553,7 @@ impl Cell {
     }
 
     fn set_style(&self, style: &Style) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
         let (sheet, row, column) = self.position;
         state.ensure_formula_groups()?;
@@ -6529,6 +6563,7 @@ impl Cell {
     }
 
     fn patch_style(&self, style: &Style) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
         let (sheet, row, column) = self.position;
         state.ensure_formula_groups()?;
@@ -6543,6 +6578,7 @@ impl Cell {
     }
 
     fn set_named_style(&self, name: String) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let style = self
             .state
             .borrow()
@@ -6559,6 +6595,7 @@ impl Cell {
     }
 
     fn clear(&self) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
         let (sheet, row, column) = self.position;
         state.ensure_formula_groups()?;
@@ -6801,6 +6838,7 @@ mod tests {
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
@@ -6833,6 +6871,7 @@ mod tests {
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
@@ -6867,6 +6906,7 @@ mod tests {
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),

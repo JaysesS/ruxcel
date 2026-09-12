@@ -1,8 +1,7 @@
 # 09: Получение Worksheet из ReadWorkbook
 
 Type: task
-Status: ready-for-agent
-Blocked by: 08, bug-fixes/10
+Status: resolved
 
 ## What to build
 
@@ -24,7 +23,11 @@ Blocked by: 08, bug-fixes/10
 
 ## Аудит 2026-09-11
 
-Поиск листа реализован; неизменяемое представление листа из ReadWorkbook не обеспечено (src/lib.rs:3141).
+Поиск листа реализован; возвращаемый Worksheet сохраняет read-only семантику
+ReadWorkbook.
 
-Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
-часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+## Answer
+
+`ReadWorkbook.worksheet(name)` сохраняет понятную ошибку отсутствующего листа
+и не допускает mutation; защита завершена в
+[bug-fixes/10](../../bug-fixes/issues/10-read-workbook-allows-mutation.md).

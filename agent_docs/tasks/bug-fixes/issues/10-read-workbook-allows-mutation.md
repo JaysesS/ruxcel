@@ -1,7 +1,7 @@
 # 10: ReadWorkbook позволяет mutation
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 ## Reproduction
 
 ```python
@@ -28,3 +28,16 @@ read_only.worksheet("Sheet1").write("A1", text="unexpected")
 - [ ] Worksheet, полученный из `ReadWorkbook`, не предоставляет mutation API.
 - [ ] Попытка mutation завершается `TypeError` до изменения состояния.
 - [ ] Регрессия проверяет, что read-accessors по-прежнему работают.
+
+## Answer
+
+`ReadWorkbook` помечает общее состояние только для чтения. Все публичные
+mutation-пути `Worksheet`, `Range`, `Cell` и `ExcelTable` завершаются `TypeError`
+до изменения состояния; read-accessors остаются доступными.
+
+## Checks
+
+- `make lint`
+- `make test` (известные несвязанные падения установленных сценариев)
+- Изолированная установленная wheel:
+  `test_workbook_opens_read_only_from_bytes`

@@ -9,19 +9,19 @@
 
 | Фича | resolved | ready-for-agent | needs-info | Всего |
 | --- | ---: | ---: | ---: | ---: |
-| [Excel Engine](excel-engine/map.md) | 18 | 9 | 20 | 47 |
-| [Bug fixes](bug-fixes/map.md) | 12 | 10 | 0 | 22 |
+| [Excel Engine](excel-engine/map.md) | 21 | 6 | 20 | 47 |
+| [Bug fixes](bug-fixes/map.md) | 13 | 9 | 0 | 22 |
 | [Benchmarks](benchmarks/map.md) | 0 | 0 | 2 | 2 |
 | [Optimization](optimization/map.md) | 0 | 0 | 3 | 3 |
 | [Tech debt](tech-debt/map.md) | 7 | 3 | 2 | 12 |
-| **Всего** | **37** | **22** | **27** | **86** |
+| **Всего** | **41** | **18** | **27** | **86** |
 
 Это количество задач, не процент готовности: задачи различаются по размеру,
 а в resolved входят исторические аудиты. needs-info включает как сами вопросы,
 так и задачи, закрытие которых зависит от ответов. ready-for-agent требует
 проверки технических Blocked by перед началом.
 
-Переоткрыты **23** задачи Excel Engine: 07–09, 18–21, 23–29, 31, 34–40, 43.
+Переоткрыты **20** задач Excel Engine: 18–21, 23–29, 31, 34–40, 43.
 Ранее выполненная часть сохранена в задачах; критерии требуют повторной приёмки.
 В задачи с блокирующими вопросами добавлены ссылки на конкретные пункты.
 
@@ -47,7 +47,6 @@ bug-задачи; повторные задачи на те же исправл�
 
 | Область | Что не завершено | Доказательство в текущем коде | Где продолжать |
 | --- | --- | --- | --- |
-| Read-only | Worksheet из ReadWorkbook изменяем | `ReadWorkbook.worksheet`, src/lib.rs:3141 | bug-fixes/10; engine/07–09 |
 | XLSX editing | Part URI и вставка строк обрабатываются неполно | `patch_xlsx`, `patch_cell`, src/lib.rs:2554, 2678 | bug-fixes/12–13 |
 | Style | Direct number_format, bold и color сериализуются; нет полного чтения, Fill/Border/Alignment/UNSET/default | `StyleData`, `FontData`, `from_xlsx`, src/lib.rs:194, 200, 2153 | engine/23–24 |
 | Formula/Link | Строки вместо value objects с cache/display text | `CellValue`, `Cell.formula/link`, src/lib.rs:239, 5994 | engine/19–20; bug-fixes/11 |

@@ -32,9 +32,6 @@
 
 ## Определены для агента
 
-- [07: Открытие Workbook из bytes в read-only режиме](issues/07-open-read-workbook-from-bytes.md) — ready-for-agent.
-- [08: Открытие Workbook из файла в read-only режиме](issues/08-open-read-workbook-from-path.md) — ready-for-agent.
-- [09: Получение Worksheet из ReadWorkbook](issues/09-get-worksheet-from-read-workbook.md) — ready-for-agent.
 - [18: Date и datetime values](issues/18-date-and-datetime-values.md) — ready-for-agent.
 - [19: Formula values](issues/19-formula-values.md) — ready-for-agent.
 - [20: Link и ExcelError values](issues/20-link-and-excel-error-values.md) — ready-for-agent.
@@ -50,6 +47,9 @@
 - [04: Добавление явного Worksheet](issues/04-add-explicit-worksheet.md) — resolved.
 - [05: Сериализация нового Workbook в bytes](issues/05-serialize-new-workbook-to-bytes.md) — resolved.
 - [06: Сохранение нового Workbook в файл](issues/06-save-new-workbook-to-path.md) — resolved.
+- [07: Открытие Workbook из bytes в read-only режиме](issues/07-open-read-workbook-from-bytes.md) — resolved; mutation read-only книги отклоняется до изменения состояния.
+- [08: Открытие Workbook из файла в read-only режиме](issues/08-open-read-workbook-from-path.md) — resolved; path и bytes используют общую read-only семантику.
+- [09: Получение Worksheet из ReadWorkbook](issues/09-get-worksheet-from-read-workbook.md) — resolved; именованный лист сохраняет read-only семантику.
 - [10: Получение Cell и пустого raw value](issues/10-get-cell-and-empty-raw-value.md) — resolved.
 - [11: Чтение text raw value из XLSX](issues/11-read-text-raw-value.md) — resolved.
 - [12: Запись text в Cell](issues/12-write-text-to-cell.md) — resolved.

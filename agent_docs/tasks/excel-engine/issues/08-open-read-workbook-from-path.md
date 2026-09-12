@@ -1,8 +1,7 @@
 # 08: Открытие Workbook из файла в read-only режиме
 
 Type: task
-Status: ready-for-agent
-Blocked by: 07, bug-fixes/10
+Status: resolved
 
 ## What to build
 
@@ -24,7 +23,11 @@ Blocked by: 07, bug-fixes/10
 
 ## Аудит 2026-09-11
 
-Path-open реализован, но Worksheet из ReadWorkbook допускает mutation (src/lib.rs:3141).
+Path-open использует то же read-only состояние, что и bytes-вариант; mutation
+через полученный Worksheet отклоняется до изменения состояния.
 
-Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
-часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+## Answer
+
+`open_read(path)` возвращает `ReadWorkbook` с той же read-only семантикой, что
+`open_read_bytes()`; защита завершена в
+[bug-fixes/10](../../bug-fixes/issues/10-read-workbook-allows-mutation.md).
