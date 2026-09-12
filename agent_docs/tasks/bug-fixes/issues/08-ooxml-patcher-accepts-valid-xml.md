@@ -1,7 +1,7 @@
 # 08: Строковый OOXML-патчер зависит от представления XML
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Reproduction
 
@@ -24,3 +24,15 @@ Best-effort edit обрабатывает семантически коррек�
 - [ ] Текст с ведущими и хвостовыми пробелами round-trip без изменений.
 - [ ] Проверки используют вручную подготовленный корректный OOXML, а не только
   XML, сгенерированный одним writer-ом.
+
+## Answer
+
+Patcher ищет `r` среди атрибутов `<c>` независимо от их порядка. Новые inline
+text-ячейки добавляют `xml:space="preserve"` для значимых граничных пробелов.
+
+## Checks
+
+- `make lint`
+- `make test` (известные несвязанные падения установленных сценариев)
+- Изолированная установленная wheel:
+  `test_open_edit_patches_reordered_cell_attributes_and_preserves_text_spaces`

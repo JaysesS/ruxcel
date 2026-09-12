@@ -252,6 +252,33 @@ def test_worksheet_writes_formula() -> None:
     assert reopened.worksheet("Report").cell("A1").formula == "=SUM(1, 2)"
 
 
+def test_open_edit_patches_reordered_cell_attributes_and_preserves_text_spaces() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", text="before")
+    reordered = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace(
+            '<c r="A1" t="inlineStr">', '<c t="inlineStr" r="A1">'
+        ),
+    )
+
+    # Act
+    edited = ruxcel.Workbook.open_edit_bytes(reordered)
+    edited.worksheet("Report").write("A1", text=" leading and trailing ")
+    result = edited.to_bytes()
+
+    # Assert
+    assert ruxcel.Workbook.open_read_bytes(result).worksheet("Report").cell("A1").value == (
+        " leading and trailing "
+    )
+    with ZipFile(BytesIO(result)) as archive:
+        assert b'<t xml:space="preserve"> leading and trailing </t>' in archive.read(
+            "xl/worksheets/sheet1.xml"
+        )
+
+
 def _replace_sheet_xml(data: bytes, replace: Callable[[str], str]) -> bytes:
     output = BytesIO()
     with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:

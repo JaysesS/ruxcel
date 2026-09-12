@@ -3066,24 +3066,7 @@ fn patch_cell(
     value: &CellValue,
     style_id: Option<usize>,
 ) -> Result<(), String> {
-    let marker = format!("<c r=\"{reference}\"");
-    let existing = if let Some(start) = xml.find(&marker) {
-        let tag_end = xml[start..]
-            .find('>')
-            .map(|end| start + end)
-            .ok_or_else(|| format!("invalid cell: {reference}"))?;
-        let end = if xml[start..=tag_end].ends_with("/>") {
-            tag_end + 1
-        } else {
-            xml[tag_end..]
-                .find("</c>")
-                .map(|end| tag_end + end + 4)
-                .ok_or_else(|| format!("invalid cell: {reference}"))?
-        };
-        Some((start, end, xml_attribute(&xml[start..=tag_end], "s")))
-    } else {
-        None
-    };
+    let existing = find_cell(xml, reference)?;
     let style = style_id
         .map(|style| format!(" s=\"{style}\""))
         .or_else(|| {
@@ -3095,8 +3078,8 @@ fn patch_cell(
         .unwrap_or_default();
     let replacement = match value {
         CellValue::Text(value) => format!(
-            "<c r=\"{reference}\"{style} t=\"inlineStr\"><is><t>{}</t></is></c>",
-            xml_escape(value)
+            "<c r=\"{reference}\"{style} t=\"inlineStr\"><is>{}</is></c>",
+            inline_text(value)
         ),
         CellValue::Number(value) => format!("<c r=\"{reference}\"{style}><v>{value}</v></c>"),
         CellValue::Boolean(value) => format!(
@@ -3117,8 +3100,8 @@ fn patch_cell(
             xml_escape(value.trim_start_matches('='))
         ),
         CellValue::Link(value) => format!(
-            "<c r=\"{reference}\"{style} t=\"inlineStr\"><is><t>{}</t></is></c>",
-            xml_escape(value)
+            "<c r=\"{reference}\"{style} t=\"inlineStr\"><is>{}</is></c>",
+            inline_text(value)
         ),
         CellValue::Error(value) => {
             format!("<c r=\"{reference}\"{style} t=\"e\"><v>{value}</v></c>")
@@ -3130,6 +3113,39 @@ fn patch_cell(
         insert_cell(xml, reference, &replacement)?;
     }
     Ok(())
+}
+
+fn find_cell(xml: &str, reference: &str) -> Result<Option<(usize, usize, Option<String>)>, String> {
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find("<c") {
+        let start = cursor + offset;
+        if !xml
+            .as_bytes()
+            .get(start + 2)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            cursor = start + 2;
+            continue;
+        }
+        let tag_end = xml[start..]
+            .find('>')
+            .map(|end| start + end)
+            .ok_or_else(|| format!("invalid cell: {reference}"))?;
+        let tag = &xml[start..=tag_end];
+        if xml_attribute(tag, "r").as_deref() == Some(reference) {
+            let end = if tag.ends_with("/>") {
+                tag_end + 1
+            } else {
+                xml[tag_end..]
+                    .find("</c>")
+                    .map(|end| tag_end + end + 4)
+                    .ok_or_else(|| format!("invalid cell: {reference}"))?
+            };
+            return Ok(Some((start, end, xml_attribute(tag, "s"))));
+        }
+        cursor = tag_end + 1;
+    }
+    Ok(None)
 }
 
 fn insert_cell(xml: &mut String, reference: &str, cell: &str) -> Result<(), String> {
@@ -3237,22 +3253,21 @@ fn xml_escape_attribute(value: &str) -> String {
     xml_escape(value).replace('"', "&quot;")
 }
 
+fn inline_text(value: &str) -> String {
+    let preserve = (value.trim() != value).then_some(" xml:space=\"preserve\"");
+    format!(
+        "<t{}>{}</t>",
+        preserve.unwrap_or_default(),
+        xml_escape(value)
+    )
+}
+
 fn replace_error_cell(xml: &mut String, reference: &str, error: &str) -> Result<(), String> {
-    let marker = format!("<c r=\"{reference}\"");
-    let start = xml
-        .find(&marker)
-        .ok_or_else(|| format!("missing error cell: {reference}"))?;
-    let tag_end = xml[start..]
-        .find('>')
-        .map(|end| start + end)
-        .ok_or_else(|| format!("invalid error cell: {reference}"))?;
-    let style = xml_attribute(&xml[start..=tag_end], "s")
+    let (start, end, style) =
+        find_cell(xml, reference)?.ok_or_else(|| format!("missing error cell: {reference}"))?;
+    let style = style
         .map(|style| format!(" s=\"{style}\""))
         .unwrap_or_default();
-    let end = xml[tag_end..]
-        .find("</c>")
-        .map(|end| tag_end + end + 4)
-        .ok_or_else(|| format!("invalid error cell: {reference}"))?;
     xml.replace_range(
         start..end,
         &format!("<c r=\"{reference}\"{style} t=\"e\"><v>{error}</v></c>"),
@@ -3632,21 +3647,8 @@ fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
 }
 
 fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
-    let marker = format!("<c r=\"{reference}\"");
-    let Some(start) = xml.find(&marker) else {
+    let Some((start, end, _)) = find_cell(xml, reference)? else {
         return Ok(());
-    };
-    let tag_end = xml[start..]
-        .find('>')
-        .map(|end| start + end)
-        .ok_or_else(|| format!("invalid cell: {reference}"))?;
-    let end = if xml[start..=tag_end].ends_with("/>") {
-        tag_end + 1
-    } else {
-        xml[tag_end..]
-            .find("</c>")
-            .map(|end| tag_end + end + 4)
-            .ok_or_else(|| format!("invalid cell: {reference}"))?
     };
     xml.replace_range(start..end, "");
     Ok(())
