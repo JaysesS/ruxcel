@@ -2622,6 +2622,7 @@ fn write_error_cells(
 fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
     let (style_ids, styles_xml) = patch_xlsx_styles(origin, state)?;
     let (link_ids, link_relationships) = patch_xlsx_links(origin, state)?;
+    let cleared_table_parts = cleared_table_parts(origin, state)?;
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let mut written_link_relationships = HashSet::new();
@@ -2634,6 +2635,9 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                 .map_err(|error| error.to_string())?;
             (name, contents)
         };
+        if cleared_table_parts.contains(&name) {
+            continue;
+        }
         if let Some(sheet) = name
             .strip_prefix("xl/worksheets/sheet")
             .and_then(|name| name.strip_suffix(".xml"))
@@ -2643,40 +2647,41 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             let worksheet = sheet - 1;
             if state.clear_sheets.contains(&worksheet) {
                 clear_sheet_data(&mut xml)?;
-            } else {
-                for (&(_, row, column), value) in state
-                    .patches
-                    .iter()
-                    .filter(|((index, ..), _)| *index + 1 == sheet)
-                {
-                    patch_cell(
-                        &mut xml,
-                        &cell_reference(row, column),
-                        value,
-                        style_ids.get(&(sheet - 1, row, column)).copied(),
-                    )?;
-                    match value {
-                        CellValue::Link(target) => {
-                            let link = if target.starts_with('#') {
-                                format!("location=\"{}\"", xml_escape_attribute(target))
-                            } else {
-                                let id = link_ids
-                                    .get(&(sheet - 1, row, column))
-                                    .ok_or_else(|| "missing hyperlink relationship".to_owned())?;
-                                format!("r:id=\"{id}\"")
-                            };
-                            patch_hyperlink(&mut xml, &cell_reference(row, column), &link)?;
-                        }
-                        _ => remove_hyperlink(&mut xml, &cell_reference(row, column))?,
+                remove_xml_element(&mut xml, "<hyperlinks", "</hyperlinks>");
+                remove_xml_element(&mut xml, "<tableParts", "</tableParts>");
+            }
+            for (&(_, row, column), value) in state
+                .patches
+                .iter()
+                .filter(|((index, ..), _)| *index + 1 == sheet)
+            {
+                patch_cell(
+                    &mut xml,
+                    &cell_reference(row, column),
+                    value,
+                    style_ids.get(&(sheet - 1, row, column)).copied(),
+                )?;
+                match value {
+                    CellValue::Link(target) => {
+                        let link = if target.starts_with('#') {
+                            format!("location=\"{}\"", xml_escape_attribute(target))
+                        } else {
+                            let id = link_ids
+                                .get(&(sheet - 1, row, column))
+                                .ok_or_else(|| "missing hyperlink relationship".to_owned())?;
+                            format!("r:id=\"{id}\"")
+                        };
+                        patch_hyperlink(&mut xml, &cell_reference(row, column), &link)?;
                     }
+                    _ => remove_hyperlink(&mut xml, &cell_reference(row, column))?,
                 }
-                for &(_, row, column) in state
-                    .clears
-                    .iter()
-                    .filter(|(index, ..)| *index + 1 == sheet)
-                {
-                    remove_cell(&mut xml, &cell_reference(row, column))?;
-                }
+            }
+            for &(_, row, column) in state
+                .clears
+                .iter()
+                .filter(|(index, ..)| *index + 1 == sheet)
+            {
+                remove_cell(&mut xml, &cell_reference(row, column))?;
             }
             patch_layout(
                 &mut xml,
@@ -2688,6 +2693,12 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             )?;
             patch_merges(&mut xml, worksheet, &state.merges);
             contents = xml.into_bytes();
+        } else if name == "[Content_Types].xml" && !cleared_table_parts.is_empty() {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            for table in &cleared_table_parts {
+                remove_xml_element(&mut xml, &format!("<Override PartName=\"/{table}\""), "/>");
+            }
+            contents = xml.into_bytes();
         } else if name == "xl/styles.xml" {
             if let Some(styles_xml) = &styles_xml {
                 contents = styles_xml.as_bytes().to_vec();
@@ -2697,9 +2708,21 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             .and_then(|name| name.strip_suffix(".xml.rels"))
             .and_then(|name| name.parse::<usize>().ok())
         {
-            if let Some(relationships) = link_relationships.get(&(sheet - 1)) {
+            let worksheet = sheet - 1;
+            if state.clear_sheets.contains(&worksheet)
+                || link_relationships.contains_key(&worksheet)
+            {
+                let mut relationships = match link_relationships.get(&worksheet) {
+                    Some(relationships) => relationships.clone(),
+                    None => String::from_utf8(contents).map_err(|error| error.to_string())?,
+                };
+                if state.clear_sheets.contains(&worksheet) {
+                    remove_table_relationships(&mut relationships)?;
+                }
                 contents = relationships.as_bytes().to_vec();
-                written_link_relationships.insert(sheet - 1);
+                if link_relationships.contains_key(&worksheet) {
+                    written_link_relationships.insert(worksheet);
+                }
             }
         } else if name.starts_with("xl/pivotCache/pivotCacheDefinition") && name.ends_with(".xml") {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
@@ -2761,6 +2784,53 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
         .finish()
         .map(|cursor| cursor.into_inner())
         .map_err(|error| error.to_string())
+}
+
+fn cleared_table_parts(origin: &[u8], state: &WorkbookState) -> Result<HashSet<String>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
+    let mut parts = HashSet::new();
+    for sheet in &state.clear_sheets {
+        let number = sheet + 1;
+        let worksheet = zip_text(&mut archive, &format!("xl/worksheets/sheet{number}.xml"))
+            .map_err(|error| error.to_string())?;
+        let relationships = zip_text(
+            &mut archive,
+            &format!("xl/worksheets/_rels/sheet{number}.xml.rels"),
+        )
+        .unwrap_or_default();
+        for table in worksheet.split("<tablePart ").skip(1) {
+            let Some(id) = xml_attribute(table, "r:id") else {
+                continue;
+            };
+            let Some(target) = relationship_target(&relationships, &id) else {
+                continue;
+            };
+            parts.insert(
+                target
+                    .strip_prefix("../")
+                    .map(|target| format!("xl/{target}"))
+                    .unwrap_or_else(|| format!("xl/worksheets/{target}")),
+            );
+        }
+    }
+    Ok(parts)
+}
+
+fn remove_table_relationships(xml: &mut String) -> Result<(), String> {
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find("<Relationship ") {
+        let start = cursor + offset;
+        let end = xml[start..]
+            .find('>')
+            .map(|end| start + end + 1)
+            .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
+        if xml_attribute(&xml[start..end], "Type").is_some_and(|kind| kind.ends_with("/table")) {
+            xml.replace_range(start..end, "");
+        } else {
+            cursor = end;
+        }
+    }
+    Ok(())
 }
 
 fn patch_xlsx_links(
@@ -3519,11 +3589,19 @@ fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
     let start = xml
         .find("<sheetData")
         .ok_or_else(|| "missing sheet data".to_owned())?;
-    let end = xml[start..]
-        .find("</sheetData>")
-        .map(|end| start + end + 12)
+    let tag_end = xml[start..]
+        .find('>')
+        .map(|end| start + end)
         .ok_or_else(|| "invalid sheet data".to_owned())?;
-    xml.replace_range(start..end, "<sheetData/>");
+    let end = if xml[start..=tag_end].ends_with("/>") {
+        tag_end + 1
+    } else {
+        xml[tag_end..]
+            .find("</sheetData>")
+            .map(|end| tag_end + end + 12)
+            .ok_or_else(|| "invalid sheet data".to_owned())?
+    };
+    xml.replace_range(start..end, "<sheetData></sheetData>");
     Ok(())
 }
 

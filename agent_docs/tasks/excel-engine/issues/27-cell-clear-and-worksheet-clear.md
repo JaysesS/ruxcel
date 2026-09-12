@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: 24, 26, bug-fixes/03, bug-fixes/15
+Blocked by: 24, 26, bug-fixes/15
 
 ## What to build
 
@@ -23,7 +23,8 @@ Blocked by: 24, 26, bug-fixes/03, bug-fixes/15
 
 ## Аудит 2026-09-11
 
-clear_sheets подавляет последующие patches; Worksheet.clear не проверяет межлистовые Pivot dependencies (src/lib.rs:2573, :3413).
+bug-fixes/03 устранила подавление последующих patches и очистила OOXML data,
+layout и Table parts; остаётся проверка межлистовых Pivot dependencies.
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

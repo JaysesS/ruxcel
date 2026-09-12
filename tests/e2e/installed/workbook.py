@@ -567,6 +567,64 @@ def test_workbook_opens_existing_file_for_editing(tmp_path: Path) -> None:
     assert reopened.worksheet("Report").cell("A2").number == 2
 
 
+def test_open_edit_clear_then_write_replaces_sheet_data_and_layout() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source_sheet = source.add_worksheet("Report")
+    source_sheet.write("A1", text="old")
+    source_sheet.write("B1", link="https://example.com")
+    source_sheet.write_matrix(
+        "C1",
+        [["Header"], ["old row"]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Removed"),
+    )
+    source_sheet.set_column_width("A", 20)
+    source_sheet.set_row_height(1, 30)
+    source_sheet.freeze_panes(1, 1)
+    workbook = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+
+    # Act
+    worksheet = workbook.worksheet("Report")
+    worksheet.clear()
+    worksheet.write("A1", text="replacement")
+    result = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+
+    # Assert
+    assert reopened.cell("A1").value == "replacement"
+    assert reopened.cell("B1").type is ruxcel.CellType.EMPTY
+    assert reopened.column_width("A") is None
+    assert reopened.row_height(1) is None
+    assert reopened.frozen_panes() is None
+    with ZipFile(BytesIO(result)) as archive:
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        names = archive.namelist()
+        relationships = archive.read("xl/worksheets/_rels/sheet1.xml.rels")
+        content_types = archive.read("[Content_Types].xml")
+    cells = [cell.attrib["r"] for cell in sheet.iter() if cell.tag.endswith("c")]
+    assert cells == ["A1"]
+    assert not any(element.tag.endswith(("cols", "hyperlink", "pane")) for element in sheet.iter())
+    assert not any(name.startswith("xl/tables/") for name in names)
+    assert b"/relationships/table" not in relationships
+    assert b"/xl/tables/" not in content_types
+
+
+def test_open_edit_clear_then_write_on_empty_sheet() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    workbook = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+
+    # Act
+    worksheet = workbook.worksheet("Report")
+    worksheet.clear()
+    worksheet.write("A1", text="replacement")
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert reopened.cell("A1").value == "replacement"
+
+
 def test_open_edit_adds_missing_cells_for_all_value_types() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
