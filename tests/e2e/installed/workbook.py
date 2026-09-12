@@ -309,6 +309,49 @@ def test_formula_preserves_cached_value_states() -> None:
     assert edited.cell("A1").formula.has_cached_value is False
 
 
+def test_open_edit_resolves_renamed_worksheet_part() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A1", text="source")
+    report.write("B1", link="https://example.com")
+    report.set_column_width("A", 20)
+    report.set_row_height(1, 30)
+    report.merge("C1:D1")
+    report.write_matrix(
+        "E1",
+        [["Item"], ["first"]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Items"),
+    )
+    other = source.add_worksheet("Other")
+    other.write("A1", text="other")
+    other.write("B1", link="https://other.example.com")
+    other.set_column_width("A", 35)
+    other.merge("A2:B2")
+    renamed = _rename_worksheet_part(source.to_bytes())
+
+    # Act
+    workbook = ruxcel.Workbook.open_edit_bytes(renamed)
+    worksheet = workbook.worksheet("Report")
+
+    # Assert
+    assert worksheet.cell("B1").link == "https://example.com"
+    assert worksheet.column_width("A") is not None
+    assert worksheet.row_height(1) == 30
+    assert worksheet.table("Items").name == "Items"
+    with pytest.raises(ValueError, match="non-anchor"):
+        worksheet.write("D1", text="blocked")
+
+    worksheet.write("A2", text="patched")
+    result = workbook.to_bytes()
+    with ZipFile(BytesIO(result)) as archive:
+        assert "xl/worksheets/reports/custom.xml" in archive.namelist()
+        assert "xl/worksheets/sheet1.xml" in archive.namelist()
+        assert "xl/worksheets/sheet2.xml" not in archive.namelist()
+    reopened = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+    assert reopened.cell("A2").value == "patched"
+
+
 def test_open_edit_patches_reordered_cell_attributes_and_preserves_text_spaces() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -344,6 +387,37 @@ def _replace_sheet_xml(data: bytes, replace: Callable[[str], str]) -> bytes:
             if item.filename == "xl/worksheets/sheet1.xml":
                 content = replace(content.decode()).encode()
             result.writestr(item, content)
+    return output.getvalue()
+
+
+def _rename_worksheet_part(data: bytes) -> bytes:
+    output = BytesIO()
+    with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
+        for item in source.infolist():
+            name = item.filename
+            content = source.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                name = "xl/worksheets/reports/custom.xml"
+            elif name == "xl/worksheets/sheet2.xml":
+                name = "xl/worksheets/sheet1.xml"
+            elif name == "xl/worksheets/_rels/sheet1.xml.rels":
+                name = "xl/worksheets/reports/_rels/custom.xml.rels"
+                content = content.replace(b'Target="../tables/', b'Target="../../tables/')
+            elif name == "xl/worksheets/_rels/sheet2.xml.rels":
+                name = "xl/worksheets/_rels/sheet1.xml.rels"
+            elif name == "xl/_rels/workbook.xml.rels":
+                content = content.replace(
+                    b'Target="worksheets/sheet1.xml"', b'Target="worksheets/reports/custom.xml"'
+                ).replace(b'Target="worksheets/sheet2.xml"', b'Target="worksheets/sheet1.xml"')
+            elif name == "[Content_Types].xml":
+                content = content.replace(
+                    b'PartName="/xl/worksheets/sheet1.xml"',
+                    b'PartName="/xl/worksheets/reports/custom.xml"',
+                ).replace(
+                    b'PartName="/xl/worksheets/sheet2.xml"',
+                    b'PartName="/xl/worksheets/sheet1.xml"',
+                )
+            result.writestr(name, content)
     return output.getvalue()
 
 

@@ -2219,10 +2219,10 @@ impl WorkbookState {
                 }
             }
 
-            for (row, column, target) in read_links(bytes, worksheet)? {
+            for (row, column, target) in read_links(bytes, &parts[worksheet])? {
                 values.insert((worksheet, row, column), CellValue::Link(target));
             }
-            let (columns, rows, panes) = read_layout(bytes, worksheet)?;
+            let (columns, rows, panes) = read_layout(bytes, &parts[worksheet])?;
             column_widths.extend(
                 columns
                     .into_iter()
@@ -2235,12 +2235,12 @@ impl WorkbookState {
             if let Some(panes) = panes {
                 freeze_panes.insert(worksheet, panes);
             }
-            merges.extend(read_merges(bytes, worksheet)?);
+            merges.extend(read_merges(bytes, worksheet, &parts[worksheet])?);
         }
 
         let formula_caches = read_formula_caches(bytes, &parts)?;
 
-        let tables = read_tables(bytes, &worksheets)?;
+        let tables = read_tables(bytes, &parts)?;
         let pivot_sources = read_pivot_sources(bytes)?;
         Ok(Self {
             worksheets,
@@ -2740,9 +2740,25 @@ fn write_error_cells(
 }
 
 fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
+    let sheet_parts =
+        worksheet_part_paths(origin, &state.worksheets).map_err(|error| error.to_string())?;
+    let sheet_indexes = sheet_parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| (part.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let relationship_indexes = sheet_parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            worksheet_relationship_part(part)
+                .map(|relationship| (relationship, index))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<HashMap<_, _>, _>>()?;
     let (style_ids, styles_xml) = patch_xlsx_styles(origin, state)?;
-    let (link_ids, link_relationships) = patch_xlsx_links(origin, state)?;
-    let cleared_table_parts = cleared_table_parts(origin, state)?;
+    let (link_ids, link_relationships) = patch_xlsx_links(origin, state, &sheet_parts)?;
+    let cleared_table_parts = cleared_table_parts(origin, state, &sheet_parts)?;
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let mut written_link_relationships = HashSet::new();
@@ -2758,13 +2774,8 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
         if cleared_table_parts.contains(&name) {
             continue;
         }
-        if let Some(sheet) = name
-            .strip_prefix("xl/worksheets/sheet")
-            .and_then(|name| name.strip_suffix(".xml"))
-            .and_then(|name| name.parse::<usize>().ok())
-        {
+        if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
-            let worksheet = sheet - 1;
             if state.clear_sheets.contains(&worksheet) {
                 clear_sheet_data(&mut xml)?;
                 remove_xml_element(&mut xml, "<hyperlinks", "</hyperlinks>");
@@ -2773,13 +2784,13 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             for (&(_, row, column), value) in state
                 .patches
                 .iter()
-                .filter(|((index, ..), _)| *index + 1 == sheet)
+                .filter(|((index, ..), _)| *index == worksheet)
             {
                 patch_cell(
                     &mut xml,
                     &cell_reference(row, column),
                     value,
-                    style_ids.get(&(sheet - 1, row, column)).copied(),
+                    style_ids.get(&(worksheet, row, column)).copied(),
                 )?;
                 match value {
                     CellValue::Link(target) => {
@@ -2787,7 +2798,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                             format!("location=\"{}\"", xml_escape_attribute(target))
                         } else {
                             let id = link_ids
-                                .get(&(sheet - 1, row, column))
+                                .get(&(worksheet, row, column))
                                 .ok_or_else(|| "missing hyperlink relationship".to_owned())?;
                             format!("r:id=\"{id}\"")
                         };
@@ -2799,7 +2810,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             for &(_, row, column) in state
                 .clears
                 .iter()
-                .filter(|(index, ..)| *index + 1 == sheet)
+                .filter(|(index, ..)| *index == worksheet)
             {
                 remove_cell(&mut xml, &cell_reference(row, column))?;
             }
@@ -2824,12 +2835,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             if let Some(styles_xml) = &styles_xml {
                 contents = styles_xml.as_bytes().to_vec();
             }
-        } else if let Some(sheet) = name
-            .strip_prefix("xl/worksheets/_rels/sheet")
-            .and_then(|name| name.strip_suffix(".xml.rels"))
-            .and_then(|name| name.parse::<usize>().ok())
-        {
-            let worksheet = sheet - 1;
+        } else if let Some(&worksheet) = relationship_indexes.get(&name) {
             if state.clear_sheets.contains(&worksheet)
                 || link_relationships.contains_key(&worksheet)
             {
@@ -2892,7 +2898,8 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
         if !written_link_relationships.contains(&sheet) {
             output
                 .start_file(
-                    format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet + 1),
+                    worksheet_relationship_part(&sheet_parts[sheet])
+                        .map_err(|error| error.to_string())?,
                     SimpleFileOptions::default(),
                 )
                 .map_err(|error| error.to_string())?;
@@ -2907,16 +2914,19 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
         .map_err(|error| error.to_string())
 }
 
-fn cleared_table_parts(origin: &[u8], state: &WorkbookState) -> Result<HashSet<String>, String> {
+fn cleared_table_parts(
+    origin: &[u8],
+    state: &WorkbookState,
+    sheet_parts: &[String],
+) -> Result<HashSet<String>, String> {
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut parts = HashSet::new();
     for sheet in &state.clear_sheets {
-        let number = sheet + 1;
-        let worksheet = zip_text(&mut archive, &format!("xl/worksheets/sheet{number}.xml"))
-            .map_err(|error| error.to_string())?;
+        let sheet_part = &sheet_parts[*sheet];
+        let worksheet = zip_text(&mut archive, sheet_part).map_err(|error| error.to_string())?;
         let relationships = zip_text(
             &mut archive,
-            &format!("xl/worksheets/_rels/sheet{number}.xml.rels"),
+            &worksheet_relationship_part(sheet_part).map_err(|error| error.to_string())?,
         )
         .unwrap_or_default();
         for table in worksheet.split("<tablePart ").skip(1) {
@@ -2926,12 +2936,10 @@ fn cleared_table_parts(origin: &[u8], state: &WorkbookState) -> Result<HashSet<S
             let Some(target) = relationship_target(&relationships, &id) else {
                 continue;
             };
-            parts.insert(
-                target
-                    .strip_prefix("../")
-                    .map(|target| format!("xl/{target}"))
-                    .unwrap_or_else(|| format!("xl/worksheets/{target}")),
-            );
+            let (directory, _) = sheet_part
+                .rsplit_once('/')
+                .ok_or_else(|| "invalid worksheet part".to_owned())?;
+            parts.insert(normalize_part(directory, &target));
         }
     }
     Ok(parts)
@@ -2957,6 +2965,7 @@ fn remove_table_relationships(xml: &mut String) -> Result<(), String> {
 fn patch_xlsx_links(
     origin: &[u8],
     state: &WorkbookState,
+    sheet_parts: &[String],
 ) -> Result<(LinkRelationshipIds, LinkRelationshipParts), String> {
     let mut links = state
         .patches
@@ -2980,7 +2989,8 @@ fn patch_xlsx_links(
             groups
         },
     ) {
-        let path = format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet + 1);
+        let path =
+            worksheet_relationship_part(&sheet_parts[*sheet]).map_err(|error| error.to_string())?;
         let mut relationships = String::new();
         if let Ok(mut part) = archive.by_name(&path) {
             part.read_to_string(&mut relationships)
@@ -3395,16 +3405,12 @@ fn replace_error_cell(xml: &mut String, reference: &str, error: &str) -> Result<
     Ok(())
 }
 
-fn read_links(bytes: &[u8], worksheet: usize) -> PyResult<Vec<(usize, usize, String)>> {
+fn read_links(bytes: &[u8], sheet_part: &str) -> PyResult<Vec<(usize, usize, String)>> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let sheet = worksheet + 1;
-    let xml = zip_text(&mut archive, &format!("xl/worksheets/sheet{sheet}.xml"))?;
-    let relationships = zip_text(
-        &mut archive,
-        &format!("xl/worksheets/_rels/sheet{sheet}.xml.rels"),
-    )
-    .unwrap_or_default();
+    let xml = zip_text(&mut archive, sheet_part)?;
+    let relationships =
+        zip_text(&mut archive, &worksheet_relationship_part(sheet_part)?).unwrap_or_default();
     let mut links = Vec::new();
     let mut remaining = xml.as_str();
     while let Some(start) = remaining.find("<hyperlink ") {
@@ -3428,21 +3434,14 @@ fn read_links(bytes: &[u8], worksheet: usize) -> PyResult<Vec<(usize, usize, Str
     Ok(links)
 }
 
-fn read_tables(bytes: &[u8], worksheets: &[String]) -> PyResult<Vec<TableData>> {
+fn read_tables(bytes: &[u8], sheet_parts: &[String]) -> PyResult<Vec<TableData>> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let mut tables = Vec::new();
-    for sheet in 0..worksheets.len() {
-        let sheet_number = sheet + 1;
-        let worksheet = zip_text(
-            &mut archive,
-            &format!("xl/worksheets/sheet{sheet_number}.xml"),
-        )?;
-        let relationships = zip_text(
-            &mut archive,
-            &format!("xl/worksheets/_rels/sheet{sheet_number}.xml.rels"),
-        )
-        .unwrap_or_default();
+    for (sheet, sheet_part) in sheet_parts.iter().enumerate() {
+        let worksheet = zip_text(&mut archive, sheet_part)?;
+        let relationships =
+            zip_text(&mut archive, &worksheet_relationship_part(sheet_part)?).unwrap_or_default();
         for part in worksheet.split("<tablePart ").skip(1) {
             let Some(id) = xml_attribute(part, "r:id") else {
                 continue;
@@ -3450,8 +3449,10 @@ fn read_tables(bytes: &[u8], worksheets: &[String]) -> PyResult<Vec<TableData>> 
             let Some(target) = relationship_target(&relationships, &id) else {
                 continue;
             };
-            let target = target.strip_prefix("../").unwrap_or(&target);
-            let table_xml = zip_text(&mut archive, &format!("xl/{target}"))?;
+            let (directory, _) = sheet_part
+                .rsplit_once('/')
+                .ok_or_else(|| PyValueError::new_err("invalid worksheet part"))?;
+            let table_xml = zip_text(&mut archive, &normalize_part(directory, &target))?;
             let Some(table_tag) = table_xml.split("<table ").nth(1) else {
                 continue;
             };
@@ -3521,13 +3522,10 @@ fn zip_text<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, name: &str) ->
     String::from_utf8(bytes).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
-fn read_layout(bytes: &[u8], worksheet: usize) -> PyResult<Layout> {
+fn read_layout(bytes: &[u8], sheet_part: &str) -> PyResult<Layout> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let xml = zip_text(
-        &mut archive,
-        &format!("xl/worksheets/sheet{}.xml", worksheet + 1),
-    )?;
+    let xml = zip_text(&mut archive, sheet_part)?;
     let mut columns = Vec::new();
     for tag in xml.split("<col ").skip(1) {
         let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
@@ -3561,13 +3559,10 @@ fn read_layout(bytes: &[u8], worksheet: usize) -> PyResult<Layout> {
     Ok((columns, rows, panes))
 }
 
-fn read_merges(bytes: &[u8], worksheet: usize) -> PyResult<Vec<Merge>> {
+fn read_merges(bytes: &[u8], worksheet: usize, sheet_part: &str) -> PyResult<Vec<Merge>> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let xml = zip_text(
-        &mut archive,
-        &format!("xl/worksheets/sheet{}.xml", worksheet + 1),
-    )?;
+    let xml = zip_text(&mut archive, sheet_part)?;
     Ok(xml
         .split("<mergeCell ")
         .skip(1)
@@ -5403,15 +5398,22 @@ fn normalize_part(base: &str, target: &str) -> String {
     parts.join("/")
 }
 
+fn worksheet_relationship_part(sheet_part: &str) -> PyResult<String> {
+    let (directory, name) = sheet_part
+        .rsplit_once('/')
+        .ok_or_else(|| PyValueError::new_err("invalid worksheet part"))?;
+    Ok(format!("{directory}/_rels/{name}.rels"))
+}
+
 fn read_links_part<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     sheet_part: &str,
 ) -> Result<Vec<(usize, usize, String)>, String> {
-    let (directory, name) = sheet_part
-        .rsplit_once('/')
-        .ok_or_else(|| "scan_batches: invalid worksheet part".to_owned())?;
-    let relationships =
-        zip_text(archive, &format!("{directory}/_rels/{name}.rels")).unwrap_or_default();
+    let relationships = zip_text(
+        archive,
+        &worksheet_relationship_part(sheet_part).map_err(|error| error.to_string())?,
+    )
+    .unwrap_or_default();
     let sheet = archive
         .by_name(sheet_part)
         .map_err(|error| error.to_string())?;

@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: benchmarks/02, 03, bug-fixes/12
+Blocked by: benchmarks/02, 03
 
 ## Problem
 
@@ -29,8 +29,7 @@ best-effort edit и структуры XLSX.
 - [Fixture, benchmarks/02 Q1](../../benchmarks/issues/02-multisheet-io-benchmark-method.md#q1--многолистовой-fixture).
 - [Сжатие, 03 Q1](03-zip-compression-policy.md#q1--сжатие-parts).
 
-Сначала исправить разрешение worksheet parts в bug-fixes/12 и проверить
-семантику оптимизируемых сценариев. Замеры размера и скорости ещё не сделаны;
+Разрешение worksheet parts исправлено в bug-fixes/12. Замеры размера и скорости ещё не сделаны;
 текущие ZIP defaults сами по себе не доказывают регрессию размера.
 
 ## Ответы, необходимые для закрытия задачи

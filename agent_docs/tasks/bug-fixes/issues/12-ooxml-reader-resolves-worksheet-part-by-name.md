@@ -1,7 +1,7 @@
 # 12: OOXML reader привязан к `sheetN.xml`
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Reproduction
 
@@ -21,12 +21,25 @@ Reader сопоставляет worksheet с OOXML part по resolved relationsh
 
 ## Acceptance criteria
 
-- [ ] Все OOXML reader и patcher-операции используют resolved part URI.
-- [ ] Regression fixture использует неплотное или переименованное имя sheet part.
-- [ ] Связывание по SheetId/package part URI проверяется до изменения Workbook.
+- [x] Все OOXML reader и patcher-операции используют resolved part URI.
+- [x] Regression fixture использует неплотное или переименованное имя sheet part.
+- [x] Связывание по SheetId/package part URI проверяется до изменения Workbook.
 
 ## Аудит 2026-09-11
 
 Resolver worksheet_part_paths/sheet_part уже существует (src/lib.rs:4644)
 и используется streaming/formula reader. Переиспользовать его при исправлении
 остальных reader/patcher путей.
+
+## Answer
+
+Reader и patcher получают part URI из relationship workbook, включая вложенные
+worksheet parts и их sibling relationship parts. Двухлистовый fixture отличает
+SheetId/URI от порядкового имени и проверяет metadata, Table и patch до mutation.
+
+## Checks
+
+- `make lint`
+- `make test` (известные несвязанные падения установленных сценариев)
+- Изолированная установленная wheel:
+  `test_open_edit_resolves_renamed_worksheet_part`
