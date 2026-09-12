@@ -51,7 +51,7 @@ bug-задачи; повторные задачи на те же исправл�
 | Style | Direct number_format, bold и color сериализуются; нет полного чтения, Fill/Border/Alignment/UNSET/default | `StyleData`, `FontData`, `from_xlsx`, src/lib.rs:194, 200, 2153 | engine/23–24 |
 | Formula/Link | Строки вместо value objects с cache/display text | `CellValue`, `Cell.formula/link`, src/lib.rs:239, 5994 | engine/19–20; bug-fixes/11 |
 | Dates/defaults | Workbook не учитывает 1904; округляет до секунд | `serial_to_datetime`, `build_xlsx`, src/lib.rs:5817, 1935 | bug-fixes/07, 18; engine/18, 43 |
-| Range/batch | Нет обязательных lazy blocks, Range.merge/named style; общий batch scalar converter не покрывает даты | Range methods, `cell_value_from_python`, src/lib.rs:5551, 4929 | engine/28–29; bug-fixes/06, 17 |
+| Range/batch | Нет обязательных lazy blocks, Range.merge/named style; общий batch scalar converter не покрывает даты | Range methods, `cell_value_from_python`, src/lib.rs:5551, 4929 | engine/28–29; bug-fixes/17 |
 | Table | Нет delete/column_formats; style/totals/изменённые headers и parts сериализуются неполно | ExcelTable, `build_xlsx`, src/lib.rs:898, 1971 | engine/35–36; bug-fixes/14 |
 | Pivot | Не полны range/output dependencies и удаление parts; fixture без целого Pivot package | `read_pivot_sources`, src/lib.rs:2830; tests/e2e/installed/workbook.py:405 | engine/37; bug-fixes/15 |
 | Template | Нет open_template/formula render option и полных typed replacements; теряется origin | Template methods, src/lib.rs:1024 | engine/38–39; bug-fixes/16 |

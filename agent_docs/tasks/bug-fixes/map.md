@@ -9,7 +9,6 @@
 
 ## Определены для агента
 
-- [06: Range.fill допускает неограниченную промежуточную аллокацию](issues/06-range-fill-resource-limits.md) — ready-for-agent.
 - [07: Округление Excel serial datetime создаёт 24-й час](issues/07-datetime-serial-rounding-carry.md) — ready-for-agent.
 - [08: Строковый OOXML-патчер зависит от представления XML](issues/08-ooxml-patcher-accepts-valid-xml.md) — ready-for-agent.
 - [09: Layout patch не создаёт пустую строку и не валидирует panes](issues/09-layout-patch-and-freeze-validation.md) — ready-for-agent.
@@ -29,6 +28,7 @@
 - [03: Clear с последующей записью теряет данные при best-effort edit](issues/03-open-edit-clear-then-write.md) — resolved; clear удаляет OOXML data/layout/Table parts и сохраняет последующие writes.
 - [04: Reset number format сбрасывает font](issues/04-number-format-reset-keeps-font.md) — resolved; reset number_format сохраняет font.
 - [05: Merge открытой книги не очищает внутренние XML-ячейки](issues/05-open-edit-merge-clears-interior-cells.md) — resolved; merge очищает sparse interior XML cells и hyperlinks.
+- [06: Range.fill допускает неограниченную промежуточную аллокацию](issues/06-range-fill-resource-limits.md) — resolved; limit проверяется до аллокации, scalar пишется без промежуточной матрицы.
 - [17: Лимит materialized-ячеек для Range.fill](issues/17-range-fill-limit.md) — resolved; предел 1_000_000 ячеек.
 - [19: Публичные stubs расходятся с runtime](issues/19-complete-installed-type-contract.md) — resolved; blocks [tech-debt/09](../tech-debt/issues/09-build-generated-api-docs.md).
 - [20: Unit-тесты не собираются после расширения WorkbookState](issues/20-workbook-state-test-initializers.md) — resolved.

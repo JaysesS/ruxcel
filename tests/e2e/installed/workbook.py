@@ -1196,6 +1196,18 @@ def test_range_fill_and_style_operations_preserve_order() -> None:
     assert worksheet.cell("C2").number == 2
 
 
+def test_range_fill_rejects_ranges_over_materialization_limit() -> None:
+    # Arrange
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(
+        ValueError,
+        match="Range.fill: range exceeds 1000000-cell limit",
+    ):
+        worksheet.range("A1:A1000001").fill(1)
+
+
 def test_workbook_serializes_to_bytes() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")

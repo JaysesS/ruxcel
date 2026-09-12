@@ -6053,16 +6053,40 @@ fn write_batch(
     let last_row = first_row + rows.len().saturating_sub(1);
     let width = rows.first().map_or(0, Vec::len);
     let last_column = first_column + width.saturating_sub(1);
+    let mut state = state.borrow_mut();
+    prepare_write_range(
+        &mut state,
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+    )?;
+    for (row_offset, values) in rows.into_iter().enumerate() {
+        for (column_offset, value) in values.into_iter().enumerate() {
+            let position = (sheet, first_row + row_offset, first_column + column_offset);
+            write_cell_value(&mut state, position, value);
+        }
+    }
+    state.requires_commit = true;
+    Ok(())
+}
+
+fn prepare_write_range(
+    state: &mut WorkbookState,
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) -> PyResult<()> {
     if last_row >= 1_048_576 || last_column >= 16_384 {
         return Err(PyValueError::new_err(
             "write: range exceeds worksheet bounds",
         ));
     }
-    let mut state = state.borrow_mut();
-    for (row_offset, values) in rows.iter().enumerate() {
-        for column_offset in 0..values.len() {
-            let row = first_row + row_offset;
-            let column = first_column + column_offset;
+    for row in first_row..=last_row {
+        for column in first_column..=last_column {
             if state.merges.iter().any(|merge| {
                 merge.sheet == sheet
                     && row >= merge.first_row
@@ -6087,33 +6111,46 @@ fn write_batch(
         false,
     )?;
     state.apply_formula_group_change(sheet, first_row, first_column, last_row, last_column);
-    for (row_offset, values) in rows.into_iter().enumerate() {
-        for (column_offset, value) in values.into_iter().enumerate() {
-            let position = (sheet, first_row + row_offset, first_column + column_offset);
-            state.values.insert(position, value.clone());
-            state.patches.insert(position, value);
-            state.clears.remove(&position);
-        }
-    }
-    state.requires_commit = true;
     Ok(())
+}
+
+fn write_cell_value(state: &mut WorkbookState, position: (usize, usize, usize), value: CellValue) {
+    state.values.insert(position, value.clone());
+    state.patches.insert(position, value);
+    state.clears.remove(&position);
 }
 
 #[pymethods]
 impl Range {
     fn fill(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let value = cell_value_from_python(value)?;
+        let height = self.last_row - self.first_row + 1;
         let width = self.last_column - self.first_column + 1;
-        let rows = (self.first_row..=self.last_row)
-            .map(|_| vec![value.clone(); width])
-            .collect();
-        write_batch(
+        if height
+            .checked_mul(width)
+            .is_none_or(|cells| cells > 1_000_000)
+        {
+            return Err(PyValueError::new_err(
+                "Range.fill: range exceeds 1000000-cell limit",
+            ));
+        }
+        let value = cell_value_from_python(value)?;
+        let mut state = self.state.borrow_mut();
+        prepare_write_range(
+            &mut state,
             self.sheet,
-            &self.state,
             self.first_row,
             self.first_column,
-            rows,
-        )
+            self.last_row,
+            self.last_column,
+        )?;
+        for row in self.first_row..=self.last_row {
+            for column in self.first_column..=self.last_column {
+                let position = (self.sheet, row, column);
+                write_cell_value(&mut state, position, value.clone());
+            }
+        }
+        state.requires_commit = true;
+        Ok(())
     }
 
     fn clear(&self) -> PyResult<()> {

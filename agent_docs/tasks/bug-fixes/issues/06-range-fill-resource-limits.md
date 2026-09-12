@@ -1,7 +1,7 @@
 # 06: Range.fill допускает неограниченную промежуточную аллокацию
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 17
 
 ## Reproduction
@@ -32,3 +32,15 @@ sheet.range("A1:XFD1048576").fill(1)
 [17](17-range-fill-limit.md) устанавливает максимум `1_000_000` ячеек на одну
 операцию; превышение до аллокации завершается
 `ValueError("Range.fill: range exceeds 1000000-cell limit")`.
+
+## Answer
+
+`Range.fill` проверяет размер до преобразования значения и прямой записи в
+state. Диапазон больше `1_000_000` ячеек завершается согласованным `ValueError`;
+для допустимого диапазона промежуточная матрица не создаётся.
+
+## Checks
+
+- `make lint`
+- `make test` (известные несвязанные падения установленных сценариев)
+- Изолированная установленная wheel: `test_range_fill_rejects_ranges_over_materialization_limit`
