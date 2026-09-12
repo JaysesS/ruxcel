@@ -951,6 +951,28 @@ def test_worksheet_serializes_layout_and_freeze_panes() -> None:
     assert reopened.frozen_panes() == (1, 1)
 
 
+def test_open_edit_adds_layout_row_and_rejects_out_of_bounds_panes() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    workbook = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    worksheet = workbook.worksheet("Report")
+
+    # Act
+    worksheet.set_row_height(10, 30)
+    result = workbook.to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(result)) as archive:
+        assert b'<row r="10" ht="30" customHeight="1"></row>' in archive.read(
+            "xl/worksheets/sheet1.xml"
+        )
+    with pytest.raises(ValueError, match="freeze_panes: rows or columns exceed worksheet bounds"):
+        worksheet.freeze_panes(1_048_577, 0)
+    with pytest.raises(ValueError, match="freeze_panes: rows or columns exceed worksheet bounds"):
+        worksheet.freeze_panes(0, 16_385)
+
+
 def test_worksheet_merges_and_unmerges_cells() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 21, bug-fixes/09
+Blocked by: 21
 
 ## What to build
 
@@ -23,7 +23,8 @@ Worksheet хранит ширины колонок, высоты строк и f
 
 ## Аудит 2026-09-11
 
-Высота отсутствующей строки не сериализуется в open_edit; freeze_panes не проверяет границы (src/lib.rs:3039, :3207).
+Высота отсутствующей строки в open_edit и границы freeze panes исправлены в
+[bug-fixes/09](../../bug-fixes/issues/09-layout-patch-and-freeze-validation.md).
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

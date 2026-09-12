@@ -1,7 +1,7 @@
 # 09: Layout patch не создаёт пустую строку и не валидирует panes
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Reproduction
 
@@ -29,3 +29,16 @@ edited.to_bytes()
 - [ ] Патчер добавляет отсутствующий row в `sheetData`.
 - [ ] `freeze_panes` валидирует допустимые координаты Worksheet.
 - [ ] Регрессии проверяют пустой лист и значения за границами Excel.
+
+## Answer
+
+Патчер добавляет отсутствующую строку c высотой в `sheetData`, в том числе на
+пустом листе. `freeze_panes` отклоняет rows и columns за границами Worksheet
+до сохранения.
+
+## Checks
+
+- `make lint`
+- `make test` (известные несвязанные падения установленных сценариев)
+- Изолированная установленная wheel:
+  `test_open_edit_adds_layout_row_and_rejects_out_of_bounds_panes`

@@ -3594,16 +3594,17 @@ fn patch_layout(
         .filter(|((sheet, _), _)| *sheet == worksheet)
     {
         let marker = format!("<row r=\"{}\"", row + 1);
-        let start = xml
-            .find(&marker)
-            .ok_or_else(|| format!("missing row for edit: {}", row + 1))?;
-        let end = xml[start..]
-            .find('>')
-            .map(|end| start + end + 1)
-            .ok_or_else(|| "invalid row".to_owned())?;
-        let tag = replace_xml_attribute(&xml[start..end], "ht", &height.to_string());
-        let tag = replace_xml_attribute(&tag, "customHeight", "1");
-        xml.replace_range(start..end, &tag);
+        if let Some(start) = xml.find(&marker) {
+            let end = xml[start..]
+                .find('>')
+                .map(|end| start + end + 1)
+                .ok_or_else(|| "invalid row".to_owned())?;
+            let tag = replace_xml_attribute(&xml[start..end], "ht", &height.to_string());
+            let tag = replace_xml_attribute(&tag, "customHeight", "1");
+            xml.replace_range(start..end, &tag);
+        } else {
+            insert_layout_row(xml, row + 1, *height)?;
+        }
     }
     if let Some(&(rows, columns)) = freeze_panes.get(&worksheet) {
         let pane = format!("<pane xSplit=\"{columns}\" ySplit=\"{rows}\" state=\"frozen\"/>");
@@ -3623,6 +3624,44 @@ fn patch_layout(
     } else if clear {
         remove_xml_element(xml, "<pane ", ">");
     }
+    Ok(())
+}
+
+fn insert_layout_row(xml: &mut String, row: usize, height: f64) -> Result<(), String> {
+    let row_xml = format!("<row r=\"{row}\" ht=\"{height}\" customHeight=\"1\"></row>");
+    let start = xml
+        .find("<sheetData")
+        .ok_or_else(|| "missing sheet data".to_owned())?;
+    let tag_end = xml[start..]
+        .find('>')
+        .map(|end| start + end)
+        .ok_or_else(|| "invalid sheet data".to_owned())?;
+    if xml[start..=tag_end].ends_with("/>") {
+        let tag = &xml[start..tag_end - 1];
+        xml.replace_range(start..=tag_end, &format!("{tag}>{row_xml}</sheetData>"));
+        return Ok(());
+    }
+    let end = xml[tag_end..]
+        .find("</sheetData>")
+        .map(|end| tag_end + end)
+        .ok_or_else(|| "invalid sheet data".to_owned())?;
+    let mut cursor = tag_end + 1;
+    while let Some(offset) = xml[cursor..end].find("<row ") {
+        let row_start = cursor + offset;
+        let row_end = xml[row_start..end]
+            .find('>')
+            .map(|end| row_start + end)
+            .ok_or_else(|| "invalid row".to_owned())?;
+        if xml_attribute(&xml[row_start..=row_end], "r")
+            .and_then(|existing| existing.parse::<usize>().ok())
+            .is_some_and(|existing| existing > row)
+        {
+            xml.insert_str(row_start, &row_xml);
+            return Ok(());
+        }
+        cursor = row_end + 1;
+    }
+    xml.insert_str(end, &row_xml);
     Ok(())
 }
 
@@ -3766,6 +3805,11 @@ impl Worksheet {
     }
 
     fn freeze_panes(&self, rows: usize, columns: usize) -> PyResult<()> {
+        if rows > 1_048_576 || columns > 16_384 {
+            return Err(PyValueError::new_err(
+                "freeze_panes: rows or columns exceed worksheet bounds",
+            ));
+        }
         self.state
             .borrow_mut()
             .freeze_panes
