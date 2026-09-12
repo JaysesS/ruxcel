@@ -640,6 +640,66 @@ def test_worksheet_applies_direct_number_formats() -> None:
     assert worksheet.cell("A3").style.number_format == "0.00%"
 
 
+def test_worksheet_serializes_direct_style_for_created_and_edited_cells() -> None:
+    # Arrange
+    style = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True, color="#8c0671"))
+    created = ruxcel.Workbook.new()
+    created_sheet = created.add_worksheet("Report")
+    created_sheet.write("A6", text="bobik", style=style)
+    created_sheet.write("B6", number=1.5, style=style)
+    created_sheet.write("C6", boolean=True, style=style)
+    created_sheet.write("D6", blank=True, style=style)
+    created_sheet.write("E6", date=date(2026, 9, 7), style=style)
+    created_sheet.write("F6", datetime=datetime(2026, 9, 7, 12, 30, tzinfo=UTC), style=style)
+    created_sheet.write("G6", formula="=1", style=style)
+    created_sheet.write("H6", link="https://example.com", style=style)
+    created_sheet.write("I6", error=ruxcel.ExcelError.NA, style=style)
+    source = ruxcel.Workbook.new()
+    source_sheet = source.add_worksheet("Report")
+    source_sheet.write("A1", text="before")
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    edited.worksheet("Report").write("A1", text="after", style=style)
+
+    # Act
+    packages = [created.to_bytes(), edited.to_bytes()]
+    reopened_created = ruxcel.Workbook.open_read_bytes(packages[0]).worksheet("Report")
+    reopened_edited = ruxcel.Workbook.open_read_bytes(packages[1]).worksheet("Report")
+
+    # Assert
+    assert reopened_created.cell("A6").value == "bobik"
+    assert reopened_created.cell("B6").number == 1.5
+    assert reopened_created.cell("C6").boolean is True
+    assert reopened_created.cell("E6").type is ruxcel.CellType.NUMBER
+    assert reopened_created.cell("F6").type is ruxcel.CellType.NUMBER
+    assert reopened_created.cell("G6").formula == "=1"
+    assert reopened_created.cell("H6").link == "https://example.com"
+    assert reopened_created.cell("I6").error is ruxcel.ExcelError.NA
+    assert reopened_edited.cell("A1").value == "after"
+    for package in packages:
+        with ZipFile(BytesIO(package)) as archive:
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
+        cells = {cell.attrib["r"]: cell for cell in sheet.iter() if cell.tag.endswith("c")}
+        references = {"A6", "B6"} if {"A6", "B6"}.issubset(cells) else {"A1"}
+        style_ids = {int(cells[reference].attrib["s"]) for reference in references}
+        cell_formats = next(element for element in styles if element.tag.endswith("cellXfs"))
+        fonts = next(element for element in styles if element.tag.endswith("fonts"))
+        formats = {
+            element.attrib["numFmtId"]: element.attrib["formatCode"]
+            for element in styles.iter()
+            if element.tag.endswith("numFmt")
+        }
+        for style_id in style_ids:
+            cell_format = cell_formats[style_id]
+            assert formats[cell_format.attrib["numFmtId"]] == "0.000"
+            font = fonts[int(cell_format.attrib["fontId"])]
+            assert any(element.tag.endswith("b") for element in font)
+            assert any(
+                element.tag.endswith("color") and element.attrib.get("rgb", "").upper() == "FF8C0671"
+                for element in font
+            )
+
+
 def test_worksheet_applies_named_styles() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new(

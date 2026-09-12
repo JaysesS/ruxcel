@@ -32,7 +32,7 @@ use pyo3_arrow::PyTable;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader as XmlReader;
 use rust_xlsxwriter::{
-    Format, Formula, Table, TableColumn, TableFunction, Workbook as XlsxWorkbook, XlsxError,
+    Color, Format, Formula, Table, TableColumn, TableFunction, Workbook as XlsxWorkbook, XlsxError,
 };
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -189,6 +189,7 @@ struct TemplateBlock {
 }
 
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
+type CellStyleIds = HashMap<(usize, usize, usize), usize>;
 
 #[derive(Clone)]
 struct StyleData {
@@ -1865,6 +1866,18 @@ fn default_font() -> FontData {
     }
 }
 
+fn xlsx_format(style: &StyleData) -> Format {
+    let mut format = Format::new().set_num_format(&style.number_format);
+    if style.font.bold {
+        format = format.set_bold();
+    }
+    if let Some(color) = &style.font.color {
+        let color = u32::from_str_radix(&color[1..], 16).expect("validated font color");
+        format = format.set_font_color(Color::RGB(color));
+    }
+    format
+}
+
 fn full_font_patch(font: &FontData) -> FontPatch {
     FontPatch {
         bold: Some(Some(font.bold)),
@@ -1904,33 +1917,57 @@ impl Workbook {
             }
             for (&(worksheet_index, row, column), value) in &state.values {
                 if worksheet_index == index {
+                    let style = state.styles.get(&(worksheet_index, row, column));
                     match value {
                         CellValue::Text(value) => {
-                            worksheet.write_string(row as u32, column as u16, value)?;
+                            if let Some(style) = style {
+                                worksheet.write_with_format(
+                                    row as u32,
+                                    column as u16,
+                                    value,
+                                    &xlsx_format(style),
+                                )?;
+                            } else {
+                                worksheet.write_string(row as u32, column as u16, value)?;
+                            }
                         }
                         CellValue::Number(value) => {
-                            let style = state
-                                .styles
-                                .get(&(worksheet_index, row, column))
-                                .cloned()
-                                .unwrap_or_else(default_style);
-                            if style.number_format == "General" {
-                                worksheet.write_number(row as u32, column as u16, *value)?;
-                            } else {
+                            if let Some(style) = style {
                                 worksheet.write_with_format(
                                     row as u32,
                                     column as u16,
                                     *value,
-                                    &Format::new().set_num_format(&style.number_format),
+                                    &xlsx_format(style),
                                 )?;
+                            } else {
+                                worksheet.write_number(row as u32, column as u16, *value)?;
                             }
                         }
                         CellValue::Boolean(value) => {
-                            worksheet.write_boolean(row as u32, column as u16, *value)?;
+                            if let Some(style) = style {
+                                worksheet.write_boolean_with_format(
+                                    row as u32,
+                                    column as u16,
+                                    *value,
+                                    &xlsx_format(style),
+                                )?;
+                            } else {
+                                worksheet.write_boolean(row as u32, column as u16, *value)?;
+                            }
                         }
-                        CellValue::Blank => {}
+                        CellValue::Blank => {
+                            if let Some(style) = style {
+                                worksheet.write_blank(
+                                    row as u32,
+                                    column as u16,
+                                    &xlsx_format(style),
+                                )?;
+                            }
+                        }
                         CellValue::Date(value) => {
-                            let format = Format::new().set_num_format("yyyy-mm-dd");
+                            let format = style
+                                .map(xlsx_format)
+                                .unwrap_or_else(|| Format::new().set_num_format("yyyy-mm-dd"));
                             worksheet.write_with_format(
                                 row as u32,
                                 column as u16,
@@ -1939,7 +1976,9 @@ impl Workbook {
                             )?;
                         }
                         CellValue::DateTime(value) => {
-                            let format = Format::new().set_num_format("yyyy-mm-dd hh:mm:ss");
+                            let format = style.map(xlsx_format).unwrap_or_else(|| {
+                                Format::new().set_num_format("yyyy-mm-dd hh:mm:ss")
+                            });
                             worksheet.write_with_format(
                                 row as u32,
                                 column as u16,
@@ -1948,17 +1987,44 @@ impl Workbook {
                             )?;
                         }
                         CellValue::Formula(value) => {
-                            worksheet.write_formula(
-                                row as u32,
-                                column as u16,
-                                Formula::new(value),
-                            )?;
+                            if let Some(style) = style {
+                                worksheet.write_formula_with_format(
+                                    row as u32,
+                                    column as u16,
+                                    Formula::new(value),
+                                    &xlsx_format(style),
+                                )?;
+                            } else {
+                                worksheet.write_formula(
+                                    row as u32,
+                                    column as u16,
+                                    Formula::new(value),
+                                )?;
+                            }
                         }
                         CellValue::Link(value) => {
-                            worksheet.write_url(row as u32, column as u16, value.as_str())?;
+                            if let Some(style) = style {
+                                worksheet.write_url_with_format(
+                                    row as u32,
+                                    column as u16,
+                                    value.as_str(),
+                                    &xlsx_format(style),
+                                )?;
+                            } else {
+                                worksheet.write_url(row as u32, column as u16, value.as_str())?;
+                            }
                         }
                         CellValue::Error(value) => {
-                            worksheet.write_string(row as u32, column as u16, *value)?;
+                            if let Some(style) = style {
+                                worksheet.write_string_with_format(
+                                    row as u32,
+                                    column as u16,
+                                    *value,
+                                    &xlsx_format(style),
+                                )?;
+                            } else {
+                                worksheet.write_string(row as u32, column as u16, *value)?;
+                            }
                         }
                     }
                 }
@@ -2552,6 +2618,7 @@ fn write_error_cells(
 }
 
 fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
+    let (style_ids, styles_xml) = patch_xlsx_styles(origin, state)?;
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -2578,7 +2645,12 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                     .iter()
                     .filter(|((index, ..), _)| *index + 1 == sheet)
                 {
-                    patch_cell(&mut xml, &cell_reference(row, column), value)?;
+                    patch_cell(
+                        &mut xml,
+                        &cell_reference(row, column),
+                        value,
+                        style_ids.get(&(sheet - 1, row, column)).copied(),
+                    )?;
                 }
                 for &(_, row, column) in state
                     .clears
@@ -2598,6 +2670,10 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             )?;
             patch_merges(&mut xml, worksheet, &state.merges);
             contents = xml.into_bytes();
+        } else if name == "xl/styles.xml" {
+            if let Some(styles_xml) = &styles_xml {
+                contents = styles_xml.as_bytes().to_vec();
+            }
         } else if name.starts_with("xl/pivotCache/pivotCacheDefinition") && name.ends_with(".xml") {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
             let start = xml
@@ -2647,6 +2723,139 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
         .map_err(|error| error.to_string())
 }
 
+fn patch_xlsx_styles(
+    origin: &[u8],
+    state: &WorkbookState,
+) -> Result<(CellStyleIds, Option<String>), String> {
+    if state.styles.is_empty() {
+        return Ok((HashMap::new(), None));
+    }
+    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
+    let mut xml = String::new();
+    archive
+        .by_name("xl/styles.xml")
+        .map_err(|error| error.to_string())?
+        .read_to_string(&mut xml)
+        .map_err(|error| error.to_string())?;
+    let mut formats = HashMap::new();
+    let mut next_format = 164;
+    for tag in xml.split("<numFmt ").skip(1) {
+        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+        if let Some(id) = xml_attribute(tag, "numFmtId").and_then(|id| id.parse::<usize>().ok()) {
+            next_format = next_format.max(id + 1);
+        }
+    }
+    let mut next_font = xml_section_count(&xml, "fonts")?;
+    let mut next_style = xml_section_count(&xml, "cellXfs")?;
+    let mut fonts = HashMap::new();
+    let mut styles = HashMap::new();
+    let mut style_ids = HashMap::new();
+    let mut positions = state.styles.iter().collect::<Vec<_>>();
+    positions.sort_by_key(|(position, _)| **position);
+    for (position, style) in positions {
+        let format = if style.number_format == "General" {
+            0
+        } else if let Some(id) = formats.get(&style.number_format) {
+            *id
+        } else {
+            let id = next_format;
+            next_format += 1;
+            formats.insert(style.number_format.clone(), id);
+            xml_append_to_section(
+                &mut xml,
+                "numFmts",
+                &format!(
+                    "<numFmt numFmtId=\"{id}\" formatCode=\"{}\"/>",
+                    xml_escape_attribute(&style.number_format)
+                ),
+            )?;
+            id
+        };
+        let font = if !style.font.bold && style.font.color.is_none() {
+            0
+        } else {
+            let key = format!("{}:{:?}", style.font.bold, style.font.color);
+            if let Some(id) = fonts.get(&key) {
+                *id
+            } else {
+                let id = next_font;
+                next_font += 1;
+                fonts.insert(key, id);
+                let bold = if style.font.bold { "<b/>" } else { "" };
+                let color = style
+                    .font
+                    .color
+                    .as_ref()
+                    .map(|color| format!("<color rgb=\"FF{}\"/>", &color[1..]))
+                    .unwrap_or_default();
+                xml_append_to_section(&mut xml, "fonts", &format!("<font>{bold}{color}</font>"))?;
+                id
+            }
+        };
+        let key = (format, font);
+        let style = if let Some(id) = styles.get(&key) {
+            *id
+        } else {
+            let id = next_style;
+            next_style += 1;
+            styles.insert(key, id);
+            xml_append_to_section(
+                &mut xml,
+                "cellXfs",
+                &format!(
+                    "<xf numFmtId=\"{format}\" fontId=\"{font}\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\"/>"
+                ),
+            )?;
+            id
+        };
+        style_ids.insert(*position, style);
+    }
+    Ok((style_ids, Some(xml)))
+}
+
+fn xml_section_count(xml: &str, section: &str) -> Result<usize, String> {
+    let marker = format!("<{section}");
+    let start = xml
+        .find(&marker)
+        .ok_or_else(|| format!("invalid styles.xml: missing {section}"))?;
+    let end = xml[start..]
+        .find('>')
+        .map(|end| start + end + 1)
+        .ok_or_else(|| format!("invalid styles.xml: invalid {section}"))?;
+    xml_attribute(&xml[start..end], "count")
+        .and_then(|count| count.parse().ok())
+        .ok_or_else(|| format!("invalid styles.xml: missing {section} count"))
+}
+
+fn xml_append_to_section(xml: &mut String, section: &str, child: &str) -> Result<(), String> {
+    let marker = format!("<{section}");
+    if section == "numFmts" && !xml.contains(&marker) {
+        let fonts = xml
+            .find("<fonts")
+            .ok_or_else(|| "invalid styles.xml: missing fonts".to_owned())?;
+        xml.insert_str(fonts, &format!("<numFmts count=\"1\">{child}</numFmts>"));
+        return Ok(());
+    }
+    let start = xml
+        .find(&marker)
+        .ok_or_else(|| format!("invalid styles.xml: missing {section}"))?;
+    let tag_end = xml[start..]
+        .find('>')
+        .map(|end| start + end + 1)
+        .ok_or_else(|| format!("invalid styles.xml: invalid {section}"))?;
+    let count = xml_attribute(&xml[start..tag_end], "count")
+        .and_then(|count| count.parse::<usize>().ok())
+        .ok_or_else(|| format!("invalid styles.xml: missing {section} count"))?;
+    let tag = replace_xml_attribute(&xml[start..tag_end], "count", &(count + 1).to_string());
+    xml.replace_range(start..tag_end, &tag);
+    let end_marker = format!("</{section}>");
+    let end = xml
+        .find(&end_marker)
+        .ok_or_else(|| format!("invalid styles.xml: missing {section} end"))?;
+    xml.insert_str(end, child);
+    Ok(())
+}
+
 fn warn_unsupported_artifacts(py: Python<'_>, bytes: &[u8], enabled: bool) -> PyResult<()> {
     if !enabled {
         return Ok(());
@@ -2674,7 +2883,12 @@ fn warn_unsupported_artifacts(py: Python<'_>, bytes: &[u8], enabled: bool) -> Py
     Ok(())
 }
 
-fn patch_cell(xml: &mut String, reference: &str, value: &CellValue) -> Result<(), String> {
+fn patch_cell(
+    xml: &mut String,
+    reference: &str,
+    value: &CellValue,
+    style_id: Option<usize>,
+) -> Result<(), String> {
     let marker = format!("<c r=\"{reference}\"");
     let start = xml
         .find(&marker)
@@ -2692,8 +2906,9 @@ fn patch_cell(xml: &mut String, reference: &str, value: &CellValue) -> Result<()
             .map(|end| tag_end + end + 4)
             .ok_or_else(|| format!("invalid cell: {reference}"))?
     };
-    let style = xml_attribute(tag, "s")
+    let style = style_id
         .map(|style| format!(" s=\"{style}\""))
+        .or_else(|| xml_attribute(tag, "s").map(|style| format!(" s=\"{style}\"")))
         .unwrap_or_default();
     let replacement = match value {
         CellValue::Text(value) => format!(
@@ -2718,18 +2933,29 @@ fn xml_escape(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn xml_escape_attribute(value: &str) -> String {
+    xml_escape(value).replace('"', "&quot;")
+}
+
 fn replace_error_cell(xml: &mut String, reference: &str, error: &str) -> Result<(), String> {
     let marker = format!("<c r=\"{reference}\"");
     let start = xml
         .find(&marker)
         .ok_or_else(|| format!("missing error cell: {reference}"))?;
-    let end = xml[start..]
+    let tag_end = xml[start..]
+        .find('>')
+        .map(|end| start + end)
+        .ok_or_else(|| format!("invalid error cell: {reference}"))?;
+    let style = xml_attribute(&xml[start..=tag_end], "s")
+        .map(|style| format!(" s=\"{style}\""))
+        .unwrap_or_default();
+    let end = xml[tag_end..]
         .find("</c>")
-        .map(|end| start + end + 4)
+        .map(|end| tag_end + end + 4)
         .ok_or_else(|| format!("invalid error cell: {reference}"))?;
     xml.replace_range(
         start..end,
-        &format!("<c r=\"{reference}\" t=\"e\"><v>{error}</v></c>"),
+        &format!("<c r=\"{reference}\"{style} t=\"e\"><v>{error}</v></c>"),
     );
     Ok(())
 }

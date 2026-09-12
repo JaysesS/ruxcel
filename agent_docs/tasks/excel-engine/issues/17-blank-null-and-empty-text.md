@@ -20,4 +20,4 @@ Blocked by: 16
 ## Answer
 
 `blank=True` и `None` сохраняются как blank, а `text=""` остаётся TEXT с тем же raw value. Style API уже существует; запись blank сохраняет Style в IR.
-Сериализацию полного Style проверяет [bug-fixes/01](../../bug-fixes/issues/01-direct-style-not-serialized.md).
+Сериализацию direct Style подтверждает [bug-fixes/01](../../bug-fixes/issues/01-direct-style-not-serialized.md).
