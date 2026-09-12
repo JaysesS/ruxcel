@@ -829,7 +829,14 @@ def test_worksheet_applies_named_styles() -> None:
 def test_cell_patches_and_resets_number_format() -> None:
     # Arrange
     worksheet = ruxcel.Workbook.new().add_worksheet("Report")
-    worksheet.write("A1", number=1, style=ruxcel.Style(number_format="0.000"))
+    worksheet.write(
+        "A1",
+        number=1,
+        style=ruxcel.Style(
+            number_format="0.000",
+            font=ruxcel.Font(bold=True, color="#112233"),
+        ),
+    )
 
     # Act
     worksheet.cell("A1").patch_style(ruxcel.Style())
@@ -838,6 +845,10 @@ def test_cell_patches_and_resets_number_format() -> None:
     assert worksheet.cell("A1").style.number_format == "0.000"
     worksheet.cell("A1").patch_style(ruxcel.Style(number_format=None))
     assert worksheet.cell("A1").style.number_format == "General"
+    font = worksheet.cell("A1").style.font
+    assert font is not None
+    assert font.bold is True
+    assert font.color == "#112233"
 
 
 def test_cell_patches_nested_font_values() -> None:

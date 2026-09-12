@@ -1,7 +1,7 @@
 # 04: Reset number format сбрасывает font
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Reproduction
 
@@ -22,5 +22,12 @@ cell.patch_style(Style(number_format=None))
 
 ## Acceptance criteria
 
-- [ ] Reset каждого поля `Style` затрагивает только это поле.
-- [ ] Регрессионный тест проверяет number format reset на ячейке с bold и color.
+- [x] Reset каждого поля `Style` затрагивает только это поле.
+- [x] Регрессионный тест проверяет number format reset на ячейке с bold и color.
+
+## Answer
+
+Reset `number_format` теперь устанавливает только `General`, сохраняя Font.
+
+Проверки: `make lint` проходит; свежий wheel проходит целевую regression.
+`make test` остаётся красным на 9 ранее существовавших сценариях вне задачи.

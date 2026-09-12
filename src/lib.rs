@@ -1842,7 +1842,7 @@ impl Style {
     fn apply_to(&self, mut style: StyleData) -> StyleData {
         match &self.patch {
             NumberFormatPatch::Unset => {}
-            NumberFormatPatch::Reset => style = default_style(),
+            NumberFormatPatch::Reset => style.number_format = default_style().number_format,
             NumberFormatPatch::Set(number_format) => style.number_format = number_format.clone(),
         }
         match &self.font {
