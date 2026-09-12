@@ -73,8 +73,8 @@ bug-задачи; повторные задачи на те же исправл�
 
 | Решение | Вопросы | Что разблокирует |
 | --- | --- | --- |
-| Публичные сигнатуры | [47 Q1–Q4](excel-engine/issues/47-public-api-decisions.md): стили; Formula/Link/Template; TableSpec; сортировка | Недостающий API и зависимая полная приёмка |
-| Ресурсный предел fill | [bug-fixes/17 Q1](bug-fixes/issues/17-range-fill-limit.md#q1--лимит-fill) | Безопасное исправление fill и engine/29; 1 млн — только рекомендация |
+| Публичные сигнатуры | [47 Q1, Q3–Q4](excel-engine/issues/47-public-api-decisions.md): стили; TableSpec; сортировка. Formula/Link/Template определены в Q2 | Недостающий API и зависимая полная приёмка |
+| Ресурсный предел fill | [bug-fixes/17](bug-fixes/issues/17-range-fill-limit.md) — 1_000_000 ячеек на операцию | Безопасное исправление fill и engine/29 |
 | Правообладатель MIT | [tech-debt/04 Q1](tech-debt/issues/04-add-mit-license.md#q1--copyright-notice) | LICENSE и release metadata |
 | Матрица сред | [45 Q1–Q2](excel-engine/issues/45-release-support-matrix.md) | Набор wheel/чистых установок и исполнитель desktop Excel |
 | Барьер выпуска | [44 Q1–Q3](excel-engine/issues/44-production-release-gate.md) | Политика регрессий, роль сравнений, срок независимого ядра |

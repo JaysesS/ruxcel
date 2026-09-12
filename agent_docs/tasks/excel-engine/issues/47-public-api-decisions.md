@@ -28,22 +28,23 @@ Font, Fill, Border и Alignment? В spec перечислены свойства
 
 ### Q2 — Formula, Link и template options
 
-Подтверждаем ли `Formula(expression, cached_value=...)` с отличием пропущенного
-cache от пустого, `Link(url, display_text=None)` и возврат этих объектов из
-`Cell.formula`/`Cell.link`? Какие scalar-типы принимает cached value? Как
-включается formula render при compile/open_template?
+**Решение.** `Formula(expression, cached_value=None)` — неизменяемый value
+object. `cached_value=None` означает отсутствующий cache, а `""` — существующий
+пустой cache; у `Formula` есть `expression`, `cached_value` и
+`has_cached_value`. Cache принимает только `str | int | float | bool |
+ExcelError`, без вложенных `Formula` и `Link` и без date/time.
 
-Сейчас runtime возвращает строки (`src/lib.rs`, Cell.formula/Cell.link), а
-spec требует expression/cache и display value. Рекомендация: immutable Formula
-и Link с прежними строковыми shorthand при write; cache ограничить нативными
-scalar-значениями без вложенных Formula/Link. Formula render включать одной
-keyword-only настройкой, выключенной по умолчанию, одинаковой при compile и
-open_template. Точные сигнатуры зафиксировать здесь до изменений stubs.
+`Cell.formula` возвращает `Formula`, а `Cell.link` — неизменяемый
+`Link(url, display_text=None)`. Строковые shorthand `write(formula="...")` и
+`write(link="...")` остаются. Formula placeholders выключены по умолчанию и
+включаются одинаковым keyword-only `render_formulas=True` в
+`Template.compile(...)`, `Workbook.open_template(...)` и
+`Workbook.open_template_bytes(...)`.
 
 Зависимые задачи: [19](19-formula-values.md),
 [20](20-link-and-excel-error-values.md), [38](38-template-scalar-rendering.md).
-После ответа дополнить примеры safe literal rendering; требования запрета
-подстановки внутри Excel string literal и отсутствия вычисления уже согласованы.
+Требования запрета подстановки внутри Excel string literal и отсутствия
+вычисления уже согласованы.
 
 ### Q3 — TableSpec
 

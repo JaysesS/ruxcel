@@ -34,7 +34,6 @@ missing/malformed placeholders. Formula cells не меняются по умо�
 ## Blocking questions
 
 - [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
-- [47 Q2 — Formula/Link/Template](47-public-api-decisions.md#q2--formula-link-и-template-options).
 
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять

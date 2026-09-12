@@ -1,7 +1,7 @@
 # 17: Лимит materialized-ячеек для Range.fill
 
 Type: grilling
-Status: needs-info
+Status: resolved
 
 ## Goal
 
@@ -24,6 +24,12 @@ Status: needs-info
 
 Начать с 1_000_000 ячеек; изменить предел можно только после benchmark-а
 памяти и времени.
+
+## Answer
+
+Одна операция `Range.fill` может materialize не более `1_000_000` ячеек.
+Превышение завершается `ValueError` с текстом
+`Range.fill: range exceeds 1000000-cell limit` до аллокации.
 
 ## Exit criteria
 

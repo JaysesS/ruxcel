@@ -31,9 +31,9 @@ Range.set_style/patch_style обходят каждую cell немедленн�
 ## Ответы, необходимые для закрытия задачи
 
 - [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
-- [47 Q2 — Formula/Link/Template](47-public-api-decisions.md#q2--formula-link-и-template-options).
 - [47 Q4 — сортировка](47-public-api-decisions.md#q4--сортировка-matrix-и-dataframe).
-- [bug-fixes/17 Q1 — лимит fill](../../bug-fixes/issues/17-range-fill-limit.md#q1--лимит-fill).
+- [bug-fixes/17](../../bug-fixes/issues/17-range-fill-limit.md) — принят лимит
+  `1_000_000` ячеек на `Range.fill`.
 
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять

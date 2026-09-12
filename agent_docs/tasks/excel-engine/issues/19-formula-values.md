@@ -1,8 +1,8 @@
 # 19: Formula values
 
 Type: task
-Status: needs-info
-Blocked by: 15, bug-fixes/11, 47
+Status: ready-for-agent
+Blocked by: 15, bug-fixes/11
 
 ## What to build
 
@@ -28,10 +28,7 @@ Formula хранится как String без cache (src/lib.rs:243), Cell.formu
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
 
-## Blocking questions
+## Принятый API
 
-- [47 Q2 — Formula/Link/Template](47-public-api-decisions.md#q2--formula-link-и-template-options).
-
-После ответов снять информационную блокировку; незавершённые технические
-зависимости остаются в Blocked by. Уже определённые части можно выполнять
-в соответствующих bug-задачах независимо.
+[47 Q2](47-public-api-decisions.md#q2--formula-link-и-template-options)
+определяет `Formula` и cache contract; остаются только технические зависимости.

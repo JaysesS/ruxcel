@@ -9,8 +9,6 @@
 
 ## Ожидают ответов
 
-- [19: Formula values](issues/19-formula-values.md) — needs-info.
-- [20: Link и ExcelError values](issues/20-link-and-excel-error-values.md) — needs-info.
 - [23: Базовый Style и number formats](issues/23-basic-style-and-number-formats.md) — needs-info.
 - [24: Patch Style и named styles](issues/24-patch-style-and-named-styles.md) — needs-info.
 - [27: Cell clear и Worksheet clear](issues/27-cell-clear-and-worksheet-clear.md) — needs-info.
@@ -38,6 +36,8 @@
 - [08: Открытие Workbook из файла в read-only режиме](issues/08-open-read-workbook-from-path.md) — ready-for-agent.
 - [09: Получение Worksheet из ReadWorkbook](issues/09-get-worksheet-from-read-workbook.md) — ready-for-agent.
 - [18: Date и datetime values](issues/18-date-and-datetime-values.md) — ready-for-agent.
+- [19: Formula values](issues/19-formula-values.md) — ready-for-agent.
+- [20: Link и ExcelError values](issues/20-link-and-excel-error-values.md) — ready-for-agent.
 - [21: Минимальное редактирование открытого XLSX](issues/21-open-edit-and-patch-basic-values.md) — ready-for-agent.
 - [25: Размеры строк/колонок и freeze panes](issues/25-layout-dimensions-and-freeze-panes.md) — ready-for-agent.
 - [26: Merge и unmerge](issues/26-merge-and-unmerge.md) — ready-for-agent.

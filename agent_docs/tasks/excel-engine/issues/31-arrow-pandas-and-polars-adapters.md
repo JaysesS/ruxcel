@@ -32,7 +32,6 @@ Blocked by: 28, 47
 ## Blocking questions
 
 - [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
-- [47 Q2 — Formula/Link/Template](47-public-api-decisions.md#q2--formula-link-и-template-options).
 - [47 Q4 — сортировка](47-public-api-decisions.md#q4--сортировка-matrix-и-dataframe).
 
 После ответов снять информационную блокировку; незавершённые технические

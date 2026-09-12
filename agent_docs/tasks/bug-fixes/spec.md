@@ -1,6 +1,6 @@
 # Исправления ошибок Ruxcel
 
-Status: needs-info
+Status: ready-for-agent
 
 ## Цель
 
@@ -23,11 +23,13 @@ Status: needs-info
 
 ## Открытые решения
 
-- Какой лимит materialized-ячеек допустим для `Range.fill` в v1? См.
-  [задачу 17](issues/17-range-fill-limit.md); она блокирует исправление 06.
-- Точная форма Formula/cache API вынесена в
-  [excel-engine/47 Q2](../excel-engine/issues/47-public-api-decisions.md#q2--formula-link-и-template-options);
-  до ответа задача 11 имеет needs-info. Само требование чтения cache уже принято.
+- Одна операция `Range.fill` materialize не более `1_000_000` ячеек;
+  превышение до аллокации завершается `ValueError` с согласованным текстом.
+  См. [задачу 17](issues/17-range-fill-limit.md); это разблокировало
+  исправление 06.
+- Formula/cache API определён в
+  [excel-engine/47 Q2](../excel-engine/issues/47-public-api-decisions.md#q2--formula-link-и-template-options):
+  отсутствующий cache отличается от пустого, поэтому задача 11 доступна агенту.
 
 Аудит 2026-09-11: существующие ошибки не закрыты; добавлены 18 (date system
 1904) и 19 (runtime/stubs), расширены проверки Table/Pivot lifecycle и точности

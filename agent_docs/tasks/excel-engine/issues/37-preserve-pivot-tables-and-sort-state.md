@@ -34,7 +34,6 @@ Pivot fixture не содержит согласованный package; исто
 ## Ответы, необходимые для закрытия задачи
 
 - [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
-- [47 Q2 — Formula/Link/Template](47-public-api-decisions.md#q2--formula-link-и-template-options).
 - [47 Q3 — TableSpec](47-public-api-decisions.md#q3--tablespec).
 - [47 Q4 — сортировка](47-public-api-decisions.md#q4--сортировка-matrix-и-dataframe).
 

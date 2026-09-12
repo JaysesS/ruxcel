@@ -42,12 +42,12 @@ release build и доступа владельца к TestPyPI. Для перв�
 ## Ответы, необходимые для закрытия задачи
 
 - [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
-- [47 Q2 — Formula/Link/Template](47-public-api-decisions.md#q2--formula-link-и-template-options).
 - [47 Q3 — TableSpec](47-public-api-decisions.md#q3--tablespec).
 - [47 Q4 — сортировка](47-public-api-decisions.md#q4--сортировка-matrix-и-dataframe).
 - [44 Q3 — границы ядра](44-production-release-gate.md#q3--независимое-ядро).
 - [45 Q2 — desktop Excel](45-release-support-matrix.md#q2--desktop-excel).
-- [bug-fixes/17 Q1 — лимит fill](../../bug-fixes/issues/17-range-fill-limit.md#q1--лимит-fill).
+- [bug-fixes/17](../../bug-fixes/issues/17-range-fill-limit.md) — принят лимит
+  `1_000_000` ячеек на `Range.fill`.
 - [tech-debt/04 Q1 — MIT copyright](../../tech-debt/issues/04-add-mit-license.md#q1--copyright-notice).
 - [45 Q1 — Python/platform](45-release-support-matrix.md#q1--python-и-платформы).
 
