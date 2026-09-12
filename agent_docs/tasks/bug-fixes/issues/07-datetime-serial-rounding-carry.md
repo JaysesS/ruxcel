@@ -1,7 +1,7 @@
 # 07: Округление Excel serial datetime создаёт 24-й час
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Reproduction
 
@@ -26,7 +26,20 @@ Status: ready-for-agent
 ## Уточнение приёмки 2026-09-11
 
 - [ ] Доли секунды округляются до микросекунд, а не целой секунды.
-- [ ] Перенос суток согласован со streaming; см. serial_to_datetime (src/lib.rs:5817).
+- [ ] Перенос суток согласован со streaming; см. `serial_to_datetime`.
 - [ ] Проверены обе стороны границы суток без hour=24.
 
 Поддержка epoch 1904 выделена в [18](18-workbook-date-system-1904.md).
+
+## Answer
+
+Общий конвертер reader и streaming округляет дробную часть serial до
+микросекунд и переносит переполнение на следующий календарный день. Serial `60`
+по-прежнему возвращается как NUMBER.
+
+## Checks
+
+- `make lint`
+- `make test` (известные несвязанные падения установленных сценариев)
+- Изолированная установленная wheel:
+  `test_reader_rounds_datetime_microseconds_across_day_boundary`

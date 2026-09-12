@@ -10,11 +10,11 @@
 | Фича | resolved | ready-for-agent | needs-info | Всего |
 | --- | ---: | ---: | ---: | ---: |
 | [Excel Engine](excel-engine/map.md) | 18 | 7 | 22 | 47 |
-| [Bug fixes](bug-fixes/map.md) | 0 | 16 | 3 | 19 |
+| [Bug fixes](bug-fixes/map.md) | 10 | 12 | 0 | 22 |
 | [Benchmarks](benchmarks/map.md) | 0 | 0 | 2 | 2 |
 | [Optimization](optimization/map.md) | 0 | 0 | 3 | 3 |
 | [Tech debt](tech-debt/map.md) | 6 | 3 | 2 | 11 |
-| **Всего** | **24** | **26** | **32** | **82** |
+| **Всего** | **34** | **22** | **29** | **85** |
 
 Это количество задач, не процент готовности: задачи различаются по размеру,
 а в resolved входят исторические аудиты. needs-info включает как сами вопросы,
@@ -25,7 +25,8 @@
 Ранее выполненная часть сохранена в задачах; критерии требуют повторной приёмки.
 В задачи с блокирующими вопросами добавлены ссылки на конкретные пункты.
 
-Новые задачи: bug-fixes/18–19 (1904 и typing), excel-engine/45–47 (матрица сред,
+Новые задачи: bug-fixes/18–19 (1904 и typing), а также добавленные после аудита
+21 (serial вне Python range) и 22 (пустой scan_batches); excel-engine/45–47 (матрица сред,
 ручная приёмка, сигнатуры API), tech-debt/06–11 (аудит, границы ядра и
 генерируемая пользовательская документация).
 Дефекты Table lifecycle, Pivot clear и точности datetime расширяют существующие
@@ -50,8 +51,8 @@ bug-задачи; повторные задачи на те же исправл�
 | XLSX editing | Layout, XML и part URI обрабатываются неполно | `patch_xlsx`, `patch_cell`, src/lib.rs:2554, 2678 | bug-fixes/08–09, 12–13 |
 | Style | Direct number_format, bold и color сериализуются; нет полного чтения, Fill/Border/Alignment/UNSET/default | `StyleData`, `FontData`, `from_xlsx`, src/lib.rs:194, 200, 2153 | engine/23–24 |
 | Formula/Link | Строки вместо value objects с cache/display text | `CellValue`, `Cell.formula/link`, src/lib.rs:239, 5994 | engine/19–20; bug-fixes/11 |
-| Dates/defaults | Workbook не учитывает 1904; округляет до секунд | `serial_to_datetime`, `build_xlsx`, src/lib.rs:5817, 1935 | bug-fixes/07, 18; engine/18, 43 |
-| Range/batch | Нет обязательных lazy blocks, Range.merge/named style; общий batch scalar converter не покрывает даты | Range methods, `cell_value_from_python`, src/lib.rs:5551, 4929 | engine/28–29; bug-fixes/17 |
+| Dates/defaults | Workbook не учитывает 1904; serial вне Python range не остаётся NUMBER | `serial_to_datetime`, `build_xlsx`, src/lib.rs:6397, 1935 | bug-fixes/18, 21; engine/18, 43 |
+| Range/batch | Нет обязательных lazy blocks, Range.merge/named style; общий batch scalar converter не покрывает даты и streaming не возвращает строки | Range methods, `cell_value_from_python`, src/lib.rs:5551, 4929 | engine/28–29; bug-fixes/17, 22 |
 | Table | Нет delete/column_formats; style/totals/изменённые headers и parts сериализуются неполно | ExcelTable, `build_xlsx`, src/lib.rs:898, 1971 | engine/35–36; bug-fixes/14 |
 | Pivot | Не полны range/output dependencies и удаление parts; fixture без целого Pivot package | `read_pivot_sources`, src/lib.rs:2830; tests/e2e/installed/workbook.py:405 | engine/37; bug-fixes/15 |
 | Template | Нет open_template/formula render option и полных typed replacements; теряется origin | Template methods, src/lib.rs:1024 | engine/38–39; bug-fixes/16 |

@@ -6395,19 +6395,24 @@ fn datetime_to_serial(datetime: &DateTimeValue) -> f64 {
 }
 
 fn serial_to_datetime(serial: f64) -> Option<DateTimeValue> {
-    let whole_days = serial.floor() as i64;
-    if !serial.is_finite() || whole_days == 60 || whole_days < 1 {
+    if !serial.is_finite() {
         return None;
     }
-    let days = days_from_civil(1899, 12, 31) + whole_days - i64::from(whole_days > 60);
+    let whole_days = serial.floor() as i64;
+    if whole_days == 60 || whole_days < 1 {
+        return None;
+    }
+    let microseconds = ((serial - whole_days as f64) * 86_400_000_000.0).round() as i64;
+    let days = days_from_civil(1899, 12, 31) + whole_days - i64::from(whole_days > 60)
+        + microseconds.div_euclid(86_400_000_000);
     let (year, month, day) = civil_from_days(days);
-    let seconds = ((serial - whole_days as f64) * 86_400.0).round() as u32;
+    let microseconds = microseconds.rem_euclid(86_400_000_000) as u64;
     Some(DateTimeValue {
         date: DateValue { year, month, day },
-        hour: (seconds / 3_600) as u8,
-        minute: ((seconds % 3_600) / 60) as u8,
-        second: (seconds % 60) as u8,
-        microsecond: 0,
+        hour: (microseconds / 3_600_000_000) as u8,
+        minute: ((microseconds % 3_600_000_000) / 60_000_000) as u8,
+        second: ((microseconds % 60_000_000) / 1_000_000) as u8,
+        microsecond: (microseconds % 1_000_000) as u32,
     })
 }
 

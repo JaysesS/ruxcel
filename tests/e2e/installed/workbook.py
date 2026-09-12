@@ -167,6 +167,38 @@ def test_worksheet_writes_dates_and_datetimes() -> None:
     assert reopened.worksheet("Report").cell("A2").datetime == moment.replace(tzinfo=None)
 
 
+def test_reader_rounds_datetime_microseconds_across_day_boundary() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    source_moment = datetime(1900, 1, 2, tzinfo=UTC)
+    before_midnight = datetime(1900, 1, 1, 23, 59, 59, 999999, tzinfo=UTC).replace(
+        tzinfo=None
+    )
+    next_day = source_moment.date()
+    for address in ("A1", "A2", "A3", "A4"):
+        worksheet.write(address, datetime=source_moment)
+    day_microseconds = 86_400_000_000.0
+
+    # Act
+    data = _replace_sheet_xml(
+        workbook.to_bytes(),
+        lambda xml: xml.replace(
+            "<v>2</v>", f"<v>{2.0 - 1.4 / day_microseconds}</v>", 1
+        )
+        .replace("<v>2</v>", f"<v>{2.0 - 0.4 / day_microseconds}</v>", 1)
+        .replace("<v>2</v>", f"<v>{2.0 + 0.4 / day_microseconds}</v>", 1)
+        .replace("<v>2</v>", "<v>60</v>", 1),
+    )
+    reopened = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert reopened.cell("A1").datetime == before_midnight
+    assert reopened.cell("A2").date == next_day
+    assert reopened.cell("A3").date == next_day
+    assert reopened.cell("A4").number == 60
+
+
 def test_workbook_defaults_format_semantic_values() -> None:
     # Arrange
     defaults = ruxcel.WorkbookDefaults(
