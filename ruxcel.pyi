@@ -40,6 +40,15 @@ class ExcelError(Enum):
     NA = "#N/A"
 
 
+class Formula:
+    @property
+    def expression(self) -> str: ...
+    @property
+    def cached_value(self) -> str | int | float | bool | ExcelError | None: ...
+    @property
+    def has_cached_value(self) -> bool: ...
+
+
 class LoadLimits:
     def __init__(
         self,
@@ -387,7 +396,7 @@ class Cell:
     def datetime(self) -> _datetime: ...
 
     @property
-    def formula(self) -> str: ...
+    def formula(self) -> Formula: ...
 
     @property
     def link(self) -> str: ...

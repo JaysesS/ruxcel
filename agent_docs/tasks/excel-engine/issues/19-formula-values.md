@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 15, bug-fixes/11
+Blocked by: 15
 
 ## What to build
 
@@ -23,7 +23,8 @@ Formula сериализуется нативно, читатель восста
 
 ## Аудит 2026-09-11
 
-Formula хранится как String без cache (src/lib.rs:243), Cell.formula возвращает String (:5994). Нужны Formula value object, ввод и чтение optional cache.
+Formula value object и чтение optional cache завершены в
+[bug-fixes/11](../../bug-fixes/issues/11-cell-formula-cache-accessors.md).
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

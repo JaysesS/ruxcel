@@ -74,6 +74,7 @@ struct WorkbookState {
     pivot_renames: Vec<(String, String)>,
     formula_groups: Vec<FormulaGroup>,
     formula_group_source: Option<Vec<u8>>,
+    formula_caches: HashMap<(usize, usize, usize), CachedValue>,
     read_only: bool,
     requires_commit: bool,
     clears: HashSet<(usize, usize, usize)>,
@@ -253,6 +254,21 @@ enum CellValue {
 }
 
 #[derive(Clone)]
+enum CachedValue {
+    Text(String),
+    Number(f64),
+    Boolean(bool),
+    Error(&'static str),
+}
+
+#[derive(Clone)]
+#[pyclass(name = "Formula", skip_from_py_object)]
+struct FormulaValue {
+    expression: String,
+    cached_value: Option<CachedValue>,
+}
+
+#[derive(Clone)]
 struct DateValue {
     year: i32,
     month: u8,
@@ -386,6 +402,7 @@ impl Workbook {
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                formula_caches: HashMap::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -1206,6 +1223,11 @@ fn render_template_block(
     state.styles = template_repeat_entries(std::mem::take(&mut state.styles), block, items.len())?;
     state.patches =
         template_repeat_entries(std::mem::take(&mut state.patches), block, items.len())?;
+    state.formula_caches = template_repeat_entries(
+        std::mem::take(&mut state.formula_caches),
+        block,
+        items.len(),
+    )?;
     state.row_heights =
         template_repeat_row_entries(std::mem::take(&mut state.row_heights), block, items.len())?;
     state.clears = template_repeat_set(std::mem::take(&mut state.clears), block, items.len())?;
@@ -2125,6 +2147,7 @@ impl WorkbookState {
         let mut freeze_panes = HashMap::new();
         let mut merges = Vec::new();
 
+        let parts = worksheet_part_paths(bytes, &worksheets)?;
         for (worksheet, name) in worksheets.iter().enumerate() {
             let range = workbook
                 .worksheet_range(name)
@@ -2215,6 +2238,8 @@ impl WorkbookState {
             merges.extend(read_merges(bytes, worksheet)?);
         }
 
+        let formula_caches = read_formula_caches(bytes, &parts)?;
+
         let tables = read_tables(bytes, &worksheets)?;
         let pivot_sources = read_pivot_sources(bytes)?;
         Ok(Self {
@@ -2232,6 +2257,7 @@ impl WorkbookState {
             pivot_renames: Vec::new(),
             formula_groups: Vec::new(),
             formula_group_source: Some(bytes.to_vec()),
+            formula_caches,
             read_only: false,
             requires_commit: false,
             clears: HashSet::new(),
@@ -2343,6 +2369,7 @@ impl WorkbookState {
                             let position = (sheet, row, column);
                             self.values.remove(&position);
                             self.patches.remove(&position);
+                            self.formula_caches.remove(&position);
                             self.clears.insert(position);
                         }
                     }
@@ -2534,6 +2561,86 @@ fn read_formula_groups(
         }
     }
     Ok(groups)
+}
+
+fn read_formula_caches(
+    bytes: &[u8],
+    parts: &[String],
+) -> PyResult<HashMap<(usize, usize, usize), CachedValue>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let mut caches = HashMap::new();
+    for (sheet, part) in parts.iter().enumerate() {
+        let xml = zip_text(&mut archive, part)?;
+        let mut reader = XmlReader::from_str(&xml);
+        reader.config_mut().trim_text(false);
+        let mut buffer = Vec::new();
+        let mut cell = None;
+        let mut formula = false;
+        let mut has_value = false;
+        let mut in_value = false;
+        let mut text = String::new();
+        loop {
+            match reader
+                .read_event_into(&mut buffer)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?
+            {
+                Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
+                    let reference = xml_event_attribute(&event, b"r").ok_or_else(|| {
+                        PyValueError::new_err("formula cache: cell has no reference")
+                    })?;
+                    cell = Some((
+                        cell_position(&reference)?,
+                        xml_event_attribute(&event, b"t"),
+                    ));
+                    formula = false;
+                    has_value = false;
+                    in_value = false;
+                    text.clear();
+                }
+                Event::Start(event) if xml_name(event.name().as_ref(), b"f") => formula = true,
+                Event::Empty(event) if xml_name(event.name().as_ref(), b"f") => formula = true,
+                Event::Start(event) if formula && xml_name(event.name().as_ref(), b"v") => {
+                    has_value = true;
+                    in_value = true;
+                }
+                Event::Empty(event) if formula && xml_name(event.name().as_ref(), b"v") => {
+                    has_value = true;
+                }
+                Event::Text(event) if in_value => {
+                    text.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())));
+                }
+                Event::CData(event) if in_value => {
+                    text.push_str(&String::from_utf8_lossy(event.as_ref()));
+                }
+                Event::End(event) if xml_name(event.name().as_ref(), b"v") => in_value = false,
+                Event::End(event) if xml_name(event.name().as_ref(), b"c") => {
+                    if formula && has_value {
+                        let ((row, column), kind) = cell.as_ref().expect("cell is set");
+                        let value = match kind.as_deref() {
+                            Some("str") | Some("inlineStr") => CachedValue::Text(text.clone()),
+                            Some("b") => CachedValue::Boolean(text != "0"),
+                            Some("e") => excel_error_from_code(&text)
+                                .map(CachedValue::Error)
+                                .ok_or_else(|| {
+                                    PyValueError::new_err("formula cache: invalid error")
+                                })?,
+                            _ if text.is_empty() => CachedValue::Text(text.clone()),
+                            _ => text.parse::<f64>().map(CachedValue::Number).map_err(|_| {
+                                PyValueError::new_err("formula cache: invalid number")
+                            })?,
+                        };
+                        caches.insert((sheet, *row, *column), value);
+                    }
+                    cell = None;
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+            buffer.clear();
+        }
+    }
+    Ok(caches)
 }
 
 fn append_formula_group(
@@ -3930,8 +4037,7 @@ impl Worksheet {
             for (column, header) in headers.iter().enumerate() {
                 let position = (self.index, first_row, first_column + column);
                 let value = CellValue::Text(header.clone());
-                state.values.insert(position, value.clone());
-                state.patches.insert(position, value);
+                write_cell_value(&mut state, position, value);
             }
         }
         sort_table_rows(&mut state, &table)?;
@@ -4011,6 +4117,9 @@ impl Worksheet {
             is_merge_interior(&merge, *sheet, *row, *column)
         };
         state.values.retain(|position, _| !is_interior(position));
+        state
+            .formula_caches
+            .retain(|position, _| !is_interior(position));
         state.styles.retain(|position, _| !is_interior(position));
         state.merges.push(merge);
         Ok(())
@@ -4039,6 +4148,9 @@ impl Worksheet {
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(self.index, 0, 0, 1_048_575, 16_383, true)?;
         state.values.retain(|(sheet, _, _), _| *sheet != self.index);
+        state
+            .formula_caches
+            .retain(|(sheet, _, _), _| *sheet != self.index);
         state
             .patches
             .retain(|(sheet, _, _), _| *sheet != self.index);
@@ -4332,9 +4444,7 @@ impl Worksheet {
         if let Some(style) = format {
             state.styles.insert(position, style);
         }
-        state.values.insert(position, value.clone());
-        state.patches.insert(position, value);
-        state.clears.remove(&position);
+        write_cell_value(&mut state, position, value);
         state.requires_commit = true;
         Ok(())
     }
@@ -4442,8 +4552,7 @@ impl Worksheet {
             for (offset, header) in headers.iter().enumerate() {
                 let position = (self.index, row, column + offset);
                 let value = CellValue::Text(header.clone());
-                state.values.insert(position, value.clone());
-                state.patches.insert(position, value);
+                write_cell_value(&mut state, position, value);
             }
         }
         drop(state);
@@ -5689,6 +5798,15 @@ fn insert_rows(
         };
         styles.insert((value_sheet, value_row, column), style.clone());
     }
+    let mut formula_caches = HashMap::new();
+    for (&(value_sheet, value_row, column), value) in &state.formula_caches {
+        let value_row = if value_sheet == sheet && value_row >= row {
+            value_row + count
+        } else {
+            value_row
+        };
+        formula_caches.insert((value_sheet, value_row, column), value.clone());
+    }
     let source_row = match format_from {
         "above" => row.checked_sub(1),
         _ => Some(row),
@@ -5757,6 +5875,7 @@ fn insert_rows(
     state.values = values;
     state.patches = patches;
     state.styles = styles;
+    state.formula_caches = formula_caches;
     state.row_heights = row_heights;
     state.clears = move_positions(&state.clears);
     state.requires_commit = true;
@@ -5923,6 +6042,10 @@ fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> PyResult<()>
             .iter()
             .map(|(row, _)| state.patches.remove(&(table.sheet, *row, column)))
             .collect::<Vec<_>>();
+        let formula_caches = rows
+            .iter()
+            .map(|(row, _)| state.formula_caches.remove(&(table.sheet, *row, column)))
+            .collect::<Vec<_>>();
         let clears = rows
             .iter()
             .map(|(row, _)| state.clears.remove(&(table.sheet, *row, column)))
@@ -5937,6 +6060,9 @@ fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> PyResult<()>
             }
             if let Some(value) = patches[index].clone() {
                 state.patches.insert(position, value);
+            }
+            if let Some(value) = formula_caches[index].clone() {
+                state.formula_caches.insert(position, value);
             }
             if clears[index] {
                 state.clears.insert(position);
@@ -6190,6 +6316,7 @@ fn prepare_write_range(
 }
 
 fn write_cell_value(state: &mut WorkbookState, position: (usize, usize, usize), value: CellValue) {
+    state.formula_caches.remove(&position);
     state.values.insert(position, value.clone());
     state.patches.insert(position, value);
     state.clears.remove(&position);
@@ -6266,6 +6393,7 @@ impl Range {
                 let position = (self.sheet, row, column);
                 state.values.remove(&position);
                 state.patches.remove(&position);
+                state.formula_caches.remove(&position);
                 state.styles.remove(&position);
                 state.clears.insert(position);
             }
@@ -6538,6 +6666,35 @@ fn format_datetime(datetime: &DateTimeValue) -> String {
 }
 
 #[pymethods]
+impl FormulaValue {
+    #[getter]
+    fn expression(&self) -> String {
+        self.expression.clone()
+    }
+
+    #[getter]
+    fn cached_value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match &self.cached_value {
+            Some(CachedValue::Text(value)) => Ok(value.into_pyobject(py)?.into_any().unbind()),
+            Some(CachedValue::Number(value)) => Ok(value.into_pyobject(py)?.into_any().unbind()),
+            Some(CachedValue::Boolean(value)) => {
+                Ok(value.into_pyobject(py)?.to_owned().into_any().unbind())
+            }
+            Some(CachedValue::Error(value)) => Ok(PyModule::import(py, "ruxcel")?
+                .getattr("ExcelError")?
+                .getattr(excel_error_name(value))?
+                .unbind()),
+            None => Ok(py.None()),
+        }
+    }
+
+    #[getter]
+    fn has_cached_value(&self) -> bool {
+        self.cached_value.is_some()
+    }
+}
+
+#[pymethods]
 impl Cell {
     #[getter]
     fn value(&self) -> String {
@@ -6603,6 +6760,7 @@ impl Cell {
         state.apply_formula_group_change(sheet, row, column, row, column);
         state.values.remove(&self.position);
         state.patches.remove(&self.position);
+        state.formula_caches.remove(&self.position);
         state.styles.remove(&self.position);
         state.clears.insert(self.position);
         state.merges.retain(|merge| {
@@ -6668,14 +6826,21 @@ impl Cell {
     }
 
     #[getter]
-    fn formula(&self) -> PyResult<String> {
+    fn formula(&self) -> PyResult<FormulaValue> {
         let mut state = self.state.borrow_mut();
         state.ensure_formula_groups()?;
         match state.values.get(&self.position) {
-            Some(CellValue::Formula(formula)) => Ok(formula.clone()),
+            Some(CellValue::Formula(expression)) => Ok(FormulaValue {
+                expression: expression.clone(),
+                cached_value: state.formula_caches.get(&self.position).cloned(),
+            }),
             _ => self
                 .formula
                 .clone()
+                .map(|expression| FormulaValue {
+                    expression,
+                    cached_value: None,
+                })
                 .ok_or_else(|| PyTypeError::new_err("cell.formula: cell is not FORMULA")),
         }
     }
@@ -6838,6 +7003,7 @@ mod tests {
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                formula_caches: HashMap::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -6871,6 +7037,7 @@ mod tests {
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                formula_caches: HashMap::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -6906,6 +7073,7 @@ mod tests {
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
+                formula_caches: HashMap::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -6962,6 +7130,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<SortKey>()?;
     module.add_class::<ExcelTable>()?;
     module.add_class::<Template>()?;
+    module.add_class::<FormulaValue>()?;
     module.add_class::<Style>()?;
     module.add_class::<Font>()?;
     module.add_class::<Worksheet>()?;

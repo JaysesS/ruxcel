@@ -9,7 +9,6 @@
 
 ## Определены для агента
 
-- [11: Cell formula не предоставляет cached value](issues/11-cell-formula-cache-accessors.md) — ready-for-agent.
 - [12: OOXML reader привязан к `sheetN.xml`](issues/12-ooxml-reader-resolves-worksheet-part-by-name.md) — ready-for-agent.
 - [13: open_edit не сериализует вставку строк](issues/13-open-edit-insert-rows.md) — ready-for-agent.
 - [14: open_edit не создаёт parts для новой Excel Table](issues/14-open-edit-does-not-create-excel-table-parts.md) — ready-for-agent.
@@ -31,6 +30,7 @@
 - [08: Строковый OOXML-патчер зависит от представления XML](issues/08-ooxml-patcher-accepts-valid-xml.md) — resolved; cell patch не зависит от порядка атрибутов и сохраняет значимые пробелы.
 - [09: Layout patch не создаёт пустую строку и не валидирует panes](issues/09-layout-patch-and-freeze-validation.md) — resolved; пустая строка layout добавляется в `sheetData`, panes валидируются до save.
 - [10: ReadWorkbook позволяет mutation](issues/10-read-workbook-allows-mutation.md) — resolved; mutation через read-only книгу завершается `TypeError` до изменения состояния.
+- [11: Cell formula не предоставляет cached value](issues/11-cell-formula-cache-accessors.md) — resolved; Formula возвращает expression и различает отсутствующий и пустой cache.
 - [17: Лимит materialized-ячеек для Range.fill](issues/17-range-fill-limit.md) — resolved; предел 1_000_000 ячеек.
 - [19: Публичные stubs расходятся с runtime](issues/19-complete-installed-type-contract.md) — resolved; blocks [tech-debt/09](../tech-debt/issues/09-build-generated-api-docs.md).
 - [20: Unit-тесты не собираются после расширения WorkbookState](issues/20-workbook-state-test-initializers.md) — resolved.

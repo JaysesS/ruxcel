@@ -10,11 +10,11 @@
 | Фича | resolved | ready-for-agent | needs-info | Всего |
 | --- | ---: | ---: | ---: | ---: |
 | [Excel Engine](excel-engine/map.md) | 21 | 6 | 20 | 47 |
-| [Bug fixes](bug-fixes/map.md) | 13 | 9 | 0 | 22 |
+| [Bug fixes](bug-fixes/map.md) | 14 | 8 | 0 | 22 |
 | [Benchmarks](benchmarks/map.md) | 0 | 0 | 2 | 2 |
 | [Optimization](optimization/map.md) | 0 | 0 | 3 | 3 |
 | [Tech debt](tech-debt/map.md) | 7 | 3 | 2 | 12 |
-| **Всего** | **41** | **18** | **27** | **86** |
+| **Всего** | **42** | **17** | **27** | **86** |
 
 Это количество задач, не процент готовности: задачи различаются по размеру,
 а в resolved входят исторические аудиты. needs-info включает как сами вопросы,
@@ -49,7 +49,7 @@ bug-задачи; повторные задачи на те же исправл�
 | --- | --- | --- | --- |
 | XLSX editing | Part URI и вставка строк обрабатываются неполно | `patch_xlsx`, `patch_cell`, src/lib.rs:2554, 2678 | bug-fixes/12–13 |
 | Style | Direct number_format, bold и color сериализуются; нет полного чтения, Fill/Border/Alignment/UNSET/default | `StyleData`, `FontData`, `from_xlsx`, src/lib.rs:194, 200, 2153 | engine/23–24 |
-| Formula/Link | Строки вместо value objects с cache/display text | `CellValue`, `Cell.formula/link`, src/lib.rs:239, 5994 | engine/19–20; bug-fixes/11 |
+| Formula/Link | Link пока строка без display text | `CellValue`, `Cell.link`, src/lib.rs | engine/19–20 |
 | Dates/defaults | Workbook не учитывает 1904; serial вне Python range не остаётся NUMBER | `serial_to_datetime`, `build_xlsx`, src/lib.rs:6397, 1935 | bug-fixes/18, 21; engine/18, 43 |
 | Range/batch | Нет обязательных lazy blocks, Range.merge/named style; общий batch scalar converter не покрывает даты и streaming не возвращает строки | Range methods, `cell_value_from_python`, src/lib.rs:5551, 4929 | engine/28–29; bug-fixes/17, 22 |
 | Table | Нет delete/column_formats; style/totals/изменённые headers и parts сериализуются неполно | ExcelTable, `build_xlsx`, src/lib.rs:898, 1971 | engine/35–36; bug-fixes/14 |

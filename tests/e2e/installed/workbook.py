@@ -248,8 +248,65 @@ def test_worksheet_writes_formula() -> None:
 
     # Assert
     assert worksheet.cell("A1").type is ruxcel.CellType.FORMULA
-    assert worksheet.cell("A1").formula == "=SUM(1, 2)"
-    assert reopened.worksheet("Report").cell("A1").formula == "=SUM(1, 2)"
+    assert worksheet.cell("A1").formula.expression == "=SUM(1, 2)"
+    assert reopened.worksheet("Report").cell("A1").formula.expression == "=SUM(1, 2)"
+
+
+def test_formula_preserves_cached_value_states() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write("A1", formula="=1+1")
+    worksheet.write("A2", formula='=""')
+    worksheet.write("A3", formula="=1+2")
+    worksheet.write("A4", formula='="text"')
+    worksheet.write("A5", formula="=TRUE")
+    worksheet.write("A6", formula="=NA()")
+    source = workbook.to_bytes()
+    cached = _replace_sheet_xml(
+        source,
+        lambda xml: xml.replace('<f>1+1</f><v>0</v>', '<f>1+1</f><v>2</v>')
+        .replace('<f>""</f><v>0</v>', '<f>""</f><v></v>\n')
+        .replace('<f>1+2</f><v>0</v>', '<f>1+2</f>'),
+    )
+    cached = _replace_sheet_xml(
+        cached,
+        lambda xml: xml.replace(
+            '<c r="A4"><f>"text"</f><v>0</v></c>',
+            '<c r="A4" t="str"><f>"text"</f><v>cached text</v>\n</c>',
+        )
+        .replace(
+            '<c r="A5"><f>TRUE</f><v>0</v></c>',
+            '<c r="A5" t="b"><f>TRUE</f><v>1</v></c>',
+        )
+        .replace(
+            '<c r="A6"><f>NA()</f><v>0</v></c>',
+            '<c r="A6" t="e"><f>NA()</f><v>#N/A</v></c>',
+        ),
+    )
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(cached).worksheet("Report")
+
+    # Assert
+    number = opened.cell("A1").formula
+    empty = opened.cell("A2").formula
+    missing = opened.cell("A3").formula
+    assert number.expression == "=1+1"
+    assert number.cached_value == 2
+    assert number.has_cached_value is True
+    assert empty.cached_value == ""
+    assert empty.has_cached_value is True
+    assert missing.cached_value is None
+    assert missing.has_cached_value is False
+    assert opened.cell("A4").formula.cached_value == "cached text"
+    assert opened.cell("A5").formula.cached_value is True
+    assert opened.cell("A6").formula.cached_value is ruxcel.ExcelError.NA
+
+    edited = ruxcel.Workbook.open_edit_bytes(cached).worksheet("Report")
+    edited.write("A1", formula="=3+3")
+    assert edited.cell("A1").formula.cached_value is None
+    assert edited.cell("A1").formula.has_cached_value is False
 
 
 def test_open_edit_patches_reordered_cell_attributes_and_preserves_text_spaces() -> None:
@@ -346,7 +403,7 @@ def test_editing_shared_formula_materializes_the_group() -> None:
     with ZipFile(BytesIO(result)) as archive:
         assert b't="shared"' not in archive.read("xl/worksheets/sheet1.xml")
     reopened = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
-    assert reopened.cell("A1").formula == "=A3"
+    assert reopened.cell("A1").formula.expression == "=A3"
     assert reopened.cell("A2").number == 3
 
 
@@ -363,10 +420,10 @@ def test_insert_rows_updates_a1_references() -> None:
     workbook.commit()
     report.insert_rows(2, count=2)
 
-    assert report.cell("A4").formula == "=$A1+A$4+$A$4"
-    assert other.cell("A1").formula == "=Report!A4"
+    assert report.cell("A4").formula.expression == "=$A1+A$4+$A$4"
+    assert other.cell("A1").formula.expression == "=Report!A4"
     reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
-    assert reopened.worksheet("Report").cell("A4").formula == "=$A1+A$4+$A$4"
+    assert reopened.worksheet("Report").cell("A4").formula.expression == "=$A1+A$4+$A$4"
 
 
 def test_insert_rows_rejects_unsupported_formula_without_changes() -> None:
@@ -377,7 +434,7 @@ def test_insert_rows_rejects_unsupported_formula_without_changes() -> None:
 
     with pytest.raises(ValueError):
         worksheet.insert_rows(1)
-    assert worksheet.cell("A1").formula == "=[source.xlsx]Sheet1!A1"
+    assert worksheet.cell("A1").formula.expression == "=[source.xlsx]Sheet1!A1"
 
 
 def test_excel_table_round_trip() -> None:
@@ -457,7 +514,7 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
     assert worksheet.cell("A2").number == 1
     assert worksheet.cell("B2").link == "https://example.com"
     assert worksheet.cell("A3").number == 2
-    assert worksheet.cell("B3").formula == "=1"
+    assert worksheet.cell("B3").formula.expression == "=1"
     font = worksheet.cell("B3").style.font
     assert font is not None
     assert font.bold is True
@@ -715,7 +772,7 @@ def test_open_edit_adds_missing_cells_for_all_value_types() -> None:
     assert reopened.cell("E1").type is ruxcel.CellType.EMPTY
     assert reopened.cell("A2").date == date(2026, 9, 7)
     assert reopened.cell("B2").datetime == datetime.combine(date(2026, 9, 7), time(12, 30))
-    assert reopened.cell("C2").formula == "=1+1"
+    assert reopened.cell("C2").formula.expression == "=1+1"
     assert reopened.cell("D2").link == "https://example.com"
     assert reopened.cell("E2").error is ruxcel.ExcelError.NA
     with ZipFile(BytesIO(result)) as archive:
@@ -839,7 +896,7 @@ def test_worksheet_serializes_direct_style_for_created_and_edited_cells() -> Non
     assert reopened_created.cell("C6").boolean is True
     assert reopened_created.cell("E6").type is ruxcel.CellType.NUMBER
     assert reopened_created.cell("F6").type is ruxcel.CellType.NUMBER
-    assert reopened_created.cell("G6").formula == "=1"
+    assert reopened_created.cell("G6").formula.expression == "=1"
     assert reopened_created.cell("H6").link == "https://example.com"
     assert reopened_created.cell("I6").error is ruxcel.ExcelError.NA
     assert reopened_edited.cell("A1").value == "after"

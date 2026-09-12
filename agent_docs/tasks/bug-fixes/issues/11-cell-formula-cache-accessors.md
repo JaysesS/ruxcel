@@ -1,7 +1,7 @@
 # 11: Cell formula не предоставляет cached value
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Reproduction
 
@@ -21,10 +21,10 @@ Status: ready-for-agent
 
 ## Acceptance criteria
 
-- [ ] Formula value в Cell предоставляет expression, `cached_value` и
+- [x] Formula value в Cell предоставляет expression, `cached_value` и
   `has_cached_value`.
-- [ ] Cached value сохраняет distinction между отсутствующим и пустым значением.
-- [ ] Регрессии покрывают formula с cache и без него.
+- [x] Cached value сохраняет distinction между отсутствующим и пустым значением.
+- [x] Регрессии покрывают formula с cache и без него.
 
 ## Принятый API
 
@@ -33,3 +33,15 @@ Status: ready-for-agent
 `expression`, `cached_value` и `has_cached_value`; `None` означает отсутствующий
 cache, а `""` — пустой cache. Разрешённые cache-типы: `str | int | float |
 bool | ExcelError`.
+
+## Answer
+
+`Cell.formula` возвращает неизменяемый `Formula` с expression и typed optional
+cache. Raw OOXML сохраняет разницу между отсутствующим `<v>` и пустым `<v>`.
+
+## Checks
+
+- `make lint`
+- `make test` (известные несвязанные падения установленных сценариев)
+- Изолированная установленная wheel:
+  `test_formula_preserves_cached_value_states`
