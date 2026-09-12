@@ -47,7 +47,11 @@ def assert_package_relationships(data: bytes) -> None:
                 if item.get("TargetMode") == "External":
                     continue
                 target = item.attrib["Target"]
-                target = target.lstrip("/") if target.startswith("/") else normpath(f"{base}/{target}")
+                target = (
+                    target.lstrip("/")
+                    if target.startswith("/")
+                    else normpath(f"{base}/{target}") if base else target
+                )
                 assert target in names
 
 
@@ -550,7 +554,9 @@ def test_excel_table_round_trip() -> None:
     table = worksheet.write_matrix(
         "A1",
         [["Item", "Amount"], ["Books", 3]],
-        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+        table=ruxcel.TableSpec(
+            header_first_row=True, name="Sales", style="TableStyleMedium4"
+        ),
     )
 
     # Assert
@@ -558,6 +564,7 @@ def test_excel_table_round_trip() -> None:
     assert table.top_left.value == "Item"
     with ZipFile(BytesIO(workbook.to_bytes())) as archive:
         assert "xl/tables/table1.xml" in archive.namelist()
+        assert b'name="TableStyleMedium4"' in archive.read("xl/tables/table1.xml")
     restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
     assert restored.table("Sales").spec.headers == ["Item", "Amount"]
     assert [table.name for table in restored.tables()] == ["Sales"]
@@ -575,6 +582,65 @@ def test_excel_table_round_trip() -> None:
     # Assert
     with pytest.raises(ValueError):
         ruxcel.TableSpec(headers=["Name"], header_first_row=True)
+
+
+def test_open_edit_adds_excel_table() -> None:
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write_matrix(
+        "A1",
+        [["Name", "Count"], ["Ada", 1], ["Lin", 2]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
+    worksheet.write_matrix("A4", [["Max", 3]])
+    other = source.add_worksheet("Other")
+    other.write_matrix("A1", [["Name", "Count"], ["Ada", 1]])
+    package = BytesIO()
+    with ZipFile(BytesIO(source.to_bytes())) as archive, ZipFile(package, "w") as target:
+        for name in archive.namelist():
+            contents = archive.read(name)
+            if name == "xl/tables/table1.xml":
+                contents = contents.replace(b'id="1"', b'id="2"')
+            target.writestr(name, contents)
+    source_bytes = package.getvalue()
+
+    no_op = ruxcel.Workbook.open_edit_bytes(source_bytes).to_bytes()
+    with ZipFile(BytesIO(source_bytes)) as source_archive, ZipFile(BytesIO(no_op)) as no_op_archive:
+        assert no_op_archive.read("xl/tables/table1.xml") == source_archive.read("xl/tables/table1.xml")
+
+    edited = ruxcel.Workbook.open_edit_bytes(source_bytes)
+    table = edited.worksheet("Report").table("Sales")
+    spec = table.spec
+    spec.headers = ["Employee", "Total"]
+    spec.name = "Staff"
+    spec.range = "A1:B4"
+    spec.style = "TableStyleMedium4"
+    spec.totals = {"Total": "sum"}
+    table.apply_spec(spec)
+    edited.worksheet("Other").write("C1", link="https://example.com")
+    edited.worksheet("Other").add_table(
+        "A1:B2", ruxcel.TableSpec(header_first_row=True, name="People")
+    )
+    result = edited.to_bytes()
+    repeated = edited.to_bytes()
+
+    with ZipFile(BytesIO(result)) as archive:
+        assert {"xl/tables/table1.xml", "xl/tables/table2.xml"} <= set(archive.namelist())
+        assert b'Target="../tables/table1.xml"' in archive.read("xl/worksheets/_rels/sheet1.xml.rels")
+        assert b'PartName="/xl/tables/table2.xml"' in archive.read("[Content_Types].xml")
+        table_xml = archive.read("xl/tables/table1.xml")
+        added_table_xml = archive.read("xl/tables/table2.xml")
+    assert b'name="Staff"' in table_xml
+    assert b'ref="A1:B4"' in table_xml
+    assert b'totalsRowShown="1"' in table_xml
+    assert b'name="TableStyleMedium4"' in table_xml
+    assert b'id="1"' in added_table_xml
+    assert_package_relationships(result)
+    restored = ruxcel.Workbook.open_read_bytes(result)
+    assert restored.worksheet("Report").table("Staff").spec.headers == ["Employee", "Total"]
+    assert restored.worksheet("Report").cell("A1").value == "Employee"
+    assert restored.worksheet("Other").table("People").name == "People"
+    assert ZipFile(BytesIO(repeated)).namelist().count("xl/tables/table2.xml") == 1
 
 
 def test_add_table_with_headers_shifts_existing_table() -> None:

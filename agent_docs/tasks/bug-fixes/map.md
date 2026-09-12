@@ -9,7 +9,6 @@
 
 ## Определены для агента
 
-- [14: open_edit не создаёт parts для новой Excel Table](issues/14-open-edit-does-not-create-excel-table-parts.md) — ready-for-agent.
 - [15: Pivot range source и package consistency не валидируются](issues/15-pivot-range-source-and-package-validation.md) — ready-for-agent.
 - [16: Template.render теряет origin открытого XLSX](issues/16-template-render-loses-opened-package-origin.md) — ready-for-agent.
 - [18: Workbook reader теряет систему дат 1904](issues/18-workbook-date-system-1904.md) — ready-for-agent.
@@ -31,6 +30,7 @@
 - [11: Cell formula не предоставляет cached value](issues/11-cell-formula-cache-accessors.md) — resolved; Formula возвращает expression и различает отсутствующий и пустой cache.
 - [12: OOXML reader привязан к `sheetN.xml`](issues/12-ooxml-reader-resolves-worksheet-part-by-name.md) — resolved; reader и patcher используют URI part из workbook relationship.
 - [13: open_edit не сериализует вставку строк](issues/13-open-edit-insert-rows.md) — resolved; patcher сдвигает OOXML rows, cells, formulas, hyperlinks и Table refs.
+- [14: open_edit не создаёт parts для новой Excel Table](issues/14-open-edit-does-not-create-excel-table-parts.md) — resolved; новые и изменённые Table синхронизируют OOXML parts и relationships.
 - [17: Лимит materialized-ячеек для Range.fill](issues/17-range-fill-limit.md) — resolved; предел 1_000_000 ячеек.
 - [19: Публичные stubs расходятся с runtime](issues/19-complete-installed-type-contract.md) — resolved; blocks [tech-debt/09](../tech-debt/issues/09-build-generated-api-docs.md).
 - [20: Unit-тесты не собираются после расширения WorkbookState](issues/20-workbook-state-test-initializers.md) — resolved.
