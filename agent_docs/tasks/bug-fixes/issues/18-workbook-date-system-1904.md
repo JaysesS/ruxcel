@@ -1,7 +1,8 @@
 # 18: Workbook reader теряет систему дат 1904
 
 Type: task
-Status: ready-for-agent
+Status: claimed
+Blocked by: 22
 
 ## Reproduction
 
@@ -31,3 +32,20 @@ Workbook и streaming одинаково интерпретируют serial в 
 
 Вопрос владельцу не нужен: поведение задано Date system в spec и CONTEXT.
 Точность долей секунды и перенос суток остаются в [07](07-datetime-serial-rounding-carry.md).
+
+Проверка streaming перенесена в [22](22-scan-batches-returns-no-rows.md):
+на валидном 1904 fixture `scan_batches` не возвращает строк и не даёт принять
+этот пункт до исправления базового streaming defect.
+
+## Progress
+
+Reader и edit-patcher сохраняют исходную систему дат; streaming ожидает [22].
+
+## Checks
+
+- `make lint` — passed.
+- e2e установленного wheel без кэша:
+  `opened_workbook_preserves_date_1904` и
+  `reader_rounds_datetime_microseconds_across_day_boundary` — passed.
+- `make test` прерван после 1:36: fixture до выполнения tests завис при
+  подготовке type-check environment; assertion failures не получены.

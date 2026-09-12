@@ -61,6 +61,7 @@ struct LoadLimits {
 #[derive(Clone)]
 struct WorkbookState {
     worksheets: Vec<String>,
+    date_1904: bool,
     values: HashMap<(usize, usize, usize), CellValue>,
     patches: HashMap<(usize, usize, usize), CellValue>,
     styles: HashMap<(usize, usize, usize), StyleData>,
@@ -414,6 +415,7 @@ impl Workbook {
         Ok(Self {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: Vec::new(),
+                date_1904: false,
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
@@ -2048,7 +2050,7 @@ impl Workbook {
                             worksheet.write_with_format(
                                 row as u32,
                                 column as u16,
-                                date_to_serial(value),
+                                date_to_serial(value, state.date_1904),
                                 &format,
                             )?;
                         }
@@ -2059,7 +2061,7 @@ impl Workbook {
                             worksheet.write_with_format(
                                 row as u32,
                                 column as u16,
-                                datetime_to_serial(value),
+                                datetime_to_serial(value, state.date_1904),
                                 &format,
                             )?;
                         }
@@ -2192,6 +2194,7 @@ impl Workbook {
 impl WorkbookState {
     fn from_xlsx<R: Read + std::io::Seek>(workbook: &mut Xlsx<R>, bytes: &[u8]) -> PyResult<Self> {
         let worksheets = workbook.sheet_names().to_vec();
+        let date_1904 = workbook_date_1904(bytes)?;
         let mut values = HashMap::new();
         let mut column_widths = HashMap::new();
         let mut row_heights = HashMap::new();
@@ -2216,7 +2219,7 @@ impl WorkbookState {
                             }
                             Data::DateTime(value) => {
                                 let serial = value.as_f64();
-                                match serial_to_datetime(serial) {
+                                match serial_to_datetime(serial, date_1904) {
                                     Some(datetime)
                                         if datetime.hour == 0
                                             && datetime.minute == 0
@@ -2299,6 +2302,7 @@ impl WorkbookState {
             .collect();
         Ok(Self {
             worksheets,
+            date_1904,
             values,
             patches: HashMap::new(),
             styles: HashMap::new(),
@@ -2895,6 +2899,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                     &cell_reference(row, column),
                     value,
                     style_ids.get(&(worksheet, row, column)).copied(),
+                    state.date_1904,
                 )?;
             }
             for (&(_, row, column), value) in state
@@ -2907,6 +2912,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                     &cell_reference(row, column),
                     value,
                     style_ids.get(&(worksheet, row, column)).copied(),
+                    state.date_1904,
                 )?;
                 match value {
                     CellValue::Link(target) => {
@@ -3776,6 +3782,7 @@ fn patch_cell(
     reference: &str,
     value: &CellValue,
     style_id: Option<usize>,
+    date_1904: bool,
 ) -> Result<(), String> {
     let existing = find_cell(xml, reference)?;
     let style = style_id
@@ -3800,11 +3807,11 @@ fn patch_cell(
         CellValue::Blank => format!("<c r=\"{reference}\"{style}/>"),
         CellValue::Date(value) => format!(
             "<c r=\"{reference}\"{style}><v>{}</v></c>",
-            date_to_serial(value)
+            date_to_serial(value, date_1904)
         ),
         CellValue::DateTime(value) => format!(
             "<c r=\"{reference}\"{style}><v>{}</v></c>",
-            datetime_to_serial(value)
+            datetime_to_serial(value, date_1904)
         ),
         CellValue::Formula(value) => format!(
             "<c r=\"{reference}\"{style}><f>{}</f><v></v></c>",
@@ -6043,7 +6050,7 @@ fn xml_batch_cell(
                 .and_then(|style| date_styles.get(&style))
                 .copied()
             {
-                let datetime = serial_to_datetime(number + if date_1904 { 1462.0 } else { 0.0 });
+                let datetime = serial_to_datetime(number, date_1904);
                 if let Some(datetime) = datetime {
                     BatchCell {
                         value,
@@ -6225,12 +6232,7 @@ fn sheet_part<R: Read + std::io::Seek>(
                 .flatten()
         })
         .ok_or_else(|| "scan_batches: worksheet relationship is missing".to_owned())?;
-    let date_1904 = workbook
-        .split("<workbookPr")
-        .nth(1)
-        .and_then(|tag| tag.split_once('>').map(|(tag, _)| tag))
-        .and_then(|tag| xml_attribute(tag, "date1904"))
-        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+    let date_1904 = workbook_date_1904_xml(&workbook);
     Ok((normalize_part("xl", &target), date_1904))
 }
 
@@ -6245,6 +6247,22 @@ fn worksheet_part_paths(bytes: &[u8], worksheets: &[String]) -> PyResult<Vec<Str
                 .map_err(PyValueError::new_err)
         })
         .collect()
+}
+
+fn workbook_date_1904(bytes: &[u8]) -> PyResult<bool> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let workbook = zip_text(&mut archive, "xl/workbook.xml")?;
+    Ok(workbook_date_1904_xml(&workbook))
+}
+
+fn workbook_date_1904_xml(workbook: &str) -> bool {
+    workbook
+        .split("<workbookPr")
+        .nth(1)
+        .and_then(|tag| tag.split_once('>').map(|(tag, _)| tag))
+        .and_then(|tag| xml_attribute(tag, "date1904"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
 fn normalize_part(base: &str, target: &str) -> String {
@@ -7484,7 +7502,11 @@ fn time_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
     )
 }
 
-fn date_to_serial(date: &DateValue) -> f64 {
+fn date_to_serial(date: &DateValue, date_1904: bool) -> f64 {
+    if date_1904 {
+        return (days_from_civil(date.year, date.month, date.day) - days_from_civil(1904, 1, 1))
+            as f64;
+    }
     let mut serial =
         days_from_civil(date.year, date.month, date.day) - days_from_civil(1899, 12, 31);
     if (date.year, date.month, date.day) >= (1900, 3, 1) {
@@ -7493,8 +7515,8 @@ fn date_to_serial(date: &DateValue) -> f64 {
     serial as f64
 }
 
-fn datetime_to_serial(datetime: &DateTimeValue) -> f64 {
-    date_to_serial(&datetime.date)
+fn datetime_to_serial(datetime: &DateTimeValue, date_1904: bool) -> f64 {
+    date_to_serial(&datetime.date, date_1904)
         + (f64::from(datetime.hour) * 3_600.0
             + f64::from(datetime.minute) * 60.0
             + f64::from(datetime.second)
@@ -7502,17 +7524,20 @@ fn datetime_to_serial(datetime: &DateTimeValue) -> f64 {
             / 86_400.0
 }
 
-fn serial_to_datetime(serial: f64) -> Option<DateTimeValue> {
+fn serial_to_datetime(serial: f64, date_1904: bool) -> Option<DateTimeValue> {
     if !serial.is_finite() {
         return None;
     }
     let whole_days = serial.floor() as i64;
-    if whole_days == 60 || whole_days < 1 {
+    if (!date_1904 && (whole_days == 60 || whole_days < 1)) || (date_1904 && whole_days < 0) {
         return None;
     }
     let microseconds = ((serial - whole_days as f64) * 86_400_000_000.0).round() as i64;
-    let days = days_from_civil(1899, 12, 31) + whole_days - i64::from(whole_days > 60)
-        + microseconds.div_euclid(86_400_000_000);
+    let days = if date_1904 {
+        days_from_civil(1904, 1, 1) + whole_days
+    } else {
+        days_from_civil(1899, 12, 31) + whole_days - i64::from(whole_days > 60)
+    } + microseconds.div_euclid(86_400_000_000);
     let (year, month, day) = civil_from_days(days);
     let microseconds = microseconds.rem_euclid(86_400_000_000) as u64;
     Some(DateTimeValue {
@@ -7891,6 +7916,7 @@ mod tests {
         let workbook = Workbook {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: vec!["Report".to_owned()],
+                date_1904: false,
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
@@ -7927,6 +7953,7 @@ mod tests {
         let workbook = Workbook {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: vec!["Report".to_owned()],
+                date_1904: false,
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
@@ -7965,6 +7992,7 @@ mod tests {
         let workbook = Workbook {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: vec!["Report".to_owned(), "REPORT".to_owned()],
+                date_1904: false,
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),

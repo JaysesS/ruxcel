@@ -203,6 +203,43 @@ def test_reader_rounds_datetime_microseconds_across_day_boundary() -> None:
     assert reopened.cell("A4").number == 60
 
 
+def test_opened_workbook_preserves_date_1904() -> None:
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A1", date=date(1904, 1, 2))
+    fixture = _with_date_1904(source.to_bytes())
+
+    assert ruxcel.Workbook.open_read_bytes(fixture).worksheet("Report").cell("A1").date == date(
+        1904, 1, 2
+    )
+    no_op = ruxcel.Workbook.open_edit_bytes(fixture).to_bytes()
+    with ZipFile(BytesIO(no_op)) as archive:
+        assert b'date1904="1"' in archive.read("xl/workbook.xml")
+    assert ruxcel.Workbook.open_read_bytes(no_op).worksheet("Report").cell("A1").date == date(
+        1904, 1, 2
+    )
+
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+    edited.worksheet("Report").write("A2", date=date(1904, 1, 3))
+    saved = edited.to_bytes()
+
+    with ZipFile(BytesIO(saved)) as archive:
+        assert b'date1904="1"' in archive.read("xl/workbook.xml")
+        assert b'<v>2</v>' in archive.read("xl/worksheets/sheet1.xml")
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert reopened.cell("A1").date == date(1904, 1, 2)
+    assert reopened.cell("A2").date == date(1904, 1, 3)
+
+    default_system = ruxcel.Workbook.new()
+    default_system.add_worksheet("Report").write("A1", date=date(1900, 3, 1))
+    default_saved = ruxcel.Workbook.open_edit_bytes(default_system.to_bytes()).to_bytes()
+    with ZipFile(BytesIO(default_saved)) as archive:
+        assert b'date1904="1"' not in archive.read("xl/workbook.xml")
+    assert (
+        ruxcel.Workbook.open_read_bytes(default_saved).worksheet("Report").cell("A1").date
+        == date(1900, 3, 1)
+    )
+
+
 def test_workbook_defaults_format_semantic_values() -> None:
     # Arrange
     defaults = ruxcel.WorkbookDefaults(
@@ -390,6 +427,19 @@ def _replace_sheet_xml(data: bytes, replace: Callable[[str], str]) -> bytes:
             content = source.read(item.filename)
             if item.filename == "xl/worksheets/sheet1.xml":
                 content = replace(content.decode()).encode()
+            result.writestr(item, content)
+    return output.getvalue()
+
+
+def _with_date_1904(data: bytes) -> bytes:
+    output = BytesIO()
+    with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
+        for item in source.infolist():
+            content = source.read(item.filename)
+            if item.filename == "xl/workbook.xml":
+                content = content.replace(b"<workbookPr ", b'<workbookPr date1904="1" ')
+            elif item.filename == "xl/worksheets/sheet1.xml":
+                content = content.replace(b"<v>1463</v>", b"<v>1</v>")
             result.writestr(item, content)
     return output.getvalue()
 

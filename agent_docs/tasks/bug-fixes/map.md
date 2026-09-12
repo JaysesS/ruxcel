@@ -7,9 +7,12 @@
 зависимость от записанного ответа; ready-for-agent допускает технические
 зависимости, поэтому перед работой нужно проверить их завершение.
 
+## В работе
+
+- [18: Workbook reader теряет систему дат 1904](issues/18-workbook-date-system-1904.md) — claimed; blocked by 22.
+
 ## Определены для агента
 
-- [18: Workbook reader теряет систему дат 1904](issues/18-workbook-date-system-1904.md) — ready-for-agent.
 - [21: Reader создаёт некорректный datetime для serial вне диапазона Python](issues/21-serial-outside-python-date-range.md) — ready-for-agent.
 - [22: scan_batches не возвращает строки корректного XLSX](issues/22-scan-batches-returns-no-rows.md) — ready-for-agent.
 
