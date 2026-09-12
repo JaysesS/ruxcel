@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: 24, 26, bug-fixes/15
+Blocked by: 24, 26
 
 ## What to build
 
@@ -24,7 +24,7 @@ Blocked by: 24, 26, bug-fixes/15
 ## Аудит 2026-09-11
 
 bug-fixes/03 устранила подавление последующих patches и очистила OOXML data,
-layout и Table parts; остаётся проверка межлистовых Pivot dependencies.
+layout и Table parts; межлистовые Pivot dependencies проверены в bug-fixes/15.
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

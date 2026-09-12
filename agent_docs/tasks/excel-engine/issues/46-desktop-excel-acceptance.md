@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: 45, bug-fixes/13, bug-fixes/15, bug-fixes/16
+Blocked by: 45, bug-fixes/13, bug-fixes/16
 
 ## Goal
 

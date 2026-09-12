@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: 22, 36, bug-fixes/15
+Blocked by: 22, 36
 
 ## What to build
 
@@ -26,7 +26,9 @@ name при rename Excel Table. Для Table Pivot source запрещены и�
 
 ## Аудит 2026-09-11
 
-Pivot fixture не содержит согласованный package; источник-range, область вывода и удаление зависимых parts не моделируются полностью. См. ADR-0003 и tests/e2e/installed/workbook.py:405.
+bug-fixes/15 добавила согласованный Pivot fixture, проверки source/output и
+удаление неиспользуемых Pivot parts. Для этой задачи остаются sortState и
+полная повторная приёмка заявленного scope.
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

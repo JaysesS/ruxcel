@@ -71,6 +71,7 @@ struct WorkbookState {
     merges: Vec<Merge>,
     tables: Vec<TableData>,
     pivot_sources: HashSet<String>,
+    pivots: Vec<PivotData>,
     pivot_renames: Vec<(String, String)>,
     formula_groups: Vec<FormulaGroup>,
     formula_group_source: Option<Vec<u8>>,
@@ -118,6 +119,17 @@ struct TablePart {
     relationship_id: String,
     id: usize,
     target: String,
+}
+
+#[derive(Clone)]
+struct PivotData {
+    source_table: Option<String>,
+    source_range: Option<(usize, usize, usize, usize, usize)>,
+    output_sheet: usize,
+    output_range: (usize, usize, usize, usize),
+    cache_part: String,
+    cache_records: Vec<String>,
+    table_part: String,
 }
 
 #[derive(Clone, PartialEq)]
@@ -411,6 +423,7 @@ impl Workbook {
                 merges: Vec::new(),
                 tables: Vec::new(),
                 pivot_sources: HashSet::new(),
+                pivots: Vec::new(),
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
@@ -2269,7 +2282,11 @@ impl WorkbookState {
         let formula_caches = read_formula_caches(bytes, &parts)?;
 
         let tables = read_tables(bytes, &parts)?;
-        let pivot_sources = read_pivot_sources(bytes)?;
+        let pivots = read_pivots(bytes, &worksheets, &parts)?;
+        let pivot_sources = pivots
+            .iter()
+            .filter_map(|pivot| pivot.source_table.clone())
+            .collect();
         Ok(Self {
             worksheets,
             values,
@@ -2282,6 +2299,7 @@ impl WorkbookState {
             merges,
             tables,
             pivot_sources,
+            pivots,
             pivot_renames: Vec::new(),
             formula_groups: Vec::new(),
             formula_group_source: Some(bytes.to_vec()),
@@ -2788,6 +2806,38 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
     let (style_ids, styles_xml) = patch_xlsx_styles(origin, state)?;
     let (link_ids, mut link_relationships) = patch_xlsx_links(origin, state, &sheet_parts)?;
     let cleared_table_parts = cleared_table_parts(origin, state, &sheet_parts)?;
+    let cleared_pivots = cleared_pivots(origin, state, &sheet_parts)?;
+    let cleared_pivot_table_parts = cleared_pivots
+        .iter()
+        .map(|pivot| pivot.table_part.clone())
+        .collect::<HashSet<_>>();
+    let cleared_pivot_cache_parts = cleared_pivots
+        .iter()
+        .filter(|pivot| {
+            !state
+                .pivots
+                .iter()
+                .any(|current| current.cache_part == pivot.cache_part)
+        })
+        .map(|pivot| pivot.cache_part.clone())
+        .collect::<HashSet<_>>();
+    let cleared_pivot_parts = cleared_pivot_table_parts
+        .iter()
+        .cloned()
+        .chain(cleared_pivot_cache_parts.iter().cloned())
+        .chain(
+            cleared_pivot_cache_parts
+                .iter()
+                .filter_map(|part| part_relationship_part(part).ok()),
+        )
+        .chain(
+            cleared_pivots
+                .iter()
+                .filter(|pivot| cleared_pivot_cache_parts.contains(&pivot.cache_part))
+                .flat_map(|pivot| pivot.cache_records.iter().cloned()),
+        )
+        .collect::<HashSet<_>>();
+    let cleared_pivot_cache_ids = pivot_cache_ids(origin, &cleared_pivot_cache_parts)?;
     let table_parts = new_table_parts(origin, state, &sheet_parts, &link_relationships)?;
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let origin_names = (0..archive.len())
@@ -2809,7 +2859,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                 .map_err(|error| error.to_string())?;
             (name, contents)
         };
-        if cleared_table_parts.contains(&name) {
+        if cleared_table_parts.contains(&name) || cleared_pivot_parts.contains(&name) {
             continue;
         }
         if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
@@ -2825,6 +2875,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                 clear_sheet_data(&mut xml)?;
                 remove_xml_element(&mut xml, "<hyperlinks", "</hyperlinks>");
                 remove_xml_element(&mut xml, "<tableParts", "</tableParts>");
+                remove_xml_element(&mut xml, "<pivotTableParts", "</pivotTableParts>");
             }
             for (&(_, row, column), value) in state.values.iter().filter(|((sheet, ..), value)| {
                 *sheet == worksheet && matches!(value, CellValue::Formula(_))
@@ -2887,11 +2938,16 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             )?;
             contents = xml.into_bytes();
         } else if name == "[Content_Types].xml"
-            && (!cleared_table_parts.is_empty() || !table_parts.is_empty())
+            && (!cleared_table_parts.is_empty()
+                || !cleared_pivot_parts.is_empty()
+                || !table_parts.is_empty())
         {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
             for table in &cleared_table_parts {
                 remove_xml_element(&mut xml, &format!("<Override PartName=\"/{table}\""), "/>");
+            }
+            for part in &cleared_pivot_parts {
+                remove_xml_element(&mut xml, &format!("<Override PartName=\"/{part}\""), "/>");
             }
             add_table_content_types(&mut xml, &table_parts)?;
             contents = xml.into_bytes();
@@ -2910,6 +2966,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                 };
                 if state.clear_sheets.contains(&worksheet) {
                     remove_table_relationships(&mut relationships)?;
+                    remove_pivot_relationships(&mut relationships)?;
                 }
                 add_table_relationships(
                     &mut relationships,
@@ -2922,6 +2979,21 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                     written_link_relationships.insert(worksheet);
                 }
             }
+        } else if name == "xl/_rels/workbook.xml.rels" && !cleared_pivot_cache_parts.is_empty() {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            remove_relationship_targets(
+                &mut xml,
+                &cleared_pivot_cache_parts
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<HashSet<_>>(),
+                "xl",
+            )?;
+            contents = xml.into_bytes();
+        } else if name == "xl/workbook.xml" && !cleared_pivot_cache_ids.is_empty() {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            remove_pivot_cache_entries(&mut xml, &cleared_pivot_cache_ids)?;
+            contents = xml.into_bytes();
         } else if name.starts_with("xl/pivotCache/pivotCacheDefinition") && name.ends_with(".xml") {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
             let start = xml
@@ -3062,6 +3134,48 @@ fn cleared_table_parts(
         }
     }
     Ok(parts)
+}
+
+fn cleared_pivots(
+    origin: &[u8],
+    state: &WorkbookState,
+    sheet_parts: &[String],
+) -> Result<Vec<PivotData>, String> {
+    read_pivots(origin, &state.worksheets, sheet_parts)
+        .map_err(|error| error.to_string())
+        .map(|pivots| {
+            pivots
+                .into_iter()
+                .filter(|pivot| {
+                    !state
+                        .pivots
+                        .iter()
+                        .any(|current| current.table_part == pivot.table_part)
+                })
+                .collect()
+        })
+}
+
+fn pivot_cache_ids(
+    origin: &[u8],
+    cache_parts: &HashSet<String>,
+) -> Result<HashSet<String>, String> {
+    if cache_parts.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
+    let relationships =
+        zip_text(&mut archive, "xl/_rels/workbook.xml.rels").map_err(|error| error.to_string())?;
+    Ok(relationships
+        .split("<Relationship ")
+        .filter_map(|relationship| {
+            let target = xml_attribute(relationship, "Target")?;
+            cache_parts
+                .contains(&normalize_part("xl", &target))
+                .then(|| xml_attribute(relationship, "Id"))
+                .flatten()
+        })
+        .collect())
 }
 
 fn new_table_parts(
@@ -3350,6 +3464,67 @@ fn remove_table_relationships(xml: &mut String) -> Result<(), String> {
             .map(|end| start + end + 1)
             .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
         if xml_attribute(&xml[start..end], "Type").is_some_and(|kind| kind.ends_with("/table")) {
+            xml.replace_range(start..end, "");
+        } else {
+            cursor = end;
+        }
+    }
+    Ok(())
+}
+
+fn remove_pivot_relationships(xml: &mut String) -> Result<(), String> {
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find("<Relationship ") {
+        let start = cursor + offset;
+        let end = xml[start..]
+            .find('>')
+            .map(|end| start + end + 1)
+            .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
+        if xml_attribute(&xml[start..end], "Type").is_some_and(|kind| kind.ends_with("/pivotTable"))
+        {
+            xml.replace_range(start..end, "");
+        } else {
+            cursor = end;
+        }
+    }
+    Ok(())
+}
+
+fn remove_pivot_cache_entries(xml: &mut String, ids: &HashSet<String>) -> Result<(), String> {
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find("<pivotCache ") {
+        let start = cursor + offset;
+        let end = xml[start..]
+            .find('>')
+            .map(|end| start + end + 1)
+            .ok_or_else(|| "invalid pivot cache definition".to_owned())?;
+        if xml_attribute(&xml[start..end], "r:id").is_some_and(|id| ids.contains(&id)) {
+            xml.replace_range(start..end, "");
+        } else {
+            cursor = end;
+        }
+    }
+    if !xml.contains("<pivotCache ") {
+        remove_xml_element(xml, "<pivotCaches", "</pivotCaches>");
+    }
+    Ok(())
+}
+
+fn remove_relationship_targets(
+    xml: &mut String,
+    targets: &HashSet<&str>,
+    base: &str,
+) -> Result<(), String> {
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find("<Relationship ") {
+        let start = cursor + offset;
+        let end = xml[start..]
+            .find('>')
+            .map(|end| start + end + 1)
+            .ok_or_else(|| "invalid package relationships".to_owned())?;
+        if xml_attribute(&xml[start..end], "Target")
+            .is_some_and(|target| targets.contains(normalize_part(base, &target).as_str()))
+        {
             xml.replace_range(start..end, "");
         } else {
             cursor = end;
@@ -3974,27 +4149,189 @@ fn read_tables(bytes: &[u8], sheet_parts: &[String]) -> PyResult<Vec<TableData>>
     Ok(tables)
 }
 
-fn read_pivot_sources(bytes: &[u8]) -> PyResult<HashSet<String>> {
+fn read_pivots(
+    bytes: &[u8],
+    worksheets: &[String],
+    sheet_parts: &[String],
+) -> PyResult<Vec<PivotData>> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let mut sources = HashSet::new();
-    for index in 0..archive.len() {
-        let name = archive
-            .by_index(index)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?
-            .name()
-            .to_owned();
-        if !name.starts_with("xl/pivotCache/pivotCacheDefinition") || !name.ends_with(".xml") {
-            continue;
+    let content_types = zip_text(&mut archive, "[Content_Types].xml")?;
+    let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
+    let workbook_relationships = zip_text(&mut archive, "xl/_rels/workbook.xml.rels")?;
+    let cache_parts = workbook_relationships
+        .split("<Relationship ")
+        .filter(|relationship| {
+            xml_attribute(relationship, "Type")
+                .is_some_and(|kind| kind.ends_with("/pivotCacheDefinition"))
+        })
+        .filter_map(|relationship| {
+            Some((
+                xml_attribute(relationship, "Id")?,
+                normalize_part("xl", &xml_attribute(relationship, "Target")?),
+            ))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut caches = HashMap::new();
+    for pivot_cache in workbook_xml.split("<pivotCache ").skip(1) {
+        let cache_id = xml_attribute(pivot_cache, "cacheId")
+            .ok_or_else(|| PyValueError::new_err("invalid Pivot package: cache id"))?;
+        let relationship_id = xml_attribute(pivot_cache, "r:id")
+            .ok_or_else(|| PyValueError::new_err("invalid Pivot package: cache relationship"))?;
+        let cache_part = cache_parts
+            .get(&relationship_id)
+            .ok_or_else(|| PyValueError::new_err("invalid Pivot package: cache relationship"))?;
+        if !has_content_type(
+            &content_types,
+            cache_part,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml",
+        ) {
+            return Err(PyValueError::new_err(
+                "invalid Pivot package: cache content type",
+            ));
         }
-        let xml = zip_text(&mut archive, &name)?;
-        for source in xml.split("<worksheetSource ").skip(1) {
-            if let Some(name) = xml_attribute(source, "name") {
-                sources.insert(name);
+        let cache_xml = zip_text(&mut archive, cache_part)?;
+        let source = cache_xml
+            .split("<worksheetSource ")
+            .nth(1)
+            .ok_or_else(|| PyValueError::new_err("invalid Pivot package: worksheet source"))?;
+        let source_table = xml_attribute(source, "name");
+        let source_range = match (xml_attribute(source, "sheet"), xml_attribute(source, "ref")) {
+            (Some(sheet), Some(range)) => {
+                let sheet = worksheets
+                    .iter()
+                    .position(|name| name == &sheet)
+                    .ok_or_else(|| PyValueError::new_err("invalid Pivot package: source sheet"))?;
+                let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
+                Some((sheet, first_row, first_column, last_row, last_column))
             }
+            _ => None,
+        };
+        if source_table.is_none() && source_range.is_none() {
+            return Err(PyValueError::new_err(
+                "invalid Pivot package: worksheet source",
+            ));
+        }
+        let cache_relationships = zip_text(
+            &mut archive,
+            &part_relationship_part(cache_part).map_err(PyValueError::new_err)?,
+        )
+        .unwrap_or_default();
+        let cache_records = cache_relationships
+            .split("<Relationship ")
+            .filter(|relationship| {
+                xml_attribute(relationship, "Type")
+                    .is_some_and(|kind| kind.ends_with("/pivotCacheRecords"))
+            })
+            .filter_map(|relationship| xml_attribute(relationship, "Target"))
+            .map(|target| {
+                let (directory, _) = cache_part.rsplit_once('/').unwrap_or(("", ""));
+                normalize_part(directory, &target)
+            })
+            .collect::<Vec<_>>();
+        for records_part in &cache_records {
+            if !has_content_type(
+                &content_types,
+                records_part,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml",
+            ) {
+                return Err(PyValueError::new_err(
+                    "invalid Pivot package: records content type",
+                ));
+            }
+            zip_text(&mut archive, records_part)?;
+        }
+        caches.insert(
+            cache_id,
+            (
+                source_table,
+                source_range,
+                cache_part.clone(),
+                cache_records,
+            ),
+        );
+    }
+    if caches.len() != cache_parts.len() {
+        return Err(PyValueError::new_err(
+            "invalid Pivot package: cache relationship",
+        ));
+    }
+    let mut pivots = Vec::new();
+    let mut used_caches = HashSet::new();
+    for (output_sheet, sheet_part) in sheet_parts.iter().enumerate() {
+        let sheet_xml = zip_text(&mut archive, sheet_part)?;
+        let relationships =
+            zip_text(&mut archive, &worksheet_relationship_part(sheet_part)?).unwrap_or_default();
+        for pivot_part in sheet_xml.split("<pivotTablePart ").skip(1) {
+            let relationship_id = match xml_attribute(pivot_part, "r:id") {
+                Some(id) => id,
+                None => continue,
+            };
+            let table_part = relationships
+                .split("<Relationship ")
+                .find_map(|relationship| {
+                    (xml_attribute(relationship, "Id").as_deref() == Some(&relationship_id)
+                        && xml_attribute(relationship, "Type")
+                            .is_some_and(|kind| kind.ends_with("/pivotTable")))
+                    .then(|| xml_attribute(relationship, "Target"))
+                    .flatten()
+                })
+                .map(|target| {
+                    let (directory, _) = sheet_part.rsplit_once('/').unwrap_or(("", ""));
+                    normalize_part(directory, &target)
+                })
+                .ok_or_else(|| {
+                    PyValueError::new_err("invalid Pivot package: output relationship")
+                })?;
+            let table_xml = zip_text(&mut archive, &table_part)?;
+            if !has_content_type(
+                &content_types,
+                &table_part,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml",
+            ) {
+                return Err(PyValueError::new_err(
+                    "invalid Pivot package: table content type",
+                ));
+            }
+            let location = table_xml
+                .split("<location ")
+                .nth(1)
+                .and_then(|location| xml_attribute(location, "ref"))
+                .ok_or_else(|| PyValueError::new_err("invalid Pivot package: output range"))?;
+            let output_range = cell_range(&location)?;
+            let cache_id = table_xml
+                .split("<pivotTableDefinition")
+                .nth(1)
+                .and_then(|definition| xml_attribute(definition, "cacheId"))
+                .ok_or_else(|| PyValueError::new_err("invalid Pivot package: table cache"))?;
+            let (source_table, source_range, cache_part, cache_records) = caches
+                .get(&cache_id)
+                .ok_or_else(|| PyValueError::new_err("invalid Pivot package: table cache"))?;
+            used_caches.insert(cache_id);
+            pivots.push(PivotData {
+                source_table: source_table.clone(),
+                source_range: *source_range,
+                output_sheet,
+                output_range,
+                cache_part: cache_part.clone(),
+                cache_records: cache_records.clone(),
+                table_part,
+            });
         }
     }
-    Ok(sources)
+    if used_caches.len() != caches.len() {
+        return Err(PyValueError::new_err(
+            "invalid Pivot package: missing output",
+        ));
+    }
+    Ok(pivots)
+}
+
+fn has_content_type(xml: &str, part: &str, content_type: &str) -> bool {
+    xml.split("<Override ").any(|override_part| {
+        xml_attribute(override_part, "PartName").as_deref() == Some(&format!("/{part}"))
+            && xml_attribute(override_part, "ContentType").as_deref() == Some(content_type)
+    })
 }
 
 fn zip_text<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, name: &str) -> PyResult<String> {
@@ -4629,6 +4966,23 @@ impl Worksheet {
         let mut state = self.state.borrow_mut();
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(self.index, 0, 0, 1_048_575, 16_383, true)?;
+        let cleared_tables = state
+            .tables
+            .iter()
+            .filter(|table| table.sheet == self.index)
+            .map(|table| table.name.as_str())
+            .collect::<HashSet<_>>();
+        if state.pivots.iter().any(|pivot| {
+            pivot.output_sheet != self.index
+                && pivot
+                    .source_table
+                    .as_deref()
+                    .is_some_and(|table| cleared_tables.contains(table))
+        }) {
+            return Err(PyValueError::new_err(
+                "Worksheet.clear: cannot clear a Pivot source Table on another sheet",
+            ));
+        }
         state.values.retain(|(sheet, _, _), _| *sheet != self.index);
         state
             .formula_caches
@@ -4647,6 +5001,14 @@ impl Worksheet {
         state.freeze_panes.remove(&self.index);
         state.merges.retain(|merge| merge.sheet != self.index);
         state.tables.retain(|table| table.sheet != self.index);
+        state
+            .pivots
+            .retain(|pivot| pivot.output_sheet != self.index);
+        state.pivot_sources = state
+            .pivots
+            .iter()
+            .filter_map(|pivot| pivot.source_table.clone())
+            .collect();
         state
             .formula_groups
             .retain(|group| group.sheet != self.index);
@@ -5906,9 +6268,13 @@ fn relative_part(from: &str, to: &str) -> Result<String, String> {
 }
 
 fn worksheet_relationship_part(sheet_part: &str) -> PyResult<String> {
-    let (directory, name) = sheet_part
+    part_relationship_part(sheet_part).map_err(PyValueError::new_err)
+}
+
+fn part_relationship_part(part: &str) -> Result<String, String> {
+    let (directory, name) = part
         .rsplit_once('/')
-        .ok_or_else(|| PyValueError::new_err("invalid worksheet part"))?;
+        .ok_or_else(|| "invalid package part".to_owned())?;
     Ok(format!("{directory}/_rels/{name}.rels"))
 }
 
@@ -6233,6 +6599,20 @@ fn insert_rows(
     {
         return Err(PyValueError::new_err(
             "insert_rows: range intersects an Excel Table",
+        ));
+    }
+    if state.pivots.iter().any(|pivot| {
+        pivot
+            .source_range
+            .is_some_and(|(source_sheet, first_row, _, last_row, _)| {
+                source_sheet == sheet && first_row < row && row <= last_row
+            })
+            || (pivot.output_sheet == sheet
+                && pivot.output_range.0 < row
+                && row <= pivot.output_range.2)
+    }) {
+        return Err(PyValueError::new_err(
+            "insert_rows: range intersects a Pivot source or output",
         ));
     }
     let sheet_name = &state.worksheets[sheet];
@@ -7511,6 +7891,7 @@ mod tests {
                 merges: Vec::new(),
                 tables: Vec::new(),
                 pivot_sources: HashSet::new(),
+                pivots: Vec::new(),
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
@@ -7546,6 +7927,7 @@ mod tests {
                 merges: Vec::new(),
                 tables: Vec::new(),
                 pivot_sources: HashSet::new(),
+                pivots: Vec::new(),
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,
@@ -7583,6 +7965,7 @@ mod tests {
                 merges: Vec::new(),
                 tables: Vec::new(),
                 pivot_sources: HashSet::new(),
+                pivots: Vec::new(),
                 pivot_renames: Vec::new(),
                 formula_groups: Vec::new(),
                 formula_group_source: None,

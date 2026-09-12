@@ -425,6 +425,63 @@ def _rename_worksheet_part(data: bytes) -> bytes:
     return output.getvalue()
 
 
+def _with_pivot_package(
+    data: bytes,
+    *,
+    source: str,
+    output_sheet: int,
+) -> bytes:
+    output = BytesIO()
+    with ZipFile(BytesIO(data)) as source_archive, ZipFile(output, "w") as target:
+        names = set(source_archive.namelist())
+        for name in source_archive.namelist():
+            content = source_archive.read(name)
+            if name == "xl/workbook.xml":
+                content = content.replace(
+                    b"</workbook>",
+                    b'<pivotCaches><pivotCache cacheId="1" r:id="rId99"/></pivotCaches></workbook>',
+                )
+            elif name == "xl/_rels/workbook.xml.rels":
+                content = content.replace(
+                    b"</Relationships>",
+                    b'<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="pivotCache/pivotCacheDefinition1.xml"/></Relationships>',
+                )
+            elif name == f"xl/worksheets/sheet{output_sheet}.xml":
+                content = content.replace(
+                    b"</worksheet>",
+                    b'<pivotTableParts count="1"><pivotTablePart r:id="rId1"/></pivotTableParts></worksheet>',
+                )
+            elif name == "[Content_Types].xml":
+                content = content.replace(
+                    b"</Types>",
+                    b'<Override PartName="/xl/pivotCache/pivotCacheDefinition1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"/><Override PartName="/xl/pivotCache/pivotCacheRecords1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml"/><Override PartName="/xl/pivotTables/pivotTable1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"/></Types>',
+                )
+            target.writestr(name, content)
+        relationships = f"xl/worksheets/_rels/sheet{output_sheet}.xml.rels"
+        if relationships not in names:
+            target.writestr(
+                relationships,
+                b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>',
+            )
+        target.writestr(
+            "xl/pivotCache/pivotCacheDefinition1.xml",
+            f'<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="worksheet"><worksheetSource {source}/></cacheSource></pivotCacheDefinition>',
+        )
+        target.writestr(
+            "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels",
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheRecords" Target="pivotCacheRecords1.xml"/></Relationships>',
+        )
+        target.writestr(
+            "xl/pivotCache/pivotCacheRecords1.xml",
+            b'<pivotCacheRecords xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="0"/>',
+        )
+        target.writestr(
+            "xl/pivotTables/pivotTable1.xml",
+            b'<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Pivot" cacheId="1"><location ref="A1:B4" firstHeaderRow="1" firstDataRow="2" firstDataCol="1"/></pivotTableDefinition>',
+        )
+    return output.getvalue()
+
+
 def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
     source = ruxcel.Workbook.new()
     worksheet = source.add_worksheet("Report")
@@ -702,22 +759,19 @@ def test_open_edit_marks_pivot_cache_for_refresh() -> None:
         [["Amount"], [1]],
         table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
     )
-    package = BytesIO()
-    with ZipFile(BytesIO(workbook.to_bytes())) as source, ZipFile(package, "w") as target:
-        for name in source.namelist():
-            target.writestr(name, source.read(name))
-        target.writestr(
-            "xl/pivotCache/pivotCacheDefinition1.xml",
-            '<pivotCacheDefinition><cacheSource type="worksheet"><worksheetSource name="Sales"/></cacheSource></pivotCacheDefinition>',
-        )
-    edited = ruxcel.Workbook.open_edit_bytes(package.getvalue())
+    workbook.add_worksheet("Pivot")
+    edited = ruxcel.Workbook.open_edit_bytes(
+        _with_pivot_package(workbook.to_bytes(), source='name="Sales"', output_sheet=2)
+    )
     table = edited.worksheet("Report").table("Sales")
     invalid = table.spec
-    invalid.range = "A1:B2"
+    invalid.range = "A1:A3"
 
     # Act
     with pytest.raises(ValueError, match="Pivot source"):
         table.apply_spec(invalid)
+    with pytest.raises(ValueError, match="Pivot source Table"):
+        edited.worksheet("Report").clear()
 
     # Assert
     assert table.name == "Sales"
@@ -734,6 +788,42 @@ def test_open_edit_marks_pivot_cache_for_refresh() -> None:
     assert b'refreshOnLoad="1"' in pivot
     assert b'name="Revenue"' in pivot
     assert b'displayName="Revenue"' in table_xml
+
+
+def test_open_edit_validates_pivot_ranges_and_package() -> None:
+    source = ruxcel.Workbook.new()
+    data = source.add_worksheet("Data")
+    data.write_matrix("A1", [["Name"], ["Ada"]])
+    source.add_worksheet("Pivot")
+    package = _with_pivot_package(
+        source.to_bytes(), source='sheet="Data" ref="A1:A2"', output_sheet=2
+    )
+
+    edited = ruxcel.Workbook.open_edit_bytes(package)
+    with pytest.raises(ValueError, match="Pivot source or output"):
+        edited.worksheet("Data").insert_rows(2)
+    with pytest.raises(ValueError, match="Pivot source or output"):
+        edited.worksheet("Pivot").insert_rows(2)
+    edited.worksheet("Pivot").clear()
+    cleared = edited.to_bytes()
+    with ZipFile(BytesIO(cleared)) as archive:
+        assert "xl/pivotCache/pivotCacheDefinition1.xml" not in archive.namelist()
+        assert "xl/pivotCache/pivotCacheRecords1.xml" not in archive.namelist()
+        assert "xl/pivotTables/pivotTable1.xml" not in archive.namelist()
+    assert_package_relationships(cleared)
+
+    invalid_package = BytesIO()
+    with ZipFile(BytesIO(package)) as archive, ZipFile(invalid_package, "w") as target:
+        for name in archive.namelist():
+            content = archive.read(name)
+            if name == "[Content_Types].xml":
+                content = content.replace(
+                    b'PartName="/xl/pivotTables/pivotTable1.xml"',
+                    b'PartName="/xl/pivotTables/missing.xml"',
+                )
+            target.writestr(name, content)
+    with pytest.raises(OSError, match="invalid Pivot package"):
+        ruxcel.Workbook.open_edit_bytes(invalid_package.getvalue())
 
 
 def test_template_renders_scalar_placeholders() -> None:

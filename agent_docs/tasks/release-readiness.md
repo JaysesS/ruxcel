@@ -10,11 +10,11 @@
 | Фича | resolved | ready-for-agent | needs-info | Всего |
 | --- | ---: | ---: | ---: | ---: |
 | [Excel Engine](excel-engine/map.md) | 21 | 6 | 20 | 47 |
-| [Bug fixes](bug-fixes/map.md) | 17 | 5 | 0 | 22 |
+| [Bug fixes](bug-fixes/map.md) | 18 | 4 | 0 | 22 |
 | [Benchmarks](benchmarks/map.md) | 0 | 0 | 2 | 2 |
 | [Optimization](optimization/map.md) | 0 | 0 | 3 | 3 |
 | [Tech debt](tech-debt/map.md) | 7 | 3 | 2 | 12 |
-| **Всего** | **45** | **14** | **27** | **86** |
+| **Всего** | **46** | **13** | **27** | **86** |
 
 Это количество задач, не процент готовности: задачи различаются по размеру,
 а в resolved входят исторические аудиты. needs-info включает как сами вопросы,
@@ -52,7 +52,7 @@ bug-задачи; повторные задачи на те же исправл�
 | Dates/defaults | Workbook не учитывает 1904; serial вне Python range не остаётся NUMBER | `serial_to_datetime`, `build_xlsx`, src/lib.rs:6397, 1935 | bug-fixes/18, 21; engine/18, 43 |
 | Range/batch | Нет обязательных lazy blocks, Range.merge/named style; общий batch scalar converter не покрывает даты и streaming не возвращает строки | Range methods, `cell_value_from_python`, src/lib.rs:5551, 4929 | engine/28–29; bug-fixes/17, 22 |
 | Table | Нет delete/column_formats | ExcelTable, `build_xlsx`, src/lib.rs:898, 1971 | engine/35–36 |
-| Pivot | Не полны range/output dependencies и удаление parts; fixture без целого Pivot package | `read_pivot_sources`, src/lib.rs:2830; tests/e2e/installed/workbook.py:405 | engine/37; bug-fixes/15 |
+| Pivot | Нужны sortState и ручная desktop-приёмка | `read_pivots`, `patch_xlsx`, src/lib.rs; tests/e2e/installed/workbook.py | engine/37, 46 |
 | Template | Нет open_template/formula render option и полных typed replacements; теряется origin | Template methods, src/lib.rs:1024 | engine/38–39; bug-fixes/16 |
 | Typing | Нет time overload, scanner.close и sort_by setter; часть входов слишком широкая | ruxcel.pyi против src/lib.rs:864, 1680, 3647 | bug-fixes/19; engine/43 |
 | Приёмка | ZIP/XML test — простой text case; desktop результатов и baseline нет; save ошибки не по контракту | tests/e2e/installed/workbook.py:599; src/lib.rs:530 | engine/40, 46 |
