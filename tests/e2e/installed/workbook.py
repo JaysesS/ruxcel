@@ -915,6 +915,28 @@ def test_worksheet_merges_and_unmerges_cells() -> None:
     assert worksheet.cell("B1").value == "New"
 
 
+def test_open_edit_merge_removes_interior_xml_cells() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source_sheet = source.add_worksheet("Report")
+    source_sheet.write("A1", text="Anchor")
+    source_sheet.write("B1", link="https://example.com")
+    workbook = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+
+    # Act
+    workbook.worksheet("Report").merge("A1:B1")
+    result = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+
+    # Assert
+    assert reopened.cell("A1").value == "Anchor"
+    assert reopened.cell("B1").type is ruxcel.CellType.EMPTY
+    with ZipFile(BytesIO(result)) as archive:
+        sheet = archive.read("xl/worksheets/sheet1.xml")
+    assert b'<c r="B1"' not in sheet
+    assert b'<mergeCell ref="A1:B1"/>' in sheet
+
+
 def test_cell_and_worksheet_clear_remove_content_and_layout() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

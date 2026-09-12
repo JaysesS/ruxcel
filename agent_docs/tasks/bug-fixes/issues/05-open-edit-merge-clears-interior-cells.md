@@ -1,7 +1,7 @@
 # 05: Merge открытой книги не очищает внутренние XML-ячейки
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Reproduction
 
@@ -23,6 +23,14 @@ result = edited.to_bytes()
 
 ## Acceptance criteria
 
-- [ ] Merge открытой книги удаляет исходные внутренние ячейки из XML.
-- [ ] Большой sparse range не обходится по всем координатам диапазона.
-- [ ] Regression-тест проверяет XML и повторное открытие результата.
+- [x] Merge открытой книги удаляет исходные внутренние ячейки из XML.
+- [x] Большой sparse range не обходится по всем координатам диапазона.
+- [x] Regression-тест проверяет XML и повторное открытие результата.
+
+## Answer
+
+Merge фильтрует только существующие IR/XML-ячейки, удаляя их values, styles и
+hyperlink metadata вне anchor. Полный диапазон не materialize.
+
+Проверки: `make lint` проходит; свежий wheel проходит целевую regression.
+`make test` остаётся красным на 9 ранее существовавших сценариях вне задачи.

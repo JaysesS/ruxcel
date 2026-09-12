@@ -2691,6 +2691,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                 &state.freeze_panes,
                 state.clear_sheets.contains(&worksheet),
             )?;
+            remove_merge_interior_cells(&mut xml, worksheet, &state.merges)?;
             patch_merges(&mut xml, worksheet, &state.merges);
             contents = xml.into_bytes();
         } else if name == "[Content_Types].xml" && !cleared_table_parts.is_empty() {
@@ -3511,6 +3512,31 @@ fn patch_merges(xml: &mut String, worksheet: usize, merges: &[Merge]) {
     }
 }
 
+fn remove_merge_interior_cells(
+    xml: &mut String,
+    worksheet: usize,
+    merges: &[Merge],
+) -> Result<(), String> {
+    let references = xml
+        .split("<c ")
+        .skip(1)
+        .filter_map(|cell| xml_attribute(cell, "r"))
+        .collect::<Vec<_>>();
+    for reference in references {
+        let Ok((row, column)) = cell_position(&reference) else {
+            continue;
+        };
+        if merges
+            .iter()
+            .any(|merge| is_merge_interior(merge, worksheet, row, column))
+        {
+            remove_cell(xml, &reference)?;
+            remove_hyperlink(xml, &reference)?;
+        }
+    }
+    Ok(())
+}
+
 fn patch_layout(
     xml: &mut String,
     worksheet: usize,
@@ -3915,14 +3941,11 @@ impl Worksheet {
                 "merge: range intersects an existing merge",
             ));
         }
-        for row in first_row..=last_row {
-            for column in first_column..=last_column {
-                if row != first_row || column != first_column {
-                    state.values.remove(&(self.index, row, column));
-                    state.styles.remove(&(self.index, row, column));
-                }
-            }
-        }
+        let is_interior = |(sheet, row, column): &(usize, usize, usize)| {
+            is_merge_interior(&merge, *sheet, *row, *column)
+        };
+        state.values.retain(|position, _| !is_interior(position));
+        state.styles.retain(|position, _| !is_interior(position));
         state.merges.push(merge);
         Ok(())
     }
@@ -6622,6 +6645,15 @@ fn merges_intersect(first: &Merge, second: &Merge) -> bool {
         && second.first_row <= first.last_row
         && first.first_column <= second.last_column
         && second.first_column <= first.last_column
+}
+
+fn is_merge_interior(merge: &Merge, sheet: usize, row: usize, column: usize) -> bool {
+    merge.sheet == sheet
+        && row >= merge.first_row
+        && row <= merge.last_row
+        && column >= merge.first_column
+        && column <= merge.last_column
+        && (row != merge.first_row || column != merge.first_column)
 }
 
 fn cell_reference(row: usize, column: usize) -> String {
