@@ -9,7 +9,6 @@
 
 ## Определены для агента
 
-- [16: Template.render теряет origin открытого XLSX](issues/16-template-render-loses-opened-package-origin.md) — ready-for-agent.
 - [18: Workbook reader теряет систему дат 1904](issues/18-workbook-date-system-1904.md) — ready-for-agent.
 - [21: Reader создаёт некорректный datetime для serial вне диапазона Python](issues/21-serial-outside-python-date-range.md) — ready-for-agent.
 - [22: scan_batches не возвращает строки корректного XLSX](issues/22-scan-batches-returns-no-rows.md) — ready-for-agent.
@@ -31,6 +30,7 @@
 - [13: open_edit не сериализует вставку строк](issues/13-open-edit-insert-rows.md) — resolved; patcher сдвигает OOXML rows, cells, formulas, hyperlinks и Table refs.
 - [14: open_edit не создаёт parts для новой Excel Table](issues/14-open-edit-does-not-create-excel-table-parts.md) — resolved; новые и изменённые Table синхронизируют OOXML parts и relationships.
 - [15: Pivot range source и package consistency не валидируются](issues/15-pivot-range-source-and-package-validation.md) — resolved; reader валидирует cache/output parts, structural edits защищают range/output, а clear удаляет неиспользуемый cache.
+- [16: Template.render теряет origin открытого XLSX](issues/16-template-render-loses-opened-package-origin.md) — resolved; opened Template передаёт origin и scalar patches в OOXML patcher.
 - [17: Лимит materialized-ячеек для Range.fill](issues/17-range-fill-limit.md) — resolved; предел 1_000_000 ячеек.
 - [19: Публичные stubs расходятся с runtime](issues/19-complete-installed-type-contract.md) — resolved; blocks [tech-debt/09](../tech-debt/issues/09-build-generated-api-docs.md).
 - [20: Unit-тесты не собираются после расширения WorkbookState](issues/20-workbook-state-test-initializers.md) — resolved.

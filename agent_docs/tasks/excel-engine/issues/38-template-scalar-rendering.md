@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: 20, 24, 21, bug-fixes/16, 47
+Blocked by: 20, 24, 21, 47
 
 ## What to build
 
@@ -26,7 +26,7 @@ missing/malformed placeholders. Formula cells не меняются по умо�
 
 ## Аудит 2026-09-11
 
-Нет Workbook.open_template/_bytes, настройки formula render и typed Formula/Link replacements; render теряет package origin (src/lib.rs:1024).
+Нет Workbook.open_template/_bytes, настройки formula render и typed Formula/Link replacements. bug-fixes/16 сохраняет package origin и scalar patches для `Template.compile(open_edit)`.
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.

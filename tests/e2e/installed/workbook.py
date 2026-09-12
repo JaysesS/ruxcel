@@ -826,6 +826,29 @@ def test_open_edit_validates_pivot_ranges_and_package() -> None:
         ruxcel.Workbook.open_edit_bytes(invalid_package.getvalue())
 
 
+def test_template_render_preserves_opened_package_origin() -> None:
+    source = ruxcel.Workbook.new()
+    data = source.add_worksheet("Data")
+    data.write("A1", text="{{ root.name }}")
+    source.add_worksheet("Pivot")
+    template = ruxcel.Template.compile(
+        ruxcel.Workbook.open_edit_bytes(
+            _with_pivot_package(
+                source.to_bytes(), source='sheet="Data" ref="A1:A1"', output_sheet=2
+            )
+        )
+    )
+
+    rendered = template.render({"name": "Ada"}).to_bytes()
+
+    assert ruxcel.Workbook.open_read_bytes(rendered).worksheet("Data").cell("A1").value == "Ada"
+    with ZipFile(BytesIO(rendered)) as archive:
+        assert "xl/pivotCache/pivotCacheDefinition1.xml" in archive.namelist()
+        assert "xl/pivotCache/pivotCacheRecords1.xml" in archive.namelist()
+        assert "xl/pivotTables/pivotTable1.xml" in archive.namelist()
+    assert_package_relationships(rendered)
+
+
 def test_template_renders_scalar_placeholders() -> None:
     # Arrange
     source = ruxcel.Workbook.new()

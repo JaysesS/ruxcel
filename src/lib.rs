@@ -205,6 +205,7 @@ struct ExcelTable {
 #[pyclass(unsendable)]
 struct Template {
     state: WorkbookState,
+    origin: Option<Vec<u8>>,
 }
 
 struct TemplateBlock {
@@ -1087,6 +1088,7 @@ impl Template {
     fn compile(_: &Bound<'_, PyType>, workbook: PyRef<'_, Workbook>) -> Self {
         Self {
             state: workbook.state.borrow().clone(),
+            origin: workbook.origin.clone(),
         }
     }
 
@@ -1097,15 +1099,23 @@ impl Template {
         for block in blocks {
             render_template_block(&mut state, context, &block)?;
         }
-        for value in state.values.values_mut() {
+        let mut patches = HashMap::new();
+        for (position, value) in &mut state.values {
             let CellValue::Text(text) = value else {
                 continue;
             };
-            *value = render_template_text(text, context)?;
+            let rendered = render_template_text(text, context)?;
+            if self.origin.is_some() && text.contains("{{") {
+                patches.insert(*position, rendered.clone());
+            }
+            *value = rendered;
+        }
+        if self.origin.is_some() {
+            state.patches.extend(patches);
         }
         Ok(Workbook {
             state: Rc::new(RefCell::new(state)),
-            origin: None,
+            origin: self.origin.clone(),
         })
     }
 }

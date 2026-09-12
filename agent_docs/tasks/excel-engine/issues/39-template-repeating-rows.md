@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: 38, 25, 26, bug-fixes/16
+Blocked by: 38, 25, 26
 
 ## What to build
 
@@ -24,7 +24,7 @@ metadata строк; конфликтующие блоки и Formula откло
 
 ## Аудит 2026-09-11
 
-Базовые repeating blocks реализованы; сохранение полного Link display/relationship и исходного package при render не подтверждено. Нужна повторная проверка после завершения 20 и 38.
+Базовые repeating blocks реализованы; bug-fixes/16 сохраняет origin для scalar render. Patcher пока не материализует удаление и перестройку XML-строк opened package для repeating rows; это остаётся в scope этой задачи вместе с Link display/relationship. Нужна повторная проверка после завершения 20 и 38.
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
