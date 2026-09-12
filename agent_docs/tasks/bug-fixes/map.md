@@ -9,7 +9,6 @@
 
 ## Определены для агента
 
-- [02: Best-effort edit не записывает новые ячейки и типы](issues/02-open-edit-write-cells-and-types.md) — ready-for-agent.
 - [03: Clear с последующей записью теряет данные при best-effort edit](issues/03-open-edit-clear-then-write.md) — ready-for-agent.
 - [04: Reset number format сбрасывает font](issues/04-number-format-reset-keeps-font.md) — ready-for-agent.
 - [05: Merge открытой книги не очищает внутренние XML-ячейки](issues/05-open-edit-merge-clears-interior-cells.md) — ready-for-agent.
@@ -29,6 +28,7 @@
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
+- [02: Best-effort edit не записывает новые ячейки и типы](issues/02-open-edit-write-cells-and-types.md) — resolved; patcher добавляет отсутствующие ячейки для всех публичных типов и hyperlink relationships.
 - [17: Лимит materialized-ячеек для Range.fill](issues/17-range-fill-limit.md) — resolved; предел 1_000_000 ячеек.
 - [19: Публичные stubs расходятся с runtime](issues/19-complete-installed-type-contract.md) — resolved; blocks [tech-debt/09](../tech-debt/issues/09-build-generated-api-docs.md).
 - [20: Unit-тесты не собираются после расширения WorkbookState](issues/20-workbook-state-test-initializers.md) — resolved.

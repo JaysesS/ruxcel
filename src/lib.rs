@@ -190,6 +190,8 @@ struct TemplateBlock {
 
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
 type CellStyleIds = HashMap<(usize, usize, usize), usize>;
+type LinkRelationshipIds = HashMap<(usize, usize, usize), String>;
+type LinkRelationshipParts = HashMap<usize, String>;
 
 #[derive(Clone)]
 struct StyleData {
@@ -2619,8 +2621,10 @@ fn write_error_cells(
 
 fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
     let (style_ids, styles_xml) = patch_xlsx_styles(origin, state)?;
+    let (link_ids, link_relationships) = patch_xlsx_links(origin, state)?;
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut written_link_relationships = HashSet::new();
     for index in 0..archive.len() {
         let (name, mut contents) = {
             let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
@@ -2651,6 +2655,20 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                         value,
                         style_ids.get(&(sheet - 1, row, column)).copied(),
                     )?;
+                    match value {
+                        CellValue::Link(target) => {
+                            let link = if target.starts_with('#') {
+                                format!("location=\"{}\"", xml_escape_attribute(target))
+                            } else {
+                                let id = link_ids
+                                    .get(&(sheet - 1, row, column))
+                                    .ok_or_else(|| "missing hyperlink relationship".to_owned())?;
+                                format!("r:id=\"{id}\"")
+                            };
+                            patch_hyperlink(&mut xml, &cell_reference(row, column), &link)?;
+                        }
+                        _ => remove_hyperlink(&mut xml, &cell_reference(row, column))?,
+                    }
                 }
                 for &(_, row, column) in state
                     .clears
@@ -2673,6 +2691,15 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
         } else if name == "xl/styles.xml" {
             if let Some(styles_xml) = &styles_xml {
                 contents = styles_xml.as_bytes().to_vec();
+            }
+        } else if let Some(sheet) = name
+            .strip_prefix("xl/worksheets/_rels/sheet")
+            .and_then(|name| name.strip_suffix(".xml.rels"))
+            .and_then(|name| name.parse::<usize>().ok())
+        {
+            if let Some(relationships) = link_relationships.get(&(sheet - 1)) {
+                contents = relationships.as_bytes().to_vec();
+                written_link_relationships.insert(sheet - 1);
             }
         } else if name.starts_with("xl/pivotCache/pivotCacheDefinition") && name.ends_with(".xml") {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
@@ -2717,10 +2744,89 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             .write_all(&contents)
             .map_err(|error| error.to_string())?;
     }
+    for (sheet, relationships) in link_relationships {
+        if !written_link_relationships.contains(&sheet) {
+            output
+                .start_file(
+                    format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet + 1),
+                    SimpleFileOptions::default(),
+                )
+                .map_err(|error| error.to_string())?;
+            output
+                .write_all(relationships.as_bytes())
+                .map_err(|error| error.to_string())?;
+        }
+    }
     output
         .finish()
         .map(|cursor| cursor.into_inner())
         .map_err(|error| error.to_string())
+}
+
+fn patch_xlsx_links(
+    origin: &[u8],
+    state: &WorkbookState,
+) -> Result<(LinkRelationshipIds, LinkRelationshipParts), String> {
+    let mut links = state
+        .patches
+        .iter()
+        .filter_map(|(position, value)| match value {
+            CellValue::Link(target) if !target.starts_with('#') => Some((*position, target)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    links.sort_by_key(|(position, _)| *position);
+    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
+    let mut ids = HashMap::new();
+    let mut parts = HashMap::new();
+    for (sheet, group) in &links.into_iter().fold(
+        HashMap::<usize, Vec<((usize, usize, usize), &String)>>::new(),
+        |mut groups, (position, target)| {
+            groups
+                .entry(position.0)
+                .or_default()
+                .push((position, target));
+            groups
+        },
+    ) {
+        let path = format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet + 1);
+        let mut relationships = String::new();
+        if let Ok(mut part) = archive.by_name(&path) {
+            part.read_to_string(&mut relationships)
+                .map_err(|error| error.to_string())?;
+        } else {
+            relationships = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>".to_owned();
+        }
+        let mut next_id = relationships
+            .split("<Relationship ")
+            .filter_map(|relationship| xml_attribute(relationship, "Id"))
+            .filter_map(|id| id.strip_prefix("rId")?.parse::<usize>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        for (position, target) in group {
+            let id = format!("rId{next_id}");
+            next_id += 1;
+            append_relationship(
+                &mut relationships,
+                &format!(
+                    "<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>",
+                    xml_escape_attribute(target)
+                ),
+            )?;
+            ids.insert(*position, id);
+        }
+        parts.insert(*sheet, relationships);
+    }
+    Ok((ids, parts))
+}
+
+fn append_relationship(xml: &mut String, relationship: &str) -> Result<(), String> {
+    let end = xml
+        .find("</Relationships>")
+        .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
+    xml.insert_str(end, relationship);
+    Ok(())
 }
 
 fn patch_xlsx_styles(
@@ -2890,25 +2996,31 @@ fn patch_cell(
     style_id: Option<usize>,
 ) -> Result<(), String> {
     let marker = format!("<c r=\"{reference}\"");
-    let start = xml
-        .find(&marker)
-        .ok_or_else(|| format!("missing cell for edit: {reference}"))?;
-    let tag_end = xml[start..]
-        .find('>')
-        .map(|end| start + end)
-        .ok_or_else(|| format!("invalid cell: {reference}"))?;
-    let tag = &xml[start..=tag_end];
-    let end = if tag.ends_with("/>") {
-        tag_end + 1
+    let existing = if let Some(start) = xml.find(&marker) {
+        let tag_end = xml[start..]
+            .find('>')
+            .map(|end| start + end)
+            .ok_or_else(|| format!("invalid cell: {reference}"))?;
+        let end = if xml[start..=tag_end].ends_with("/>") {
+            tag_end + 1
+        } else {
+            xml[tag_end..]
+                .find("</c>")
+                .map(|end| tag_end + end + 4)
+                .ok_or_else(|| format!("invalid cell: {reference}"))?
+        };
+        Some((start, end, xml_attribute(&xml[start..=tag_end], "s")))
     } else {
-        xml[tag_end..]
-            .find("</c>")
-            .map(|end| tag_end + end + 4)
-            .ok_or_else(|| format!("invalid cell: {reference}"))?
+        None
     };
     let style = style_id
         .map(|style| format!(" s=\"{style}\""))
-        .or_else(|| xml_attribute(tag, "s").map(|style| format!(" s=\"{style}\"")))
+        .or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|(_, _, style)| style.as_ref())
+                .map(|style| format!(" s=\"{style}\""))
+        })
         .unwrap_or_default();
     let replacement = match value {
         CellValue::Text(value) => format!(
@@ -2916,13 +3028,130 @@ fn patch_cell(
             xml_escape(value)
         ),
         CellValue::Number(value) => format!("<c r=\"{reference}\"{style}><v>{value}</v></c>"),
+        CellValue::Boolean(value) => format!(
+            "<c r=\"{reference}\"{style} t=\"b\"><v>{}</v></c>",
+            usize::from(*value)
+        ),
+        CellValue::Blank => format!("<c r=\"{reference}\"{style}/>"),
+        CellValue::Date(value) => format!(
+            "<c r=\"{reference}\"{style}><v>{}</v></c>",
+            date_to_serial(value)
+        ),
+        CellValue::DateTime(value) => format!(
+            "<c r=\"{reference}\"{style}><v>{}</v></c>",
+            datetime_to_serial(value)
+        ),
         CellValue::Formula(value) => format!(
             "<c r=\"{reference}\"{style}><f>{}</f><v></v></c>",
             xml_escape(value.trim_start_matches('='))
         ),
-        _ => return Err("open_edit: only text and number are supported".to_owned()),
+        CellValue::Link(value) => format!(
+            "<c r=\"{reference}\"{style} t=\"inlineStr\"><is><t>{}</t></is></c>",
+            xml_escape(value)
+        ),
+        CellValue::Error(value) => {
+            format!("<c r=\"{reference}\"{style} t=\"e\"><v>{value}</v></c>")
+        }
     };
-    xml.replace_range(start..end, &replacement);
+    if let Some((start, end, _)) = existing {
+        xml.replace_range(start..end, &replacement);
+    } else if !matches!(value, CellValue::Blank) || !style.is_empty() {
+        insert_cell(xml, reference, &replacement)?;
+    }
+    Ok(())
+}
+
+fn insert_cell(xml: &mut String, reference: &str, cell: &str) -> Result<(), String> {
+    let (row, column) = cell_position(reference).map_err(|error| error.to_string())?;
+    let row_marker = format!("<row r=\"{}\"", row + 1);
+    if let Some(start) = xml.find(&row_marker) {
+        let tag_end = xml[start..]
+            .find('>')
+            .map(|end| start + end)
+            .ok_or_else(|| "invalid row".to_owned())?;
+        if xml[start..=tag_end].ends_with("/>") {
+            let tag = &xml[start..tag_end - 1];
+            xml.replace_range(start..=tag_end, &format!("{tag}>{cell}</row>"));
+            return Ok(());
+        }
+        let row_end = xml[tag_end..]
+            .find("</row>")
+            .map(|end| tag_end + end)
+            .ok_or_else(|| "invalid row".to_owned())?;
+        let mut cursor = tag_end + 1;
+        while let Some(offset) = xml[cursor..row_end].find("<c ") {
+            let cell_start = cursor + offset;
+            let cell_end = xml[cell_start..row_end]
+                .find('>')
+                .map(|end| cell_start + end)
+                .ok_or_else(|| "invalid cell".to_owned())?;
+            if xml_attribute(&xml[cell_start..=cell_end], "r")
+                .and_then(|existing| cell_position(&existing).ok())
+                .is_some_and(|(_, existing_column)| existing_column > column)
+            {
+                xml.insert_str(cell_start, cell);
+                return Ok(());
+            }
+            cursor = cell_end + 1;
+        }
+        xml.insert_str(row_end, cell);
+        return Ok(());
+    }
+    let end = xml
+        .find("</sheetData>")
+        .ok_or_else(|| "missing sheet data".to_owned())?;
+    let mut cursor = xml
+        .find("<sheetData")
+        .and_then(|start| xml[start..].find('>').map(|offset| start + offset + 1))
+        .ok_or_else(|| "missing sheet data".to_owned())?;
+    while let Some(offset) = xml[cursor..end].find("<row ") {
+        let row_start = cursor + offset;
+        let row_end = xml[row_start..end]
+            .find('>')
+            .map(|offset| row_start + offset)
+            .ok_or_else(|| "invalid row".to_owned())?;
+        if xml_attribute(&xml[row_start..=row_end], "r")
+            .and_then(|existing| existing.parse::<usize>().ok())
+            .is_some_and(|existing| existing > row + 1)
+        {
+            xml.insert_str(row_start, &format!("<row r=\"{}\">{cell}</row>", row + 1));
+            return Ok(());
+        }
+        cursor = row_end + 1;
+    }
+    xml.insert_str(end, &format!("<row r=\"{}\">{cell}</row>", row + 1));
+    Ok(())
+}
+
+fn patch_hyperlink(xml: &mut String, reference: &str, link: &str) -> Result<(), String> {
+    let marker = format!("<hyperlink ref=\"{reference}\"");
+    let replacement = format!("<hyperlink ref=\"{reference}\" {link}/>");
+    if let Some(start) = xml.find(&marker) {
+        let end = xml[start..]
+            .find('>')
+            .map(|end| start + end + 1)
+            .ok_or_else(|| "invalid hyperlink".to_owned())?;
+        xml.replace_range(start..end, &replacement);
+    } else if let Some(end) = xml.find("</hyperlinks>") {
+        xml.insert_str(end, &replacement);
+    } else if let Some(end) = xml.find("</worksheet>") {
+        xml.insert_str(end, &format!("<hyperlinks>{replacement}</hyperlinks>"));
+    } else {
+        return Err("invalid worksheet".to_owned());
+    }
+    Ok(())
+}
+
+fn remove_hyperlink(xml: &mut String, reference: &str) -> Result<(), String> {
+    let marker = format!("<hyperlink ref=\"{reference}\"");
+    let Some(start) = xml.find(&marker) else {
+        return Ok(());
+    };
+    let end = xml[start..]
+        .find('>')
+        .map(|end| start + end + 1)
+        .ok_or_else(|| "invalid hyperlink".to_owned())?;
+    xml.replace_range(start..end, "");
     Ok(())
 }
 

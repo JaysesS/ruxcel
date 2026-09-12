@@ -567,6 +567,57 @@ def test_workbook_opens_existing_file_for_editing(tmp_path: Path) -> None:
     assert reopened.worksheet("Report").cell("A2").number == 2
 
 
+def test_open_edit_adds_missing_cells_for_all_value_types() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source_sheet = source.add_worksheet("Report")
+    source_sheet.write("A1", link="https://old.example.com")
+    source_sheet.write("A3", text="later")
+    workbook = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    worksheet = workbook.worksheet("Report")
+
+    # Act
+    worksheet.write("A1", text="old")
+    worksheet.write("B1", text="text")
+    worksheet.write("C1", number=2.5)
+    worksheet.write("D1", boolean=True)
+    worksheet.write("E1", blank=True)
+    worksheet.write("A2", date=date(2026, 9, 7))
+    worksheet.write("B2", datetime=datetime(2026, 9, 7, 12, 30, tzinfo=UTC))
+    worksheet.write("C2", formula="=1+1")
+    worksheet.write("D2", link="https://example.com")
+    worksheet.write("E2", error=ruxcel.ExcelError.NA)
+    result = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+
+    # Assert
+    assert reopened.cell("A1").value == "old"
+    assert reopened.cell("B1").value == "text"
+    assert reopened.cell("C1").number == 2.5
+    assert reopened.cell("D1").boolean is True
+    assert reopened.cell("E1").type is ruxcel.CellType.EMPTY
+    assert reopened.cell("A2").date == date(2026, 9, 7)
+    assert reopened.cell("B2").datetime == datetime.combine(date(2026, 9, 7), time(12, 30))
+    assert reopened.cell("C2").formula == "=1+1"
+    assert reopened.cell("D2").link == "https://example.com"
+    assert reopened.cell("E2").error is ruxcel.ExcelError.NA
+    with ZipFile(BytesIO(result)) as archive:
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        relationships = ElementTree.fromstring(
+            archive.read("xl/worksheets/_rels/sheet1.xml.rels")
+        )
+    cells = {cell.attrib["r"]: cell for cell in sheet.iter() if cell.tag.endswith("c")}
+    assert {"B1", "A2"}.issubset(cells)
+    assert [row.attrib["r"] for row in sheet if row.tag.endswith("sheetData") for row in row] == [
+        "1",
+        "2",
+        "3",
+    ]
+    assert any(
+        item.attrib.get("Target") == "https://example.com" for item in relationships
+    )
+
+
 def test_open_edit_warns_for_unsupported_ooxml_artifacts() -> None:
     # Arrange
     source = ruxcel.Workbook.new()

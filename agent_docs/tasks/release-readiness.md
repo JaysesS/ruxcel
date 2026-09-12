@@ -47,7 +47,7 @@ bug-задачи; повторные задачи на те же исправл�
 | Область | Что не завершено | Доказательство в текущем коде | Где продолжать |
 | --- | --- | --- | --- |
 | Read-only | Worksheet из ReadWorkbook изменяем | `ReadWorkbook.worksheet`, src/lib.rs:3141 | bug-fixes/10; engine/07–09 |
-| XLSX editing | Новые cells/типы, clear→write, merge/layout, XML и part URI обрабатываются неполно | `patch_xlsx`, `patch_cell`, src/lib.rs:2554, 2678 | bug-fixes/02–03, 05, 08–09, 12–13 |
+| XLSX editing | Clear→write, merge/layout, XML и part URI обрабатываются неполно | `patch_xlsx`, `patch_cell`, src/lib.rs:2554, 2678 | bug-fixes/03, 05, 08–09, 12–13 |
 | Style | Direct number_format, bold и color сериализуются; нет полного чтения, Fill/Border/Alignment/UNSET/default | `StyleData`, `FontData`, `from_xlsx`, src/lib.rs:194, 200, 2153 | engine/23–24; bug-fixes/04 |
 | Formula/Link | Строки вместо value objects с cache/display text | `CellValue`, `Cell.formula/link`, src/lib.rs:239, 5994 | engine/19–20; bug-fixes/11 |
 | Dates/defaults | Workbook не учитывает 1904; округляет до секунд | `serial_to_datetime`, `build_xlsx`, src/lib.rs:5817, 1935 | bug-fixes/07, 18; engine/18, 43 |
@@ -63,9 +63,9 @@ bug-задачи; повторные задачи на те же исправл�
 [API tests](../../tests/e2e/installed/workbook.py),
 [spec](excel-engine/spec.md), [CONTEXT](../CONTEXT.md), [ADR](../adr/).
 
-Все 16 ранее заведённых bug-задач остаются актуальными. У bug-fixes/02
-исправлено устаревшее описание: Formula уже поддерживается patch_cell наряду
-с Text/Number, но новые ячейки и остальные типы по-прежнему не покрыты.
+[bug-fixes/02](bug-fixes/issues/02-open-edit-write-cells-and-types.md) решена:
+patcher поддерживает новые ячейки и все публичные value types. Оставшиеся
+ограничения XML-представления и URI parts отражены в задачах 08 и 12.
 
 ## Ответы владельца — текущий раунд
 
@@ -93,9 +93,9 @@ needs-info. Задача 47 допускает ответы по отдельн�
 ## Ближайшие шаги до релиза
 
 1. **Зафиксировать решения выше. Одновременно исправлять определённые баги.**
-   Уже можно брать bug-fixes/02, 04, 07, 10, 18, 19; для editing сначала
-   12/08 и затем 02. По текущему правилу минимального номера первой доступна
-   [bug-fixes/02](bug-fixes/issues/02-open-edit-write-cells-and-types.md).
+   [bug-fixes/02](bug-fixes/issues/02-open-edit-write-cells-and-types.md)
+   решена; уже можно брать 04, 07, 10, 18, 19. Для устойчивости editing
+   остаются 12 и 08.
    Stub docstrings tech-debt/01 также не требуют нового решения.
 2. **Завершить editing и сохранность данных.** После общей обработки XML/parts
    проверить clear/merge/layout, structural edits, Table/Pivot lifecycle,

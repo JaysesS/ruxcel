@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 14, bug-fixes/02, bug-fixes/08, bug-fixes/12
+Blocked by: 14, bug-fixes/08, bug-fixes/12
 
 ## What to build
 
@@ -24,7 +24,9 @@ Blocked by: 14, bug-fixes/02, bug-fixes/08, bug-fixes/12
 
 ## Аудит 2026-09-11
 
-patch_cell требует существующую XML-cell; не все типы и корректные XML-представления поддержаны (src/lib.rs:2678).
+Новые ячейки и публичные value types поддержаны в bug-fixes/02; остаётся
+принятие корректных XML-представлений независимо от порядка атрибутов
+(bug-fixes/08).
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
