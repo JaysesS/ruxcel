@@ -439,7 +439,10 @@ def _with_date_1904(data: bytes) -> bytes:
             if item.filename == "xl/workbook.xml":
                 content = content.replace(b"<workbookPr ", b'<workbookPr date1904="1" ')
             elif item.filename == "xl/worksheets/sheet1.xml":
-                content = content.replace(b"<v>1463</v>", b"<v>1</v>")
+                content = (
+                    content.replace(b"<v>1463</v>", b"<v>1</v>")
+                    .replace(b"<v>1463.5</v>", b"<v>1.5</v>")
+                )
             result.writestr(item, content)
     return output.getvalue()
 
@@ -1580,6 +1583,36 @@ def test_scan_batches_reads_formula_and_closes_early() -> None:
     assert formula.has_cached_value
     with pytest.raises(TypeError):
         formula.value = "changed"  # type: ignore[misc]  # BatchCell is immutable
+
+
+def test_scan_batches_reads_date_systems() -> None:
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    source_datetime = datetime(1904, 1, 2, 12, tzinfo=UTC)
+    worksheet.write("A1", date=date(1904, 1, 2))
+    worksheet.write("A2", datetime=source_datetime)
+    fixture = _with_date_1904(workbook.to_bytes())
+
+    with ruxcel.scan_batches(
+        fixture, sheet="Report", config=ruxcel.BatchConfig(end_column="A")
+    ) as batches:
+        cells = next(batches).rows
+
+    assert cells[0][0].date == date(1904, 1, 2)
+    assert cells[1][0].datetime == source_datetime.replace(tzinfo=None)
+
+    default_system = ruxcel.Workbook.new()
+    default_system.add_worksheet("Report").write("A1", date=date(1900, 3, 1))
+    serial_60 = _replace_sheet_xml(
+        default_system.to_bytes(), lambda xml: xml.replace("<v>61</v>", "<v>60</v>")
+    )
+    with ruxcel.scan_batches(
+        serial_60, sheet="Report", config=ruxcel.BatchConfig(end_column="A")
+    ) as batches:
+        cell = next(batches).rows[0][0]
+
+    assert cell.type is ruxcel.CellType.NUMBER
+    assert cell.number == 60
 
 
 @pytest.mark.parametrize(

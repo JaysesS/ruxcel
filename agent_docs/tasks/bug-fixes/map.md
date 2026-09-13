@@ -9,12 +9,11 @@
 
 ## В работе
 
-- [18: Workbook reader теряет систему дат 1904](issues/18-workbook-date-system-1904.md) — claimed; blocked by 22.
+- [18: Workbook reader теряет систему дат 1904](issues/18-workbook-date-system-1904.md) — claimed.
 
 ## Определены для агента
 
 - [21: Reader создаёт некорректный datetime для serial вне диапазона Python](issues/21-serial-outside-python-date-range.md) — ready-for-agent.
-- [22: scan_batches не возвращает строки корректного XLSX](issues/22-scan-batches-returns-no-rows.md) — ready-for-agent.
 
 ## Решены
 
@@ -37,6 +36,7 @@
 - [17: Лимит materialized-ячеек для Range.fill](issues/17-range-fill-limit.md) — resolved; предел 1_000_000 ячеек.
 - [19: Публичные stubs расходятся с runtime](issues/19-complete-installed-type-contract.md) — resolved; blocks [tech-debt/09](../tech-debt/issues/09-build-generated-api-docs.md).
 - [20: Unit-тесты не собираются после расширения WorkbookState](issues/20-workbook-state-test-initializers.md) — resolved.
+- [22: scan_batches не возвращает строки корректного XLSX](issues/22-scan-batches-returns-no-rows.md) — resolved; scanner использует 0-based границы `BatchConfig` ровно один раз.
 
 Полный Style/API scope остаётся в Excel Engine; bug-задачи исправляют
 подтверждённые нарушения уже существующих путей без повторного выбора scope.

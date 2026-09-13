@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: 22, 36
+Blocked by: 36
 
 ## What to build
 

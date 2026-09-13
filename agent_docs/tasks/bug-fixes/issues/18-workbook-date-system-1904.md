@@ -2,7 +2,6 @@
 
 Type: task
 Status: claimed
-Blocked by: 22
 
 ## Reproduction
 
@@ -33,13 +32,13 @@ Workbook и streaming одинаково интерпретируют serial в 
 Вопрос владельцу не нужен: поведение задано Date system в spec и CONTEXT.
 Точность долей секунды и перенос суток остаются в [07](07-datetime-serial-rounding-carry.md).
 
-Проверка streaming перенесена в [22](22-scan-batches-returns-no-rows.md):
-на валидном 1904 fixture `scan_batches` не возвращает строк и не даёт принять
-этот пункт до исправления базового streaming defect.
+Streaming-разбор восстановлен в [22](22-scan-batches-returns-no-rows.md);
+его date/datetime regression использует тот же 1904 fixture.
 
 ## Progress
 
-Reader и edit-patcher сохраняют исходную систему дат; streaming ожидает [22].
+Reader и edit-patcher сохраняют исходную систему дат; streaming доступен после
+[22](22-scan-batches-returns-no-rows.md).
 
 ## Checks
 

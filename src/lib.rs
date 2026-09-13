@@ -5714,7 +5714,7 @@ fn scan_batch_rows<R: Read + std::io::Seek>(
                         .ok_or_else(|| "scan_batches: cell without reference".to_owned())?;
                     let (_row, column) =
                         cell_position(&reference).map_err(|error| error.to_string())?;
-                    if column + 1 >= start_column && column < end_column {
+                    if (start_column..=end_column).contains(&column) {
                         current_cell = Some(XmlCell {
                             row: _row,
                             column,
@@ -5791,7 +5791,7 @@ fn scan_batch_rows<R: Read + std::io::Seek>(
                 b"row" => {
                     let cells = current_row.take().unwrap_or_default();
                     let row = row_number.saturating_sub(1);
-                    let values = (start_column - 1..end_column)
+                    let values = (start_column..=end_column)
                         .map(|column| {
                             if let Some(link) = links.get(&(row, column)) {
                                 link_batch_cell(link)
@@ -5800,7 +5800,7 @@ fn scan_batch_rows<R: Read + std::io::Seek>(
                             }
                         })
                         .collect::<Vec<_>>();
-                    if values.iter().any(|cell| cell.kind != "EMPTY") {
+                    if row + 1 >= start_row && values.iter().any(|cell| cell.kind != "EMPTY") {
                         while next_row < row + 1 {
                             rows.push(blank_batch_row(end_column - start_column + 1));
                             next_row += 1;
