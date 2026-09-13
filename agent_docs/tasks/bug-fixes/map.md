@@ -7,10 +7,6 @@
 зависимость от записанного ответа; ready-for-agent допускает технические
 зависимости, поэтому перед работой нужно проверить их завершение.
 
-## Определены для агента
-
-- [21: Reader создаёт некорректный datetime для serial вне диапазона Python](issues/21-serial-outside-python-date-range.md) — ready-for-agent.
-
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
@@ -33,6 +29,7 @@
 - [19: Публичные stubs расходятся с runtime](issues/19-complete-installed-type-contract.md) — resolved; blocks [tech-debt/09](../tech-debt/issues/09-build-generated-api-docs.md).
 - [20: Unit-тесты не собираются после расширения WorkbookState](issues/20-workbook-state-test-initializers.md) — resolved.
 - [18: Workbook reader теряет систему дат 1904](issues/18-workbook-date-system-1904.md) — resolved; reader, edit-patcher и streaming используют исходную date system.
+- [21: Reader создаёт некорректный datetime для serial вне диапазона Python](issues/21-serial-outside-python-date-range.md) — resolved; serial вне диапазона Python остаётся NUMBER в reader и streaming.
 - [22: scan_batches не возвращает строки корректного XLSX](issues/22-scan-batches-returns-no-rows.md) — resolved; scanner использует 0-based границы `BatchConfig` ровно один раз.
 
 Полный Style/API scope остаётся в Excel Engine; bug-задачи исправляют

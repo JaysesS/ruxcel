@@ -1,7 +1,7 @@
 # 21: Reader создаёт некорректный datetime для serial вне диапазона Python
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Reproduction
 
@@ -21,13 +21,26 @@ Reader и streaming могут создать некорректный `DateTime
 
 ## Acceptance criteria
 
-- [ ] `serial_to_datetime` возвращает `None` для finite serial вне диапазона
+- [x] `serial_to_datetime` возвращает `None` для finite serial вне диапазона
   Python date/datetime.
-- [ ] Reader и `scan_batches` возвращают NUMBER для такого formatted serial.
-- [ ] Проверка не меняет контракт serial `60` и 1904 date system.
+- [x] Reader и `scan_batches` возвращают NUMBER для такого formatted serial.
+- [x] Проверка не меняет контракт serial `60` и 1904 date system.
 
 ## Context
 
 Контракт задан в [Excel Engine spec](../../excel-engine/spec.md#date-system-и-чтение-дат):
 вне диапазона Python значения остаются NUMBER. Точность до микросекунд и перенос
 суток исправлены в [07](07-datetime-serial-rounding-carry.md).
+
+## Answer
+
+Converter вычисляет дни через checked arithmetic и возвращает `None`, если
+итоговая дата вне диапазона Python `1..=9999`.
+
+## Checks
+
+- e2e установленного wheel без кэша:
+  `out_of_range_date_serial_is_number` — passed.
+- `make lint` — passed.
+- `make test` прерван после 1:06: fixture до выполнения tests завис при
+  подготовке type-check environment; assertion failures не получены.

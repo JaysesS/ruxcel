@@ -7534,10 +7534,14 @@ fn serial_to_datetime(serial: f64, date_1904: bool) -> Option<DateTimeValue> {
     }
     let microseconds = ((serial - whole_days as f64) * 86_400_000_000.0).round() as i64;
     let days = if date_1904 {
-        days_from_civil(1904, 1, 1) + whole_days
+        days_from_civil(1904, 1, 1).checked_add(whole_days)
     } else {
-        days_from_civil(1899, 12, 31) + whole_days - i64::from(whole_days > 60)
-    } + microseconds.div_euclid(86_400_000_000);
+        days_from_civil(1899, 12, 31).checked_add(whole_days - i64::from(whole_days > 60))
+    }?
+    .checked_add(microseconds.div_euclid(86_400_000_000))?;
+    if !(days_from_civil(1, 1, 1)..=days_from_civil(9999, 12, 31)).contains(&days) {
+        return None;
+    }
     let (year, month, day) = civil_from_days(days);
     let microseconds = microseconds.rem_euclid(86_400_000_000) as u64;
     Some(DateTimeValue {

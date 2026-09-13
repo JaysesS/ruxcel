@@ -203,6 +203,35 @@ def test_reader_rounds_datetime_microseconds_across_day_boundary() -> None:
     assert reopened.cell("A4").number == 60
 
 
+def test_out_of_range_date_serial_is_number() -> None:
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write("A1", date=date(1900, 3, 1))
+    worksheet.write("A2", datetime=datetime(1900, 3, 1, 12, tzinfo=UTC))
+    fixture = _replace_sheet_xml(
+        workbook.to_bytes(),
+        lambda xml: xml.replace("<v>61</v>", "<v>2958466</v>").replace(
+            "<v>61.5</v>", "<v>2958466.5</v>"
+        ),
+    )
+
+    opened = ruxcel.Workbook.open_read_bytes(fixture).worksheet("Report")
+    assert opened.cell("A1").type is ruxcel.CellType.NUMBER
+    assert opened.cell("A1").number == 2958466
+    assert opened.cell("A2").type is ruxcel.CellType.NUMBER
+    assert opened.cell("A2").number == 2958466.5
+
+    with ruxcel.scan_batches(
+        fixture, sheet="Report", config=ruxcel.BatchConfig(end_column="A")
+    ) as batches:
+        cells = next(batches).rows
+
+    assert cells[0][0].type is ruxcel.CellType.NUMBER
+    assert cells[0][0].number == 2958466
+    assert cells[1][0].type is ruxcel.CellType.NUMBER
+    assert cells[1][0].number == 2958466.5
+
+
 def test_opened_workbook_preserves_date_1904() -> None:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").write("A1", date=date(1904, 1, 2))
