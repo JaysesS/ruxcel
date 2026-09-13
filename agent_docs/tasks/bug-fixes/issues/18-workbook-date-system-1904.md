@@ -1,7 +1,7 @@
 # 18: Workbook reader теряет систему дат 1904
 
 Type: task
-Status: claimed
+Status: resolved
 
 ## Reproduction
 
@@ -17,15 +17,14 @@ Workbook и streaming одинаково интерпретируют serial в 
 
 ## Actual result
 
-Статическая проверка 2026-09-11: `WorkbookState` не хранит date system;
-`from_xlsx` вызывает `serial_to_datetime` с epoch 1900 (`src/lib.rs:2064`,
-`:5817`). Streaming читает date1904 отдельно (`:4639`).
+До исправления `WorkbookState` не хранил date system; reader и patcher всегда
+использовали epoch 1900, а streaming обрабатывался отдельно.
 
 ## Acceptance criteria
 
-- [ ] Проверены обе системы через read/edit/streaming, no-op и изменённый save.
-- [ ] Исходная система сохраняется, даты не сдвигаются на 1462 дня.
-- [ ] Используется валидный fixture; ожидания независимы от Ruxcel round-trip.
+- [x] Проверены обе системы через read/edit/streaming, no-op и изменённый save.
+- [x] Исходная система сохраняется, даты не сдвигаются на 1462 дня.
+- [x] Используется валидный fixture; ожидания независимы от Ruxcel round-trip.
 
 ## Notes
 
@@ -40,11 +39,17 @@ Streaming-разбор восстановлен в [22](22-scan-batches-returns-
 Reader и edit-patcher сохраняют исходную систему дат; streaming доступен после
 [22](22-scan-batches-returns-no-rows.md).
 
+## Answer
+
+Date system хранится в Workbook state. Reader, writer, edit-patcher и streaming
+используют один converter; новые Workbook по-прежнему используют 1900.
+
 ## Checks
 
 - `make lint` — passed.
 - e2e установленного wheel без кэша:
   `opened_workbook_preserves_date_1904` и
-  `reader_rounds_datetime_microseconds_across_day_boundary` — passed.
-- `make test` прерван после 1:36: fixture до выполнения tests завис при
+  `reader_rounds_datetime_microseconds_across_day_boundary`,
+  `scan_batches_reads_date_systems` — passed.
+- `make test` прерван после 1:06: fixture до выполнения tests завис при
   подготовке type-check environment; assertion failures не получены.

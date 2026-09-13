@@ -7,14 +7,14 @@
 
 ## Состояние трекера
 
-| Фича | resolved | claimed | ready-for-agent | needs-info | Всего |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| [Excel Engine](excel-engine/map.md) | 21 | 0 | 6 | 20 | 47 |
-| [Bug fixes](bug-fixes/map.md) | 20 | 1 | 1 | 0 | 22 |
-| [Benchmarks](benchmarks/map.md) | 0 | 0 | 0 | 2 | 2 |
-| [Optimization](optimization/map.md) | 0 | 0 | 0 | 3 | 3 |
-| [Tech debt](tech-debt/map.md) | 7 | 0 | 3 | 2 | 12 |
-| **Всего** | **48** | **1** | **10** | **27** | **86** |
+| Фича | resolved | ready-for-agent | needs-info | Всего |
+| --- | ---: | ---: | ---: | ---: |
+| [Excel Engine](excel-engine/map.md) | 21 | 6 | 20 | 47 |
+| [Bug fixes](bug-fixes/map.md) | 21 | 1 | 0 | 22 |
+| [Benchmarks](benchmarks/map.md) | 0 | 0 | 2 | 2 |
+| [Optimization](optimization/map.md) | 0 | 0 | 3 | 3 |
+| [Tech debt](tech-debt/map.md) | 7 | 3 | 2 | 12 |
+| **Всего** | **49** | **10** | **27** | **86** |
 
 Это количество задач, не процент готовности: задачи различаются по размеру,
 а в resolved входят исторические аудиты. needs-info включает как сами вопросы,
@@ -49,8 +49,8 @@ bug-задачи; повторные задачи на те же исправл�
 | --- | --- | --- | --- |
 | Style | Direct number_format, bold и color сериализуются; нет полного чтения, Fill/Border/Alignment/UNSET/default | `StyleData`, `FontData`, `from_xlsx`, src/lib.rs:194, 200, 2153 | engine/23–24 |
 | Formula/Link | Link пока строка без display text | `CellValue`, `Cell.link`, src/lib.rs | engine/19–20 |
-| Dates/defaults | Поддержка 1904 в reader/edit реализована; ожидается финальная приёмка streaming, serial вне Python range не остаётся NUMBER | `serial_to_datetime`, `build_xlsx`, src/lib.rs | bug-fixes/18, 21; engine/18, 43 |
-| Range/batch | Нет обязательных lazy blocks, Range.merge/named style; осталась приёмка date-system streaming | Range methods, `cell_value_from_python`, src/lib.rs | engine/28–29; bug-fixes/18, 21 |
+| Dates/defaults | serial вне Python range не остаётся NUMBER | `serial_to_datetime`, src/lib.rs | bug-fixes/21; engine/18, 43 |
+| Range/batch | Нет обязательных lazy blocks, Range.merge/named style | Range methods, `cell_value_from_python`, src/lib.rs | engine/28–29 |
 | Table | Нет delete/column_formats | ExcelTable, `build_xlsx`, src/lib.rs:898, 1971 | engine/35–36 |
 | Pivot | Нужны sortState и ручная desktop-приёмка | `read_pivots`, `patch_xlsx`, src/lib.rs; tests/e2e/installed/workbook.py | engine/37, 46 |
 | Template | Нет open_template/formula render option, typed replacements и serialизации repeating rows opened package | Template methods, `patch_xlsx`, src/lib.rs | engine/38–39 |
@@ -98,7 +98,7 @@ needs-info. Задача 47 допускает ответы по отдельн�
 1. **Зафиксировать решения выше. Одновременно исправлять определённые баги.**
    [bug-fixes/02](bug-fixes/issues/02-open-edit-write-cells-and-types.md)
    и [bug-fixes/03](bug-fixes/issues/03-open-edit-clear-then-write.md) решены;
-   уже можно брать 04, 07, 10, 18, 19. Для устойчивости editing
+   уже можно брать 21. Для устойчивости editing
    остаются 12 и 08.
    Stub docstrings tech-debt/01 также не требуют нового решения.
 2. **Завершить editing и сохранность данных.** После общей обработки XML/parts
