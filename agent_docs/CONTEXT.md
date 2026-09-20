@@ -61,6 +61,12 @@ Formula даёт expression и cached value, но не metadata formula group.
 из BatchCell в выбранном диапазоне колонок. Blank gaps сохраняются, trailing
 blank rows не являются частью потока.
 
+**WriteBlock**:
+Неизменяемый snapshot прямоугольной batch-записи в журнале Workbook. При первом
+чтении пересекающейся Cell, пересекающейся mutation либо перед commit/сериализацией
+он materialize целиком.
+_Avoid_: lazy cell write, partial block
+
 **Date system**:
 Система преобразования Excel serial dates. Новые Workbook используют 1900,
 прочитанные сохраняют исходную 1900 или 1904 систему; фиктивная дата 1900-02-29

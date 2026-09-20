@@ -36,3 +36,15 @@ Batch snapshot реализован, но запись eager (src/lib.rs:5538), 
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Comments
+
+### Решения владельца — 2026-09-21
+
+- WriteBlock materialize целиком при первом пересекающемся Cell-read,
+  пересекающейся mutation, `commit()` или сериализации.
+- `Range.merge()` и `Range.unmerge()` входят в scope и делегируют проверенную
+  merge-семантику Worksheet.
+- После реализации добавить reproducible benchmark `write_matrix → to_bytes`
+  для matrix 1000×20 с median времени, peak RSS и размером XLSX, но он не
+  является blocking acceptance criterion этой задачи.
