@@ -12,6 +12,7 @@ import ruxcel
 options = ruxcel.OpenOptions(warn_on_unsupported_artifacts=False)
 color = ruxcel.Color.hex("#112233")
 font = ruxcel.Font(bold=True, color=color)
+font = ruxcel.Font(bold=ruxcel.UNSET, color=ruxcel.UNSET)
 style = ruxcel.Style(
     number_format="0.00",
     font=font,
@@ -86,6 +87,7 @@ cells = worksheet.range("A1:B2")
 assert_type(cells, ruxcel.Range)
 cells.fill(1)
 cells.set_style(style)
+cells.set_named_style("number")
 cells.patch_style(style)
 worksheet.fill_range("C1:C2", "text")
 worksheet.write_row("A1", ["text", 1, True, None])

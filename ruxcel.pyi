@@ -163,17 +163,23 @@ class Color:
     def rgba(cls, red: int, green: int, blue: int, alpha: float) -> Color: ...
 
 
+class _Unset: ...
+
+
+UNSET: _Unset
+
+
 class Font:
     def __init__(
         self,
         *,
-        name: str | None = ...,
-        size: float | None = ...,
-        bold: bool | None = ...,
-        italic: bool | None = ...,
-        underline: Literal["single", "double", "singleAccounting", "doubleAccounting"] | None = ...,
-        strike: bool | None = ...,
-        color: Color | None = ...,
+        name: str | None | _Unset = ...,
+        size: float | None | _Unset = ...,
+        bold: bool | None | _Unset = ...,
+        italic: bool | None | _Unset = ...,
+        underline: Literal["single", "double", "singleAccounting", "doubleAccounting"] | None | _Unset = ...,
+        strike: bool | None | _Unset = ...,
+        color: Color | None | _Unset = ...,
     ) -> None: ...
 
     @property
@@ -196,7 +202,7 @@ class Font:
 
 
 class Fill:
-    def __init__(self, *, pattern: Literal["solid"] | None = ..., color: Color | None = ...) -> None: ...
+    def __init__(self, *, pattern: Literal["solid"] | None | _Unset = ..., color: Color | None | _Unset = ...) -> None: ...
     @property
     def pattern(self) -> str | None: ...
     @property
@@ -204,7 +210,7 @@ class Fill:
 
 
 class BorderSide:
-    def __init__(self, *, style: str | None = ..., color: Color | None = ...) -> None: ...
+    def __init__(self, *, style: str | None | _Unset = ..., color: Color | None | _Unset = ...) -> None: ...
     @property
     def style(self) -> str | None: ...
     @property
@@ -212,7 +218,7 @@ class BorderSide:
 
 
 class Border:
-    def __init__(self, *, left: BorderSide | None = ..., right: BorderSide | None = ..., top: BorderSide | None = ..., bottom: BorderSide | None = ..., diagonal: BorderSide | None = ...) -> None: ...
+    def __init__(self, *, left: BorderSide | None | _Unset = ..., right: BorderSide | None | _Unset = ..., top: BorderSide | None | _Unset = ..., bottom: BorderSide | None | _Unset = ..., diagonal: BorderSide | None | _Unset = ...) -> None: ...
     @property
     def left(self) -> BorderSide | None: ...
     @property
@@ -226,7 +232,7 @@ class Border:
 
 
 class Alignment:
-    def __init__(self, *, horizontal: str | None = ..., vertical: str | None = ..., wrap: bool | None = ..., shrink: bool | None = ..., indent: int | None = ..., rotation: int | None = ...) -> None: ...
+    def __init__(self, *, horizontal: str | None | _Unset = ..., vertical: str | None | _Unset = ..., wrap: bool | None | _Unset = ..., shrink: bool | None | _Unset = ..., indent: int | None | _Unset = ..., rotation: int | None | _Unset = ...) -> None: ...
     @property
     def horizontal(self) -> str | None: ...
     @property
@@ -245,11 +251,11 @@ class Style:
     def __init__(
         self,
         *,
-        number_format: str | None = ...,
-        font: Font | None = ...,
-        fill: Fill | None = ...,
-        border: Border | None = ...,
-        alignment: Alignment | None = ...,
+        number_format: str | None | _Unset = ...,
+        font: Font | None | _Unset = ...,
+        fill: Fill | None | _Unset = ...,
+        border: Border | None | _Unset = ...,
+        alignment: Alignment | None | _Unset = ...,
     ) -> None: ...
 
     @property
@@ -349,6 +355,8 @@ class Workbook:
         cls,
         bytes: bytes,
         options: OpenOptions | None = None,
+        *,
+        named_styles: Mapping[str, Style] | None = None,
     ) -> Workbook: ...
 
     @classmethod
@@ -356,6 +364,8 @@ class Workbook:
         cls,
         path: _Path,
         options: OpenOptions | None = None,
+        *,
+        named_styles: Mapping[str, Style] | None = None,
     ) -> Workbook: ...
 
     def add_worksheet(self, name: str) -> Worksheet: ...
@@ -466,6 +476,7 @@ class Range:
     def fill(self, value: _Scalar) -> None: ...
     def clear(self) -> None: ...
     def set_style(self, style: Style) -> None: ...
+    def set_named_style(self, name: str) -> None: ...
     def patch_style(self, style: Style) -> None: ...
 
 

@@ -6,6 +6,7 @@ from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
 from posixpath import dirname, normpath
+from types import MappingProxyType
 from typing import Any
 from xml.etree import ElementTree
 from zipfile import ZipFile
@@ -1319,6 +1320,41 @@ def test_worksheet_applies_named_styles() -> None:
     assert worksheet.cell("A1").style.number_format == "0.000"
     with pytest.raises(KeyError):
         worksheet.cell("A1").set_named_style("missing")
+
+
+def test_range_applies_named_style_and_public_unset_patches() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new(
+        named_styles={"header": ruxcel.Style(font=ruxcel.Font(bold=True))},
+    )
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write(
+        "A1",
+        text="one",
+        style=ruxcel.Style(font=ruxcel.Font(italic=True, color=ruxcel.Color.hex("#112233"))),
+    )
+    worksheet.write("B1", text="two", style=ruxcel.Style(number_format="0.00"))
+
+    # Act
+    worksheet.range("A1:B1").set_named_style("header")
+    worksheet.cell("A1").patch_style(
+        ruxcel.Style(font=ruxcel.Font(bold=ruxcel.UNSET, color=None)),
+    )
+
+    # Assert
+    assert worksheet.cell("A1").style.font.bold is True
+    assert worksheet.cell("A1").style.font.italic is False
+    assert worksheet.cell("A1").style.font.color is None
+    assert worksheet.cell("B1").style.number_format == "General"
+    with pytest.raises(KeyError):
+        worksheet.range("A1:B1").set_named_style("missing")
+    assert worksheet.cell("A1").style.font.bold is True
+    reopened = ruxcel.Workbook.open_edit_bytes(
+        workbook.to_bytes(),
+        named_styles=MappingProxyType({"plain": ruxcel.Style(number_format="0.000")}),
+    )
+    reopened.worksheet("Report").cell("A1").set_named_style("plain")
+    assert reopened.worksheet("Report").cell("A1").style.number_format == "0.000"
 
 
 def test_cell_patches_and_resets_number_format() -> None:

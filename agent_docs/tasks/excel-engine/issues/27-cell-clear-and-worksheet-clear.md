@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 24, 26
+Blocked by: 26
 
 ## What to build
 

@@ -410,6 +410,9 @@ struct Style {
     alignment: AlignmentStylePatch,
 }
 
+#[pyclass(name = "_Unset", frozen)]
+struct Unset;
+
 #[derive(Clone)]
 enum CellValue {
     Text(String),
@@ -551,18 +554,10 @@ impl Workbook {
     #[pyo3(signature = (named_styles=None, *, defaults=None))]
     fn new(
         _: &Bound<'_, PyType>,
-        named_styles: Option<&Bound<'_, PyDict>>,
+        named_styles: Option<&Bound<'_, PyAny>>,
         defaults: Option<PyRef<'_, WorkbookDefaults>>,
     ) -> PyResult<Self> {
-        let mut styles = HashMap::new();
-        if let Some(named_styles) = named_styles {
-            for (name, style) in named_styles.iter() {
-                styles.insert(
-                    name.extract::<String>()?,
-                    style.extract::<PyRef<'_, Style>>()?.resolve_full(),
-                );
-            }
-        }
+        let styles = named_styles_from_python(named_styles)?;
         Ok(Self {
             state: Rc::new(RefCell::new(WorkbookState {
                 worksheets: Vec::new(),
@@ -645,11 +640,12 @@ impl Workbook {
     }
 
     #[classmethod]
-    #[pyo3(signature = (bytes, options=None))]
+    #[pyo3(signature = (bytes, options=None, *, named_styles=None))]
     fn open_edit_bytes(
         _: &Bound<'_, PyType>,
         bytes: &[u8],
         options: Option<&OpenOptions>,
+        named_styles: Option<&Bound<'_, PyAny>>,
         py: Python<'_>,
     ) -> PyResult<Self> {
         let origin = bytes.to_vec();
@@ -665,21 +661,22 @@ impl Workbook {
         )?;
         let mut workbook = Xlsx::new(Cursor::new(&origin))
             .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
+        let mut state = WorkbookState::from_xlsx(&mut workbook, &origin)
+            .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
+        state.named_styles = named_styles_from_python(named_styles)?;
         Ok(Self {
-            state: Rc::new(RefCell::new(
-                WorkbookState::from_xlsx(&mut workbook, &origin)
-                    .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?,
-            )),
+            state: Rc::new(RefCell::new(state)),
             origin: Some(origin),
         })
     }
 
     #[classmethod]
-    #[pyo3(signature = (path, options=None))]
+    #[pyo3(signature = (path, options=None, *, named_styles=None))]
     fn open_edit(
         _: &Bound<'_, PyType>,
         path: PathBuf,
         options: Option<&OpenOptions>,
+        named_styles: Option<&Bound<'_, PyAny>>,
         py: Python<'_>,
     ) -> PyResult<Self> {
         let origin = std::fs::read(path)
@@ -696,11 +693,11 @@ impl Workbook {
         )?;
         let mut workbook = Xlsx::new(Cursor::new(&origin))
             .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
+        let mut state = WorkbookState::from_xlsx(&mut workbook, &origin)
+            .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
+        state.named_styles = named_styles_from_python(named_styles)?;
         Ok(Self {
-            state: Rc::new(RefCell::new(
-                WorkbookState::from_xlsx(&mut workbook, &origin)
-                    .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?,
-            )),
+            state: Rc::new(RefCell::new(state)),
             origin: Some(origin),
         })
     }
@@ -744,6 +741,19 @@ impl Workbook {
     fn commit(&self) {
         self.state.borrow_mut().requires_commit = false;
     }
+}
+
+fn named_styles_from_python(
+    named_styles: Option<&Bound<'_, PyAny>>,
+) -> PyResult<HashMap<String, StyleData>> {
+    let mut styles = HashMap::new();
+    if let Some(named_styles) = named_styles {
+        for item in named_styles.call_method0("items")?.try_iter()? {
+            let (name, style) = item?.extract::<(String, PyRef<'_, Style>)>()?;
+            styles.insert(name, style.resolve_full());
+        }
+    }
+    Ok(styles)
 }
 
 #[pymethods]
@@ -1985,6 +1995,10 @@ fn validate_kwargs(kwargs: Option<&Bound<'_, PyDict>>, allowed: &[&str]) -> PyRe
     Ok(())
 }
 
+fn style_value(value: Option<Bound<'_, PyAny>>) -> Option<Bound<'_, PyAny>> {
+    value.filter(|value| !value.is_instance_of::<Unset>())
+}
+
 #[pymethods]
 impl Style {
     #[new]
@@ -1994,8 +2008,9 @@ impl Style {
             kwargs,
             &["number_format", "font", "fill", "border", "alignment"],
         )?;
-        let patch = match kwargs.and_then(|kwargs| kwargs.get_item("number_format").ok().flatten())
-        {
+        let patch = match style_value(
+            kwargs.and_then(|kwargs| kwargs.get_item("number_format").ok().flatten()),
+        ) {
             None => NumberFormatPatch::Unset,
             Some(value) if value.is_none() => NumberFormatPatch::Reset,
             Some(value) => {
@@ -2008,25 +2023,33 @@ impl Style {
                 NumberFormatPatch::Set(number_format)
             }
         };
-        let font = match kwargs.and_then(|kwargs| kwargs.get_item("font").ok().flatten()) {
-            None => FontStylePatch::Unset,
-            Some(value) if value.is_none() => FontStylePatch::Reset,
-            Some(value) => FontStylePatch::Set(value.extract::<PyRef<'_, Font>>()?.patch.clone()),
-        };
-        let fill = match kwargs.and_then(|kwargs| kwargs.get_item("fill").ok().flatten()) {
-            None => FillStylePatch::Unset,
-            Some(value) if value.is_none() => FillStylePatch::Reset,
-            Some(value) => FillStylePatch::Set(value.extract::<PyRef<'_, Fill>>()?.patch.clone()),
-        };
-        let border = match kwargs.and_then(|kwargs| kwargs.get_item("border").ok().flatten()) {
-            None => BorderStylePatch::Unset,
-            Some(value) if value.is_none() => BorderStylePatch::Reset,
-            Some(value) => BorderStylePatch::Set(Box::new(
-                value.extract::<PyRef<'_, Border>>()?.patch.clone(),
-            )),
-        };
-        let alignment = match kwargs.and_then(|kwargs| kwargs.get_item("alignment").ok().flatten())
-        {
+        let font =
+            match style_value(kwargs.and_then(|kwargs| kwargs.get_item("font").ok().flatten())) {
+                None => FontStylePatch::Unset,
+                Some(value) if value.is_none() => FontStylePatch::Reset,
+                Some(value) => {
+                    FontStylePatch::Set(value.extract::<PyRef<'_, Font>>()?.patch.clone())
+                }
+            };
+        let fill =
+            match style_value(kwargs.and_then(|kwargs| kwargs.get_item("fill").ok().flatten())) {
+                None => FillStylePatch::Unset,
+                Some(value) if value.is_none() => FillStylePatch::Reset,
+                Some(value) => {
+                    FillStylePatch::Set(value.extract::<PyRef<'_, Fill>>()?.patch.clone())
+                }
+            };
+        let border =
+            match style_value(kwargs.and_then(|kwargs| kwargs.get_item("border").ok().flatten())) {
+                None => BorderStylePatch::Unset,
+                Some(value) if value.is_none() => BorderStylePatch::Reset,
+                Some(value) => BorderStylePatch::Set(Box::new(
+                    value.extract::<PyRef<'_, Border>>()?.patch.clone(),
+                )),
+            };
+        let alignment = match style_value(
+            kwargs.and_then(|kwargs| kwargs.get_item("alignment").ok().flatten()),
+        ) {
             None => AlignmentStylePatch::Unset,
             Some(value) if value.is_none() => AlignmentStylePatch::Reset,
             Some(value) => {
@@ -2134,7 +2157,8 @@ impl Font {
                 "color",
             ],
         )?;
-        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        let value =
+            |name| style_value(kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten()));
         let name = optional_string(value("name"), "Font: name", true)?;
         let size = optional_number(value("size"), "Font: size", true)?;
         let bold = value("bold")
@@ -2263,7 +2287,8 @@ impl Fill {
     #[pyo3(signature = (**kwargs))]
     fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         validate_kwargs(kwargs, &["pattern", "color"])?;
-        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        let value =
+            |name| style_value(kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten()));
         let mut pattern = optional_enum(value("pattern"), "Fill: pattern", &["solid"])?;
         let color = optional_color(value("color"))?;
         if pattern.is_none() && matches!(color, Some(Some(_))) {
@@ -2295,7 +2320,8 @@ impl BorderSide {
     #[pyo3(signature = (**kwargs))]
     fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         validate_kwargs(kwargs, &["style", "color"])?;
-        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        let value =
+            |name| style_value(kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten()));
         Ok(Self {
             patch: BorderSidePatch {
                 style: optional_enum(value("style"), "BorderSide: style", BORDER_STYLES)?,
@@ -2325,7 +2351,8 @@ impl Border {
     #[pyo3(signature = (**kwargs))]
     fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         validate_kwargs(kwargs, &["left", "right", "top", "bottom", "diagonal"])?;
-        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        let value =
+            |name| style_value(kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten()));
         Ok(Self {
             patch: BorderPatch {
                 left: border_side_part(value("left"))?,
@@ -2375,7 +2402,8 @@ impl Alignment {
                 "rotation",
             ],
         )?;
-        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        let value =
+            |name| style_value(kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten()));
         Ok(Self {
             patch: AlignmentPatch {
                 horizontal: optional_enum(
@@ -8894,6 +8922,26 @@ fn write_batch(
     Ok(())
 }
 
+fn apply_range_style(range: &Range, state: &mut WorkbookState, style: StyleData) -> PyResult<()> {
+    state.ensure_formula_groups()?;
+    state.validate_formula_group_change(
+        range.sheet,
+        range.first_row,
+        range.first_column,
+        range.last_row,
+        range.last_column,
+        false,
+    )?;
+    for row in range.first_row..=range.last_row {
+        for column in range.first_column..=range.last_column {
+            state
+                .styles
+                .insert((range.sheet, row, column), style.clone());
+        }
+    }
+    Ok(())
+}
+
 fn prepare_write_range(
     state: &mut WorkbookState,
     sheet: usize,
@@ -9030,23 +9078,20 @@ impl Range {
         self.state.borrow().ensure_writable()?;
         let style = style.resolve_full();
         let mut state = self.state.borrow_mut();
-        state.ensure_formula_groups()?;
-        state.validate_formula_group_change(
-            self.sheet,
-            self.first_row,
-            self.first_column,
-            self.last_row,
-            self.last_column,
-            false,
-        )?;
-        for row in self.first_row..=self.last_row {
-            for column in self.first_column..=self.last_column {
-                state
-                    .styles
-                    .insert((self.sheet, row, column), style.clone());
-            }
-        }
-        Ok(())
+        apply_range_style(self, &mut state, style)
+    }
+
+    fn set_named_style(&self, name: String) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
+        let style = self
+            .state
+            .borrow()
+            .named_styles
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
+        let mut state = self.state.borrow_mut();
+        apply_range_style(self, &mut state, style)
     }
 
     fn patch_style(&self, style: &Style) -> PyResult<()> {
@@ -9842,6 +9887,8 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<RowBatch>()?;
     module.add_class::<BatchScanner>()?;
     module.add_function(wrap_pyfunction!(scan_batches, module)?)?;
+    module.add_class::<Unset>()?;
+    module.add("UNSET", Py::new(py, Unset)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_class::<ReadWorkbook>()?;
     module.add_class::<Workbook>()?;

@@ -1,7 +1,7 @@
 # 24: Patch Style и named styles
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 23, 47
 
 ## What to build
@@ -32,6 +32,17 @@ Blocked by: 23, 47
 ## Blocking questions
 
 - [47 Q1 — стили](47-public-api-decisions.md#q1--вложенные-стили).
+
+## Answer
+
+Добавлены публичный `UNSET`, `Range.set_named_style()` и registry named styles
+для `Workbook.open_edit()` / `open_edit_bytes()`. `UNSET` сохраняет поле без
+изменения, а `None` по-прежнему сбрасывает его; неизвестное имя не меняет Range.
+
+## Checks
+
+- `cargo check`
+- `uv run pytest tests/e2e/test_installed_workbook.py tests/e2e/test_installed_typing.py -q`
 
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
