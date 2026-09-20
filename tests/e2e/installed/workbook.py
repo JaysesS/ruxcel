@@ -405,7 +405,7 @@ def test_open_edit_resolves_renamed_worksheet_part() -> None:
     worksheet = workbook.worksheet("Report")
 
     # Assert
-    assert worksheet.cell("B1").link == "https://example.com"
+    assert worksheet.cell("B1").link.url == "https://example.com"
     assert worksheet.column_width("A") is not None
     assert worksheet.row_height(1) == 30
     assert worksheet.table("Items").name == "Items"
@@ -666,7 +666,7 @@ def test_open_edit_insert_rows_updates_ooxml() -> None:
     assert reopened.cell("A2").type is ruxcel.CellType.EMPTY
     assert reopened.cell("A3").number == 1
     assert reopened.cell("A4").formula.expression == "=A3"
-    assert reopened.cell("B4").link == "https://example.com"
+    assert reopened.cell("B4").link.url == "https://example.com"
     assert reopened.row_height(4) == 30
     assert reopened.table("Items").top_left.value == "Item"
 
@@ -819,7 +819,7 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
 
     # Assert
     assert worksheet.cell("A2").number == 1
-    assert worksheet.cell("B2").link == "https://example.com"
+    assert worksheet.cell("B2").link.url == "https://example.com"
     assert worksheet.cell("A3").number == 2
     assert worksheet.cell("B3").formula.expression == "=1"
     font = worksheet.cell("B3").style.font
@@ -976,8 +976,8 @@ def test_template_repeats_rows() -> None:
     assert result.cell("B1").number == 3
     assert result.cell("A2").value == "Lin"
     assert result.cell("B2").number == 5
-    assert result.cell("C1").link == "https://example.com"
-    assert result.cell("C2").link == "https://example.com"
+    assert result.cell("C1").link.url == "https://example.com"
+    assert result.cell("C2").link.url == "https://example.com"
     assert result.cell("A3").value == "Total: 8"
     assert single.worksheet("Report").cell("A2").value == "Total: 3"
     assert empty.worksheet("Report").cell("A1").value == "Total: 0"
@@ -1001,7 +1001,7 @@ def test_worksheet_writes_links_and_excel_errors() -> None:
     worksheet = workbook.add_worksheet("Report")
 
     # Act
-    worksheet.write("A1", link="https://example.com")
+    worksheet.write("A1", link=ruxcel.Link("https://example.com", "Example"))
     worksheet.write("A2", error=ruxcel.ExcelError.NA)
     result = workbook.to_bytes()
     reopened = ruxcel.Workbook.open_read_bytes(result)
@@ -1009,8 +1009,10 @@ def test_worksheet_writes_links_and_excel_errors() -> None:
     # Assert
     assert worksheet.cell("A1").type is ruxcel.CellType.LINK
     assert worksheet.cell("A1").value == "https://example.com"
-    assert worksheet.cell("A1").link == "https://example.com"
-    assert reopened.worksheet("Report").cell("A1").link == "https://example.com"
+    assert worksheet.cell("A1").link.url == "https://example.com"
+    assert worksheet.cell("A1").link.display_text == "Example"
+    assert reopened.worksheet("Report").cell("A1").link.url == "https://example.com"
+    assert reopened.worksheet("Report").cell("A1").link.display_text == "Example"
     assert worksheet.cell("A2").type is ruxcel.CellType.ERROR
     assert worksheet.cell("A2").value == "#N/A"
     assert worksheet.cell("A2").error is ruxcel.ExcelError.NA
@@ -1136,7 +1138,7 @@ def test_open_edit_adds_missing_cells_for_all_value_types() -> None:
     assert reopened.cell("A2").date == date(2026, 9, 7)
     assert reopened.cell("B2").datetime == datetime.combine(date(2026, 9, 7), time(12, 30))
     assert reopened.cell("C2").formula.expression == "=1+1"
-    assert reopened.cell("D2").link == "https://example.com"
+    assert reopened.cell("D2").link.url == "https://example.com"
     assert reopened.cell("E2").error is ruxcel.ExcelError.NA
     with ZipFile(BytesIO(result)) as archive:
         sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
@@ -1260,7 +1262,7 @@ def test_worksheet_serializes_direct_style_for_created_and_edited_cells() -> Non
     assert reopened_created.cell("E6").type is ruxcel.CellType.NUMBER
     assert reopened_created.cell("F6").type is ruxcel.CellType.NUMBER
     assert reopened_created.cell("G6").formula.expression == "=1"
-    assert reopened_created.cell("H6").link == "https://example.com"
+    assert reopened_created.cell("H6").link.url == "https://example.com"
     assert reopened_created.cell("I6").error is ruxcel.ExcelError.NA
     assert reopened_edited.cell("A1").value == "after"
     for package in packages:
@@ -1589,7 +1591,7 @@ def test_scan_batches_preserves_gaps_and_link_metadata(tmp_path: Path) -> None:
     assert plain[0].rows[1][0].value == ""
     assert plain[1].rows[0][1].type is ruxcel.CellType.TEXT
     assert linked[0].rows[2][1].type is ruxcel.CellType.LINK
-    assert linked[0].rows[2][1].link == "https://example.com"
+    assert linked[0].rows[2][1].link.url == "https://example.com"
 
 
 def test_scan_batches_reads_formula_and_closes_early() -> None:

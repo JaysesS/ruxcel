@@ -1,7 +1,7 @@
 # 20: Link и ExcelError values
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 15
 
 ## What to build
@@ -35,3 +35,8 @@ Link хранится как URL String (src/lib.rs:244, :6007); нет display 
 [47 Q2](47-public-api-decisions.md#q2--formula-link-и-template-options)
 определяет `Link(url, display_text=None)`; остаётся только техническая
 зависимость 15.
+
+## Answer
+
+Добавлен immutable `Link(url, display_text=None)`. Строковый shorthand сохранён;
+Link и ExcelError проходят XLSX round-trip через typed accessors.

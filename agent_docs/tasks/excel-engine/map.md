@@ -11,7 +11,7 @@
 
 - [18: Date и datetime values](issues/18-date-and-datetime-values.md) — resolved; проверены 1900/1904, microseconds и invalid serials.
 - [19: Formula values](issues/19-formula-values.md) — resolved; проверены Formula/cache и formula groups.
-- [20: Link и ExcelError values](issues/20-link-and-excel-error-values.md) — ready-for-agent.
+- [20: Link и ExcelError values](issues/20-link-and-excel-error-values.md) — resolved; Link value object и ExcelError verified.
 - [21: Минимальное редактирование открытого XLSX](issues/21-open-edit-and-patch-basic-values.md) — ready-for-agent.
 - [25: Размеры строк/колонок и freeze panes](issues/25-layout-dimensions-and-freeze-panes.md) — ready-for-agent.
 - [26: Merge и unmerge](issues/26-merge-and-unmerge.md) — ready-for-agent.

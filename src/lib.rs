@@ -32,7 +32,8 @@ use pyo3_arrow::PyTable;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader as XmlReader;
 use rust_xlsxwriter::{
-    Color, Format, Formula, Table, TableColumn, TableFunction, Workbook as XlsxWorkbook, XlsxError,
+    Color, Format, Formula, Table, TableColumn, TableFunction, Url, Workbook as XlsxWorkbook,
+    XlsxError,
 };
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -275,7 +276,7 @@ enum CellValue {
     Date(DateValue),
     DateTime(DateTimeValue),
     Formula(String),
-    Link(String),
+    Link(LinkValue),
     Error(&'static str),
 }
 
@@ -292,6 +293,13 @@ enum CachedValue {
 struct FormulaValue {
     expression: String,
     cached_value: Option<CachedValue>,
+}
+
+#[pyclass(name = "Link", skip_from_py_object)]
+#[derive(Clone)]
+struct LinkValue {
+    url: String,
+    display_text: Option<String>,
 }
 
 #[derive(Clone)]
@@ -339,7 +347,7 @@ struct Cell {
     date: Option<DateValue>,
     datetime: Option<DateTimeValue>,
     formula: Option<String>,
-    link: Option<String>,
+    link: Option<LinkValue>,
     error: Option<&'static str>,
     style: StyleData,
     position: (usize, usize, usize),
@@ -366,7 +374,7 @@ struct BatchCell {
     datetime: Option<DateTimeValue>,
     formula: Option<String>,
     cached_value: Option<String>,
-    link: Option<String>,
+    link: Option<LinkValue>,
     error: Option<&'static str>,
     kind: &'static str,
 }
@@ -1684,7 +1692,7 @@ impl BatchCell {
         self.cached_value.is_some()
     }
     #[getter]
-    fn link(&self) -> PyResult<String> {
+    fn link(&self) -> PyResult<LinkValue> {
         self.link
             .clone()
             .ok_or_else(|| PyTypeError::new_err("cell is not LINK"))
@@ -2082,15 +2090,17 @@ impl Workbook {
                             }
                         }
                         CellValue::Link(value) => {
+                            let url = Url::new(value.url.as_str())
+                                .set_text(value.display_text.as_deref().unwrap_or(&value.url));
                             if let Some(style) = style {
                                 worksheet.write_url_with_format(
                                     row as u32,
                                     column as u16,
-                                    value.as_str(),
+                                    url,
                                     &xlsx_format(style),
                                 )?;
                             } else {
-                                worksheet.write_url(row as u32, column as u16, value.as_str())?;
+                                worksheet.write_url(row as u32, column as u16, url)?;
                             }
                         }
                         CellValue::Error(value) => {
@@ -2273,8 +2283,18 @@ impl WorkbookState {
                 }
             }
 
-            for (row, column, target) in read_links(bytes, &parts[worksheet])? {
-                values.insert((worksheet, row, column), CellValue::Link(target));
+            for (row, column, url) in read_links(bytes, &parts[worksheet])? {
+                let display_text =
+                    values
+                        .get(&(worksheet, row, column))
+                        .and_then(|value| match value {
+                            CellValue::Text(text) if text != &url => Some(text.clone()),
+                            _ => None,
+                        });
+                values.insert(
+                    (worksheet, row, column),
+                    CellValue::Link(LinkValue { url, display_text }),
+                );
             }
             let (columns, rows, panes) = read_layout(bytes, &parts[worksheet])?;
             column_widths.extend(
@@ -2917,8 +2937,8 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                 )?;
                 match value {
                     CellValue::Link(target) => {
-                        let link = if target.starts_with('#') {
-                            format!("location=\"{}\"", xml_escape_attribute(target))
+                        let link = if target.url.starts_with('#') {
+                            format!("location=\"{}\"", xml_escape_attribute(&target.url))
                         } else {
                             let id = link_ids
                                 .get(&(worksheet, row, column))
@@ -3559,7 +3579,7 @@ fn patch_xlsx_links(
         .patches
         .iter()
         .filter_map(|(position, value)| match value {
-            CellValue::Link(target) if !target.starts_with('#') => Some((*position, target)),
+            CellValue::Link(target) if !target.url.starts_with('#') => Some((*position, target)),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -3568,7 +3588,7 @@ fn patch_xlsx_links(
     let mut ids = HashMap::new();
     let mut parts = HashMap::new();
     for (sheet, group) in &links.into_iter().fold(
-        HashMap::<usize, Vec<((usize, usize, usize), &String)>>::new(),
+        HashMap::<usize, Vec<((usize, usize, usize), &LinkValue)>>::new(),
         |mut groups, (position, target)| {
             groups
                 .entry(position.0)
@@ -3600,7 +3620,7 @@ fn patch_xlsx_links(
                 &mut relationships,
                 &format!(
                     "<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>",
-                    xml_escape_attribute(target)
+                    xml_escape_attribute(&target.url)
                 ),
             )?;
             ids.insert(*position, id);
@@ -3820,7 +3840,7 @@ fn patch_cell(
         ),
         CellValue::Link(value) => format!(
             "<c r=\"{reference}\"{style} t=\"inlineStr\"><is>{}</is></c>",
-            inline_text(value)
+            inline_text(value.display_text.as_deref().unwrap_or(&value.url))
         ),
         CellValue::Error(value) => {
             format!("<c r=\"{reference}\"{style} t=\"e\"><v>{value}</v></c>")
@@ -5160,7 +5180,7 @@ impl Worksheet {
                 kind: "FORMULA",
             },
             Some(CellValue::Link(link)) => Cell {
-                value: link.clone(),
+                value: link.url.clone(),
                 number: None,
                 boolean: None,
                 date: None,
@@ -5254,7 +5274,7 @@ impl Worksheet {
             "formula" if value.is_none() => CellValue::Blank,
             "formula" => CellValue::Formula(value.extract::<String>()?),
             "link" if value.is_none() => CellValue::Blank,
-            "link" => CellValue::Link(value.extract::<String>()?),
+            "link" => CellValue::Link(link_from_python(&value)?),
             "error" if value.is_none() => CellValue::Blank,
             "error" => CellValue::Error(error_from_python(&value)?),
             _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
@@ -5931,7 +5951,10 @@ fn link_batch_cell(link: &str) -> BatchCell {
         datetime: None,
         formula: None,
         cached_value: None,
-        link: Some(link.to_owned()),
+        link: Some(LinkValue {
+            url: link.to_owned(),
+            display_text: None,
+        }),
         error: None,
         kind: "LINK",
     }
@@ -7448,6 +7471,16 @@ fn date_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateValue> {
     })
 }
 
+fn link_from_python(value: &Bound<'_, PyAny>) -> PyResult<LinkValue> {
+    if let Ok(link) = value.extract::<PyRef<'_, LinkValue>>() {
+        return Ok(link.clone());
+    }
+    Ok(LinkValue {
+        url: value.extract()?,
+        display_text: None,
+    })
+}
+
 fn datetime_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateTimeValue> {
     datetime_from_python_in_timezone(value, "UTC")
 }
@@ -7626,6 +7659,25 @@ impl FormulaValue {
 }
 
 #[pymethods]
+impl LinkValue {
+    #[new]
+    #[pyo3(signature = (url, display_text=None))]
+    fn new(url: String, display_text: Option<String>) -> Self {
+        Self { url, display_text }
+    }
+
+    #[getter]
+    fn url(&self) -> String {
+        self.url.clone()
+    }
+
+    #[getter]
+    fn display_text(&self) -> Option<String> {
+        self.display_text.clone()
+    }
+}
+
+#[pymethods]
 impl Cell {
     #[getter]
     fn value(&self) -> String {
@@ -7777,7 +7829,7 @@ impl Cell {
     }
 
     #[getter]
-    fn link(&self) -> PyResult<String> {
+    fn link(&self) -> PyResult<LinkValue> {
         self.link
             .clone()
             .ok_or_else(|| PyTypeError::new_err("cell.link: cell is not LINK"))
@@ -8076,6 +8128,7 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ExcelTable>()?;
     module.add_class::<Template>()?;
     module.add_class::<FormulaValue>()?;
+    module.add_class::<LinkValue>()?;
     module.add_class::<Style>()?;
     module.add_class::<Font>()?;
     module.add_class::<Worksheet>()?;

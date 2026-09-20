@@ -46,7 +46,7 @@ assert_type(cell.number, float)
 assert_type(cell.boolean, bool)
 assert_type(cell.date, date)
 assert_type(cell.datetime, datetime)
-assert_type(cell.link, str)
+assert_type(cell.link, ruxcel.Link)
 assert_type(cell.error, ruxcel.ExcelError)
 assert_type(cell.style, ruxcel.Style)
 formula = worksheet.cell("A10").formula
