@@ -460,6 +460,17 @@ def _replace_sheet_xml(data: bytes, replace: Callable[[str], str]) -> bytes:
     return output.getvalue()
 
 
+def _replace_zip_part(data: bytes, part: str, replace: Callable[[str], str]) -> bytes:
+    output = BytesIO()
+    with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
+        for item in source.infolist():
+            content = source.read(item)
+            if item.filename == part:
+                content = replace(content.decode()).encode()
+            result.writestr(item, content)
+    return output.getvalue()
+
+
 def _with_date_1904(data: bytes) -> bytes:
     output = BytesIO()
     with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
@@ -1232,7 +1243,10 @@ def test_worksheet_applies_direct_number_formats() -> None:
 
 def test_worksheet_serializes_direct_style_for_created_and_edited_cells() -> None:
     # Arrange
-    style = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True, color="#8c0671"))
+    style = ruxcel.Style(
+        number_format="0.000",
+        font=ruxcel.Font(bold=True, color=ruxcel.Color.hex("#8c0671")),
+    )
     created = ruxcel.Workbook.new()
     created_sheet = created.add_worksheet("Report")
     created_sheet.write("A6", text="bobik", style=style)
@@ -1315,7 +1329,7 @@ def test_cell_patches_and_resets_number_format() -> None:
         number=1,
         style=ruxcel.Style(
             number_format="0.000",
-            font=ruxcel.Font(bold=True, color="#112233"),
+            font=ruxcel.Font(bold=True, color=ruxcel.Color.hex("#112233")),
         ),
     )
 
@@ -1329,13 +1343,18 @@ def test_cell_patches_and_resets_number_format() -> None:
     font = worksheet.cell("A1").style.font
     assert font is not None
     assert font.bold is True
-    assert font.color == "#112233"
+    assert font.color is not None
+    assert str(font.color) == "#112233"
 
 
 def test_cell_patches_nested_font_values() -> None:
     # Arrange
     worksheet = ruxcel.Workbook.new().add_worksheet("Report")
-    worksheet.write("A1", number=1, style=ruxcel.Style(font=ruxcel.Font(color="#112233")))
+    worksheet.write(
+        "A1",
+        number=1,
+        style=ruxcel.Style(font=ruxcel.Font(color=ruxcel.Color.hex("#112233"))),
+    )
 
     # Act
     worksheet.cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
@@ -1344,7 +1363,134 @@ def test_cell_patches_nested_font_values() -> None:
     font = worksheet.cell("A1").style.font
     assert font is not None
     assert font.bold is True
-    assert font.color == "#112233"
+    assert font.color is not None
+    assert str(font.color) == "#112233"
+
+
+def test_worksheet_round_trips_full_direct_style_and_formula_cache() -> None:
+    # Arrange
+    color = ruxcel.Color.rgba(17, 34, 51, 1.0)
+    style = ruxcel.Style(
+        number_format="0.000",
+        font=ruxcel.Font(
+            name="Arial",
+            size=12,
+            bold=True,
+            italic=True,
+            underline="single",
+            strike=True,
+            color=color,
+        ),
+        fill=ruxcel.Fill(pattern="solid", color=color),
+        border=ruxcel.Border(left=ruxcel.BorderSide(style="thin", color=color)),
+        alignment=ruxcel.Alignment(horizontal="center", wrap=True, indent=2, rotation=45),
+    )
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write("A1", number=1, style=style)
+    worksheet.write("A2", number=1, style=style)
+    worksheet.write("A2", money=2)
+    worksheet.write("B1", formula=ruxcel.Formula("=1+1", ""))
+    worksheet.write("B2", formula=ruxcel.Formula("=TRUE", True))
+    worksheet.write("B3", formula=ruxcel.Formula("=NA()", ruxcel.ExcelError.NA))
+    worksheet.write("B4", formula=ruxcel.Formula("=1", 1))
+    worksheet.write("B5", formula=ruxcel.Formula("=1"))
+
+    # Act
+    editable = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    editable_sheet = editable.worksheet("Report")
+    editable_sheet.write("A1", number=2)
+    restored = ruxcel.Workbook.open_read_bytes(editable.to_bytes()).worksheet("Report")
+
+    # Assert
+    direct = restored.cell("A1").style
+    assert direct.number_format == "0.000"
+    assert direct.font is not None
+    assert direct.font.name == "Arial"
+    assert direct.font.size == 12
+    assert direct.font.bold is True
+    assert direct.font.italic is True
+    assert direct.font.underline == "single"
+    assert direct.font.strike is True
+    assert direct.font.color is not None
+    assert str(direct.font.color) == "#112233"
+    assert direct.fill is not None
+    assert direct.fill.pattern == "solid"
+    assert direct.border is not None
+    assert direct.border.left is not None
+    assert direct.border.left.style == "thin"
+    assert direct.alignment is not None
+    assert direct.alignment.horizontal == "center"
+    assert direct.alignment.wrap is True
+    assert direct.alignment.indent == 2
+    assert direct.alignment.rotation == 45
+    semantic = restored.cell("A2").style
+    assert semantic.number_format == "$#,##0.00"
+    assert semantic.font is not None
+    assert semantic.font.name == "Arial"
+    assert semantic.fill is not None
+    assert semantic.fill.pattern == "solid"
+    formula = restored.cell("B1").formula
+    assert formula.has_cached_value is True
+    assert formula.cached_value == ""
+    assert restored.cell("B2").formula.cached_value is True
+    assert restored.cell("B3").formula.cached_value is ruxcel.ExcelError.NA
+    assert restored.cell("B4").formula.cached_value == 1
+    assert restored.cell("B5").formula.has_cached_value is False
+    with pytest.raises(TypeError):
+        ruxcel.Fill(colro=color)
+
+
+@pytest.mark.parametrize(
+    ("replacement", "expected"),
+    [
+        ('indexed="10"', "#FF0000"),
+        ('theme="4" tint="-0.5"', None),
+    ],
+)
+def test_worksheet_normalizes_and_preserves_source_style_colors(
+    replacement: str, expected: str | None
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.write(
+        "A1",
+        number=1,
+        style=ruxcel.Style(font=ruxcel.Font(color=ruxcel.Color.hex("#FF0000"))),
+    )
+    fixture = _replace_zip_part(
+        workbook.to_bytes(),
+        "xl/styles.xml",
+        lambda xml: xml.replace('rgb="FFFF0000"', replacement),
+    )
+    editable = ruxcel.Workbook.open_edit_bytes(fixture)
+    cell = editable.worksheet("Report").cell("A1")
+
+    # Act
+    color = cell.style.font.color
+    cell.patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    patched = editable.to_bytes()
+    cell.set_style(cell.style)
+    materialized = editable.to_bytes()
+
+    # Assert
+    assert color is not None
+    assert str(color) == expected or (expected is None and str(color).startswith("#"))
+    with ZipFile(BytesIO(patched)) as archive:
+        assert replacement.encode() in archive.read("xl/styles.xml")
+    with ZipFile(BytesIO(materialized)) as archive:
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
+    cell_xml = next(element for element in sheet.iter() if element.attrib.get("r") == "A1")
+    formats = next(element for element in styles if element.tag.endswith("cellXfs"))
+    fonts = next(element for element in styles if element.tag.endswith("fonts"))
+    materialized_font = fonts[int(formats[int(cell_xml.attrib["s"])].attrib["fontId"])]
+    assert replacement not in ElementTree.tostring(materialized_font, encoding="unicode")
+    assert any(
+        element.tag.endswith("color") and element.attrib.get("rgb", "").startswith("FF")
+        for element in materialized_font
+    )
 
 
 def test_worksheet_serializes_layout_and_freeze_panes() -> None:

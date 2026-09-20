@@ -10,13 +10,24 @@ import pyarrow
 import ruxcel
 
 options = ruxcel.OpenOptions(warn_on_unsupported_artifacts=False)
-font = ruxcel.Font(bold=True, color="#112233")
-style = ruxcel.Style(number_format="0.00", font=font)
+color = ruxcel.Color.hex("#112233")
+font = ruxcel.Font(bold=True, color=color)
+style = ruxcel.Style(
+    number_format="0.00",
+    font=font,
+    fill=ruxcel.Fill(pattern="solid", color=color),
+    border=ruxcel.Border(left=ruxcel.BorderSide(style="thin", color=color)),
+    alignment=ruxcel.Alignment(horizontal="center", wrap=True),
+)
 assert_type(font.bold, bool | None)
-assert_type(font.color, str | None)
+assert_type(font.color, ruxcel.Color | None)
 assert_type(style.number_format, str | None)
 assert_type(style.font, ruxcel.Font | None)
+assert_type(style.fill, ruxcel.Fill | None)
+assert_type(style.border, ruxcel.Border | None)
+assert_type(style.alignment, ruxcel.Alignment | None)
 assert_type(style.apply(ruxcel.Style()), ruxcel.Style)
+assert_type(ruxcel.Style.default(), ruxcel.Style)
 
 workbook = ruxcel.Workbook.new(named_styles={"number": style})
 assert_type(workbook, ruxcel.Workbook)
@@ -35,6 +46,7 @@ worksheet.write("A7", date=date(2026, 9, 8))
 worksheet.write("A8", datetime=datetime(2026, 9, 8, 12, 0, tzinfo=UTC))
 worksheet.write("A9", time=time(12, 0))
 worksheet.write("A10", formula="=1+1")
+worksheet.write("A10", formula=ruxcel.Formula("=1+1", 2))
 worksheet.write("A11", link="https://example.com")
 worksheet.write("A12", error=ruxcel.ExcelError.NA)
 

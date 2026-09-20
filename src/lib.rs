@@ -32,8 +32,8 @@ use pyo3_arrow::PyTable;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader as XmlReader;
 use rust_xlsxwriter::{
-    Color, Format, Formula, Table, TableColumn, TableFunction, Url, Workbook as XlsxWorkbook,
-    XlsxError,
+    Color as XlsxColor, Format, Formula, Table, TableColumn, TableFunction, Url,
+    Workbook as XlsxWorkbook, XlsxError,
 };
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -66,6 +66,8 @@ struct WorkbookState {
     values: HashMap<(usize, usize, usize), CellValue>,
     patches: HashMap<(usize, usize, usize), CellValue>,
     styles: HashMap<(usize, usize, usize), StyleData>,
+    source_styles: HashMap<(usize, usize, usize), StyleData>,
+    source_style_ids: CellStyleIds,
     named_styles: HashMap<String, StyleData>,
     column_widths: HashMap<(usize, usize), f64>,
     row_heights: HashMap<(usize, usize), f64>,
@@ -78,6 +80,7 @@ struct WorkbookState {
     formula_groups: Vec<FormulaGroup>,
     formula_group_source: Option<Vec<u8>>,
     formula_caches: HashMap<(usize, usize, usize), CachedValue>,
+    formula_cache_absent: HashSet<(usize, usize, usize)>,
     row_insertions: Vec<(usize, usize, usize)>,
     read_only: bool,
     requires_commit: bool,
@@ -218,20 +221,63 @@ struct TemplateBlock {
 }
 
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
+type DirectStyles = HashMap<(usize, usize, usize), StyleData>;
 type CellStyleIds = HashMap<(usize, usize, usize), usize>;
 type LinkRelationshipIds = HashMap<(usize, usize, usize), String>;
 type LinkRelationshipParts = HashMap<usize, String>;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 struct StyleData {
     number_format: String,
     font: FontData,
+    fill: FillData,
+    border: BorderData,
+    alignment: AlignmentData,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 struct FontData {
+    name: String,
+    size: f64,
     bold: bool,
+    italic: bool,
+    underline: Option<String>,
+    strike: bool,
     color: Option<String>,
+    source_color: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct FillData {
+    pattern: Option<String>,
+    color: Option<String>,
+    source_color: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct BorderSideData {
+    style: Option<String>,
+    color: Option<String>,
+    source_color: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct BorderData {
+    left: BorderSideData,
+    right: BorderSideData,
+    top: BorderSideData,
+    bottom: BorderSideData,
+    diagonal: BorderSideData,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct AlignmentData {
+    horizontal: Option<String>,
+    vertical: Option<String>,
+    wrap: bool,
+    shrink: bool,
+    indent: u32,
+    rotation: i16,
 }
 
 #[derive(Clone)]
@@ -243,7 +289,12 @@ enum NumberFormatPatch {
 
 #[derive(Clone)]
 struct FontPatch {
+    name: Option<Option<String>>,
+    size: Option<Option<f64>>,
     bold: Option<Option<bool>>,
+    italic: Option<Option<bool>>,
+    underline: Option<Option<String>>,
+    strike: Option<Option<bool>>,
     color: Option<Option<String>>,
 }
 
@@ -254,6 +305,71 @@ enum FontStylePatch {
     Set(FontPatch),
 }
 
+#[derive(Clone)]
+struct FillPatch {
+    pattern: Option<Option<String>>,
+    color: Option<Option<String>>,
+}
+
+#[derive(Clone)]
+enum FillStylePatch {
+    Unset,
+    Reset,
+    Set(FillPatch),
+}
+
+#[derive(Clone)]
+struct BorderSidePatch {
+    style: Option<Option<String>>,
+    color: Option<Option<String>>,
+}
+
+#[derive(Clone)]
+enum BorderSideStylePatch {
+    Unset,
+    Reset,
+    Set(BorderSidePatch),
+}
+
+#[derive(Clone)]
+struct BorderPatch {
+    left: BorderSideStylePatch,
+    right: BorderSideStylePatch,
+    top: BorderSideStylePatch,
+    bottom: BorderSideStylePatch,
+    diagonal: BorderSideStylePatch,
+}
+
+#[derive(Clone)]
+enum BorderStylePatch {
+    Unset,
+    Reset,
+    Set(Box<BorderPatch>),
+}
+
+#[derive(Clone)]
+struct AlignmentPatch {
+    horizontal: Option<Option<String>>,
+    vertical: Option<Option<String>>,
+    wrap: Option<Option<bool>>,
+    shrink: Option<Option<bool>>,
+    indent: Option<Option<u32>>,
+    rotation: Option<Option<i16>>,
+}
+
+#[derive(Clone)]
+enum AlignmentStylePatch {
+    Unset,
+    Reset,
+    Set(AlignmentPatch),
+}
+
+#[pyclass(name = "Color", skip_from_py_object)]
+#[derive(Clone)]
+struct ColorValue {
+    value: String,
+}
+
 #[pyclass(skip_from_py_object)]
 #[derive(Clone)]
 struct Font {
@@ -262,9 +378,36 @@ struct Font {
 
 #[pyclass(skip_from_py_object)]
 #[derive(Clone)]
+struct Fill {
+    patch: FillPatch,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct BorderSide {
+    patch: BorderSidePatch,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct Border {
+    patch: BorderPatch,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
+struct Alignment {
+    patch: AlignmentPatch,
+}
+
+#[pyclass(skip_from_py_object)]
+#[derive(Clone)]
 struct Style {
     patch: NumberFormatPatch,
     font: FontStylePatch,
+    fill: FillStylePatch,
+    border: BorderStylePatch,
+    alignment: AlignmentStylePatch,
 }
 
 #[derive(Clone)]
@@ -427,6 +570,8 @@ impl Workbook {
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
+                source_styles: HashMap::new(),
+                source_style_ids: HashMap::new(),
                 named_styles: styles,
                 column_widths: HashMap::new(),
                 row_heights: HashMap::new(),
@@ -439,6 +584,7 @@ impl Workbook {
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 formula_caches: HashMap::new(),
+                formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
                 read_only: false,
                 requires_commit: false,
@@ -1288,6 +1434,11 @@ fn render_template_block(
         block,
         items.len(),
     )?;
+    state.formula_cache_absent = template_repeat_set(
+        std::mem::take(&mut state.formula_cache_absent),
+        block,
+        items.len(),
+    )?;
     state.row_heights =
         template_repeat_row_entries(std::mem::take(&mut state.row_heights), block, items.len())?;
     state.clears = template_repeat_set(std::mem::take(&mut state.clears), block, items.len())?;
@@ -1821,11 +1972,28 @@ fn scan_batches(
     })
 }
 
+fn validate_kwargs(kwargs: Option<&Bound<'_, PyDict>>, allowed: &[&str]) -> PyResult<()> {
+    let Some(kwargs) = kwargs else { return Ok(()) };
+    for (name, _) in kwargs.iter() {
+        let name = name.extract::<String>()?;
+        if !allowed.contains(&name.as_str()) {
+            return Err(PyTypeError::new_err(format!(
+                "unexpected keyword argument: {name}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[pymethods]
 impl Style {
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        validate_kwargs(
+            kwargs,
+            &["number_format", "font", "fill", "border", "alignment"],
+        )?;
         let patch = match kwargs.and_then(|kwargs| kwargs.get_item("number_format").ok().flatten())
         {
             None => NumberFormatPatch::Unset,
@@ -1845,7 +2013,33 @@ impl Style {
             Some(value) if value.is_none() => FontStylePatch::Reset,
             Some(value) => FontStylePatch::Set(value.extract::<PyRef<'_, Font>>()?.patch.clone()),
         };
-        Ok(Self { patch, font })
+        let fill = match kwargs.and_then(|kwargs| kwargs.get_item("fill").ok().flatten()) {
+            None => FillStylePatch::Unset,
+            Some(value) if value.is_none() => FillStylePatch::Reset,
+            Some(value) => FillStylePatch::Set(value.extract::<PyRef<'_, Fill>>()?.patch.clone()),
+        };
+        let border = match kwargs.and_then(|kwargs| kwargs.get_item("border").ok().flatten()) {
+            None => BorderStylePatch::Unset,
+            Some(value) if value.is_none() => BorderStylePatch::Reset,
+            Some(value) => BorderStylePatch::Set(Box::new(
+                value.extract::<PyRef<'_, Border>>()?.patch.clone(),
+            )),
+        };
+        let alignment = match kwargs.and_then(|kwargs| kwargs.get_item("alignment").ok().flatten())
+        {
+            None => AlignmentStylePatch::Unset,
+            Some(value) if value.is_none() => AlignmentStylePatch::Reset,
+            Some(value) => {
+                AlignmentStylePatch::Set(value.extract::<PyRef<'_, Alignment>>()?.patch.clone())
+            }
+        };
+        Ok(Self {
+            patch,
+            font,
+            fill,
+            border,
+            alignment,
+        })
     }
 
     #[getter]
@@ -1870,11 +2064,55 @@ impl Style {
         }
     }
 
+    #[getter]
+    fn fill(&self) -> Option<Fill> {
+        match &self.fill {
+            FillStylePatch::Unset => None,
+            FillStylePatch::Reset => Some(Fill {
+                patch: full_fill_patch(&default_fill()),
+            }),
+            FillStylePatch::Set(patch) => Some(Fill {
+                patch: patch.clone(),
+            }),
+        }
+    }
+
+    #[getter]
+    fn border(&self) -> Option<Border> {
+        match &self.border {
+            BorderStylePatch::Unset => None,
+            BorderStylePatch::Reset => Some(Border {
+                patch: full_border_patch(&default_border()),
+            }),
+            BorderStylePatch::Set(patch) => Some(Border {
+                patch: (**patch).clone(),
+            }),
+        }
+    }
+
+    #[getter]
+    fn alignment(&self) -> Option<Alignment> {
+        match &self.alignment {
+            AlignmentStylePatch::Unset => None,
+            AlignmentStylePatch::Reset => Some(Alignment {
+                patch: full_alignment_patch(&default_alignment()),
+            }),
+            AlignmentStylePatch::Set(patch) => Some(Alignment {
+                patch: patch.clone(),
+            }),
+        }
+    }
+
+    #[staticmethod]
+    fn default() -> Self {
+        let data = default_style();
+        Self::from_full(&data)
+    }
+
     fn apply(&self, patch: &Style) -> Self {
         let data = patch.apply_to(self.resolve_full());
         Self {
-            patch: NumberFormatPatch::Set(data.number_format.clone()),
-            font: FontStylePatch::Set(full_font_patch(&data.font)),
+            ..Self::from_full(&data)
         }
     }
 }
@@ -1884,7 +2122,21 @@ impl Font {
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        validate_kwargs(
+            kwargs,
+            &[
+                "name",
+                "size",
+                "bold",
+                "italic",
+                "underline",
+                "strike",
+                "color",
+            ],
+        )?;
         let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        let name = optional_string(value("name"), "Font: name", true)?;
+        let size = optional_number(value("size"), "Font: size", true)?;
         let bold = value("bold")
             .map(|item| {
                 if item.is_none() {
@@ -1894,18 +2146,43 @@ impl Font {
                 }
             })
             .transpose()?;
+        let italic = optional_bool(value("italic"))?;
+        let underline = optional_enum(
+            value("underline"),
+            "Font: underline",
+            &["single", "double", "singleAccounting", "doubleAccounting"],
+        )?;
+        let strike = optional_bool(value("strike"))?;
         let color = value("color")
             .map(|item| {
                 if item.is_none() {
                     Ok(None)
                 } else {
-                    item.extract::<String>().map(Some)
+                    color_from_python(&item).map(Some)
                 }
             })
             .transpose()?;
         Ok(Self {
-            patch: FontPatch { bold, color },
+            patch: FontPatch {
+                name,
+                size,
+                bold,
+                italic,
+                underline,
+                strike,
+                color,
+            },
         })
+    }
+
+    #[getter]
+    fn name(&self) -> Option<String> {
+        self.patch.name.clone().flatten()
+    }
+
+    #[getter]
+    fn size(&self) -> Option<f64> {
+        self.patch.size.flatten()
     }
 
     #[getter]
@@ -1914,12 +2191,246 @@ impl Font {
     }
 
     #[getter]
-    fn color(&self) -> Option<String> {
-        self.patch.color.clone().flatten()
+    fn italic(&self) -> Option<bool> {
+        self.patch.italic.flatten()
+    }
+
+    #[getter]
+    fn underline(&self) -> Option<String> {
+        self.patch.underline.clone().flatten()
+    }
+
+    #[getter]
+    fn strike(&self) -> Option<bool> {
+        self.patch.strike.flatten()
+    }
+
+    #[getter]
+    fn color(&self) -> Option<ColorValue> {
+        self.patch
+            .color
+            .clone()
+            .flatten()
+            .map(|value| ColorValue { value })
+    }
+}
+
+#[pymethods]
+impl ColorValue {
+    #[classmethod]
+    fn hex(_class: &Bound<'_, PyType>, value: String) -> PyResult<Self> {
+        Ok(Self {
+            value: normalize_color(&value)?,
+        })
+    }
+
+    #[classmethod]
+    fn rgb(_class: &Bound<'_, PyType>, red: i32, green: i32, blue: i32) -> PyResult<Self> {
+        Ok(Self {
+            value: rgb_color(red, green, blue)?,
+        })
+    }
+
+    #[classmethod]
+    fn rgba(
+        _class: &Bound<'_, PyType>,
+        red: i32,
+        green: i32,
+        blue: i32,
+        alpha: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
+        let alpha = alpha.extract::<f64>()?;
+        if alpha != 255.0 && alpha != 1.0 {
+            return Err(PyValueError::new_err("Color: alpha must be opaque"));
+        }
+        Ok(Self {
+            value: rgb_color(red, green, blue)?,
+        })
+    }
+
+    fn __str__(&self) -> String {
+        self.value.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Color.hex('{}')", self.value)
+    }
+}
+
+#[pymethods]
+impl Fill {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        validate_kwargs(kwargs, &["pattern", "color"])?;
+        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        let mut pattern = optional_enum(value("pattern"), "Fill: pattern", &["solid"])?;
+        let color = optional_color(value("color"))?;
+        if pattern.is_none() && matches!(color, Some(Some(_))) {
+            pattern = Some(Some("solid".to_owned()));
+        }
+        Ok(Self {
+            patch: FillPatch { pattern, color },
+        })
+    }
+
+    #[getter]
+    fn pattern(&self) -> Option<String> {
+        self.patch.pattern.clone().flatten()
+    }
+
+    #[getter]
+    fn color(&self) -> Option<ColorValue> {
+        self.patch
+            .color
+            .clone()
+            .flatten()
+            .map(|value| ColorValue { value })
+    }
+}
+
+#[pymethods]
+impl BorderSide {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        validate_kwargs(kwargs, &["style", "color"])?;
+        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        Ok(Self {
+            patch: BorderSidePatch {
+                style: optional_enum(value("style"), "BorderSide: style", BORDER_STYLES)?,
+                color: optional_color(value("color"))?,
+            },
+        })
+    }
+
+    #[getter]
+    fn style(&self) -> Option<String> {
+        self.patch.style.clone().flatten()
+    }
+
+    #[getter]
+    fn color(&self) -> Option<ColorValue> {
+        self.patch
+            .color
+            .clone()
+            .flatten()
+            .map(|value| ColorValue { value })
+    }
+}
+
+#[pymethods]
+impl Border {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        validate_kwargs(kwargs, &["left", "right", "top", "bottom", "diagonal"])?;
+        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        Ok(Self {
+            patch: BorderPatch {
+                left: border_side_part(value("left"))?,
+                right: border_side_part(value("right"))?,
+                top: border_side_part(value("top"))?,
+                bottom: border_side_part(value("bottom"))?,
+                diagonal: border_side_part(value("diagonal"))?,
+            },
+        })
+    }
+
+    #[getter]
+    fn left(&self) -> Option<BorderSide> {
+        border_side_getter(&self.patch.left)
+    }
+    #[getter]
+    fn right(&self) -> Option<BorderSide> {
+        border_side_getter(&self.patch.right)
+    }
+    #[getter]
+    fn top(&self) -> Option<BorderSide> {
+        border_side_getter(&self.patch.top)
+    }
+    #[getter]
+    fn bottom(&self) -> Option<BorderSide> {
+        border_side_getter(&self.patch.bottom)
+    }
+    #[getter]
+    fn diagonal(&self) -> Option<BorderSide> {
+        border_side_getter(&self.patch.diagonal)
+    }
+}
+
+#[pymethods]
+impl Alignment {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        validate_kwargs(
+            kwargs,
+            &[
+                "horizontal",
+                "vertical",
+                "wrap",
+                "shrink",
+                "indent",
+                "rotation",
+            ],
+        )?;
+        let value = |name| kwargs.and_then(|kwargs| kwargs.get_item(name).ok().flatten());
+        Ok(Self {
+            patch: AlignmentPatch {
+                horizontal: optional_enum(
+                    value("horizontal"),
+                    "Alignment: horizontal",
+                    HORIZONTAL_ALIGNMENTS,
+                )?,
+                vertical: optional_enum(
+                    value("vertical"),
+                    "Alignment: vertical",
+                    VERTICAL_ALIGNMENTS,
+                )?,
+                wrap: optional_bool(value("wrap"))?,
+                shrink: optional_bool(value("shrink"))?,
+                indent: optional_unsigned(value("indent"), "Alignment: indent")?,
+                rotation: optional_rotation(value("rotation"))?,
+            },
+        })
+    }
+
+    #[getter]
+    fn horizontal(&self) -> Option<String> {
+        self.patch.horizontal.clone().flatten()
+    }
+    #[getter]
+    fn vertical(&self) -> Option<String> {
+        self.patch.vertical.clone().flatten()
+    }
+    #[getter]
+    fn wrap(&self) -> Option<bool> {
+        self.patch.wrap.flatten()
+    }
+    #[getter]
+    fn shrink(&self) -> Option<bool> {
+        self.patch.shrink.flatten()
+    }
+    #[getter]
+    fn indent(&self) -> Option<u32> {
+        self.patch.indent.flatten()
+    }
+    #[getter]
+    fn rotation(&self) -> Option<i16> {
+        self.patch.rotation.flatten()
     }
 }
 
 impl Style {
+    fn is_empty(&self) -> bool {
+        matches!(self.patch, NumberFormatPatch::Unset)
+            && matches!(self.font, FontStylePatch::Unset)
+            && matches!(self.fill, FillStylePatch::Unset)
+            && matches!(self.border, BorderStylePatch::Unset)
+            && matches!(self.alignment, AlignmentStylePatch::Unset)
+    }
+
     fn resolve_full(&self) -> StyleData {
         self.apply_to(default_style())
     }
@@ -1935,7 +2446,32 @@ impl Style {
             FontStylePatch::Reset => style.font = default_font(),
             FontStylePatch::Set(patch) => apply_font_patch(&mut style.font, patch),
         }
+        match &self.fill {
+            FillStylePatch::Unset => {}
+            FillStylePatch::Reset => style.fill = default_fill(),
+            FillStylePatch::Set(patch) => apply_fill_patch(&mut style.fill, patch),
+        }
+        match &self.border {
+            BorderStylePatch::Unset => {}
+            BorderStylePatch::Reset => style.border = default_border(),
+            BorderStylePatch::Set(patch) => apply_border_patch(&mut style.border, patch),
+        }
+        match &self.alignment {
+            AlignmentStylePatch::Unset => {}
+            AlignmentStylePatch::Reset => style.alignment = default_alignment(),
+            AlignmentStylePatch::Set(patch) => apply_alignment_patch(&mut style.alignment, patch),
+        }
         style
+    }
+
+    fn from_full(data: &StyleData) -> Self {
+        Self {
+            patch: NumberFormatPatch::Set(data.number_format.clone()),
+            font: FontStylePatch::Set(full_font_patch(&data.font)),
+            fill: FillStylePatch::Set(full_fill_patch(&data.fill)),
+            border: BorderStylePatch::Set(Box::new(full_border_patch(&data.border))),
+            alignment: AlignmentStylePatch::Set(full_alignment_patch(&data.alignment)),
+        }
     }
 }
 
@@ -1943,13 +2479,247 @@ fn default_style() -> StyleData {
     StyleData {
         number_format: "General".to_owned(),
         font: default_font(),
+        fill: default_fill(),
+        border: default_border(),
+        alignment: default_alignment(),
     }
 }
 
 fn default_font() -> FontData {
     FontData {
+        name: "Calibri".to_owned(),
+        size: 11.0,
         bold: false,
+        italic: false,
+        underline: None,
+        strike: false,
         color: None,
+        source_color: None,
+    }
+}
+
+fn default_fill() -> FillData {
+    FillData {
+        pattern: None,
+        color: None,
+        source_color: None,
+    }
+}
+
+fn default_border_side() -> BorderSideData {
+    BorderSideData {
+        style: None,
+        color: None,
+        source_color: None,
+    }
+}
+
+fn default_border() -> BorderData {
+    BorderData {
+        left: default_border_side(),
+        right: default_border_side(),
+        top: default_border_side(),
+        bottom: default_border_side(),
+        diagonal: default_border_side(),
+    }
+}
+
+fn default_alignment() -> AlignmentData {
+    AlignmentData {
+        horizontal: None,
+        vertical: None,
+        wrap: false,
+        shrink: false,
+        indent: 0,
+        rotation: 0,
+    }
+}
+
+fn style_with_number_format(style: StyleData, number_format: String) -> StyleData {
+    StyleData {
+        number_format,
+        ..style
+    }
+}
+
+const BORDER_STYLES: &[&str] = &[
+    "hair",
+    "dotted",
+    "dashDotDot",
+    "dashDot",
+    "dashed",
+    "thin",
+    "mediumDashDotDot",
+    "slantDashDot",
+    "mediumDashDot",
+    "mediumDashed",
+    "medium",
+    "thick",
+    "double",
+];
+const HORIZONTAL_ALIGNMENTS: &[&str] = &[
+    "general",
+    "left",
+    "center",
+    "right",
+    "fill",
+    "justify",
+    "centerContinuous",
+    "distributed",
+];
+const VERTICAL_ALIGNMENTS: &[&str] = &["top", "center", "bottom", "justify", "distributed"];
+
+fn optional_string(
+    value: Option<Bound<'_, PyAny>>,
+    name: &str,
+    nonempty: bool,
+) -> PyResult<Option<Option<String>>> {
+    value
+        .map(|value| {
+            if value.is_none() {
+                return Ok(None);
+            }
+            let value = value.extract::<String>()?;
+            if nonempty && value.is_empty() {
+                return Err(PyValueError::new_err(format!("{name} must not be empty")));
+            }
+            Ok(Some(value))
+        })
+        .transpose()
+}
+
+fn optional_number(
+    value: Option<Bound<'_, PyAny>>,
+    name: &str,
+    positive: bool,
+) -> PyResult<Option<Option<f64>>> {
+    value
+        .map(|value| {
+            if value.is_none() {
+                return Ok(None);
+            }
+            let value = value.extract::<f64>()?;
+            if !value.is_finite() || (positive && value <= 0.0) {
+                return Err(PyValueError::new_err(format!(
+                    "{name} must be finite and positive"
+                )));
+            }
+            Ok(Some(value))
+        })
+        .transpose()
+}
+
+fn optional_bool(value: Option<Bound<'_, PyAny>>) -> PyResult<Option<Option<bool>>> {
+    value
+        .map(|value| {
+            if value.is_none() {
+                Ok(None)
+            } else {
+                value.extract::<bool>().map(Some)
+            }
+        })
+        .transpose()
+}
+
+fn optional_color(value: Option<Bound<'_, PyAny>>) -> PyResult<Option<Option<String>>> {
+    value
+        .map(|value| {
+            if value.is_none() {
+                Ok(None)
+            } else {
+                color_from_python(&value).map(Some)
+            }
+        })
+        .transpose()
+}
+
+fn optional_enum(
+    value: Option<Bound<'_, PyAny>>,
+    name: &str,
+    allowed: &[&str],
+) -> PyResult<Option<Option<String>>> {
+    let value = optional_string(value, name, false)?;
+    if let Some(Some(value)) = &value {
+        if !allowed.contains(&value.as_str()) {
+            return Err(PyValueError::new_err(format!("{name} is invalid")));
+        }
+    }
+    Ok(value)
+}
+
+fn optional_unsigned(value: Option<Bound<'_, PyAny>>, name: &str) -> PyResult<Option<Option<u32>>> {
+    value
+        .map(|value| {
+            if value.is_none() {
+                return Ok(None);
+            }
+            value
+                .extract::<u32>()
+                .map(Some)
+                .map_err(|_| PyValueError::new_err(format!("{name} must be nonnegative")))
+        })
+        .transpose()
+}
+
+fn optional_rotation(value: Option<Bound<'_, PyAny>>) -> PyResult<Option<Option<i16>>> {
+    value
+        .map(|value| {
+            if value.is_none() {
+                return Ok(None);
+            }
+            let value = value.extract::<i16>()?;
+            if !(-90..=90).contains(&value) && value != 255 {
+                return Err(PyValueError::new_err("Alignment: rotation is invalid"));
+            }
+            Ok(Some(value))
+        })
+        .transpose()
+}
+
+fn normalize_color(value: &str) -> PyResult<String> {
+    if value.len() != 7
+        || !value.starts_with('#')
+        || !value[1..]
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    {
+        return Err(PyValueError::new_err("Color: expected #RRGGBB"));
+    }
+    Ok(value.to_ascii_uppercase())
+}
+
+fn rgb_color(red: i32, green: i32, blue: i32) -> PyResult<String> {
+    if !(0..=255).contains(&red) || !(0..=255).contains(&green) || !(0..=255).contains(&blue) {
+        return Err(PyValueError::new_err(
+            "Color: RGB channels must be in 0..255",
+        ));
+    }
+    Ok(format!("#{red:02X}{green:02X}{blue:02X}"))
+}
+
+fn color_from_python(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(value.extract::<PyRef<'_, ColorValue>>()?.value.clone())
+}
+
+fn border_side_part(value: Option<Bound<'_, PyAny>>) -> PyResult<BorderSideStylePatch> {
+    match value {
+        None => Ok(BorderSideStylePatch::Unset),
+        Some(value) if value.is_none() => Ok(BorderSideStylePatch::Reset),
+        Some(value) => Ok(BorderSideStylePatch::Set(
+            value.extract::<PyRef<'_, BorderSide>>()?.patch.clone(),
+        )),
+    }
+}
+
+fn border_side_getter(patch: &BorderSideStylePatch) -> Option<BorderSide> {
+    match patch {
+        BorderSideStylePatch::Unset => None,
+        BorderSideStylePatch::Reset => Some(BorderSide {
+            patch: full_border_side_patch(&default_border_side()),
+        }),
+        BorderSideStylePatch::Set(patch) => Some(BorderSide {
+            patch: patch.clone(),
+        }),
     }
 }
 
@@ -1960,24 +2730,135 @@ fn xlsx_format(style: &StyleData) -> Format {
     }
     if let Some(color) = &style.font.color {
         let color = u32::from_str_radix(&color[1..], 16).expect("validated font color");
-        format = format.set_font_color(Color::RGB(color));
+        format = format.set_font_color(XlsxColor::RGB(color));
     }
     format
 }
 
 fn full_font_patch(font: &FontData) -> FontPatch {
     FontPatch {
+        name: Some(Some(font.name.clone())),
+        size: Some(Some(font.size)),
         bold: Some(Some(font.bold)),
+        italic: Some(Some(font.italic)),
+        underline: Some(font.underline.clone()),
+        strike: Some(Some(font.strike)),
         color: Some(font.color.clone()),
     }
 }
 
 fn apply_font_patch(font: &mut FontData, patch: &FontPatch) {
+    if let Some(name) = &patch.name {
+        font.name = name.clone().unwrap_or_else(|| default_font().name);
+    }
+    if let Some(size) = patch.size {
+        font.size = size.unwrap_or_else(|| default_font().size);
+    }
     if let Some(bold) = patch.bold {
         font.bold = bold.unwrap_or(false);
     }
+    if let Some(italic) = patch.italic {
+        font.italic = italic.unwrap_or(false);
+    }
+    if let Some(underline) = &patch.underline {
+        font.underline = underline.clone();
+    }
+    if let Some(strike) = patch.strike {
+        font.strike = strike.unwrap_or(false);
+    }
     if let Some(color) = &patch.color {
         font.color = color.clone();
+        font.source_color = None;
+    }
+}
+
+fn full_fill_patch(fill: &FillData) -> FillPatch {
+    FillPatch {
+        pattern: Some(fill.pattern.clone()),
+        color: Some(fill.color.clone()),
+    }
+}
+
+fn apply_fill_patch(fill: &mut FillData, patch: &FillPatch) {
+    if let Some(pattern) = &patch.pattern {
+        fill.pattern = pattern.clone();
+    }
+    if let Some(color) = &patch.color {
+        fill.color = color.clone();
+        fill.source_color = None;
+    }
+}
+
+fn full_border_side_patch(side: &BorderSideData) -> BorderSidePatch {
+    BorderSidePatch {
+        style: Some(side.style.clone()),
+        color: Some(side.color.clone()),
+    }
+}
+
+fn full_border_patch(border: &BorderData) -> BorderPatch {
+    BorderPatch {
+        left: BorderSideStylePatch::Set(full_border_side_patch(&border.left)),
+        right: BorderSideStylePatch::Set(full_border_side_patch(&border.right)),
+        top: BorderSideStylePatch::Set(full_border_side_patch(&border.top)),
+        bottom: BorderSideStylePatch::Set(full_border_side_patch(&border.bottom)),
+        diagonal: BorderSideStylePatch::Set(full_border_side_patch(&border.diagonal)),
+    }
+}
+
+fn apply_border_side_patch(side: &mut BorderSideData, patch: &BorderSideStylePatch) {
+    match patch {
+        BorderSideStylePatch::Unset => {}
+        BorderSideStylePatch::Reset => *side = default_border_side(),
+        BorderSideStylePatch::Set(patch) => {
+            if let Some(style) = &patch.style {
+                side.style = style.clone();
+            }
+            if let Some(color) = &patch.color {
+                side.color = color.clone();
+                side.source_color = None;
+            }
+        }
+    }
+}
+
+fn apply_border_patch(border: &mut BorderData, patch: &BorderPatch) {
+    apply_border_side_patch(&mut border.left, &patch.left);
+    apply_border_side_patch(&mut border.right, &patch.right);
+    apply_border_side_patch(&mut border.top, &patch.top);
+    apply_border_side_patch(&mut border.bottom, &patch.bottom);
+    apply_border_side_patch(&mut border.diagonal, &patch.diagonal);
+}
+
+fn full_alignment_patch(alignment: &AlignmentData) -> AlignmentPatch {
+    AlignmentPatch {
+        horizontal: Some(alignment.horizontal.clone()),
+        vertical: Some(alignment.vertical.clone()),
+        wrap: Some(Some(alignment.wrap)),
+        shrink: Some(Some(alignment.shrink)),
+        indent: Some(Some(alignment.indent)),
+        rotation: Some(Some(alignment.rotation)),
+    }
+}
+
+fn apply_alignment_patch(alignment: &mut AlignmentData, patch: &AlignmentPatch) {
+    if let Some(value) = &patch.horizontal {
+        alignment.horizontal = value.clone();
+    }
+    if let Some(value) = &patch.vertical {
+        alignment.vertical = value.clone();
+    }
+    if let Some(value) = patch.wrap {
+        alignment.wrap = value.unwrap_or(false);
+    }
+    if let Some(value) = patch.shrink {
+        alignment.shrink = value.unwrap_or(false);
+    }
+    if let Some(value) = patch.indent {
+        alignment.indent = value.unwrap_or(0);
+    }
+    if let Some(value) = patch.rotation {
+        alignment.rotation = value.unwrap_or(0);
     }
 }
 
@@ -2162,6 +3043,8 @@ impl Workbook {
             .build_xlsx()
             .and_then(|mut workbook| workbook.save_to_buffer())
             .map_err(|error| error.to_string())?;
+        let bytes = patch_new_styles(bytes, &self.state.borrow())?;
+        let bytes = patch_new_formula_caches(bytes, &self.state.borrow())?;
         let bytes = patch_new_table_parts(bytes, &self.state.borrow())?;
         let errors = self
             .state
@@ -2212,6 +3095,7 @@ impl WorkbookState {
         let mut merges = Vec::new();
 
         let parts = worksheet_part_paths(bytes, &worksheets)?;
+        let (source_styles, source_style_ids) = read_direct_styles(bytes, &parts)?;
         for (worksheet, name) in worksheets.iter().enumerate() {
             let range = workbook
                 .worksheet_range(name)
@@ -2326,6 +3210,8 @@ impl WorkbookState {
             values,
             patches: HashMap::new(),
             styles: HashMap::new(),
+            source_styles,
+            source_style_ids,
             named_styles: HashMap::new(),
             column_widths,
             row_heights,
@@ -2338,6 +3224,7 @@ impl WorkbookState {
             formula_groups: Vec::new(),
             formula_group_source: Some(bytes.to_vec()),
             formula_caches,
+            formula_cache_absent: HashSet::new(),
             row_insertions: Vec::new(),
             read_only: false,
             requires_commit: false,
@@ -2451,6 +3338,7 @@ impl WorkbookState {
                             self.values.remove(&position);
                             self.patches.remove(&position);
                             self.formula_caches.remove(&position);
+                            self.formula_cache_absent.remove(&position);
                             self.clears.insert(position);
                         }
                     }
@@ -2725,6 +3613,395 @@ fn read_formula_caches(
     Ok(caches)
 }
 
+fn read_direct_styles(bytes: &[u8], parts: &[String]) -> PyResult<(DirectStyles, CellStyleIds)> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let xml = zip_text(&mut archive, "xl/styles.xml")?;
+    let theme = read_theme_colors(&mut archive)?;
+    let styles = read_style_definitions(&xml, &theme)?;
+    let mut values = HashMap::new();
+    let mut ids = HashMap::new();
+    for (sheet, part) in parts.iter().enumerate() {
+        let xml = zip_text(&mut archive, part)?;
+        for tag in xml_start_tags(&xml, "c") {
+            let Some(reference) = xml_attribute(tag, "r") else {
+                continue;
+            };
+            let Some(style_id) =
+                xml_attribute(tag, "s").and_then(|value| value.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let (row, column) = cell_position(&reference)?;
+            let position = (sheet, row, column);
+            ids.insert(position, style_id);
+            if let Some(style) = styles.get(style_id) {
+                values.insert(position, style.clone());
+            }
+        }
+    }
+    Ok((values, ids))
+}
+
+fn read_theme_colors(archive: &mut ZipArchive<Cursor<&[u8]>>) -> PyResult<Vec<String>> {
+    let mut xml = String::new();
+    if let Ok(mut part) = archive.by_name("xl/theme/theme1.xml") {
+        part.read_to_string(&mut xml)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    }
+    Ok([
+        "lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5",
+        "accent6", "hlink", "folHlink",
+    ]
+    .into_iter()
+    .map(|name| {
+        let start = xml.find(&format!("<a:{name}"))?;
+        let end = start + xml[start..].find(&format!("</a:{name}>"))?;
+        let color = &xml[start..end];
+        let tag = xml_start_tags(color, "a:sysClr")
+            .into_iter()
+            .next()
+            .or_else(|| xml_start_tags(color, "a:srgbClr").into_iter().next())?;
+        let value = xml_attribute(tag, "lastClr").or_else(|| xml_attribute(tag, "val"))?;
+        normalize_color(&format!("#{value}")).ok()
+    })
+    .collect::<Option<Vec<_>>>()
+    .unwrap_or_default())
+}
+
+fn read_style_definitions(xml: &str, theme: &[String]) -> PyResult<Vec<StyleData>> {
+    let number_formats = xml_start_tags(xml, "numFmt")
+        .into_iter()
+        .filter_map(|tag| {
+            Some((
+                xml_attribute(tag, "numFmtId")?.parse().ok()?,
+                xml_attribute(tag, "formatCode")?,
+            ))
+        })
+        .collect::<HashMap<usize, String>>();
+    let fonts = xml_section(xml, "fonts")
+        .map(|section| {
+            xml_elements(section, "font")
+                .into_iter()
+                .map(|element| read_font(element, theme))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec![default_font()]);
+    let fills = xml_section(xml, "fills")
+        .map(|section| {
+            xml_elements(section, "fill")
+                .into_iter()
+                .map(|element| read_fill(element, theme))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec![default_fill()]);
+    let borders = xml_section(xml, "borders")
+        .map(|section| {
+            xml_elements(section, "border")
+                .into_iter()
+                .map(|element| read_border(element, theme))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec![default_border()]);
+    Ok(xml_section(xml, "cellXfs")
+        .map(|section| {
+            xml_elements(section, "xf")
+                .into_iter()
+                .map(|element| {
+                    let tag = xml_start_tags(element, "xf")
+                        .into_iter()
+                        .next()
+                        .unwrap_or("");
+                    let number_format = xml_attribute(tag, "numFmtId")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|id| {
+                            number_formats
+                                .get(&id)
+                                .cloned()
+                                .or_else(|| builtin_number_format(id))
+                        })
+                        .unwrap_or_else(|| "General".to_owned());
+                    let font = xml_attribute(tag, "fontId")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|id| fonts.get(id))
+                        .cloned()
+                        .unwrap_or_else(default_font);
+                    let fill = xml_attribute(tag, "fillId")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|id| fills.get(id))
+                        .cloned()
+                        .unwrap_or_else(default_fill);
+                    let border = xml_attribute(tag, "borderId")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|id| borders.get(id))
+                        .cloned()
+                        .unwrap_or_else(default_border);
+                    let alignment = xml_start_tags(element, "alignment")
+                        .into_iter()
+                        .next()
+                        .map(read_alignment)
+                        .unwrap_or_else(default_alignment);
+                    StyleData {
+                        number_format,
+                        font,
+                        fill,
+                        border,
+                        alignment,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| vec![default_style()]))
+}
+
+fn builtin_number_format(id: usize) -> Option<String> {
+    match id {
+        0 => Some("General".to_owned()),
+        1 => Some("0".to_owned()),
+        2 => Some("0.00".to_owned()),
+        3 => Some("#,##0".to_owned()),
+        4 => Some("#,##0.00".to_owned()),
+        9 => Some("0%".to_owned()),
+        10 => Some("0.00%".to_owned()),
+        14 => Some("m/d/yy".to_owned()),
+        _ => None,
+    }
+}
+
+fn read_font(element: &str, theme: &[String]) -> FontData {
+    let name = xml_start_tags(element, "name")
+        .into_iter()
+        .next()
+        .and_then(|tag| xml_attribute(tag, "val"))
+        .unwrap_or_else(|| default_font().name);
+    let size = xml_start_tags(element, "sz")
+        .into_iter()
+        .next()
+        .and_then(|tag| xml_attribute(tag, "val"))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(11.0);
+    let underline = xml_start_tags(element, "u")
+        .into_iter()
+        .next()
+        .map(|tag| xml_attribute(tag, "val").unwrap_or_else(|| "single".to_owned()));
+    let (color, source_color) = xml_color(element, theme).unzip();
+    FontData {
+        name,
+        size,
+        bold: !xml_start_tags(element, "b").is_empty(),
+        italic: !xml_start_tags(element, "i").is_empty(),
+        underline,
+        strike: !xml_start_tags(element, "strike").is_empty(),
+        color,
+        source_color,
+    }
+}
+
+fn read_fill(element: &str, theme: &[String]) -> FillData {
+    let pattern = xml_start_tags(element, "patternFill")
+        .into_iter()
+        .next()
+        .and_then(|tag| xml_attribute(tag, "patternType"));
+    let (color, source_color) = xml_color(element, theme).unzip();
+    FillData {
+        color,
+        pattern,
+        source_color,
+    }
+}
+
+fn read_border_side(element: &str, name: &str, theme: &[String]) -> BorderSideData {
+    let element = xml_elements(element, name).into_iter().next().unwrap_or("");
+    let tag = xml_start_tags(element, name)
+        .into_iter()
+        .next()
+        .unwrap_or("");
+    let (color, source_color) = xml_color(element, theme).unzip();
+    BorderSideData {
+        style: xml_attribute(tag, "style"),
+        color,
+        source_color,
+    }
+}
+
+fn read_border(element: &str, theme: &[String]) -> BorderData {
+    BorderData {
+        left: read_border_side(element, "left", theme),
+        right: read_border_side(element, "right", theme),
+        top: read_border_side(element, "top", theme),
+        bottom: read_border_side(element, "bottom", theme),
+        diagonal: read_border_side(element, "diagonal", theme),
+    }
+}
+
+fn read_alignment(tag: &str) -> AlignmentData {
+    AlignmentData {
+        horizontal: xml_attribute(tag, "horizontal"),
+        vertical: xml_attribute(tag, "vertical"),
+        wrap: xml_attribute(tag, "wrapText").is_some_and(|value| value != "0"),
+        shrink: xml_attribute(tag, "shrinkToFit").is_some_and(|value| value != "0"),
+        indent: xml_attribute(tag, "indent")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+        rotation: xml_attribute(tag, "textRotation")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+    }
+}
+
+fn xml_color(element: &str, theme: &[String]) -> Option<(String, String)> {
+    xml_start_tags(element, "color")
+        .into_iter()
+        .next()
+        .or_else(|| xml_start_tags(element, "fgColor").into_iter().next())
+        .and_then(|tag| {
+            let color = xml_attribute(tag, "rgb")
+                .and_then(|value| {
+                    value
+                        .get(value.len().saturating_sub(6)..)
+                        .map(str::to_owned)
+                })
+                .and_then(|value| normalize_color(&format!("#{value}")).ok())
+                .or_else(|| {
+                    xml_attribute(tag, "theme")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|index| theme.get(index).cloned())
+                })
+                .or_else(|| {
+                    xml_attribute(tag, "indexed")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(indexed_color)
+                })?;
+            let color = xml_attribute(tag, "tint")
+                .and_then(|value| value.parse::<f64>().ok())
+                .map(|tint| tint_color(&color, tint))
+                .unwrap_or(color);
+            Some((color, tag.to_owned()))
+        })
+}
+
+fn indexed_color(index: usize) -> Option<String> {
+    const COLORS: [&str; 56] = [
+        "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "800000",
+        "008000", "000080", "808000", "800080", "008080", "C0C0C0", "808080", "9999FF", "993366",
+        "FFFFCC", "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF", "000080", "FF00FF", "FFFF00",
+        "00FFFF", "800080", "800000", "008080", "000000", "0000FF", "00CCFF", "CCFFFF", "CCFFCC",
+        "FFFF99", "99CCFF", "FF99CC", "CC99FF", "FFCC99", "3366FF", "33CCCC", "99CC00", "FFCC00",
+        "FF9900", "FF6600", "666699", "969696", "003366", "339966", "003300", "333300", "993300",
+        "993366", "333399",
+    ];
+    COLORS
+        .get(index.checked_sub(8)?)
+        .map(|color| format!("#{color}"))
+}
+
+fn tint_color(color: &str, tint: f64) -> String {
+    let tint = tint.clamp(-1.0, 1.0);
+    let channels = [1, 3, 5]
+        .map(|index| u8::from_str_radix(&color[index..index + 2], 16).unwrap() as f64 / 255.0);
+    let max = channels.iter().copied().fold(0.0, f64::max);
+    let min = channels.iter().copied().fold(1.0, f64::min);
+    let mut lightness = (max + min) / 2.0;
+    let delta = max - min;
+    let saturation = if delta == 0.0 {
+        0.0
+    } else if lightness < 0.5 {
+        delta / (max + min)
+    } else {
+        delta / (2.0 - max - min)
+    };
+    let hue = if delta == 0.0 {
+        0.0
+    } else if max == channels[0] {
+        ((channels[1] - channels[2]) / delta).rem_euclid(6.0) / 6.0
+    } else if max == channels[1] {
+        ((channels[2] - channels[0]) / delta + 2.0) / 6.0
+    } else {
+        ((channels[0] - channels[1]) / delta + 4.0) / 6.0
+    };
+    lightness = if tint < 0.0 {
+        lightness * (1.0 + tint)
+    } else {
+        lightness + (1.0 - lightness) * tint
+    };
+    let q = if lightness < 0.5 {
+        lightness * (1.0 + saturation)
+    } else {
+        lightness + saturation - lightness * saturation
+    };
+    let p = 2.0 * lightness - q;
+    let component = |offset: f64| {
+        let value = (hue + offset).rem_euclid(1.0);
+        if value < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * value
+        } else if value < 0.5 {
+            q
+        } else if value < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - value) * 6.0
+        } else {
+            p
+        }
+    };
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        (component(1.0 / 3.0) * 255.0).round() as u8,
+        (component(0.0) * 255.0).round() as u8,
+        (component(-1.0 / 3.0) * 255.0).round() as u8,
+    )
+}
+
+fn xml_section<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let start = xml.find(&format!("<{name}"))?;
+    let content = start + xml[start..].find('>')? + 1;
+    let end = content + xml[content..].find(&format!("</{name}>"))?;
+    Some(&xml[content..end])
+}
+
+fn xml_start_tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let mut tags = Vec::new();
+    let mut cursor = 0;
+    let marker = format!("<{name}");
+    while let Some(offset) = xml[cursor..].find(&marker) {
+        let start = cursor + offset;
+        let next = xml.as_bytes().get(start + marker.len()).copied();
+        if next.is_none_or(|byte| byte.is_ascii_whitespace() || byte == b'/' || byte == b'>') {
+            if let Some(end) = xml[start..].find('>') {
+                tags.push(&xml[start..start + end + 1]);
+                cursor = start + end + 1;
+                continue;
+            }
+        }
+        cursor = start + marker.len();
+    }
+    tags
+}
+
+fn xml_elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let mut elements = Vec::new();
+    let mut cursor = 0;
+    let marker = format!("<{name}");
+    while let Some(offset) = xml[cursor..].find(&marker) {
+        let start = cursor + offset;
+        let Some(tag_end) = xml[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + tag_end + 1;
+        if xml[start..tag_end].ends_with("/>") {
+            elements.push(&xml[start..tag_end]);
+            cursor = tag_end;
+            continue;
+        }
+        let Some(end) = xml[tag_end..].find(&format!("</{name}>")) else {
+            cursor = tag_end;
+            continue;
+        };
+        let end = tag_end + end + name.len() + 3;
+        elements.push(&xml[start..end]);
+        cursor = end;
+    }
+    elements
+}
+
 fn append_formula_group(
     sheet: usize,
     cell: &FormulaXmlCell,
@@ -2805,6 +4082,149 @@ fn write_error_cells(
             for &(_, row, column, error) in errors.iter().filter(|(index, ..)| *index + 1 == sheet)
             {
                 replace_error_cell(&mut xml, &cell_reference(row, column), error)?;
+            }
+            contents = xml.into_bytes();
+        }
+        output
+            .start_file(name, SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        output
+            .write_all(&contents)
+            .map_err(|error| error.to_string())?;
+    }
+    output
+        .finish()
+        .map(|cursor| cursor.into_inner())
+        .map_err(|error| error.to_string())
+}
+
+fn patch_new_styles(bytes: Vec<u8>, state: &WorkbookState) -> Result<Vec<u8>, String> {
+    if state.styles.is_empty() {
+        return Ok(bytes);
+    }
+    let (style_ids, styles_xml) = patch_xlsx_styles(&bytes, state)?;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let (name, mut contents) = {
+            let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+            let name = file.name().to_owned();
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents)
+                .map_err(|error| error.to_string())?;
+            (name, contents)
+        };
+        if name == "xl/styles.xml" {
+            contents = styles_xml
+                .as_ref()
+                .expect("styles are changed")
+                .as_bytes()
+                .to_vec();
+        } else if let Some(sheet) = name
+            .strip_prefix("xl/worksheets/sheet")
+            .and_then(|name| name.strip_suffix(".xml"))
+            .and_then(|name| name.parse::<usize>().ok())
+        {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            for (&(_, row, column), style_id) in style_ids
+                .iter()
+                .filter(|((index, ..), _)| *index + 1 == sheet)
+            {
+                set_or_insert_cell_style(
+                    &mut xml,
+                    &cell_reference(row, column),
+                    *style_id,
+                    state.date_1904,
+                )?;
+            }
+            contents = xml.into_bytes();
+        }
+        output
+            .start_file(name, SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        output
+            .write_all(&contents)
+            .map_err(|error| error.to_string())?;
+    }
+    output
+        .finish()
+        .map(|cursor| cursor.into_inner())
+        .map_err(|error| error.to_string())
+}
+
+fn set_or_insert_cell_style(
+    xml: &mut String,
+    reference: &str,
+    style_id: usize,
+    date_1904: bool,
+) -> Result<(), String> {
+    if let Some((start, _, _)) = find_cell(xml, reference)? {
+        let end = start
+            + xml[start..]
+                .find('>')
+                .ok_or_else(|| "invalid cell".to_owned())?
+            + 1;
+        let tag = &xml[start..end];
+        let replacement = if xml_attribute(tag, "s").is_some() {
+            replace_xml_attribute(tag, "s", &style_id.to_string())
+        } else {
+            let mut replacement = tag.trim_end_matches('>').to_owned();
+            replacement.push_str(&format!(" s=\"{style_id}\">"));
+            replacement
+        };
+        xml.replace_range(start..end, &replacement);
+    } else {
+        patch_cell(
+            xml,
+            reference,
+            &CellValue::Blank,
+            Some(style_id),
+            date_1904,
+            None,
+            false,
+        )?;
+    }
+    Ok(())
+}
+
+fn patch_new_formula_caches(bytes: Vec<u8>, state: &WorkbookState) -> Result<Vec<u8>, String> {
+    if state.formula_caches.is_empty() && state.formula_cache_absent.is_empty() {
+        return Ok(bytes);
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let (name, mut contents) = {
+            let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+            let name = file.name().to_owned();
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents)
+                .map_err(|error| error.to_string())?;
+            (name, contents)
+        };
+        if let Some(sheet) = name
+            .strip_prefix("xl/worksheets/sheet")
+            .and_then(|name| name.strip_suffix(".xml"))
+            .and_then(|name| name.parse::<usize>().ok())
+        {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            for (&(_, row, column), value) in state.values.iter().filter(|(position, value)| {
+                position.0 + 1 == sheet
+                    && matches!(value, CellValue::Formula(_))
+                    && (state.formula_caches.contains_key(position)
+                        || state.formula_cache_absent.contains(position))
+            }) {
+                patch_cell(
+                    &mut xml,
+                    &cell_reference(row, column),
+                    value,
+                    None,
+                    state.date_1904,
+                    state.formula_caches.get(&(sheet - 1, row, column)),
+                    state
+                        .formula_cache_absent
+                        .contains(&(sheet - 1, row, column)),
+                )?;
             }
             contents = xml.into_bytes();
         }
@@ -2912,16 +4332,28 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                 remove_xml_element(&mut xml, "<tableParts", "</tableParts>");
                 remove_xml_element(&mut xml, "<pivotTableParts", "</pivotTableParts>");
             }
-            for (&(_, row, column), value) in state.values.iter().filter(|((sheet, ..), value)| {
-                *sheet == worksheet && matches!(value, CellValue::Formula(_))
-            }) {
-                patch_cell(
-                    &mut xml,
-                    &cell_reference(row, column),
-                    value,
-                    style_ids.get(&(worksheet, row, column)).copied(),
-                    state.date_1904,
-                )?;
+            if state
+                .row_insertions
+                .iter()
+                .any(|(sheet, ..)| *sheet == worksheet)
+            {
+                for (&(_, row, column), value) in
+                    state.values.iter().filter(|((sheet, ..), value)| {
+                        *sheet == worksheet && matches!(value, CellValue::Formula(_))
+                    })
+                {
+                    patch_cell(
+                        &mut xml,
+                        &cell_reference(row, column),
+                        value,
+                        style_ids.get(&(worksheet, row, column)).copied(),
+                        state.date_1904,
+                        state.formula_caches.get(&(worksheet, row, column)),
+                        state
+                            .formula_cache_absent
+                            .contains(&(worksheet, row, column)),
+                    )?;
+                }
             }
             for (&(_, row, column), value) in state
                 .patches
@@ -2934,6 +4366,10 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                     value,
                     style_ids.get(&(worksheet, row, column)).copied(),
                     state.date_1904,
+                    state.formula_caches.get(&(worksheet, row, column)),
+                    state
+                        .formula_cache_absent
+                        .contains(&(worksheet, row, column)),
                 )?;
                 match value {
                     CellValue::Link(target) => {
@@ -2949,6 +4385,20 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                     }
                     _ => remove_hyperlink(&mut xml, &cell_reference(row, column))?,
                 }
+            }
+            for (&(_, row, column), _) in state
+                .styles
+                .iter()
+                .filter(|((index, ..), _)| *index == worksheet)
+            {
+                set_or_insert_cell_style(
+                    &mut xml,
+                    &cell_reference(row, column),
+                    *style_ids
+                        .get(&(worksheet, row, column))
+                        .expect("changed style has an id"),
+                    state.date_1904,
+                )?;
             }
             for &(_, row, column) in state
                 .clears
@@ -3643,7 +5093,7 @@ fn patch_xlsx_styles(
     state: &WorkbookState,
 ) -> Result<(CellStyleIds, Option<String>), String> {
     if state.styles.is_empty() {
-        return Ok((HashMap::new(), None));
+        return Ok((state.source_style_ids.clone(), None));
     }
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut xml = String::new();
@@ -3661,10 +5111,14 @@ fn patch_xlsx_styles(
         }
     }
     let mut next_font = xml_section_count(&xml, "fonts")?;
+    let mut next_fill = xml_section_count(&xml, "fills")?;
+    let mut next_border = xml_section_count(&xml, "borders")?;
     let mut next_style = xml_section_count(&xml, "cellXfs")?;
     let mut fonts = HashMap::new();
+    let mut fills = HashMap::new();
+    let mut borders = HashMap::new();
     let mut styles = HashMap::new();
-    let mut style_ids = HashMap::new();
+    let mut style_ids = state.source_style_ids.clone();
     let mut positions = state.styles.iter().collect::<Vec<_>>();
     positions.sort_by_key(|(position, _)| **position);
     for (position, style) in positions {
@@ -3686,28 +5140,39 @@ fn patch_xlsx_styles(
             )?;
             id
         };
-        let font = if !style.font.bold && style.font.color.is_none() {
+        let font = if style.font == default_font() {
             0
         } else {
-            let key = format!("{}:{:?}", style.font.bold, style.font.color);
+            let key = format!("{:?}", style.font);
             if let Some(id) = fonts.get(&key) {
                 *id
             } else {
                 let id = next_font;
                 next_font += 1;
                 fonts.insert(key, id);
-                let bold = if style.font.bold { "<b/>" } else { "" };
-                let color = style
-                    .font
-                    .color
-                    .as_ref()
-                    .map(|color| format!("<color rgb=\"FF{}\"/>", &color[1..]))
-                    .unwrap_or_default();
-                xml_append_to_section(&mut xml, "fonts", &format!("<font>{bold}{color}</font>"))?;
+                xml_append_to_section(&mut xml, "fonts", &style_font_xml(&style.font))?;
                 id
             }
         };
-        let key = (format, font);
+        let fill = style_part_id(
+            &mut xml,
+            "fills",
+            &mut fills,
+            &mut next_fill,
+            &style.fill,
+            &default_fill(),
+            style_fill_xml,
+        )?;
+        let border = style_part_id(
+            &mut xml,
+            "borders",
+            &mut borders,
+            &mut next_border,
+            &style.border,
+            &default_border(),
+            style_border_xml,
+        )?;
+        let key = format!("{format}:{font}:{fill}:{border}:{:?}", style.alignment);
         let style = if let Some(id) = styles.get(&key) {
             *id
         } else {
@@ -3716,9 +5181,10 @@ fn patch_xlsx_styles(
             styles.insert(key, id);
             xml_append_to_section(
                 &mut xml,
-                "cellXfs",
+                    "cellXfs",
                 &format!(
-                    "<xf numFmtId=\"{format}\" fontId=\"{font}\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\"/>"
+                    "<xf numFmtId=\"{format}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\"{}",
+                    style_alignment_xml(&style.alignment)
                 ),
             )?;
             id
@@ -3726,6 +5192,123 @@ fn patch_xlsx_styles(
         style_ids.insert(*position, style);
     }
     Ok((style_ids, Some(xml)))
+}
+
+fn style_part_id<T: std::fmt::Debug + PartialEq>(
+    xml: &mut String,
+    section: &str,
+    values: &mut HashMap<String, usize>,
+    next_id: &mut usize,
+    value: &T,
+    default: &T,
+    serialize: fn(&T) -> String,
+) -> Result<usize, String> {
+    if value == default {
+        return Ok(0);
+    }
+    let key = format!("{value:?}");
+    if let Some(id) = values.get(&key) {
+        return Ok(*id);
+    }
+    let id = *next_id;
+    *next_id += 1;
+    values.insert(key, id);
+    xml_append_to_section(xml, section, &serialize(value))?;
+    Ok(id)
+}
+
+fn style_color_xml(color: &Option<String>, source_color: &Option<String>) -> String {
+    source_color.clone().unwrap_or_else(|| {
+        color
+            .as_ref()
+            .map(|color| format!("<color rgb=\"FF{}\"/>", &color[1..]))
+            .unwrap_or_default()
+    })
+}
+
+fn style_font_xml(font: &FontData) -> String {
+    let bold = if font.bold { "<b/>" } else { "" };
+    let italic = if font.italic { "<i/>" } else { "" };
+    let underline = font
+        .underline
+        .as_ref()
+        .map(|value| format!("<u val=\"{value}\"/>"))
+        .unwrap_or_default();
+    let strike = if font.strike { "<strike/>" } else { "" };
+    format!(
+        "<font><name val=\"{}\"/><sz val=\"{}\"/>{bold}{italic}{underline}{strike}{}</font>",
+        xml_escape_attribute(&font.name),
+        font.size,
+        style_color_xml(&font.color, &font.source_color)
+    )
+}
+
+fn style_fill_xml(fill: &FillData) -> String {
+    match &fill.pattern {
+        Some(pattern) => format!("<fill><patternFill patternType=\"{pattern}\">{}<bgColor indexed=\"64\"/></patternFill></fill>", fill.source_color.clone().unwrap_or_else(|| format!("<fgColor rgb=\"FF{}\"/>", &fill.color.as_deref().unwrap_or("#000000")[1..]))),
+        None => "<fill><patternFill patternType=\"none\"/></fill>".to_owned(),
+    }
+}
+
+fn style_border_side_xml(name: &str, side: &BorderSideData) -> String {
+    let style = side
+        .style
+        .as_ref()
+        .map(|style| format!(" style=\"{style}\""))
+        .unwrap_or_default();
+    format!(
+        "<{name}{style}>{}</{name}>",
+        style_color_xml(&side.color, &side.source_color)
+    )
+}
+
+fn style_border_xml(border: &BorderData) -> String {
+    format!(
+        "<border>{}{}{}{}{}{}</border>",
+        style_border_side_xml("left", &border.left),
+        style_border_side_xml("right", &border.right),
+        style_border_side_xml("top", &border.top),
+        style_border_side_xml("bottom", &border.bottom),
+        style_border_side_xml("diagonal", &border.diagonal),
+        ""
+    )
+}
+
+fn style_alignment_xml(alignment: &AlignmentData) -> String {
+    if alignment == &default_alignment() {
+        return "/>".to_owned();
+    }
+    let horizontal = alignment
+        .horizontal
+        .as_ref()
+        .map(|value| format!(" horizontal=\"{value}\""))
+        .unwrap_or_default();
+    let vertical = alignment
+        .vertical
+        .as_ref()
+        .map(|value| format!(" vertical=\"{value}\""))
+        .unwrap_or_default();
+    let wrap = if alignment.wrap {
+        " wrapText=\"1\""
+    } else {
+        ""
+    };
+    let shrink = if alignment.shrink {
+        " shrinkToFit=\"1\""
+    } else {
+        ""
+    };
+    let indent = if alignment.indent != 0 {
+        format!(" indent=\"{}\"", alignment.indent)
+    } else {
+        String::new()
+    };
+    let rotation = if alignment.rotation != 0 {
+        format!(" textRotation=\"{}\"", alignment.rotation)
+    } else {
+        String::new()
+    };
+    format!(" applyAlignment=\"1\"><alignment{horizontal}{vertical}{wrap}{shrink}{indent}{rotation}/></xf>")
 }
 
 fn xml_section_count(xml: &str, section: &str) -> Result<usize, String> {
@@ -3804,6 +5387,8 @@ fn patch_cell(
     value: &CellValue,
     style_id: Option<usize>,
     date_1904: bool,
+    formula_cache: Option<&CachedValue>,
+    formula_cache_absent: bool,
 ) -> Result<(), String> {
     let existing = find_cell(xml, reference)?;
     let style = style_id
@@ -3834,10 +5419,24 @@ fn patch_cell(
             "<c r=\"{reference}\"{style}><v>{}</v></c>",
             datetime_to_serial(value, date_1904)
         ),
-        CellValue::Formula(value) => format!(
-            "<c r=\"{reference}\"{style}><f>{}</f><v></v></c>",
-            xml_escape(value.trim_start_matches('='))
-        ),
+        CellValue::Formula(value) => {
+            let (kind, cache) = match formula_cache {
+                Some(CachedValue::Text(value)) => {
+                    (" t=\"str\"", format!("<v>{}</v>", xml_escape(value)))
+                }
+                Some(CachedValue::Number(value)) => ("", format!("<v>{value}</v>")),
+                Some(CachedValue::Boolean(value)) => {
+                    (" t=\"b\"", format!("<v>{}</v>", usize::from(*value)))
+                }
+                Some(CachedValue::Error(value)) => (" t=\"e\"", format!("<v>{value}</v>")),
+                None if formula_cache_absent => ("", String::new()),
+                None => ("", "<v>0</v>".to_owned()),
+            };
+            format!(
+                "<c r=\"{reference}\"{style}{kind}><f>{}</f>{cache}</c>",
+                xml_escape(value.trim_start_matches('='))
+            )
+        }
         CellValue::Link(value) => format!(
             "<c r=\"{reference}\"{style} t=\"inlineStr\"><is>{}</is></c>",
             inline_text(value.display_text.as_deref().unwrap_or(&value.url))
@@ -4977,7 +6576,16 @@ impl Worksheet {
         state
             .formula_caches
             .retain(|position, _| !is_interior(position));
+        state
+            .formula_cache_absent
+            .retain(|position| !is_interior(position));
         state.styles.retain(|position, _| !is_interior(position));
+        state
+            .source_styles
+            .retain(|position, _| !is_interior(position));
+        state
+            .source_style_ids
+            .retain(|position, _| !is_interior(position));
         state.merges.push(merge);
         Ok(())
     }
@@ -5026,9 +6634,18 @@ impl Worksheet {
             .formula_caches
             .retain(|(sheet, _, _), _| *sheet != self.index);
         state
+            .formula_cache_absent
+            .retain(|(sheet, _, _)| *sheet != self.index);
+        state
             .patches
             .retain(|(sheet, _, _), _| *sheet != self.index);
         state.styles.retain(|(sheet, _, _), _| *sheet != self.index);
+        state
+            .source_styles
+            .retain(|(sheet, _, _), _| *sheet != self.index);
+        state
+            .source_style_ids
+            .retain(|(sheet, _, _), _| *sheet != self.index);
         state.clears.retain(|(sheet, _, _)| *sheet != self.index);
         state
             .column_widths
@@ -5079,6 +6696,7 @@ impl Worksheet {
             .styles
             .get(&(self.index, row, column))
             .cloned()
+            .or_else(|| state.source_styles.get(&(self.index, row, column)).cloned())
             .unwrap_or_else(default_style);
         Ok(match value {
             Some(CellValue::Text(value)) => Cell {
@@ -5251,6 +6869,14 @@ impl Worksheet {
             ));
         };
         let defaults = self.state.borrow().defaults.clone();
+        let formula = if alias == "formula" {
+            value
+                .extract::<PyRef<'_, FormulaValue>>()
+                .ok()
+                .map(|formula| formula.clone())
+        } else {
+            None
+        };
         let value = match alias.as_str() {
             "text" if value.is_none() => CellValue::Blank,
             "text" => CellValue::Text(value.extract::<String>()?),
@@ -5272,7 +6898,13 @@ impl Worksheet {
             "time" if value.is_none() => CellValue::Blank,
             "time" => CellValue::Number(time_from_python(&value)?),
             "formula" if value.is_none() => CellValue::Blank,
-            "formula" => CellValue::Formula(value.extract::<String>()?),
+            "formula" => {
+                if let Some(formula) = &formula {
+                    CellValue::Formula(formula.expression.clone())
+                } else {
+                    CellValue::Formula(value.extract::<String>()?)
+                }
+            }
             "link" if value.is_none() => CellValue::Blank,
             "link" => CellValue::Link(link_from_python(&value)?),
             "error" if value.is_none() => CellValue::Blank,
@@ -5296,38 +6928,56 @@ impl Worksheet {
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(self.index, row, column, row, column, false)?;
         state.apply_formula_group_change(self.index, row, column, row, column);
+        let existing_style = state
+            .styles
+            .get(&position)
+            .cloned()
+            .or_else(|| state.source_styles.get(&position).cloned())
+            .unwrap_or_else(default_style);
         let format = style.or_else(|| match alias.as_str() {
-            "number" if !state.styles.contains_key(&position) => Some(StyleData {
-                number_format: defaults.number,
-                font: default_font(),
-            }),
+            "number"
+                if !state.styles.contains_key(&position)
+                    && !state.source_styles.contains_key(&position) =>
+            {
+                Some(style_with_number_format(
+                    existing_style.clone(),
+                    defaults.number,
+                ))
+            }
             "number" => None,
-            "money" => Some(StyleData {
-                number_format: defaults.money,
-                font: default_font(),
-            }),
-            "percent" => Some(StyleData {
-                number_format: defaults.percent,
-                font: default_font(),
-            }),
-            "date" => Some(StyleData {
-                number_format: defaults.date,
-                font: default_font(),
-            }),
-            "datetime" => Some(StyleData {
-                number_format: defaults.datetime,
-                font: default_font(),
-            }),
-            "time" => Some(StyleData {
-                number_format: defaults.time,
-                font: default_font(),
-            }),
+            "money" => Some(style_with_number_format(
+                existing_style.clone(),
+                defaults.money,
+            )),
+            "percent" => Some(style_with_number_format(
+                existing_style.clone(),
+                defaults.percent,
+            )),
+            "date" => Some(style_with_number_format(
+                existing_style.clone(),
+                defaults.date,
+            )),
+            "datetime" => Some(style_with_number_format(
+                existing_style.clone(),
+                defaults.datetime,
+            )),
+            "time" => Some(style_with_number_format(existing_style, defaults.time)),
             _ => None,
         });
         if let Some(style) = format {
             state.styles.insert(position, style);
         }
         write_cell_value(&mut state, position, value);
+        if let Some(formula) = formula {
+            match formula.cached_value {
+                Some(cache) => {
+                    state.formula_caches.insert(position, cache);
+                }
+                None => {
+                    state.formula_cache_absent.insert(position);
+                }
+            }
+        }
         state.requires_commit = true;
         Ok(())
     }
@@ -6749,6 +8399,21 @@ fn insert_rows(
         };
         formula_caches.insert((value_sheet, value_row, column), value.clone());
     }
+    let formula_cache_absent = state
+        .formula_cache_absent
+        .iter()
+        .map(|&(value_sheet, value_row, column)| {
+            (
+                value_sheet,
+                if value_sheet == sheet && value_row >= row {
+                    value_row + count
+                } else {
+                    value_row
+                },
+                column,
+            )
+        })
+        .collect();
     let source_row = match format_from {
         "above" => row.checked_sub(1),
         _ => Some(row),
@@ -6819,6 +8484,7 @@ fn insert_rows(
     state.patches = patches;
     state.styles = styles;
     state.formula_caches = formula_caches;
+    state.formula_cache_absent = formula_cache_absent;
     state.row_heights = row_heights;
     state.clears = move_positions(&state.clears);
     state.row_insertions.push((sheet, row, count));
@@ -6990,6 +8656,14 @@ fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> PyResult<()>
             .iter()
             .map(|(row, _)| state.formula_caches.remove(&(table.sheet, *row, column)))
             .collect::<Vec<_>>();
+        let formula_cache_absent = rows
+            .iter()
+            .map(|(row, _)| {
+                state
+                    .formula_cache_absent
+                    .remove(&(table.sheet, *row, column))
+            })
+            .collect::<Vec<_>>();
         let clears = rows
             .iter()
             .map(|(row, _)| state.clears.remove(&(table.sheet, *row, column)))
@@ -7007,6 +8681,9 @@ fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> PyResult<()>
             }
             if let Some(value) = formula_caches[index].clone() {
                 state.formula_caches.insert(position, value);
+            }
+            if formula_cache_absent[index] {
+                state.formula_cache_absent.insert(position);
             }
             if clears[index] {
                 state.clears.insert(position);
@@ -7261,6 +8938,7 @@ fn prepare_write_range(
 
 fn write_cell_value(state: &mut WorkbookState, position: (usize, usize, usize), value: CellValue) {
     state.formula_caches.remove(&position);
+    state.formula_cache_absent.remove(&position);
     state.values.insert(position, value.clone());
     state.patches.insert(position, value);
     state.clears.remove(&position);
@@ -7338,7 +9016,10 @@ impl Range {
                 state.values.remove(&position);
                 state.patches.remove(&position);
                 state.formula_caches.remove(&position);
+                state.formula_cache_absent.remove(&position);
                 state.styles.remove(&position);
+                state.source_styles.remove(&position);
+                state.source_style_ids.remove(&position);
                 state.clears.insert(position);
             }
         }
@@ -7370,6 +9051,9 @@ impl Range {
 
     fn patch_style(&self, style: &Style) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
+        if style.is_empty() {
+            return Ok(());
+        }
         let mut state = self.state.borrow_mut();
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(
@@ -7387,6 +9071,7 @@ impl Range {
                     .styles
                     .get(&position)
                     .cloned()
+                    .or_else(|| state.source_styles.get(&position).cloned())
                     .unwrap_or_else(default_style);
                 state.styles.insert(position, style.apply_to(current));
             }
@@ -7430,6 +9115,19 @@ fn error_from_python(value: &Bound<'_, PyAny>) -> PyResult<&'static str> {
     }
     excel_error_from_code(&value.getattr("value")?.extract::<String>()?)
         .ok_or_else(|| PyValueError::new_err("write: unsupported ExcelError"))
+}
+
+fn cached_value_from_python(value: &Bound<'_, PyAny>) -> PyResult<CachedValue> {
+    if let Ok(error) = error_from_python(value) {
+        return Ok(CachedValue::Error(error));
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Ok(CachedValue::Boolean(value.extract()?));
+    }
+    if let Ok(value) = value.extract::<String>() {
+        return Ok(CachedValue::Text(value));
+    }
+    Ok(CachedValue::Number(number_from_python(value)?))
 }
 
 fn excel_error_from_code(code: &str) -> Option<&'static str> {
@@ -7632,6 +9330,19 @@ fn format_datetime(datetime: &DateTimeValue) -> String {
 
 #[pymethods]
 impl FormulaValue {
+    #[new]
+    #[pyo3(signature = (expression, cached_value=None))]
+    fn new(expression: String, cached_value: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let cached_value = cached_value
+            .filter(|value| !value.is_none())
+            .map(cached_value_from_python)
+            .transpose()?;
+        Ok(Self {
+            expression,
+            cached_value,
+        })
+    }
+
     #[getter]
     fn expression(&self) -> String {
         self.expression.clone()
@@ -7687,10 +9398,7 @@ impl Cell {
 
     #[getter]
     fn style(&self) -> Style {
-        Style {
-            patch: NumberFormatPatch::Set(self.style.number_format.clone()),
-            font: FontStylePatch::Set(full_font_patch(&self.style.font)),
-        }
+        Style::from_full(&self.style)
     }
 
     fn set_style(&self, style: &Style) -> PyResult<()> {
@@ -7705,6 +9413,9 @@ impl Cell {
 
     fn patch_style(&self, style: &Style) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
+        if style.is_empty() {
+            return Ok(());
+        }
         let mut state = self.state.borrow_mut();
         let (sheet, row, column) = self.position;
         state.ensure_formula_groups()?;
@@ -7713,6 +9424,7 @@ impl Cell {
             .styles
             .get(&self.position)
             .cloned()
+            .or_else(|| state.source_styles.get(&self.position).cloned())
             .unwrap_or_else(default_style);
         state.styles.insert(self.position, style.apply_to(current));
         Ok(())
@@ -7745,7 +9457,10 @@ impl Cell {
         state.values.remove(&self.position);
         state.patches.remove(&self.position);
         state.formula_caches.remove(&self.position);
+        state.formula_cache_absent.remove(&self.position);
         state.styles.remove(&self.position);
+        state.source_styles.remove(&self.position);
+        state.source_style_ids.remove(&self.position);
         state.clears.insert(self.position);
         state.merges.retain(|merge| {
             merge.sheet != sheet
@@ -7983,6 +9698,8 @@ mod tests {
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
+                source_styles: HashMap::new(),
+                source_style_ids: HashMap::new(),
                 named_styles: HashMap::new(),
                 column_widths: HashMap::new(),
                 row_heights: HashMap::new(),
@@ -7995,6 +9712,7 @@ mod tests {
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 formula_caches: HashMap::new(),
+                formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
                 read_only: false,
                 requires_commit: false,
@@ -8020,6 +9738,8 @@ mod tests {
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
+                source_styles: HashMap::new(),
+                source_style_ids: HashMap::new(),
                 named_styles: HashMap::new(),
                 column_widths: HashMap::new(),
                 row_heights: HashMap::new(),
@@ -8032,6 +9752,7 @@ mod tests {
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 formula_caches: HashMap::new(),
+                formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
                 read_only: false,
                 requires_commit: false,
@@ -8059,6 +9780,8 @@ mod tests {
                 values: HashMap::new(),
                 patches: HashMap::new(),
                 styles: HashMap::new(),
+                source_styles: HashMap::new(),
+                source_style_ids: HashMap::new(),
                 named_styles: HashMap::new(),
                 column_widths: HashMap::new(),
                 row_heights: HashMap::new(),
@@ -8071,6 +9794,7 @@ mod tests {
                 formula_groups: Vec::new(),
                 formula_group_source: None,
                 formula_caches: HashMap::new(),
+                formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
                 read_only: false,
                 requires_commit: false,
@@ -8130,8 +9854,13 @@ fn ruxcel(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Template>()?;
     module.add_class::<FormulaValue>()?;
     module.add_class::<LinkValue>()?;
+    module.add_class::<ColorValue>()?;
     module.add_class::<Style>()?;
     module.add_class::<Font>()?;
+    module.add_class::<Fill>()?;
+    module.add_class::<BorderSide>()?;
+    module.add_class::<Border>()?;
+    module.add_class::<Alignment>()?;
     module.add_class::<Worksheet>()?;
     module.add_class::<Range>()?;
     module.add_class::<Cell>()?;

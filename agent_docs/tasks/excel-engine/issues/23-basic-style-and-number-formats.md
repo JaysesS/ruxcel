@@ -14,8 +14,8 @@ Blocked by: 18, 21, bug-fixes/01, 47
 
 ## Acceptance criteria
 
-- [ ] `cell.style` возвращает полный direct Style, а `write(..., style=...)` заменяет его.
-- [ ] Приоритет style format, semantic format и существующего format соответствует спецификации.
+- [x] `cell.style` возвращает полный direct Style, а `write(..., style=...)` заменяет его.
+- [x] Приоритет style format, semantic format и существующего format соответствует спецификации.
 
 ## Предыдущая реализация
 
@@ -39,6 +39,7 @@ StyleData содержит только number_format и Font(bold,color) (src/l
 
 ## Answer
 
-Проверены direct `Style` и number format priority. `write(number=...)` сохраняет
-существующий format, а для новой ячейки применяет `WorkbookDefaults.number`;
-semantic formats и explicit `Style` сохраняют свой приоритет.
+Реализованы immutable `Style`, `Font`, `Fill`, `Border`, `BorderSide`,
+`Alignment` и `Color`, чтение и запись полного direct style и priority number
+format. При открытии XLSX theme/indexed/tint colors нормализуются в публичный
+RGB, а их исходная OOXML-форма сохраняется при patch без смены color.

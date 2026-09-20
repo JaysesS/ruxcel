@@ -14,8 +14,8 @@ Blocked by: 15
 
 ## Acceptance criteria
 
-- [ ] Formula сохраняется как нативная Excel formula и читается через typed accessor.
-- [ ] Библиотека не вычисляет formula и не обещает актуальность cached value.
+- [x] Formula сохраняется как нативная Excel formula и читается через typed accessor.
+- [x] Библиотека не вычисляет formula и не обещает актуальность cached value.
 
 ## Предыдущая реализация
 
@@ -36,6 +36,7 @@ Formula value object и чтение optional cache завершены в
 
 ## Answer
 
-Проверены native formula, typed `Formula` и optional cache. Одноячеечные
-array/shared formula refs теперь читаются как диапазон из одной ячейки;
-array и spill fixtures актуализированы под OOXML, который пишет rust_xlsxwriter.
+`Formula(expression, cached_value=None)` поддерживает text, number, boolean и
+`ExcelError` cache; отсутствие cache отличается от пустого text cache. Строковая
+сокращённая форма `formula="..."` сохраняет совместимое native Excel значение
+cache. Expression и cache round-trip без вычисления формулы библиотекой.
