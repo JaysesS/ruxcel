@@ -1,7 +1,7 @@
 # 19: Formula values
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 15
 
 ## What to build
@@ -33,3 +33,9 @@ Formula value object и чтение optional cache завершены в
 
 [47 Q2](47-public-api-decisions.md#q2--formula-link-и-template-options)
 определяет `Formula` и cache contract; остаются только технические зависимости.
+
+## Answer
+
+Проверены native formula, typed `Formula` и optional cache. Одноячеечные
+array/shared formula refs теперь читаются как диапазон из одной ячейки;
+array и spill fixtures актуализированы под OOXML, который пишет rust_xlsxwriter.

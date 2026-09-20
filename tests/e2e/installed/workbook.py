@@ -573,8 +573,8 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
 
     array = _replace_sheet_xml(
         source_bytes,
-        lambda xml: xml.replace(
-            "<f>SEQUENCE(2)</f>", '<f t="array" ref="A1:A2">SEQUENCE(2)</f>'
+        lambda xml: xml.replace('<c r="A1" cm="1">', '<c r="A1">').replace(
+            'ref="A1"', 'ref="A1:A2"'
         ),
     )
     workbook = ruxcel.Workbook.open_edit_bytes(array)
@@ -587,9 +587,7 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
 
     spill = _replace_sheet_xml(
         source_bytes,
-        lambda xml: xml.replace('<c r="A1">', '<c r="A1" cm="1">').replace(
-            "<f>SEQUENCE(2)</f>", '<f t="array" ref="A1:A2">SEQUENCE(2)</f>'
-        ),
+        lambda xml: xml.replace('ref="A1"', 'ref="A1:A2"'),
     )
     workbook = ruxcel.Workbook.open_edit_bytes(spill)
     sheet = workbook.worksheet("Report")

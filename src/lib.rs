@@ -2593,7 +2593,8 @@ fn read_formula_groups(
             buffer.clear();
         }
         for (_, ((anchor_row, anchor_column), reference_range, expression)) in shared {
-            let (first_row, first_column, last_row, last_column) = cell_range(&reference_range)?;
+            let (first_row, first_column, last_row, last_column) =
+                cell_range_or_cell(&reference_range)?;
             let expression = if expression.starts_with('=') {
                 expression
             } else {
@@ -2730,7 +2731,7 @@ fn append_formula_group(
     let range = formula
         .range
         .ok_or_else(|| PyValueError::new_err("formula group: array formula has no range"))?;
-    let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
+    let (first_row, first_column, last_row, last_column) = cell_range_or_cell(&range)?;
     if (first_row, first_column) != (cell.row, cell.column) {
         return Err(PyValueError::new_err(
             "formula group: array formula anchor is not the first cell",
@@ -7857,6 +7858,11 @@ fn cell_range(range: &str) -> PyResult<(usize, usize, usize, usize)> {
         )));
     }
     Ok((first_row, first_column, last_row, last_column))
+}
+
+fn cell_range_or_cell(range: &str) -> PyResult<(usize, usize, usize, usize)> {
+    cell_range(range)
+        .or_else(|_| cell_position(range).map(|(row, column)| (row, column, row, column)))
 }
 
 fn merges_intersect(first: &Merge, second: &Merge) -> bool {
