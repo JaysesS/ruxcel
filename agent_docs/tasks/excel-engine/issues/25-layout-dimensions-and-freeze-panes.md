@@ -1,7 +1,7 @@
 # 25: Размеры строк/колонок и freeze panes
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 21
 
 ## What to build
@@ -28,3 +28,8 @@ Worksheet хранит ширины колонок, высоты строк и f
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+
+## Answer
+
+Повторная приёмка подтвердила: Workbook IR, writer и patcher сохраняют widths,
+row heights и freeze panes; `open_edit_bytes()` читает их обратно.
