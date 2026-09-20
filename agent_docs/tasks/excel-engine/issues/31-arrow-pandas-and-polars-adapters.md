@@ -1,7 +1,7 @@
 # 31: Arrow, pandas и Polars adapters
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 28, 47
 
 ## What to build

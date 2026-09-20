@@ -1,7 +1,7 @@
 # 42: Публикация первого релиза в PyPI
 
 Type: task
-Status: needs-info
+Status: ready-for-human
 Blocked by: 41, 44
 
 ## What to build

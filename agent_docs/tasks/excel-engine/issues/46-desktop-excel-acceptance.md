@@ -1,7 +1,7 @@
 # 46: Выполнить приёмку в desktop Excel
 
 Type: task
-Status: needs-info
+Status: ready-for-human
 Blocked by: 45, bug-fixes/13
 
 ## Goal
@@ -9,17 +9,17 @@ Blocked by: 45, bug-fixes/13
 Зафиксировать фактическую совместимость release candidate в desktop Excel по
 Testing Decisions, включая поведение `insert_rows`.
 
-## Blocking question
+## Среда приёмки
 
-Исполнитель и среда: [45, Q2](45-release-support-matrix.md#q2--desktop-excel).
-После ответа задача становится `ready-for-human`; исправления кода остаются
+Ручной прогон выполняется на Windows 11 с актуальным desktop Excel. Имя
+исполнителя и точный build заранее не фиксируются; исправления кода остаются
 техническими зависимостями до ручного прогона.
 
 ## Acceptance criteria
 
 - [ ] Подготовлены валидные созданные, edited и rendered XLSX с formulas,
   Tables, Pivot/sortState, styles, merges и dimensions.
-- [ ] Записаны версия библиотеки/ревизия, Excel build, ОС, fixture и дата.
+- [ ] Записаны версия библиотеки/ревизия, Windows 11, fixture и дата.
 - [ ] Открытие без repair dialog, пересчёт formulas и refresh Pivot проверены
   по [checklist](../desktop-excel-checklist.md).
 - [ ] Отдельный fixture фиксирует вставку строк перед, внутри и после merge,
@@ -31,11 +31,3 @@ Testing Decisions, включая поведение `insert_rows`.
 
 Наличие checklist и синтетический XML fixture не означают выполненную ручную
 проверку. Результатов такого прогона на 2026-09-11 в репозитории нет.
-
-## Ответы, необходимые для закрытия задачи
-
-- [45 Q2 — desktop Excel](45-release-support-matrix.md#q2--desktop-excel).
-
-После ответов снять информационную блокировку; незавершённые технические
-зависимости остаются в Blocked by. Уже определённые части можно выполнять
-в соответствующих bug-задачах независимо.

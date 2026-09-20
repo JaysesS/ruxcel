@@ -1,7 +1,7 @@
 # 41: Подготовка PyPI-релиза
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 02, 40, 45, tech-debt/04
 
 ## What to build

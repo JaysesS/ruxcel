@@ -170,18 +170,29 @@ Style как полную замену к записываемой ячейке.
 
 В v1 `Style` содержит `font`, `fill`, `border`, `alignment` и
 `number_format`. `Font` поддерживает имя, размер, bold, italic, underline,
-strike и строковый RGB `color`; `Fill` — pattern/solid и `color`; `Border` —
-left/right/top/bottom/diagonal, где у каждой стороны есть style и `color`;
-`Alignment` — horizontal/vertical, wrap, shrink, indent и rotation. Отдельного
-`Color` нет. Theme, indexed и tint colors, а также `quotePrefix`, `pivotButton`
-и другие не редактируемые поля стиля сохраняются из открытого XLSX, пока не
-заменяется соответствующее поле, но не входят в публичный API v1.
+strike и `Color`; `Fill` — solid и `Color`; `Border` —
+left/right/top/bottom/diagonal, где у каждой стороны есть style и `Color`;
+`Alignment` — horizontal/vertical, wrap, shrink, indent и rotation.
+`Color.hex("#RRGGBB")`, `Color.rgb(r, g, b)` и `Color.rgba(r, g, b, a)`
+создают неизменяемый value object с нормализованным `#RRGGBB`. Каналы RGB —
+целые `0..255`; alpha равен `255` либо `1.0`, иначе `ValueError`: прозрачность
+не имеет сохраняемой визуальной семантики в Excel cell style. Theme, indexed
+и tint colors, а также `quotePrefix`, `pivotButton` и другие не редактируемые
+поля стиля сохраняются из открытого XLSX, пока не заменяется соответствующее
+поле, но не входят в публичный API v1.
 Theme/indexed/tint color при чтении нормализуется в RGB; `patch_style`, не
 меняющий color, сохраняет исходную форму, а `set_style(cell.style)` или
 применение этого Style к другой ячейке материализует цвет как RGB. `protection`
-в v1 исключён. `color` принимает только `"#RRGGBB"`; `number_format` — любую
-непустую строку Excel без разбора библиотекой. Недопустимые значения
-перечислимых свойств Style завершаются `ValueError` до изменения Workbook.
+в v1 исключён. Style color принимает только `Color`, а `number_format` — любую
+непустую строку Excel без разбора библиотекой. Все Style constructors
+keyword-only; их поля по умолчанию имеют `UNSET`, а `None` сбрасывает поле при
+patch. `Font.name` — непустая строка, `Font.size` — конечное число больше нуля,
+`underline` — `single`, `double`, `singleAccounting` или `doubleAccounting`;
+`Fill.pattern` — только `solid`; `BorderSide.style` — одно из значений OOXML
+border style; `Alignment.horizontal` и `vertical` — соответствующие OOXML
+alignment values, `indent` — неотрицательное целое, `rotation` — `-90..90`
+либо `255`. Недопустимые значения перечислимых свойств Style завершаются
+`ValueError` до изменения Workbook.
 
 Style-операции применяются в порядке Python-вызовов. `set_style` и
 `set_named_style` полностью заменяют direct style в пересекающихся ячейках,
@@ -284,8 +295,16 @@ Table создаётся через `write_dataframe(..., table=...)`,
 пустой mapping даёт ValueError. Изменение Table выполняется только через
 `apply_spec`; отдельного `convert_to_range` нет.
 
+`column_formats` — mapping имени header в непустую Excel format string.
+`totals` принимает только `sum`, `average`, `count`, `min` и `max`; labels и
+custom formulas в v1 не поддерживаются. `style` может быть только встроенным
+именем Excel: `TableStyleLight1`…`TableStyleLight21`,
+`TableStyleMedium1`…`TableStyleMedium28` или `TableStyleDark1`…`TableStyleDark11`.
+
 `TableSpec.sort_by` — единственный параметр сортировки: строки тела
 переставляются стабильно до создания Table, header и totals row не сортируются.
+`SortKey` принимает имя header либо 1-based индекс колонки Table; отдельной
+сортировки у `write_matrix` и `write_dataframe` нет.
 Ключ допускает только однородные TEXT, NUMBER, DATE, DATETIME или BOOLEAN;
 blank всегда идёт в конце независимо от направления. Formula, Error, Link и
 смешанные типы ключа дают `ValueError`. При сортировке перемещается ячейка
@@ -394,12 +413,11 @@ scope. Исторические FN закрывали решения, а не д
 Аудит 2026-09-11 выявил незавершённые contracts и переоткрыл задачи; см.
 [сводку](../release-readiness.md) и [карту](map.md).
 
-До реализации недостающих сигнатур нужны ответы
-[47 — публичный API](issues/47-public-api-decisions.md). Для выпуска остаются
-[44 — release gate](issues/44-production-release-gate.md),
-[45 — матрица сред](issues/45-release-support-matrix.md) и
-[copyright MIT](../tech-debt/issues/04-add-mit-license.md#q1--copyright-notice).
-Рекомендации в вопросах не заменяют решения владельца и не изменяют scope.
+Недостающие публичные сигнатуры согласованы в
+[47 — публичный API](issues/47-public-api-decisions.md). Release gate и
+матрица сред согласованы в [44](issues/44-production-release-gate.md) и
+[45](issues/45-release-support-matrix.md); copyright MIT указан в
+[tech-debt/04](../tech-debt/issues/04-add-mit-license.md#comments).
 
 ## Implementation Decisions
 
@@ -410,14 +428,16 @@ scope. Исторические FN закрывали решения, а не д
 - `Workbook.open_read_bytes`, `Workbook.open_edit_bytes`, `Workbook.open_template_bytes` и `Workbook.to_bytes()` имеют ту же семантику, что и соответствующий path-based I/O.
 - `WorkbookDefaults` содержит семантические defaults. UTC — timezone по умолчанию; naive datetime считается UTC, а aware datetime нормализуется в timezone Workbook до записи timezone-free значения Excel.
 - `write` принимает ровно один alias; отсутствие alias или конфликтующие aliases завершаются TypeError. Явный number format имеет приоритет над форматом alias.
-- Styles — неизменяемые value objects, интернируемые по содержимому. `cell.style` возвращает прямой стиль, не вычисляя Table или conditional formatting. `Style` включает font, fill, border, alignment и number format, но не protection; его цвета — строковый RGB `color` в форме `#RRGGBB`, без публичного `Color`. `number_format` принимает любую непустую Excel format string без разбора библиотекой; недопустимые значения перечислимых свойств завершаются ValueError до изменения. Theme/indexed/tint color нормализуются в RGB при чтении и сохраняют исходное представление только при patch без изменения color; при set_style или повторном применении Style становятся RGB. Другие не редактируемые поля, включая styles строк и колонок, а также conditional formatting, сохраняются при round-trip открытого XLSX, пока не изменяется соответствующий объект, но не имеют публичного API. `Style` и его вложенные value objects различают отсутствие изменения, reset и замену: `UNSET` не меняет поле при `patch_style`, `None` сбрасывает его к Excel default, а заданный value object рекурсивно меняет только заданные поля. При полной замене через `set_style` или `write(..., style=...)` `UNSET` означает Excel default. Приоритет number format: `style.number_format`, затем format семантического alias, затем существующий format ячейки. Named styles — library-only неизменяемый registry редактируемого Workbook, передаваемый при `new` или `open_edit`: имя разрешается в Style при применении полной заменой и не становится Excel Cell Style; у ReadWorkbook и Template registry нет.
+- Styles — неизменяемые value objects, интернируемые по содержимому. `cell.style` возвращает прямой стиль, не вычисляя Table или conditional formatting. `Style` включает font, fill, border, alignment и number format, но не protection; его colors — публичные `Color`, создаваемые через `Color.hex`, `Color.rgb` либо `Color.rgba` с непрозрачным alpha. `number_format` принимает любую непустую Excel format string без разбора библиотекой; недопустимые значения перечислимых свойств завершаются ValueError до изменения. Theme/indexed/tint color нормализуются в RGB при чтении и сохраняют исходное представление только при patch без изменения color; при set_style или повторном применении Style становятся RGB. Другие не редактируемые поля, включая styles строк и колонок, а также conditional formatting, сохраняются при round-trip открытого XLSX, пока не изменяется соответствующий объект, но не имеют публичного API. `Style` и его вложенные value objects различают отсутствие изменения, reset и замену: `UNSET` не меняет поле при `patch_style`, `None` сбрасывает его к Excel default, а заданный value object рекурсивно меняет только заданные поля. При полной замене через `set_style` или `write(..., style=...)` `UNSET` означает Excel default. Приоритет number format: `style.number_format`, затем format семантического alias, затем существующий format ячейки. Named styles — library-only неизменяемый registry редактируемого Workbook, передаваемый при `new` или `open_edit`: имя разрешается в Style при применении полной заменой и не становится Excel Cell Style; у ReadWorkbook и Template registry нет.
 - Workbook хранит `base IR + OperationLog`: успешная операция валидируется и сразу видна через логическое наложение журнала, но может быть отложенно materialized и оптимизирована. `Workbook.commit()` атомарно materialize все накопленные операции в base IR и очищает журнал, не создавая XLSX. Входы batch-операций фиксируются snapshot при вызове. `Range.set_style` и `Range.patch_style` хранятся последовательностью ленивых прямоугольных style-blocks, сохраняя порядок вызовов, и не materialize отдельные ячейки до чтения конкретной ячейки, `commit()` или сериализации. При materialization они сворачиваются в итоговые области; XLSX получает стили отдельных ячеек, поскольку не поддерживает произвольный Range style. Оптимизация — внутренняя деталь без публичного `optimize()`: она сохраняет наблюдаемый порядок, интернирует одинаковые styles, безопасно объединяет последовательные изменения одного свойства и оставляет финальные dimensions. В частности, совместимые `write()` и последующий `set_named_style()` для тех же ячеек сворачиваются в итоговое изменение при materialize/serializing, не меняя того, что видят reads между вызовами. `merge → unmerge`, template regions и metadata не оптимизируются. `save()` сериализует неизменяемый snapshot логического состояния и не меняет Workbook: повторный save без изменений семантически эквивалентен первому. Path-based save пишет временный файл рядом с целью и заменяет её только после успеха; `to_bytes()` не использует временных файлов.
 - `Worksheet.cell(address).clear()` удаляет стиль и содержимое ячейки и отменяет пересекающийся merge. `Worksheet.clear()` также удаляет merges, Tables, freeze panes и dimensions строк/колонок; имя Worksheet сохраняется. Если на листе расположен Pivot table, `Worksheet.clear()` удаляет Pivot tables этого листа и их неиспользуемые caches; если очищаемая Table служит источником Pivot на другом листе, операция завершается ValueError.
 - `merge` следует Excel: допустим только для непересекающегося range вне Table, сохраняет anchor и удаляет values и styles остальных ячеек; `unmerge` сохраняет anchor без восстановления удалённого. Запись в неякорную ячейку merge завершается ValueError. Для `clear` сохраняется отдельное удобное правило: очистка ячейки сначала отменяет пересекающийся merge.
 - `Worksheet.insert_rows(row, count=1, format_from="above")` вставляет `count` целых строк перед `row` и требует предварительного `Workbook.commit()`. Он обновляет A1-ссылки и диапазоны во всех formulas, включая absolute/mixed references и quoted sheet names. Structured references остаются без изменения. Внешние workbook-ссылки, 3D references и другая нераспознанная конструкция formula завершаются ValueError до изменений. Новые строки получают style и высоту строки сверху; `format_from="below"` выбирает строку снизу. Значения новых строк остаются blank. Вставка, пересекающая Excel Table или область вывода Pivot table, завершается ValueError; отдельного `ExcelTable.insert_rows` нет.
 - Семантика `insert_rows` для merge ranges, hyperlinks и freeze panes определяется Excel fixture, созданным в desktop Excel; fixture является нормативным контрактом и проверяется в regression suite.
 - write_row, write_column, write_matrix, write_dataframe и fill_range создают batch-операции. Matrix должна быть прямоугольной и укладываться в лимиты Worksheet. Операции, меняющие координаты уже записанных данных, требуют предварительного `Workbook.commit()`; это относится к `insert_rows` и сортировке. При commit целый пересекающийся WriteBlock materialize, но частичная materialization не является гарантией API.
-- `write_matrix(headers=True)` считает первую строку headers и разрешает строковый SortKey; headerless matrix использует числовой индекс. Колонки DataFrame всегда доступны по имени.
+- `TableSpec.sort_by` — единственная настройка сортировки. `SortKey` принимает
+  имя header либо 1-based индекс колонки Table; `write_matrix` и
+  `write_dataframe` не принимают отдельную настройку сортировки.
 - pandas, Polars и pyarrow — optional extras: `ruxcel[pandas]`, `ruxcel[polars]` и `ruxcel[arrow]`. Соответствующий вызов без установленного extra завершается ImportError с точной подсказкой установки. pandas и Polars преобразуются через Arrow; Arrow-данные пересекают границу Python/Rust через Arrow C Data Interface. Неподдерживаемые вложенные Arrow-типы завершаются понятной ошибкой, а не неявной строковой сериализацией.
 - `write_matrix` также принимает NumPy array и `memoryview` без дополнительного extra, если это двумерный C-contiguous native-endian buffer с primitive dtype: bool, signed/unsigned integer, float32 или float64. Object, string, datetime64, non-contiguous и big-endian buffers завершаются ValueError. Вход всё равно фиксируется snapshot при вызове.
 - pandas index и Polars row index не записываются; MultiIndex завершается ValueError. Categorical/dictionary разворачиваются в соответствующий scalar, timestamp нормализуется как datetime, nested Arrow types завершаются ValueError. Decimal следует общему лимиту в 15 значащих цифр. Duplicate headers допустимы без Table, но Table с ними завершается ValueError. Пустой DataFrame с колонками записывает headers; DataFrame без колонок завершается ValueError.

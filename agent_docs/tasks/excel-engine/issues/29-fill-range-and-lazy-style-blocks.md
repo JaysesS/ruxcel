@@ -1,7 +1,7 @@
 # 29: fill_range и ленивые style-blocks
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 28, bug-fixes/17
 
 ## What to build

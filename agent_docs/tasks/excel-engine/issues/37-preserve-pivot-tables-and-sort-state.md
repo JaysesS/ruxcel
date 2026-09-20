@@ -1,7 +1,7 @@
 # 37: Совместимость Pivot table и sortState
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 36
 
 ## What to build

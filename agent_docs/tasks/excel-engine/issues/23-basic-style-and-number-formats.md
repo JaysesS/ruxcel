@@ -1,7 +1,7 @@
 # 23: Базовый Style и number formats
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 18, 21, bug-fixes/01, 47
 
 ## What to build

@@ -1,7 +1,7 @@
 # 45: Матрица поддержки первого релиза
 
 Type: grilling
-Status: needs-info
+Status: resolved
 
 ## Goal
 
@@ -45,3 +45,16 @@ Status: needs-info
 - Назначены исполнитель и среда ручной приёмки.
 - Задачи [41](41-prepare-pypi-release.md) и
   [46](46-desktop-excel-acceptance.md) получили конкретные параметры.
+
+## Comments
+
+### Решения владельца — 2026-09-20
+
+- Q1: для 0.1.0 выпускаются wheels CPython 3.12–3.14 на Linux x86_64, macOS
+  arm64 и Windows x86_64. Остальные среды, включая musllinux, не обещаются.
+- Q2: ручная приёмка выполняется на Windows 11 с актуальным desktop Excel; имя
+  исполнителя и точный build заранее не фиксируются.
+
+## Answer
+
+Матрица wheel и среда ручной desktop Excel приёмки определены.

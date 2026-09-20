@@ -1,8 +1,7 @@
 # 07: Согласовать и обеспечить независимость Workbook IR
 
 Type: task
-Status: needs-info
-Blocked by: excel-engine/44
+Status: ready-for-agent
 
 ## Context
 
@@ -12,10 +11,10 @@ PyO3, I/O и backend-ов. `WorkbookState` одновременно содерж
 (`src/lib.rs:1885–2173`). Наличие одного файла само по себе не проблема;
 расхождение — направление зависимостей модели.
 
-## Blocking question
+## Решение
 
-[excel-engine/44, Q3](../../excel-engine/issues/44-production-release-gate.md#q3--независимое-ядро):
-обязательно до 0.1.0 или явно отложено изменением спецификации?
+Независимый Workbook IR обязателен до 0.1.0; см.
+[ADR-0006](../../../adr/0006-independent-workbook-ir-before-first-release.md).
 
 ## Acceptance criteria
 
@@ -28,13 +27,10 @@ PyO3, I/O и backend-ов. `WorkbookState` одновременно содерж
 
 ## Notes
 
-Ответ о переносе меняет срок, но не закрывает невыполненный рефакторинг.
-Техническая задача остаётся открытой для выбранного milestone.
+Техническая задача остаётся открытой до рефакторинга и независимой проверки
+domain/IR.
 
-## Ответы, необходимые для закрытия задачи
+## Comments
 
-- [44 Q3 — границы ядра](../../excel-engine/issues/44-production-release-gate.md#q3--независимое-ядро).
-
-После ответов снять информационную блокировку; незавершённые технические
-зависимости остаются в Blocked by. Уже определённые части можно выполнять
-в соответствующих bug-задачах независимо.
+Решение владельца от 2026-09-20: рефакторинг независимого Workbook IR обязателен
+до первого production-релиза; см. [ADR-0006](../../../adr/0006-independent-workbook-ir-before-first-release.md).

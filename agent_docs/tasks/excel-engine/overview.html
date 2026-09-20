@@ -196,7 +196,7 @@ ws.cell("A1").patch_style(
           <div>
             <p><code>TableSpec</code> — изменяемый snapshot конфигурации, а <code>ExcelTable</code> — handle уже созданной Table.</p>
             <ul class="api-list">
-              <li>TableSpec fields: <code>headers</code>, <code>header_first_row</code>, <code>name</code>, <code>style</code>, <code>range</code>, <code>sort_by</code>, <code>totals</code>, <code>column_formats</code></li>
+              <li>TableSpec fields: <code>headers</code>, <code>header_first_row</code>, <code>name</code>, <code>style</code>, <code>range</code>, <code>sort_by</code>, <code>totals</code>, <code>column_formats</code>; сортировка задаётся только через <code>sort_by</code></li>
               <li>ExcelTable attributes: <code>spec</code>, <code>top_left</code></li>
               <li>ExcelTable methods: <code>apply_spec(spec)</code>, <code>delete()</code></li>
             </ul>
@@ -226,7 +226,7 @@ table.apply_spec(next_spec)</code></pre>
               <li><code>CellType</code>: <code>EMPTY</code>, <code>TEXT</code>, <code>NUMBER</code>, <code>BOOLEAN</code>, <code>DATE</code>, <code>DATETIME</code>, <code>FORMULA</code>, <code>LINK</code>, <code>ERROR</code></li>
               <li><code>Formula</code>: <code>expression</code>, <code>cached_value</code>, <code>has_cached_value</code>; <code>Link</code>: URL и optional display text</li>
               <li><code>ExcelError</code>, например <code>ExcelError.NA</code>; <code>SortKey(column, descending=...)</code></li>
-              <li><code>Font</code>: name, size, bold, italic, underline, strike, color; <code>Fill</code>, <code>Border</code>, <code>Alignment</code> — части <code>Style</code></li>
+              <li><code>Color.hex</code>, <code>Color.rgb</code>, <code>Color.rgba</code>; <code>Font</code>, <code>Fill</code>, <code>Border</code> и <code>Alignment</code> — части <code>Style</code></li>
             </ul>
           </div>
           <pre><code>ws.write("B2", formula="=SUM(B3:B9)")
@@ -315,7 +315,7 @@ ws.fill_range("E2:E100", value=0)</code></pre>
     named_styles={"header": header_style},
 )
 ws.range("A1:D1").set_named_style("header")</code></pre>
-    <p><code>Style</code> — неизменяемый value object: <code>font</code>, <code>fill</code>, <code>border</code>, <code>alignment</code>, <code>number_format</code>. Цвета задаются строковым RGB <code>color</code> в форме <code>#RRGGBB</code>, без отдельного <code>Color</code>; <code>protection</code> в v1 нет. <code>number_format</code> принимает любую непустую Excel format string. Theme/indexed/tint и row/column styles из открытого XLSX сохраняются, но не редактируются. Правило рекурсивно для частей Style: в <code>patch_style()</code> <code>UNSET</code> не меняется, <code>None</code> сбрасывает поле к Excel default, а <code>Style(font=Font(bold=True))</code> меняет только <code>bold</code>. <code>base.apply(patch)</code> возвращает производный Style без изменения <code>base</code>. В <code>set_style()</code> <code>UNSET</code> означает Excel default; <code>Style.default()</code> сбрасывает весь стиль, а пустой <code>Style()</code> — no-op только для <code>patch_style()</code>. Отдельного <code>clear_style()</code> нет.</p>
+    <p><code>Style</code> — неизменяемый value object: <code>font</code>, <code>fill</code>, <code>border</code>, <code>alignment</code>, <code>number_format</code>. Цвет задаётся через <code>Color.hex</code>, <code>Color.rgb</code> или <code>Color.rgba</code>; прозрачный alpha отклоняется, так как Excel cell style не сохраняет его визуальную семантику. <code>protection</code> в v1 нет. <code>number_format</code> принимает любую непустую Excel format string. Theme/indexed/tint и row/column styles из открытого XLSX сохраняются, но не редактируются. Правило рекурсивно для частей Style: в <code>patch_style()</code> <code>UNSET</code> не меняется, <code>None</code> сбрасывает поле к Excel default, а <code>Style(font=Font(bold=True))</code> меняет только <code>bold</code>. <code>base.apply(patch)</code> возвращает производный Style без изменения <code>base</code>. В <code>set_style()</code> <code>UNSET</code> означает Excel default; <code>Style.default()</code> сбрасывает весь стиль, а пустой <code>Style()</code> — no-op только для <code>patch_style()</code>. Отдельного <code>clear_style()</code> нет.</p>
     <p>Named styles — неизменяемый library-only registry редактируемого Workbook, передаваемый в <code>Workbook.new</code> или <code>Workbook.open_edit</code>. При применении имя разрешается в Style и заменяет стиль целиком; оно не сериализуется как Excel Cell Style и не отслеживается ячейкой. У <code>ReadWorkbook</code> и <code>Template</code> registry нет; неизвестное имя даёт <code>KeyError</code> до изменения книги.</p>
 
     <h2>Отложенные операции и вставка строк</h2>

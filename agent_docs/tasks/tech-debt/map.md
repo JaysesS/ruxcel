@@ -7,16 +7,13 @@
 зависимость от записанного ответа; ready-for-agent допускает технические
 зависимости, поэтому перед работой нужно проверить их завершение.
 
-## Ожидают ответов
-
-- [04: Добавить MIT-лицензию](issues/04-add-mit-license.md) — needs-info.
-- [07: Согласовать и обеспечить независимость Workbook IR](issues/07-workbook-domain-boundary.md) — needs-info.
-
 ## Определены для агента
 
 - [01: Docstrings для публичных методов stub API](issues/01-public-stub-docstrings.md) — ready-for-agent.
 - [09: Собрать каркас генерируемой API-документации](issues/09-build-generated-api-docs.md) — ready-for-agent; blocked by 01.
 - [10: Написать пользовательскую документацию и исполнимые примеры](issues/10-write-user-docs-and-examples.md) — ready-for-agent; blocked by 09.
+- [04: Добавить MIT-лицензию](issues/04-add-mit-license.md) — ready-for-agent.
+- [07: Согласовать и обеспечить независимость Workbook IR](issues/07-workbook-domain-boundary.md) — ready-for-agent.
 
 ## Выполнено в указанном scope
 

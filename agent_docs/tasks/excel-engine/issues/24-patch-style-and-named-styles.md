@@ -1,7 +1,7 @@
 # 24: Patch Style и named styles
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 23, 47
 
 ## What to build

@@ -1,7 +1,7 @@
 # 04: Добавить MIT-лицензию
 
-Type: grilling
-Status: needs-info
+Type: task
+Status: ready-for-agent
 
 ## Goal
 
@@ -28,3 +28,9 @@ Status: needs-info
 ## Notes
 
 Задача не меняет публичный API.
+
+## Comments
+
+### Решение владельца — 2026-09-20
+
+Q1: copyright notice для MIT License — `Copyright (c) 2026 Vladislav Olshansky`.

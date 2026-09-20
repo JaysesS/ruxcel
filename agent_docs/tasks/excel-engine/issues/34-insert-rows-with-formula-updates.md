@@ -1,7 +1,7 @@
 # 34: Вставка строк с обновлением formulas
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 25, 33, bug-fixes/13, 46
 
 ## What to build

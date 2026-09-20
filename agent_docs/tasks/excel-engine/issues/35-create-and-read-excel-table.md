@@ -1,7 +1,7 @@
 # 35: Создание и чтение Excel Table
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 28, 24, 47
 
 ## What to build

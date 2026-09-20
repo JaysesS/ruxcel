@@ -1,7 +1,7 @@
 # 27: Cell clear и Worksheet clear
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 24, 26
 
 ## What to build

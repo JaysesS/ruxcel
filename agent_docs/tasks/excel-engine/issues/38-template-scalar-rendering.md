@@ -1,7 +1,7 @@
 # 38: Template scalar rendering
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 20, 24, 21, 47
 
 ## What to build

@@ -1,7 +1,7 @@
 # 39: Template repeating rows
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 38, 25, 26
 
 ## What to build

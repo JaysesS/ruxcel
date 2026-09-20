@@ -3,18 +3,19 @@
 До первого релиза остаётся реализация обещанных возможностей и исправление
 нарушений контракта, затем полная приёмка и упаковка. Прежнее состояние
 «осталось опубликовать» не подтверждается кодом. Scope ADR-0001, MIT, имя
-`ruxcel` и версия `0.1.0` сохранены; новые рекомендации ещё не приняты владельцем.
+`ruxcel` и версия `0.1.0` сохранены; решения владельца от 2026-09-20
+зафиксированы в задачах.
 
 ## Состояние трекера
 
-| Фича | resolved | ready-for-agent | needs-info | Всего |
-| --- | ---: | ---: | ---: | ---: |
-| [Excel Engine](excel-engine/map.md) | 21 | 6 | 20 | 47 |
-| [Bug fixes](bug-fixes/map.md) | 22 | 0 | 0 | 22 |
-| [Benchmarks](benchmarks/map.md) | 0 | 0 | 2 | 2 |
-| [Optimization](optimization/map.md) | 0 | 0 | 3 | 3 |
-| [Tech debt](tech-debt/map.md) | 8 | 3 | 2 | 13 |
-| **Всего** | **51** | **9** | **27** | **87** |
+| Фича | resolved | ready-for-agent | ready-for-human | needs-info | Всего |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Excel Engine](excel-engine/map.md) | 24 | 21 | 2 | 0 | 47 |
+| [Bug fixes](bug-fixes/map.md) | 22 | 0 | 0 | 0 | 22 |
+| [Benchmarks](benchmarks/map.md) | 0 | 0 | 0 | 2 | 2 |
+| [Optimization](optimization/map.md) | 0 | 0 | 0 | 3 | 3 |
+| [Tech debt](tech-debt/map.md) | 8 | 5 | 0 | 0 | 13 |
+| **Всего** | **54** | **26** | **2** | **5** | **87** |
 
 Это количество задач, не процент готовности: задачи различаются по размеру,
 а в resolved входят исторические аудиты. needs-info включает как сами вопросы,
@@ -71,26 +72,25 @@ XML-представления и URI parts устранены в задачах
 
 ## Ответы владельца — текущий раунд
 
-Вопросы сохранены в задачах, задавать их заново в чате не требуется.
+Принятые решения сохранены в задачах; открыто только отдельное обсуждение
+benchmark-методик и ZIP policy.
 
 | Решение | Вопросы | Что разблокирует |
 | --- | --- | --- |
-| Публичные сигнатуры | [47 Q1, Q3–Q4](excel-engine/issues/47-public-api-decisions.md): стили; TableSpec; сортировка. Formula/Link/Template определены в Q2 | Недостающий API и зависимая полная приёмка |
+| Публичные сигнатуры | [47](excel-engine/issues/47-public-api-decisions.md) — resolved | Недостающий API и зависимая полная приёмка |
 | Ресурсный предел fill | [bug-fixes/17](bug-fixes/issues/17-range-fill-limit.md) — 1_000_000 ячеек на операцию | Безопасное исправление fill и engine/29 |
-| Правообладатель MIT | [tech-debt/04 Q1](tech-debt/issues/04-add-mit-license.md#q1--copyright-notice) | LICENSE и release metadata |
-| Матрица сред | [45 Q1–Q2](excel-engine/issues/45-release-support-matrix.md) | Набор wheel/чистых установок и исполнитель desktop Excel |
-| Барьер выпуска | [44 Q1–Q3](excel-engine/issues/44-production-release-gate.md) | Политика регрессий, роль сравнений, срок независимого ядра |
+| Правообладатель MIT | [tech-debt/04 Q1](tech-debt/issues/04-add-mit-license.md#q1--copyright-notice) — `Copyright (c) 2026 Vladislav Olshansky` | LICENSE и release metadata |
+| Матрица сред | [45](excel-engine/issues/45-release-support-matrix.md) — resolved | Набор wheel/чистых установок и desktop Excel на Windows 11 |
+| Барьер выпуска | [44](excel-engine/issues/44-production-release-gate.md) — resolved | Политика регрессий, роль сравнений, независимый IR до 0.1.0 |
 | Методика измерений | [benchmarks/01](benchmarks/issues/01-write-benchmark-method.md), [02](benchmarks/issues/02-multisheet-io-benchmark-method.md), [ZIP policy](optimization/issues/03-zip-compression-policy.md) | Сравнительный runner и optional оптимизации |
 
 Первые пять строк относятся к пути к релизу. Последняя не становится
-автоматическим production blocker: её роль ещё решается в 44 Q2. При этом
+автоматическим production blocker: её роль определена в 44 Q2. При этом
 внутренние baseline памяти/времени уже обязательны по spec независимо от
 публичного сравнения с конкурентами.
 
-После ответов обновляются spec/примеры/stubs и снимаются соответствующие
-needs-info. Задача 47 допускает ответы по отдельным Q: отвечать на всю группу,
-чтобы разблокировать одну область, не требуется. Новые зависимости вопросов
-выясняются после ответов; этот аудит не объявляет все будущие решения закрытыми.
+После решений обновлены spec, overview, глоссарий и triage-статусы. Полная
+реализация и приёмка остаются отдельными задачами.
 
 ## Ближайшие шаги до релиза
 

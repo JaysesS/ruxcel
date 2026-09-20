@@ -1,7 +1,7 @@
 # 36: Изменение, totals и сортировка Excel Table
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 35, 47
 
 ## What to build

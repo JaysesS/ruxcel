@@ -1,7 +1,7 @@
 # 28: Range и запись row/column/matrix
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 20, 24, 47
 
 ## What to build

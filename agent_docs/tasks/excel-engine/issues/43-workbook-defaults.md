@@ -1,7 +1,7 @@
 # 43: WorkbookDefaults и форматы semantic values
 
 Type: task
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 03, 18, 23, bug-fixes/01
 
 ## What to build

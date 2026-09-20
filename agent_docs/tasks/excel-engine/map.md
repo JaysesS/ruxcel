@@ -7,29 +7,6 @@
 зависимость от записанного ответа; ready-for-agent допускает технические
 зависимости, поэтому перед работой нужно проверить их завершение.
 
-## Ожидают ответов
-
-- [23: Базовый Style и number formats](issues/23-basic-style-and-number-formats.md) — needs-info.
-- [24: Patch Style и named styles](issues/24-patch-style-and-named-styles.md) — needs-info.
-- [27: Cell clear и Worksheet clear](issues/27-cell-clear-and-worksheet-clear.md) — needs-info.
-- [28: Range и запись row/column/matrix](issues/28-range-row-column-and-matrix-write.md) — needs-info.
-- [29: fill_range и ленивые style-blocks](issues/29-fill-range-and-lazy-style-blocks.md) — needs-info.
-- [31: Arrow, pandas и Polars adapters](issues/31-arrow-pandas-and-polars-adapters.md) — needs-info.
-- [34: Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md) — needs-info.
-- [35: Создание и чтение Excel Table](issues/35-create-and-read-excel-table.md) — needs-info.
-- [36: Изменение, totals и сортировка Excel Table](issues/36-edit-totals-and-sort-excel-table.md) — needs-info.
-- [37: Совместимость Pivot table и sortState](issues/37-preserve-pivot-tables-and-sort-state.md) — needs-info.
-- [38: Template scalar rendering](issues/38-template-scalar-rendering.md) — needs-info.
-- [39: Template repeating rows](issues/39-template-repeating-rows.md) — needs-info.
-- [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — needs-info.
-- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — needs-info.
-- [42: Публикация первого релиза в PyPI](issues/42-publish-first-release-to-pypi.md) — needs-info.
-- [43: WorkbookDefaults и форматы semantic values](issues/43-workbook-defaults.md) — needs-info.
-- [44: Барьер production PyPI-релиза](issues/44-production-release-gate.md) — needs-info.
-- [45: Матрица поддержки первого релиза](issues/45-release-support-matrix.md) — needs-info.
-- [46: Выполнить приёмку в desktop Excel](issues/46-desktop-excel-acceptance.md) — needs-info.
-- [47: Уточнить недостающие публичные сигнатуры](issues/47-public-api-decisions.md) — needs-info.
-
 ## Определены для агента
 
 - [18: Date и datetime values](issues/18-date-and-datetime-values.md) — ready-for-agent.
@@ -38,6 +15,26 @@
 - [21: Минимальное редактирование открытого XLSX](issues/21-open-edit-and-patch-basic-values.md) — ready-for-agent.
 - [25: Размеры строк/колонок и freeze panes](issues/25-layout-dimensions-and-freeze-panes.md) — ready-for-agent.
 - [26: Merge и unmerge](issues/26-merge-and-unmerge.md) — ready-for-agent.
+- [23: Базовый Style и number formats](issues/23-basic-style-and-number-formats.md) — ready-for-agent.
+- [24: Patch Style и named styles](issues/24-patch-style-and-named-styles.md) — ready-for-agent.
+- [27: Cell clear и Worksheet clear](issues/27-cell-clear-and-worksheet-clear.md) — ready-for-agent.
+- [28: Range и запись row/column/matrix](issues/28-range-row-column-and-matrix-write.md) — ready-for-agent.
+- [29: fill_range и ленивые style-blocks](issues/29-fill-range-and-lazy-style-blocks.md) — ready-for-agent.
+- [31: Arrow, pandas и Polars adapters](issues/31-arrow-pandas-and-polars-adapters.md) — ready-for-agent.
+- [34: Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md) — ready-for-agent.
+- [35: Создание и чтение Excel Table](issues/35-create-and-read-excel-table.md) — ready-for-agent.
+- [36: Изменение, totals и сортировка Excel Table](issues/36-edit-totals-and-sort-excel-table.md) — ready-for-agent.
+- [37: Совместимость Pivot table и sortState](issues/37-preserve-pivot-tables-and-sort-state.md) — ready-for-agent.
+- [38: Template scalar rendering](issues/38-template-scalar-rendering.md) — ready-for-agent.
+- [39: Template repeating rows](issues/39-template-repeating-rows.md) — ready-for-agent.
+- [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — ready-for-agent.
+- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — ready-for-agent.
+- [43: WorkbookDefaults и форматы semantic values](issues/43-workbook-defaults.md) — ready-for-agent.
+
+## Ожидают выполнения человеком
+
+- [42: Публикация первого релиза в PyPI](issues/42-publish-first-release-to-pypi.md) — ready-for-human.
+- [46: Выполнить приёмку в desktop Excel](issues/46-desktop-excel-acceptance.md) — ready-for-human.
 
 ## Выполнено в указанном scope
 
@@ -62,6 +59,9 @@
 - [30: NumPy и memoryview matrix input](issues/30-numpy-and-memoryview-input.md) — resolved.
 - [32: Streaming row reader](issues/32-streaming-row-reader.md) — resolved.
 - [33: Formula groups](issues/33-formula-groups.md) — resolved.
+- [44: Барьер production PyPI-релиза](issues/44-production-release-gate.md) — resolved.
+- [45: Матрица поддержки первого релиза](issues/45-release-support-matrix.md) — resolved.
+- [47: Уточнить недостающие публичные сигнатуры](issues/47-public-api-decisions.md) — resolved.
 
 Закрытые базовые задачи не означают готовность всей возможности. Итоговую
 матрицу проверяет 40; desktop Excel — 46; подготовку и публикацию — 41–42.

@@ -77,15 +77,18 @@ blank rows не являются частью потока.
 выполняется через `Style.default()`.
 Только Cell читает style: Range предоставляет лишь операции применения стиля.
 Его внутреннее хранение и StyleId не входят в публичную модель. V1 включает
-font, fill, border, alignment и number format, но не protection; цвета —
-строковый RGB `color`, без публичного `Color`. Theme, indexed, tint и прочие
+font, fill, border, alignment и number format, но не protection. `Color` —
+неизменяемый value object для style colors. Theme, indexed, tint и прочие
 не редактируемые поля сохраняются из открытого XLSX, пока не заменяется
 соответствующее поле стиля. Theme/indexed/tint color при чтении нормализуется в
 RGB; его исходная форма остаётся при patch, не меняющем color, но
 материализуется в RGB при set_style или повторном применении Style. Стили строк
 и колонок сохраняются при round-trip, но не имеют публичного API.
-`color` принимает только `#RRGGBB`, а `number_format` — непустую Excel format
-string без разбора библиотекой.
+`Color.hex("#RRGGBB")`, `Color.rgb(r, g, b)` и `Color.rgba(r, g, b, a)`
+нормализуют непрозрачный цвет к `#RRGGBB`; не непрозрачный alpha отклоняется,
+поскольку Excel cell style не даёт ему сохраняемую визуальную семантику. Style
+color принимает `Color`, а `number_format` — непустую Excel format string без
+разбора библиотекой.
 
 **Conditional formatting**:
 Правила условного форматирования открытого XLSX сохраняются без изменений, но

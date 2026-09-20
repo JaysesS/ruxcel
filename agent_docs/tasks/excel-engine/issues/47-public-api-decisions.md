@@ -1,7 +1,7 @@
 # 47: Уточнить недостающие публичные сигнатуры
 
 Type: grilling
-Status: needs-info
+Status: resolved
 
 ## Goal
 
@@ -85,3 +85,23 @@ overview и stubs. До ответа это предложение, а не со
   по отдельным ответам, не ожидая всей задачи 47.
 - Spec/overview и соответствующие acceptance criteria согласованы с ответами.
 - Глоссарий и ADR меняются только при принятом изменении терминов/решений.
+
+## Comments
+
+### Решения владельца — 2026-09-20
+
+- Q1: `Font`, `Fill`, `Border` и `Alignment` — keyword-only immutable value
+  objects. Поля по умолчанию имеют `UNSET`; `None` выполняет reset. `Color` —
+  отдельный immutable value object с `hex`, `rgb` и `rgba` constructors;
+  прозрачный alpha отклоняется, чтобы не потерять семантику при Excel write.
+- Q3: `column_formats` — mapping имени header в Excel format string. `totals`
+  допускает только `sum`, `average`, `count`, `min` и `max`; labels и custom
+  formulas не входят в 0.1.0. Допустимы только встроенные Excel Table styles.
+- Q4: сортировка задаётся только `TableSpec.sort_by`. `SortKey` принимает имя
+  header либо 1-based индекс колонки Table; у matrix и DataFrame нет отдельного
+  параметра сортировки.
+
+## Answer
+
+Публичные контракты Style, Color, TableSpec и сортировки согласованы;
+соответствующие spec и overview синхронизированы.
