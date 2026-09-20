@@ -14,7 +14,7 @@
 - [20: Link и ExcelError values](issues/20-link-and-excel-error-values.md) — resolved; Link value object и ExcelError verified.
 - [21: Минимальное редактирование открытого XLSX](issues/21-open-edit-and-patch-basic-values.md) — resolved; open/edit text and number verified.
 - [25: Размеры строк/колонок и freeze panes](issues/25-layout-dimensions-and-freeze-panes.md) — resolved; new and edit round-trip covered.
-- [26: Merge и unmerge](issues/26-merge-and-unmerge.md) — ready-for-agent.
+- [26: Merge и unmerge](issues/26-merge-and-unmerge.md) — resolved; merge, unmerge and open-edit XML cleanup verified.
 - [23: Базовый Style и number formats](issues/23-basic-style-and-number-formats.md) — resolved; full direct Style and format priority verified.
 - [24: Patch Style и named styles](issues/24-patch-style-and-named-styles.md) — resolved; UNSET, named style registry for edit workbooks and Range application verified.
 - [27: Cell clear и Worksheet clear](issues/27-cell-clear-and-worksheet-clear.md) — ready-for-agent.

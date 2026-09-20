@@ -1,7 +1,7 @@
 # 26: Merge и unmerge
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 14, 21, bug-fixes/05
 
 ## What to build
@@ -27,3 +27,8 @@ Merge изменяет IR, но не удаляет внутренние XML-cel
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+
+## Answer
+
+Повторная приёмка подтверждает сериализацию merge, запрет записи в interior,
+атомарную проверку пересечений и удаление interior XML cells при open-edit.
