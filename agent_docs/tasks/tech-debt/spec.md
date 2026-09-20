@@ -14,7 +14,6 @@ Status: needs-info
 
 Пользовательская документация спроектирована в [08](issues/08-design-generated-api-docs.md):
 [09](issues/09-build-generated-api-docs.md) собирает статический API Reference
-после [01](issues/01-public-stub-docstrings.md) и
-[bug-fixes/19](../bug-fixes/issues/19-complete-installed-type-contract.md), затем
+после [01](issues/01-public-stub-docstrings.md), затем
 [10](issues/10-write-user-docs-and-examples.md) добавляет narrative docs и
 исполняемые примеры. Deploy не входит в этот scope.

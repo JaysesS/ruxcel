@@ -27,6 +27,6 @@ Status: resolved
 
 План из 08–10 связан с `agent_docs/README.md`, tech-debt spec, задачами 01 и 02,
 bug-fixes/19 и его картой, Excel Engine map и задачей 42, а также общей
-release-readiness. Путь docs зафиксирован как bug-fixes/19 + tech-debt/01 → 09
-→ 10; локальная сборка не стала новым PyPI blocker, а публичная публикация
-сайта ожидает production-релиза. Счётчики обновлены до 82 задач.
+release-readiness. `bug-fixes/19` закрыта; текущий путь docs: tech-debt/01 → 09
+→ 10. Локальная сборка не стала новым PyPI blocker, а публичная публикация
+сайта ожидает production-релиза. Текущий трекер содержит 87 задач.

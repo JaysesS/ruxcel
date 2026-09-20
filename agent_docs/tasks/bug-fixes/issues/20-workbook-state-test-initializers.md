@@ -5,7 +5,7 @@ Status: resolved
 
 ## Reproduction
 
-Запустить `cargo test --lib --no-run`.
+Запустить `cargo test --lib --no-default-features --no-run`.
 
 ## Expected result
 
@@ -18,9 +18,9 @@ Unit-тесты компилируются вместе с библиотеко�
 
 ## Acceptance criteria
 
-- [ ] Все три test-only инициализатора соответствуют текущей структуре
+- [x] Все три test-only инициализатора соответствуют текущей структуре
   `WorkbookState`.
-- [ ] `cargo test --lib` проходит без E0063.
+- [x] `cargo test --lib --no-default-features` проходит без E0063.
 
 ## Comments
 
@@ -29,6 +29,11 @@ Unit-тесты компилируются вместе с библиотеко�
 ## Answer
 
 Во все три test-only литерала добавлены `pivot_sources`, `pivot_renames` и
-`defaults`; E0063 больше не возникает при компиляции crate. В этом окружении
-сборка test binary останавливается только на отсутствии Python development
-library при линковке PyO3.
+`defaults`; E0063 больше не возникает при компиляции crate. PyO3
+`extension-module` вынесен в feature для сборки Python extension; unit tests
+запускаются без него и линкуются с Python корректно.
+
+## Checks
+
+- `cargo check --tests`
+- `cargo test --lib --no-default-features`

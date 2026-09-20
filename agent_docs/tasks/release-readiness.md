@@ -1,4 +1,4 @@
-# Ruxcel 0.1.0 — состояние после аудита 2026-09-11
+# Ruxcel 0.1.0 — состояние после сверки 2026-09-13
 
 До первого релиза остаётся реализация обещанных возможностей и исправление
 нарушений контракта, затем полная приёмка и упаковка. Прежнее состояние
@@ -13,8 +13,8 @@
 | [Bug fixes](bug-fixes/map.md) | 22 | 0 | 0 | 22 |
 | [Benchmarks](benchmarks/map.md) | 0 | 0 | 2 | 2 |
 | [Optimization](optimization/map.md) | 0 | 0 | 3 | 3 |
-| [Tech debt](tech-debt/map.md) | 7 | 3 | 2 | 12 |
-| **Всего** | **50** | **9** | **27** | **86** |
+| [Tech debt](tech-debt/map.md) | 8 | 3 | 2 | 13 |
+| **Всего** | **51** | **9** | **27** | **87** |
 
 Это количество задач, не процент готовности: задачи различаются по размеру,
 а в resolved входят исторические аудиты. needs-info включает как сами вопросы,
@@ -27,7 +27,7 @@
 
 Новые задачи: bug-fixes/18–19 (1904 и typing), а также добавленные после аудита
 21 (serial вне Python range) и 22 (пустой scan_batches); excel-engine/45–47 (матрица сред,
-ручная приёмка, сигнатуры API), tech-debt/06–11 (аудит, границы ядра и
+ручная приёмка, сигнатуры API), tech-debt/06–13 (аудит, границы ядра и
 генерируемая пользовательская документация).
 Дефекты Table lifecycle, Pivot clear и точности datetime расширяют существующие
 bug-задачи; повторные задачи на те же исправления не созданы.
@@ -53,7 +53,7 @@ bug-задачи; повторные задачи на те же исправл�
 | Table | Нет delete/column_formats | ExcelTable, `build_xlsx`, src/lib.rs:898, 1971 | engine/35–36 |
 | Pivot | Нужны sortState и ручная desktop-приёмка | `read_pivots`, `patch_xlsx`, src/lib.rs; tests/e2e/installed/workbook.py | engine/37, 46 |
 | Template | Нет open_template/formula render option, typed replacements и serialизации repeating rows opened package | Template methods, `patch_xlsx`, src/lib.rs | engine/38–39 |
-| Typing | Нет time overload, scanner.close и sort_by setter; часть входов слишком широкая | ruxcel.pyi против src/lib.rs:864, 1680, 3647 | bug-fixes/19; engine/43 |
+| Typing | Runtime и `ruxcel.pyi` синхронизированы для `time`, `scanner.close`, `TableSpec.sort_by` и dataframe inputs; полная приёмка API остаётся в engine/40 и engine/43 | ruxcel.pyi, tests/e2e/typecheck | engine/40, 43 |
 | Приёмка | ZIP/XML test — простой text case; desktop результатов и baseline нет; save ошибки не по контракту | tests/e2e/installed/workbook.py:599; src/lib.rs:530 | engine/40, 46 |
 | Архитектура | IR содержит backend I/O и PyO3-dependent methods вопреки Implementation Requirements | WorkbookState impl, src/lib.rs:1885–2173 | tech-debt/07; engine/44 Q3 |
 
@@ -108,7 +108,6 @@ needs-info. Задача 47 допускает ответы по отдельн�
    Сохранить немедленную видимость и валидацию операций. Optional scalar
    coalescing не заменяет обязательные lazy style-blocks.
 4. **Собрать пользовательскую документацию.** После
-   [bug-fixes/19](bug-fixes/issues/19-complete-installed-type-contract.md) и
    [tech-debt/01](tech-debt/issues/01-public-stub-docstrings.md) выполнить
    [tech-debt/09](tech-debt/issues/09-build-generated-api-docs.md), затем
    [tech-debt/10](tech-debt/issues/10-write-user-docs-and-examples.md).
@@ -133,13 +132,15 @@ needs-info. Задача 47 допускает ответы по отдельн�
 
 Это статический аудит всех пяти specs/maps и исходных 71 issue с проверкой
 связанных участков runtime/stubs/tests; после последующей синхронизации планов
-итоговый трекер содержит 82 задачи.
-Наличие тестов отмечено, но их успешный прогон этим аудитом не подтверждается.
-Сборка, tests, benchmarks, desktop Excel и внешние PyPI/TestPyPI состояния не
-проверялись. Соседний benchmark-репозиторий не читался; вывод об отсутствии
+итоговый трекер содержит 87 задач.
+Наличие тестов отмечено; 2026-09-13 дополнительно проходят `cargo check --tests`
+и `cargo test --lib --no-default-features`, а также
+`tests/e2e/test_installed_typing.py`. Полный Python test suite, benchmarks,
+desktop Excel и внешние PyPI/TestPyPI состояния не проверялись. Соседний
+benchmark-репозиторий не читался; вывод об отсутствии
 runner/результатов относится только к текущему репозиторию.
 
-Изменена документация, код библиотеки и тестов не менялся. Проверены ссылки,
+Изменены документация и Cargo manifest; код библиотеки и тестов не менялся. Проверены ссылки,
 статусы, номера зависимостей, отсутствие циклов и соответствие карт issue-файлам.
 
 Название коммита: `docs: reconcile feature tasks and first release blockers`.

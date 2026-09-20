@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 01, bug-fixes/19
+Blocked by: 01
 
 ## Goal
 
@@ -12,7 +12,6 @@ Blocked by: 01, bug-fixes/19
 ## Blockers
 
 - [tech-debt/01: Docstrings для публичных методов stub API](01-public-stub-docstrings.md).
-- [bug-fixes/19: Полный type contract установленного пакета](../../bug-fixes/issues/19-complete-installed-type-contract.md).
 
 ## Agreed
 

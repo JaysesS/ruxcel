@@ -15,12 +15,13 @@
 ## Определены для агента
 
 - [01: Docstrings для публичных методов stub API](issues/01-public-stub-docstrings.md) — ready-for-agent.
-- [09: Собрать каркас генерируемой API-документации](issues/09-build-generated-api-docs.md) — ready-for-agent; blocked by 01, bug-fixes/19.
+- [09: Собрать каркас генерируемой API-документации](issues/09-build-generated-api-docs.md) — ready-for-agent; blocked by 01.
 - [10: Написать пользовательскую документацию и исполнимые примеры](issues/10-write-user-docs-and-examples.md) — ready-for-agent; blocked by 09.
 
 ## Выполнено в указанном scope
 
 - [12: Make lint не проходит](issues/12-fix-make-lint.md) — resolved.
+- [13: Синхронизировать документацию после исправлений bug-fixes](issues/13-sync-bug-fix-documentation.md) — resolved.
 - [02: README для пользователей и разработчиков](issues/02-readme-for-users-and-contributors.md) — resolved.
 - [03: Согласовать трекер Excel Engine](issues/03-reconcile-excel-engine-tracker.md) — resolved.
 - [05: Актуализировать трекеры фич](issues/05-audit-feature-trackers.md) — resolved.

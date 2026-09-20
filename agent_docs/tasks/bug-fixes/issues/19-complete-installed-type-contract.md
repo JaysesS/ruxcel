@@ -19,12 +19,12 @@ ADR-0005 требует полный и точный контракт устан
 
 ## Acceptance criteria
 
-- [ ] Исправлены перечисленные расхождения без изменения runtime API.
-- [ ] Проверены public exports, сигнатуры, properties/setters и scalar inputs
+- [x] Исправлены перечисленные расхождения без изменения runtime API.
+- [x] Проверены public exports, сигнатуры, properties/setters и scalar inputs
   по runtime, а не только существующему короткому typecheck-примеру.
-- [ ] Положительные и отрицательные mypy/pyright-примеры работают против
+- [x] Положительные и отрицательные mypy/pyright-примеры работают против
   установленного wheel и sdist; unsupported DataFrame inputs отвергаются.
-- [ ] Новые Formula/Link/Style/open_template stubs реализуются вместе со
+- [x] Новые Formula/Link/Style/open_template stubs реализуются вместе со
   своими feature-задачами; отсутствующая возможность не объявляется готовой.
 
 ## Notes
@@ -46,3 +46,7 @@ ADR-0005 требует полный и точный контракт устан
 BatchConfig, `Worksheet.write(time=...)`, matrix/dataframe return overloads и
 поддержанных dataframe classes. Положительные и отрицательные mypy/pyright
 примеры расширены и проверены через wheel и sdist с dataframe extras.
+
+## Recheck 2026-09-13
+
+- `uv run pytest tests/e2e/test_installed_typing.py` — passed.

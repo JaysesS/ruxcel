@@ -25,9 +25,9 @@ read_only.worksheet("Sheet1").write("A1", text="unexpected")
 
 ## Acceptance criteria
 
-- [ ] Worksheet, полученный из `ReadWorkbook`, не предоставляет mutation API.
-- [ ] Попытка mutation завершается `TypeError` до изменения состояния.
-- [ ] Регрессия проверяет, что read-accessors по-прежнему работают.
+- [x] Worksheet, полученный из `ReadWorkbook`, не предоставляет mutation API.
+- [x] Попытка mutation завершается `TypeError` до изменения состояния.
+- [x] Регрессия проверяет, что read-accessors по-прежнему работают.
 
 ## Answer
 

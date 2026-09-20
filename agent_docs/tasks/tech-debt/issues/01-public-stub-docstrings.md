@@ -40,5 +40,4 @@ Docstrings отсутствуют. Перечень Known facts выше ист�
 
 ## Downstream
 
-Задача разблокирует [09: каркас генерируемой API-документации](09-build-generated-api-docs.md)
-вместе с [bug-fixes/19](../../bug-fixes/issues/19-complete-installed-type-contract.md).
+Задача разблокирует [09: каркас генерируемой API-документации](09-build-generated-api-docs.md).

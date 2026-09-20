@@ -2,7 +2,7 @@
 
 Type: task
 Status: needs-info
-Blocked by: 03, 18, 23, bug-fixes/01, bug-fixes/19
+Blocked by: 03, 18, 23, bug-fixes/01
 
 ## What to build
 
@@ -41,8 +41,8 @@ Workbook; `time` записывается как Excel time serial с задан
 
 ## Аудит 2026-09-11
 
-Defaults в runtime реализованы, но time overload отсутствует в ruxcel.pyi;
-writer Date/DateTime задаёт встроенный format вместо полного Style
+Defaults в runtime реализованы, а time overload синхронизирован в `ruxcel.pyi`
+задачей bug-fixes/19; writer Date/DateTime задаёт встроенный format вместо полного Style
 (src/lib.rs:1935, :1944). Требуется повторная приёмка всех format overrides
 через bytes и установленный typing contract, а не только IR.
 
