@@ -1,7 +1,7 @@
 # 21: Минимальное редактирование открытого XLSX
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 14
 
 ## What to build
@@ -30,3 +30,8 @@ Blocked by: 14
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+
+## Answer
+
+Проверено: `open_edit` и `open_edit_bytes` возвращают редактируемый Workbook;
+изменения text и number сохраняются OOXML patcher-ом и доступны после открытия.
