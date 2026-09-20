@@ -15,7 +15,7 @@
 - [21: Минимальное редактирование открытого XLSX](issues/21-open-edit-and-patch-basic-values.md) — resolved; open/edit text and number verified.
 - [25: Размеры строк/колонок и freeze panes](issues/25-layout-dimensions-and-freeze-panes.md) — ready-for-agent.
 - [26: Merge и unmerge](issues/26-merge-and-unmerge.md) — ready-for-agent.
-- [23: Базовый Style и number formats](issues/23-basic-style-and-number-formats.md) — ready-for-agent.
+- [23: Базовый Style и number formats](issues/23-basic-style-and-number-formats.md) — resolved; direct style and number-format priority verified.
 - [24: Patch Style и named styles](issues/24-patch-style-and-named-styles.md) — ready-for-agent.
 - [27: Cell clear и Worksheet clear](issues/27-cell-clear-and-worksheet-clear.md) — ready-for-agent.
 - [28: Range и запись row/column/matrix](issues/28-range-row-column-and-matrix-write.md) — ready-for-agent.

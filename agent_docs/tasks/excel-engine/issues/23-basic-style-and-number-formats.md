@@ -1,7 +1,7 @@
 # 23: Базовый Style и number formats
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 18, 21, bug-fixes/01, 47
 
 ## What to build
@@ -36,3 +36,9 @@ StyleData содержит только number_format и Font(bold,color) (src/l
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Answer
+
+Проверены direct `Style` и number format priority. `write(number=...)` сохраняет
+существующий format, а для новой ячейки применяет `WorkbookDefaults.number`;
+semantic formats и explicit `Style` сохраняют свой приоритет.

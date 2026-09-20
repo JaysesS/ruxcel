@@ -1514,7 +1514,7 @@ fn render_template_text_with_item(
         } else {
             return Err(PyValueError::new_err("Template: malformed placeholder"));
         };
-        if start == 0 && end + 2 == remaining.len() && output.is_empty() && only.is_none() {
+        if start == 0 && end + 2 == after.len() && output.is_empty() && only.is_none() {
             only = Some(value);
         } else {
             output.push_str(&template_interpolation(&value)?);
@@ -5297,10 +5297,11 @@ impl Worksheet {
         state.validate_formula_group_change(self.index, row, column, row, column, false)?;
         state.apply_formula_group_change(self.index, row, column, row, column);
         let format = style.or_else(|| match alias.as_str() {
-            "number" => Some(StyleData {
+            "number" if !state.styles.contains_key(&position) => Some(StyleData {
                 number_format: defaults.number,
                 font: default_font(),
             }),
+            "number" => None,
             "money" => Some(StyleData {
                 number_format: defaults.money,
                 font: default_font(),

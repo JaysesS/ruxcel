@@ -1226,7 +1226,7 @@ def test_worksheet_applies_direct_number_formats() -> None:
 
     # Assert
     assert worksheet.cell("A1").style.number_format == "0.000"
-    assert worksheet.cell("A2").style.number_format == "#,##0.00"
+    assert worksheet.cell("A2").style.number_format == "$#,##0.00"
     assert worksheet.cell("A3").style.number_format == "0.00%"
 
 
