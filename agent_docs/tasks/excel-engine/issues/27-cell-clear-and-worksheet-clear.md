@@ -1,7 +1,7 @@
 # 27: Cell clear и Worksheet clear
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## What to build
@@ -28,6 +28,11 @@ layout и Table parts; межлистовые Pivot dependencies провере�
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+
+## Answer
+
+Повторная приёмка подтверждает: `Cell.clear()` удаляет value/style и merge,
+а `Worksheet.clear()` сохраняет имя и удаляет contents, dimensions и panes.
 
 ## Ответы, необходимые для закрытия задачи
 
