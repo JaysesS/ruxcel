@@ -1,7 +1,7 @@
 # 18: Date и datetime values
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 15
 
 ## What to build
@@ -27,3 +27,9 @@ Workbook reader использует epoch 1900 и целые секунды (sr
 
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
+
+## Answer
+
+Проверено: date/datetime сохраняют микросекунды, поддерживают 1900 и 1904 date
+systems, а serial 60 и выходящие за диапазон serial остаются NUMBER. E2E
+проверки этих сценариев прошли для sdist и wheel.
