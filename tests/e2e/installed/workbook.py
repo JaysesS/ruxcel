@@ -1954,6 +1954,38 @@ def test_range_fill_and_style_operations_preserve_order() -> None:
     assert worksheet.cell("C2").number == 2
 
 
+def test_range_style_blocks_preserve_overlapping_order_before_and_after_commit() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    worksheet.fill_range("A1:C2", 1)
+    expected_number_formats = ("0.00", "0.000", "0.000")
+
+    # Act
+    worksheet.range("A1:B2").set_style(ruxcel.Style(number_format="0.00"))
+    worksheet.range("B1:C2").set_style(ruxcel.Style(number_format="0.000"))
+    worksheet.range("B1:B2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    actual_pending_formats = tuple(
+        worksheet.cell(address).style.number_format for address in ("A1", "B1", "C1")
+    )
+    pending_font = worksheet.cell("B1").style.font
+    actual_pending_bold = pending_font is not None and pending_font.bold
+    workbook.commit()
+    reloaded = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    actual_reloaded_formats = tuple(
+        reloaded.cell(address).style.number_format for address in ("A1", "B1", "C1")
+    )
+    reloaded_font = reloaded.cell("B1").style.font
+    actual_reloaded_bold = reloaded_font is not None and reloaded_font.bold
+
+    # Assert
+    assert actual_pending_formats == expected_number_formats
+    assert actual_pending_bold is True
+    assert reloaded.cell("A1").number == 1
+    assert actual_reloaded_formats == expected_number_formats
+    assert actual_reloaded_bold is True
+
+
 def test_range_fill_rejects_ranges_over_materialization_limit() -> None:
     # Arrange
     worksheet = ruxcel.Workbook.new().add_worksheet("Report")

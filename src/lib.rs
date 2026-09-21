@@ -83,6 +83,7 @@ struct WorkbookState {
     formula_cache_absent: HashSet<(usize, usize, usize)>,
     row_insertions: Vec<(usize, usize, usize)>,
     write_blocks: Vec<WriteBlock>,
+    style_blocks: Vec<StyleBlock>,
     read_only: bool,
     requires_commit: bool,
     clears: HashSet<(usize, usize, usize)>,
@@ -91,12 +92,38 @@ struct WorkbookState {
 }
 
 #[derive(Clone)]
-struct WriteBlock {
+enum WriteBlock {
+    Cells {
+        sheet: usize,
+        first_row: usize,
+        first_column: usize,
+        rows: Vec<Vec<CellValue>>,
+        formula_caches: FormulaCacheRows,
+    },
+    Fill {
+        sheet: usize,
+        first_row: usize,
+        first_column: usize,
+        last_row: usize,
+        last_column: usize,
+        value: CellValue,
+    },
+}
+
+#[derive(Clone)]
+struct StyleBlock {
     sheet: usize,
     first_row: usize,
     first_column: usize,
-    rows: Vec<Vec<CellValue>>,
-    formula_caches: FormulaCacheRows,
+    last_row: usize,
+    last_column: usize,
+    operation: StyleBlockOperation,
+}
+
+#[derive(Clone)]
+enum StyleBlockOperation {
+    Set(Box<StyleData>),
+    Patch(Box<Style>),
 }
 
 #[pyclass(skip_from_py_object)]
@@ -595,6 +622,7 @@ impl Workbook {
                 formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
                 write_blocks: Vec::new(),
+                style_blocks: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -3294,6 +3322,7 @@ impl WorkbookState {
             formula_cache_absent: HashSet::new(),
             row_insertions: Vec::new(),
             write_blocks: Vec::new(),
+            style_blocks: Vec::new(),
             read_only: false,
             requires_commit: false,
             clears: HashSet::new(),
@@ -9065,7 +9094,7 @@ fn write_batch(
         last_row,
         last_column,
     )?;
-    state.write_blocks.push(WriteBlock {
+    state.write_blocks.push(WriteBlock::Cells {
         sheet,
         first_row,
         first_column,
@@ -9080,6 +9109,7 @@ fn materialize_write_blocks(state: &mut WorkbookState) {
     for block in std::mem::take(&mut state.write_blocks) {
         materialize_write_block(state, block);
     }
+    materialize_style_blocks(state);
 }
 
 fn materialize_intersecting_write_blocks(
@@ -9092,13 +9122,12 @@ fn materialize_intersecting_write_blocks(
 ) {
     let blocks = std::mem::take(&mut state.write_blocks);
     for block in blocks {
-        let block_last_row = block.first_row + block.rows.len().saturating_sub(1);
-        let block_last_column =
-            block.first_column + block.rows.first().map_or(0, Vec::len).saturating_sub(1);
-        if block.sheet == sheet
-            && block.first_row <= last_row
+        let (block_sheet, block_first_row, block_first_column, block_last_row, block_last_column) =
+            write_block_bounds(&block);
+        if block_sheet == sheet
+            && block_first_row <= last_row
             && first_row <= block_last_row
-            && block.first_column <= last_column
+            && block_first_column <= last_column
             && first_column <= block_last_column
         {
             materialize_write_block(state, block);
@@ -9106,50 +9135,131 @@ fn materialize_intersecting_write_blocks(
             state.write_blocks.push(block);
         }
     }
+    materialize_intersecting_style_blocks(
+        state,
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+    );
+}
+
+fn write_block_bounds(block: &WriteBlock) -> (usize, usize, usize, usize, usize) {
+    match block {
+        WriteBlock::Cells {
+            sheet,
+            first_row,
+            first_column,
+            rows,
+            ..
+        } => (
+            *sheet,
+            *first_row,
+            *first_column,
+            *first_row + rows.len().saturating_sub(1),
+            *first_column + rows.first().map_or(0, Vec::len).saturating_sub(1),
+        ),
+        WriteBlock::Fill {
+            sheet,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+            ..
+        } => (*sheet, *first_row, *first_column, *last_row, *last_column),
+    }
 }
 
 fn materialize_write_block(state: &mut WorkbookState, block: WriteBlock) {
-    for (row_offset, (values, caches)) in
-        block.rows.into_iter().zip(block.formula_caches).enumerate()
-    {
-        for (column_offset, (value, cache)) in values.into_iter().zip(caches).enumerate() {
-            let position = (
-                block.sheet,
-                block.first_row + row_offset,
-                block.first_column + column_offset,
-            );
-            write_cell_value(state, position, value);
-            match cache {
-                Some(Some(cache)) => {
-                    state.formula_caches.insert(position, cache);
+    match block {
+        WriteBlock::Cells {
+            sheet,
+            first_row,
+            first_column,
+            rows,
+            formula_caches,
+        } => {
+            for (row_offset, (values, caches)) in rows.into_iter().zip(formula_caches).enumerate() {
+                for (column_offset, (value, cache)) in values.into_iter().zip(caches).enumerate() {
+                    let position = (sheet, first_row + row_offset, first_column + column_offset);
+                    write_cell_value(state, position, value);
+                    match cache {
+                        Some(Some(cache)) => {
+                            state.formula_caches.insert(position, cache);
+                        }
+                        Some(None) => {
+                            state.formula_cache_absent.insert(position);
+                        }
+                        None => {}
+                    }
                 }
-                Some(None) => {
-                    state.formula_cache_absent.insert(position);
+            }
+        }
+        WriteBlock::Fill {
+            sheet,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+            value,
+        } => {
+            for row in first_row..=last_row {
+                for column in first_column..=last_column {
+                    write_cell_value(state, (sheet, row, column), value.clone());
                 }
-                None => {}
             }
         }
     }
 }
 
-fn apply_range_style(range: &Range, state: &mut WorkbookState, style: StyleData) -> PyResult<()> {
-    state.ensure_formula_groups()?;
-    state.validate_formula_group_change(
-        range.sheet,
-        range.first_row,
-        range.first_column,
-        range.last_row,
-        range.last_column,
-        false,
-    )?;
-    for row in range.first_row..=range.last_row {
-        for column in range.first_column..=range.last_column {
-            state
-                .styles
-                .insert((range.sheet, row, column), style.clone());
+fn materialize_style_blocks(state: &mut WorkbookState) {
+    for block in std::mem::take(&mut state.style_blocks) {
+        materialize_style_block(state, block);
+    }
+}
+
+fn materialize_intersecting_style_blocks(
+    state: &mut WorkbookState,
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) {
+    let blocks = std::mem::take(&mut state.style_blocks);
+    for block in blocks {
+        if block.sheet == sheet
+            && block.first_row <= last_row
+            && first_row <= block.last_row
+            && block.first_column <= last_column
+            && first_column <= block.last_column
+        {
+            materialize_style_block(state, block);
+        } else {
+            state.style_blocks.push(block);
         }
     }
-    Ok(())
+}
+
+fn materialize_style_block(state: &mut WorkbookState, block: StyleBlock) {
+    for row in block.first_row..=block.last_row {
+        for column in block.first_column..=block.last_column {
+            let position = (block.sheet, row, column);
+            let style = match &block.operation {
+                StyleBlockOperation::Set(style) => (**style).clone(),
+                StyleBlockOperation::Patch(patch) => patch.apply_to(
+                    state
+                        .styles
+                        .get(&position)
+                        .cloned()
+                        .or_else(|| state.source_styles.get(&position).cloned())
+                        .unwrap_or_else(default_style),
+                ),
+            };
+            state.styles.insert(position, style);
+        }
+    }
 }
 
 fn prepare_write_range(
@@ -9243,14 +9353,6 @@ impl Range {
         let timezone = self.state.borrow().defaults.timezone.clone();
         let value = cell_value_from_python(value, &timezone)?;
         let mut state = self.state.borrow_mut();
-        materialize_intersecting_write_blocks(
-            &mut state,
-            self.sheet,
-            self.first_row,
-            self.first_column,
-            self.last_row,
-            self.last_column,
-        );
         prepare_write_range(
             &mut state,
             self.sheet,
@@ -9259,12 +9361,14 @@ impl Range {
             self.last_row,
             self.last_column,
         )?;
-        for row in self.first_row..=self.last_row {
-            for column in self.first_column..=self.last_column {
-                let position = (self.sheet, row, column);
-                write_cell_value(&mut state, position, value.clone());
-            }
-        }
+        state.write_blocks.push(WriteBlock::Fill {
+            sheet: self.sheet,
+            first_row: self.first_row,
+            first_column: self.first_column,
+            last_row: self.last_row,
+            last_column: self.last_column,
+            value,
+        });
         state.requires_commit = true;
         Ok(())
     }
@@ -9329,15 +9433,7 @@ impl Range {
         self.state.borrow().ensure_writable()?;
         let style = style.resolve_full();
         let mut state = self.state.borrow_mut();
-        materialize_intersecting_write_blocks(
-            &mut state,
-            self.sheet,
-            self.first_row,
-            self.first_column,
-            self.last_row,
-            self.last_column,
-        );
-        apply_range_style(self, &mut state, style)
+        enqueue_style_block(self, &mut state, StyleBlockOperation::Set(Box::new(style)))
     }
 
     fn set_named_style(&self, name: String) -> PyResult<()> {
@@ -9350,15 +9446,7 @@ impl Range {
             .cloned()
             .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
         let mut state = self.state.borrow_mut();
-        materialize_intersecting_write_blocks(
-            &mut state,
-            self.sheet,
-            self.first_row,
-            self.first_column,
-            self.last_row,
-            self.last_column,
-        );
-        apply_range_style(self, &mut state, style)
+        enqueue_style_block(self, &mut state, StyleBlockOperation::Set(Box::new(style)))
     }
 
     fn patch_style(&self, style: &Style) -> PyResult<()> {
@@ -9367,37 +9455,38 @@ impl Range {
             return Ok(());
         }
         let mut state = self.state.borrow_mut();
-        materialize_intersecting_write_blocks(
+        enqueue_style_block(
+            self,
             &mut state,
-            self.sheet,
-            self.first_row,
-            self.first_column,
-            self.last_row,
-            self.last_column,
-        );
-        state.ensure_formula_groups()?;
-        state.validate_formula_group_change(
-            self.sheet,
-            self.first_row,
-            self.first_column,
-            self.last_row,
-            self.last_column,
-            false,
-        )?;
-        for row in self.first_row..=self.last_row {
-            for column in self.first_column..=self.last_column {
-                let position = (self.sheet, row, column);
-                let current = state
-                    .styles
-                    .get(&position)
-                    .cloned()
-                    .or_else(|| state.source_styles.get(&position).cloned())
-                    .unwrap_or_else(default_style);
-                state.styles.insert(position, style.apply_to(current));
-            }
-        }
-        Ok(())
+            StyleBlockOperation::Patch(Box::new(style.clone())),
+        )
     }
+}
+
+fn enqueue_style_block(
+    range: &Range,
+    state: &mut WorkbookState,
+    operation: StyleBlockOperation,
+) -> PyResult<()> {
+    state.ensure_formula_groups()?;
+    state.validate_formula_group_change(
+        range.sheet,
+        range.first_row,
+        range.first_column,
+        range.last_row,
+        range.last_column,
+        false,
+    )?;
+    state.style_blocks.push(StyleBlock {
+        sheet: range.sheet,
+        first_row: range.first_row,
+        first_column: range.first_column,
+        last_row: range.last_row,
+        last_column: range.last_column,
+        operation,
+    });
+    state.requires_commit = true;
+    Ok(())
 }
 
 fn number_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
@@ -10039,6 +10128,7 @@ mod tests {
                 formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
                 write_blocks: Vec::new(),
+                style_blocks: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -10080,6 +10170,7 @@ mod tests {
                 formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
                 write_blocks: Vec::new(),
+                style_blocks: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -10123,6 +10214,7 @@ mod tests {
                 formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
                 write_blocks: Vec::new(),
+                style_blocks: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),

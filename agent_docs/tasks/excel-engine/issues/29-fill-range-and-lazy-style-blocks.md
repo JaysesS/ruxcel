@@ -1,7 +1,7 @@
 # 29: fill_range и ленивые style-blocks
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: bug-fixes/17
 
 ## What to build
@@ -14,8 +14,8 @@ Blocked by: bug-fixes/17
 
 ## Acceptance criteria
 
-- [ ] `fill_range` и Range Style-операции сохраняют ожидаемые значения и styles.
-- [ ] Перекрывающиеся style-blocks соблюдают порядок Python-вызовов до и после `commit()`.
+- [x] `fill_range` и Range Style-операции сохраняют ожидаемые значения и styles.
+- [x] Перекрывающиеся style-blocks соблюдают порядок Python-вызовов до и после `commit()`.
 
 ## Предыдущая реализация
 
@@ -38,3 +38,10 @@ Range.set_style/patch_style обходят каждую cell немедленн�
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Answer
+
+`Range.fill` хранится как scalar WriteBlock, а `set_style`,
+`set_named_style` и `patch_style` — как последовательные lazy style-blocks.
+Публичный e2e-тест проверяет порядок перекрытий до `commit()` и после
+round-trip XLSX.
