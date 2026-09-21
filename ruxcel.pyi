@@ -12,7 +12,6 @@ from pyarrow import RecordBatch as _RecordBatch
 from pyarrow import Table as _ArrowTable
 
 type _Path = str | PathLike[str]
-type _Scalar = str | int | float | bool | None
 type _DataFrame = _ArrowTable | _RecordBatch | _PandasDataFrame | _PolarsDataFrame
 
 __version__: str
@@ -60,6 +59,9 @@ class Link:
     def url(self) -> str: ...
     @property
     def display_text(self) -> str | None: ...
+
+
+type _Scalar = str | int | float | bool | _date | _datetime | Formula | Link | ExcelError | None
 
 
 class LoadLimits:
@@ -473,6 +475,8 @@ class Worksheet:
 
 
 class Range:
+    def merge(self) -> None: ...
+    def unmerge(self) -> None: ...
     def fill(self, value: _Scalar) -> None: ...
     def clear(self) -> None: ...
     def set_style(self, style: Style) -> None: ...

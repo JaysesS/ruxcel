@@ -18,7 +18,7 @@
 - [23: Базовый Style и number formats](issues/23-basic-style-and-number-formats.md) — resolved; full direct Style and format priority verified.
 - [24: Patch Style и named styles](issues/24-patch-style-and-named-styles.md) — resolved; UNSET, named style registry for edit workbooks and Range application verified.
 - [27: Cell clear и Worksheet clear](issues/27-cell-clear-and-worksheet-clear.md) — resolved; Cell and Worksheet clear semantics verified.
-- [28: Range и запись row/column/matrix](issues/28-range-row-column-and-matrix-write.md) — ready-for-agent.
+- [28: Range и запись row/column/matrix](issues/28-range-row-column-and-matrix-write.md) — resolved; WriteBlock materialization, scalar contract and Range merge verified.
 - [29: fill_range и ленивые style-blocks](issues/29-fill-range-and-lazy-style-blocks.md) — ready-for-agent.
 - [31: Arrow, pandas и Polars adapters](issues/31-arrow-pandas-and-polars-adapters.md) — ready-for-agent.
 - [34: Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md) — ready-for-agent.

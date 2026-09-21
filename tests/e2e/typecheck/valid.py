@@ -86,11 +86,16 @@ worksheet.clear()
 cells = worksheet.range("A1:B2")
 assert_type(cells, ruxcel.Range)
 cells.fill(1)
+cells.merge()
+cells.unmerge()
 cells.set_style(style)
 cells.set_named_style("number")
 cells.patch_style(style)
 worksheet.fill_range("C1:C2", "text")
-worksheet.write_row("A1", ["text", 1, True, None])
+worksheet.write_row(
+    "A1",
+    ["text", 1, True, date(2026, 9, 21), datetime(2026, 9, 21, tzinfo=UTC), ruxcel.Formula("=1"), ruxcel.Link("https://example.com"), ruxcel.ExcelError.NA, None],
+)
 worksheet.write_column("A2", ["text", 1, True, None])
 worksheet.write_matrix("B2", [["text", 1], [True, None]])
 assert_type(

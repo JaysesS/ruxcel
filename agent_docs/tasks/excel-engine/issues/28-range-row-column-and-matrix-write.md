@@ -1,8 +1,8 @@
 # 28: Range и запись row/column/matrix
 
 Type: task
-Status: ready-for-agent
-Blocked by: 20, 47
+Status: resolved
+Blocked by: none
 
 ## What to build
 
@@ -14,8 +14,8 @@ Blocked by: 20, 47
 
 ## Acceptance criteria
 
-- [ ] `write_row`, `write_column` и `write_matrix` создают ожидаемые ячейки после round-trip.
-- [ ] Последующая мутация переданного списка не меняет запланированный результат.
+- [x] `write_row`, `write_column` и `write_matrix` создают ожидаемые ячейки после round-trip.
+- [x] Последующая мутация переданного списка не меняет запланированный результат.
 
 ## Предыдущая реализация
 
@@ -48,3 +48,16 @@ Batch snapshot реализован, но запись eager (src/lib.rs:5538), 
 - После реализации добавить reproducible benchmark `write_matrix → to_bytes`
   для matrix 1000×20 с median времени, peak RSS и размером XLSX, но он не
   является blocking acceptance criterion этой задачи.
+
+## Answer
+
+Batch-записи фиксируются как WriteBlock и materialize целиком перед
+пересекающимся чтением или mutation, commit и сериализацией. Batch scalar
+contract включает date, datetime, Formula, Link и ExcelError. Range поддерживает
+merge и unmerge; snapshot и round-trip проверены через установленный пакет.
+
+## Checks
+
+- `cargo check`
+- `uv run pytest tests/e2e/test_installed_workbook.py tests/e2e/test_installed_typing.py -q`
+- `uv run pytest -q`

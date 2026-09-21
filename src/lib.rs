@@ -82,11 +82,21 @@ struct WorkbookState {
     formula_caches: HashMap<(usize, usize, usize), CachedValue>,
     formula_cache_absent: HashSet<(usize, usize, usize)>,
     row_insertions: Vec<(usize, usize, usize)>,
+    write_blocks: Vec<WriteBlock>,
     read_only: bool,
     requires_commit: bool,
     clears: HashSet<(usize, usize, usize)>,
     clear_sheets: HashSet<usize>,
     defaults: WorkbookDefaults,
+}
+
+#[derive(Clone)]
+struct WriteBlock {
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    rows: Vec<Vec<CellValue>>,
+    formula_caches: FormulaCacheRows,
 }
 
 #[pyclass(skip_from_py_object)]
@@ -434,6 +444,9 @@ enum CachedValue {
     Error(&'static str),
 }
 
+type FormulaCache = Option<Option<CachedValue>>;
+type FormulaCacheRows = Vec<Vec<FormulaCache>>;
+
 #[derive(Clone)]
 #[pyclass(name = "Formula", skip_from_py_object)]
 struct FormulaValue {
@@ -581,6 +594,7 @@ impl Workbook {
                 formula_caches: HashMap::new(),
                 formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
+                write_blocks: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -730,16 +744,20 @@ impl Workbook {
     }
 
     fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        materialize_write_blocks(&mut self.state.borrow_mut());
         let bytes = self.to_xlsx_bytes().map_err(PyRuntimeError::new_err)?;
         Ok(PyBytes::new(py, &bytes))
     }
 
     fn save(&self, path: PathBuf) -> PyResult<()> {
+        materialize_write_blocks(&mut self.state.borrow_mut());
         self.save_to_path(&path).map_err(PyRuntimeError::new_err)
     }
 
     fn commit(&self) {
-        self.state.borrow_mut().requires_commit = false;
+        let mut state = self.state.borrow_mut();
+        materialize_write_blocks(&mut state);
+        state.requires_commit = false;
     }
 }
 
@@ -1143,7 +1161,20 @@ impl ExcelTable {
     fn apply_spec(&self, spec: PyRef<'_, TableSpec>) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
+        if !spec.sort_by.is_empty() && state.requires_commit {
+            return Err(PyValueError::new_err(
+                "ExcelTable.apply_spec: call workbook.commit() before sorting",
+            ));
+        }
         let current = state.tables[self.index].clone();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            current.sheet,
+            current.first_row,
+            current.first_column,
+            current.last_row,
+            current.last_column,
+        );
         let mut updated = current.clone();
         if let Some(range) = &spec.range {
             let (first_row, first_column, last_row, last_column) = cell_range(range)?;
@@ -1221,6 +1252,14 @@ impl ExcelTable {
                 "ExcelTable.apply_spec: range intersects a merge or table",
             ));
         }
+        materialize_intersecting_write_blocks(
+            &mut state,
+            updated.sheet,
+            updated.first_row,
+            updated.first_column,
+            updated.last_row,
+            updated.last_column,
+        );
         sort_table_rows(&mut state, &updated)?;
         if pivot_source && current.name != updated.name {
             state.pivot_sources.remove(&current.name);
@@ -1702,7 +1741,7 @@ fn template_cell_value(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
     if value.is_instance(&datetime.getattr("date")?)? {
         return Ok(CellValue::Date(date_from_python(value)?));
     }
-    cell_value_from_python(value)
+    cell_value_from_python(value, "UTC")
 }
 
 fn template_path<'py>(context: &Bound<'py, PyDict>, path: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -3254,6 +3293,7 @@ impl WorkbookState {
             formula_caches,
             formula_cache_absent: HashSet::new(),
             row_insertions: Vec::new(),
+            write_blocks: Vec::new(),
             read_only: false,
             requires_commit: false,
             clears: HashSet::new(),
@@ -6475,6 +6515,14 @@ impl Worksheet {
         let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
         let spec = spec.clone();
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.index,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+        );
         let (first_row, last_row, headers) = if let Some(headers) = &spec.headers {
             if headers.len() != last_column - first_column + 1 {
                 return Err(PyValueError::new_err(
@@ -6517,6 +6565,9 @@ impl Worksheet {
             },
         )?;
         if let Some(headers) = &spec.headers {
+            materialize_intersecting_write_blocks(
+                &mut state, self.index, first_row, 0, 1_048_575, 16_383,
+            );
             insert_rows(&mut state, self.index, first_row, 1, "above")?;
             for (column, header) in headers.iter().enumerate() {
                 let position = (self.index, first_row, first_column + column);
@@ -6577,6 +6628,14 @@ impl Worksheet {
             last_column,
         };
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.index,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+        );
         if state.tables.iter().any(|table| {
             table.sheet == self.index
                 && table.first_row <= last_row
@@ -6622,6 +6681,14 @@ impl Worksheet {
         self.state.borrow().ensure_writable()?;
         let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.index,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+        );
         let Some(index) = state.merges.iter().position(|merge| {
             merge.sheet == self.index
                 && merge.first_row == first_row
@@ -6638,6 +6705,7 @@ impl Worksheet {
     fn clear(&self) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(&mut state, self.index, 0, 0, 1_048_575, 16_383);
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(self.index, 0, 0, 1_048_575, 16_383, true)?;
         let cleared_tables = state
@@ -6718,7 +6786,8 @@ impl Worksheet {
 
     fn cell(&self, address: String) -> PyResult<Cell> {
         let (row, column) = cell_position(&address)?;
-        let state = self.state.borrow();
+        let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(&mut state, self.index, row, column, row, column);
         let value = state.values.get(&(self.index, row, column)).cloned();
         let style = state
             .styles
@@ -6940,6 +7009,7 @@ impl Worksheet {
             _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
         };
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(&mut state, self.index, row, column, row, column);
         let position = (self.index, row, column);
         if state.merges.iter().any(|merge| {
             merge.sheet == self.index
@@ -7013,26 +7083,32 @@ impl Worksheet {
     fn write_row(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
+        let timezone = self.state.borrow().defaults.timezone.clone();
+        let (values, formula_caches) = batch_cell_values(values, &timezone)?;
         write_batch(
             self.index,
             &self.state,
             row,
             column,
-            vec![cell_values(values)?],
+            vec![values],
+            vec![formula_caches],
         )
     }
 
     fn write_column(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
+        let timezone = self.state.borrow().defaults.timezone.clone();
+        let (values, formula_caches) = batch_cell_values(values, &timezone)?;
         write_batch(
             self.index,
             &self.state,
             row,
             column,
-            cell_values(values)?
+            values.into_iter().map(|value| vec![value]).collect(),
+            formula_caches
                 .into_iter()
-                .map(|value| vec![value])
+                .map(|cache| vec![cache])
                 .collect(),
         )
     }
@@ -7046,13 +7122,17 @@ impl Worksheet {
     ) -> PyResult<Option<ExcelTable>> {
         self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
-        let rows = if let Some(rows) = buffer_matrix(values)? {
-            rows
+        let timezone = self.state.borrow().defaults.timezone.clone();
+        let (rows, formula_caches) = if let Some(rows) = buffer_matrix(values)? {
+            let formula_caches = empty_formula_caches(&rows);
+            (rows, formula_caches)
         } else {
             values
                 .try_iter()?
-                .map(|value| cell_values(&value?))
+                .map(|value| batch_cell_values(&value?, &timezone))
                 .collect::<PyResult<Vec<_>>>()?
+                .into_iter()
+                .unzip()
         };
         if rows.windows(2).any(|pair| pair[0].len() != pair[1].len()) {
             return Err(PyValueError::new_err(
@@ -7060,7 +7140,7 @@ impl Worksheet {
             ));
         }
         let Some(spec) = table else {
-            write_batch(self.index, &self.state, row, column, rows)?;
+            write_batch(self.index, &self.state, row, column, rows, formula_caches)?;
             return Ok(None);
         };
         let spec = spec.clone();
@@ -7119,8 +7199,23 @@ impl Worksheet {
             }
         }
         drop(state);
-        write_batch(self.index, &self.state, data_row, column, rows)?;
+        write_batch(
+            self.index,
+            &self.state,
+            data_row,
+            column,
+            rows,
+            formula_caches,
+        )?;
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.index,
+            row,
+            column,
+            table_last_row,
+            column + width - 1,
+        );
         sort_table_rows(&mut state, &table)?;
         let index = state.tables.len();
         state.tables.push(table);
@@ -7181,7 +7276,8 @@ impl Worksheet {
         };
         let mut rows = arrow_table_values(dataframe.extract::<PyTable>()?)?;
         let Some(spec) = table else {
-            write_batch(self.index, &self.state, row, column, rows)?;
+            let formula_caches = empty_formula_caches(&rows);
+            write_batch(self.index, &self.state, row, column, rows, formula_caches)?;
             return Ok(None);
         };
         let spec = spec.clone();
@@ -7228,8 +7324,18 @@ impl Worksheet {
             },
         )?;
         drop(state);
-        write_batch(self.index, &self.state, row, column, rows)?;
+        let last_row = row + rows.len() - 1;
+        let formula_caches = empty_formula_caches(&rows);
+        write_batch(self.index, &self.state, row, column, rows, formula_caches)?;
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.index,
+            row,
+            column,
+            last_row,
+            column + width - 1,
+        );
         sort_table_rows(&mut state, &table)?;
         let index = state.tables.len();
         state.tables.push(table);
@@ -8224,7 +8330,11 @@ fn buffer_matrix(values: &Bound<'_, PyAny>) -> PyResult<Option<Vec<Vec<CellValue
         ));
     }
     view.call_method0("tolist")
-        .and_then(|rows| rows.try_iter()?.map(|row| cell_values(&row?)).collect())
+        .and_then(|rows| {
+            rows.try_iter()?
+                .map(|row| batch_cell_values(&row?, "UTC").map(|(values, _)| values))
+                .collect()
+        })
         .map(Some)
 }
 
@@ -8260,19 +8370,49 @@ fn supported_buffer_format(format: &str) -> bool {
     )
 }
 
-fn cell_values(values: &Bound<'_, PyAny>) -> PyResult<Vec<CellValue>> {
-    values
+fn batch_cell_values(
+    values: &Bound<'_, PyAny>,
+    timezone: &str,
+) -> PyResult<(Vec<CellValue>, Vec<FormulaCache>)> {
+    Ok(values
         .try_iter()?
-        .map(|value| cell_value_from_python(&value?))
-        .collect()
+        .map(|value| batch_cell_value_from_python(&value?, timezone))
+        .collect::<PyResult<Vec<_>>>()?
+        .into_iter()
+        .unzip())
 }
 
-fn cell_value_from_python(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
+fn batch_cell_value_from_python(
+    value: &Bound<'_, PyAny>,
+    timezone: &str,
+) -> PyResult<(CellValue, FormulaCache)> {
+    if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
+        return Ok((
+            CellValue::Formula(value.expression.clone()),
+            Some(value.cached_value.clone()),
+        ));
+    }
+    Ok((cell_value_from_python(value, timezone)?, None))
+}
+
+fn cell_value_from_python(value: &Bound<'_, PyAny>, timezone: &str) -> PyResult<CellValue> {
     if value.is_none() {
         return Ok(CellValue::Blank);
     }
     if value.is_instance_of::<PyBool>() {
         return Ok(CellValue::Boolean(value.extract()?));
+    }
+    if let Ok(value) = value.extract::<PyRef<'_, LinkValue>>() {
+        return Ok(CellValue::Link(value.clone()));
+    }
+    if let Ok(value) = error_from_python(value) {
+        return Ok(CellValue::Error(value));
+    }
+    if let Ok(value) = datetime_from_python_in_timezone(value, timezone) {
+        return Ok(CellValue::DateTime(value));
+    }
+    if let Ok(value) = date_from_python(value) {
+        return Ok(CellValue::Date(value));
     }
     if let Ok(value) = value.extract::<String>() {
         return Ok(CellValue::Text(value));
@@ -8281,6 +8421,10 @@ fn cell_value_from_python(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
         return Ok(CellValue::Number(value));
     }
     Err(PyTypeError::new_err("write: unsupported batch value"))
+}
+
+fn empty_formula_caches(rows: &[Vec<CellValue>]) -> FormulaCacheRows {
+    rows.iter().map(|row| vec![None; row.len()]).collect()
 }
 
 fn insert_rows(
@@ -8898,12 +9042,21 @@ fn write_batch(
     first_row: usize,
     first_column: usize,
     rows: Vec<Vec<CellValue>>,
+    formula_caches: FormulaCacheRows,
 ) -> PyResult<()> {
     let last_row = first_row + rows.len().saturating_sub(1);
     let width = rows.first().map_or(0, Vec::len);
     let last_column = first_column + width.saturating_sub(1);
     let mut state = state.borrow_mut();
     state.ensure_writable()?;
+    materialize_intersecting_write_blocks(
+        &mut state,
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+    );
     prepare_write_range(
         &mut state,
         sheet,
@@ -8912,14 +9065,71 @@ fn write_batch(
         last_row,
         last_column,
     )?;
-    for (row_offset, values) in rows.into_iter().enumerate() {
-        for (column_offset, value) in values.into_iter().enumerate() {
-            let position = (sheet, first_row + row_offset, first_column + column_offset);
-            write_cell_value(&mut state, position, value);
-        }
-    }
+    state.write_blocks.push(WriteBlock {
+        sheet,
+        first_row,
+        first_column,
+        rows,
+        formula_caches,
+    });
     state.requires_commit = true;
     Ok(())
+}
+
+fn materialize_write_blocks(state: &mut WorkbookState) {
+    for block in std::mem::take(&mut state.write_blocks) {
+        materialize_write_block(state, block);
+    }
+}
+
+fn materialize_intersecting_write_blocks(
+    state: &mut WorkbookState,
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) {
+    let blocks = std::mem::take(&mut state.write_blocks);
+    for block in blocks {
+        let block_last_row = block.first_row + block.rows.len().saturating_sub(1);
+        let block_last_column =
+            block.first_column + block.rows.first().map_or(0, Vec::len).saturating_sub(1);
+        if block.sheet == sheet
+            && block.first_row <= last_row
+            && first_row <= block_last_row
+            && block.first_column <= last_column
+            && first_column <= block_last_column
+        {
+            materialize_write_block(state, block);
+        } else {
+            state.write_blocks.push(block);
+        }
+    }
+}
+
+fn materialize_write_block(state: &mut WorkbookState, block: WriteBlock) {
+    for (row_offset, (values, caches)) in
+        block.rows.into_iter().zip(block.formula_caches).enumerate()
+    {
+        for (column_offset, (value, cache)) in values.into_iter().zip(caches).enumerate() {
+            let position = (
+                block.sheet,
+                block.first_row + row_offset,
+                block.first_column + column_offset,
+            );
+            write_cell_value(state, position, value);
+            match cache {
+                Some(Some(cache)) => {
+                    state.formula_caches.insert(position, cache);
+                }
+                Some(None) => {
+                    state.formula_cache_absent.insert(position);
+                }
+                None => {}
+            }
+        }
+    }
 }
 
 fn apply_range_style(range: &Range, state: &mut WorkbookState, style: StyleData) -> PyResult<()> {
@@ -8994,6 +9204,30 @@ fn write_cell_value(state: &mut WorkbookState, position: (usize, usize, usize), 
 
 #[pymethods]
 impl Range {
+    fn merge(&self) -> PyResult<()> {
+        Worksheet {
+            index: self.sheet,
+            state: Rc::clone(&self.state),
+        }
+        .merge(format!(
+            "{}:{}",
+            cell_reference(self.first_row, self.first_column),
+            cell_reference(self.last_row, self.last_column)
+        ))
+    }
+
+    fn unmerge(&self) -> PyResult<()> {
+        Worksheet {
+            index: self.sheet,
+            state: Rc::clone(&self.state),
+        }
+        .unmerge(format!(
+            "{}:{}",
+            cell_reference(self.first_row, self.first_column),
+            cell_reference(self.last_row, self.last_column)
+        ))
+    }
+
     fn fill(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let height = self.last_row - self.first_row + 1;
@@ -9006,8 +9240,17 @@ impl Range {
                 "Range.fill: range exceeds 1000000-cell limit",
             ));
         }
-        let value = cell_value_from_python(value)?;
+        let timezone = self.state.borrow().defaults.timezone.clone();
+        let value = cell_value_from_python(value, &timezone)?;
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+        );
         prepare_write_range(
             &mut state,
             self.sheet,
@@ -9029,6 +9272,14 @@ impl Range {
     fn clear(&self) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+        );
         if state.tables.iter().any(|table| {
             table.sheet == self.sheet
                 && table.first_row <= self.last_row
@@ -9078,6 +9329,14 @@ impl Range {
         self.state.borrow().ensure_writable()?;
         let style = style.resolve_full();
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+        );
         apply_range_style(self, &mut state, style)
     }
 
@@ -9091,6 +9350,14 @@ impl Range {
             .cloned()
             .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+        );
         apply_range_style(self, &mut state, style)
     }
 
@@ -9100,6 +9367,14 @@ impl Range {
             return Ok(());
         }
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+        );
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(
             self.sheet,
@@ -9448,8 +9723,9 @@ impl Cell {
 
     fn set_style(&self, style: &Style) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
-        let mut state = self.state.borrow_mut();
         let (sheet, row, column) = self.position;
+        let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(&mut state, sheet, row, column, row, column);
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(sheet, row, column, row, column, false)?;
         state.styles.insert(self.position, style.resolve_full());
@@ -9461,8 +9737,9 @@ impl Cell {
         if style.is_empty() {
             return Ok(());
         }
-        let mut state = self.state.borrow_mut();
         let (sheet, row, column) = self.position;
+        let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(&mut state, sheet, row, column, row, column);
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(sheet, row, column, row, column, false)?;
         let current = state
@@ -9484,8 +9761,9 @@ impl Cell {
             .get(&name)
             .cloned()
             .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
-        let mut state = self.state.borrow_mut();
         let (sheet, row, column) = self.position;
+        let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(&mut state, sheet, row, column, row, column);
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(sheet, row, column, row, column, false)?;
         state.styles.insert(self.position, style);
@@ -9494,8 +9772,9 @@ impl Cell {
 
     fn clear(&self) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
-        let mut state = self.state.borrow_mut();
         let (sheet, row, column) = self.position;
+        let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(&mut state, sheet, row, column, row, column);
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(sheet, row, column, row, column, true)?;
         state.apply_formula_group_change(sheet, row, column, row, column);
@@ -9759,6 +10038,7 @@ mod tests {
                 formula_caches: HashMap::new(),
                 formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
+                write_blocks: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -9799,6 +10079,7 @@ mod tests {
                 formula_caches: HashMap::new(),
                 formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
+                write_blocks: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),
@@ -9841,6 +10122,7 @@ mod tests {
                 formula_caches: HashMap::new(),
                 formula_cache_absent: HashSet::new(),
                 row_insertions: Vec::new(),
+                write_blocks: Vec::new(),
                 read_only: false,
                 requires_commit: false,
                 clears: HashSet::new(),

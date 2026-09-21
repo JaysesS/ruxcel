@@ -827,6 +827,7 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
     spec.sort_by = [ruxcel.SortKey("Rank")]
 
     # Act
+    workbook.commit()
     table.apply_spec(spec)
 
     # Assert
@@ -1598,6 +1599,8 @@ def test_worksheet_merges_and_unmerges_cells() -> None:
     worksheet.unmerge("A1:B1")
     worksheet.write("B1", text="New")
     assert worksheet.cell("B1").value == "New"
+    worksheet.range("C1:D1").merge()
+    worksheet.range("C1:D1").unmerge()
 
 
 def test_open_edit_merge_removes_interior_xml_cells() -> None:
@@ -1670,6 +1673,46 @@ def test_worksheet_batch_writes_snapshot_values() -> None:
     assert opened.cell("B2").number == 3
     assert opened.cell("C2").value == "matrix"
     assert opened.cell("B3").number == 4
+
+
+def test_worksheet_batch_writes_materialize_for_intersecting_operations() -> None:
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+
+    worksheet.write_matrix("A1", [[1, 2]])
+    assert worksheet.cell("A1").number == 1
+    worksheet.write("A1", text="replacement")
+    worksheet.write_matrix("A3", [[3, 4]])
+    worksheet.clear()
+
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    assert reopened.cell("A1").value == ""
+    assert reopened.cell("B1").value == ""
+    assert reopened.cell("A3").value == ""
+
+
+def test_worksheet_batch_writes_common_scalar_values() -> None:
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(timezone="Europe/Moscow"))
+    worksheet = workbook.add_worksheet("Report")
+
+    worksheet.write_row(
+        "A1",
+        [
+            date(2026, 9, 21),
+            datetime(2026, 9, 21, 12, 30, tzinfo=UTC),
+            ruxcel.Formula("=1+1", 2),
+            ruxcel.Link("https://example.com", "Example"),
+            ruxcel.ExcelError.NA,
+        ],
+    )
+
+    opened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    assert opened.cell("A1").date == date(2026, 9, 21)
+    assert opened.cell("B1").datetime == datetime.combine(date(2026, 9, 21), time(15, 30))
+    assert opened.cell("C1").formula.expression == "=1+1"
+    assert opened.cell("C1").formula.cached_value == 2
+    assert opened.cell("D1").link.url == "https://example.com"
+    assert opened.cell("E1").error is ruxcel.ExcelError.NA
 
 
 def test_worksheet_writes_two_dimensional_memoryview() -> None:
