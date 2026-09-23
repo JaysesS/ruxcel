@@ -1,7 +1,7 @@
 # 35: Создание и чтение Excel Table
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 47
 
 ## What to build
@@ -40,3 +40,7 @@ Blocked by: 47
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Answer
+
+`TableSpec.column_formats` validates built-in Table metadata, applies direct number formats and restores them after XLSX round-trip. Native Tables created in new and open-edit Workbooks are verified.

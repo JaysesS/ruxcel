@@ -734,6 +734,35 @@ def test_excel_table_round_trip() -> None:
         ruxcel.TableSpec(headers=["Name"], header_first_row=True)
 
 
+def test_excel_table_column_formats_round_trip() -> None:
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    table = worksheet.write_matrix(
+        "A1",
+        [["Item", "Amount"], ["Books", 3]],
+        table=ruxcel.TableSpec(
+            header_first_row=True,
+            name="Sales",
+            column_formats={"Amount": "0.00"},
+        ),
+    )
+
+    assert worksheet.cell("B2").style.number_format == "0.00"
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    assert restored.table("Sales").spec.column_formats == {"Amount": "0.00"}
+
+    spec = table.spec
+    spec.column_formats = {}
+    table.apply_spec(spec)
+    assert worksheet.cell("B2").style.number_format == "General"
+
+    with pytest.raises(ValueError, match="column_formats"):
+        worksheet.add_table(
+            "D1:D1",
+            ruxcel.TableSpec(headers=["Value"], column_formats={"Missing": "0.00"}),
+        )
+
+
 def test_open_edit_adds_excel_table() -> None:
     source = ruxcel.Workbook.new()
     worksheet = source.add_worksheet("Report")
@@ -963,6 +992,30 @@ def test_template_renders_scalar_placeholders() -> None:
     assert source.worksheet("Report").cell("A3").value == "{{ root.amount }}"
     with pytest.raises(ValueError, match="missing path"):
         template.render({"customer": {"name": "Ada"}})
+
+
+def test_template_opens_from_bytes_and_renders_formula_placeholders() -> None:
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", text="{{ root.formula }}")
+    worksheet.write("A2", formula="=1+{{ root.amount }}")
+
+    template = ruxcel.Workbook.open_template_bytes(source.to_bytes())
+    assert template.render({"formula": ruxcel.Formula("=2+2"), "amount": 7}).worksheet(
+        "Report"
+    ).cell("A1").formula.expression == "=2+2"
+
+    rendered = ruxcel.Template.compile(source, render_formulas=True).render(
+        {"formula": ruxcel.Formula("=2+2", 4), "amount": 7}
+    ).worksheet("Report")
+    assert rendered.cell("A1").formula.expression == "=2+2"
+    assert rendered.cell("A1").formula.cached_value == 4
+    assert rendered.cell("A2").formula.expression == "=1+7"
+    unsafe = ruxcel.Workbook.new()
+    unsafe_sheet = unsafe.add_worksheet("Report")
+    unsafe_sheet.write("A1", formula='="{{ root.amount }}"')
+    with pytest.raises(ValueError, match="string literal"):
+        ruxcel.Template.compile(unsafe, render_formulas=True).render({"amount": 7})
 
 
 def test_template_repeats_rows() -> None:

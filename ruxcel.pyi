@@ -286,6 +286,7 @@ class TableSpec:
         style: str | None = None,
         totals: Mapping[str, str] | None = None,
         range: str | None = None,
+        column_formats: Mapping[str, str] | None = None,
         sort_by: Iterable[SortKey] | None = None,
     ) -> None: ...
 
@@ -311,6 +312,10 @@ class TableSpec:
     def range(self) -> str | None: ...
     @range.setter
     def range(self, value: str | None) -> None: ...
+    @property
+    def column_formats(self) -> Mapping[str, str]: ...
+    @column_formats.setter
+    def column_formats(self, value: Mapping[str, str]) -> None: ...
     @property
     def sort_by(self) -> list[SortKey]: ...
     @sort_by.setter
@@ -370,6 +375,24 @@ class Workbook:
         named_styles: Mapping[str, Style] | None = None,
     ) -> Workbook: ...
 
+    @classmethod
+    def open_template_bytes(
+        cls,
+        bytes: bytes,
+        options: OpenOptions | None = None,
+        *,
+        render_formulas: bool = False,
+    ) -> Template: ...
+
+    @classmethod
+    def open_template(
+        cls,
+        path: _Path,
+        options: OpenOptions | None = None,
+        *,
+        render_formulas: bool = False,
+    ) -> Template: ...
+
     def add_worksheet(self, name: str) -> Worksheet: ...
     def worksheet(self, name: str) -> Worksheet: ...
     def to_bytes(self) -> bytes: ...
@@ -379,7 +402,7 @@ class Workbook:
 
 class Template:
     @classmethod
-    def compile(cls, workbook: Workbook) -> Template: ...
+    def compile(cls, workbook: Workbook, *, render_formulas: bool = False) -> Template: ...
     def render(self, context: Mapping[str, object]) -> Workbook: ...
 
 

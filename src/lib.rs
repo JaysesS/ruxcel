@@ -149,6 +149,7 @@ struct TableData {
     name: String,
     style: Option<String>,
     totals: Option<HashMap<String, String>>,
+    column_formats: HashMap<String, String>,
     sort_by: Vec<SortKeyData>,
     part: Option<String>,
     dirty: bool,
@@ -223,6 +224,7 @@ struct TableSpec {
     style: Option<String>,
     totals: Option<HashMap<String, String>>,
     range: Option<String>,
+    column_formats: HashMap<String, String>,
     sort_by: Vec<SortKeyData>,
 }
 
@@ -254,6 +256,7 @@ struct ExcelTable {
 struct Template {
     state: WorkbookState,
     origin: Option<Vec<u8>>,
+    render_formulas: bool,
 }
 
 struct TemplateBlock {
@@ -750,6 +753,56 @@ impl Workbook {
         })
     }
 
+    #[classmethod]
+    #[pyo3(signature = (bytes, options=None, *, render_formulas=false))]
+    fn open_template_bytes(
+        _: &Bound<'_, PyType>,
+        bytes: &[u8],
+        options: Option<&OpenOptions>,
+        render_formulas: bool,
+        py: Python<'_>,
+    ) -> PyResult<Template> {
+        let origin = bytes.to_vec();
+        validate_load_limits(
+            &origin,
+            options.map_or(&LoadLimits::default(), |options| &options.load_limits),
+            "open_template",
+        )?;
+        warn_unsupported_artifacts(
+            py,
+            &origin,
+            options.is_none_or(|options| options.warn_on_unsupported_artifacts),
+        )?;
+        let mut workbook = Xlsx::new(Cursor::new(&origin))
+            .map_err(|error| PyOSError::new_err(format!("open_template: {error}")))?;
+        Ok(Template {
+            state: WorkbookState::from_xlsx(&mut workbook, &origin)
+                .map_err(|error| PyOSError::new_err(format!("open_template: {error}")))?,
+            origin: Some(origin),
+            render_formulas,
+        })
+    }
+
+    #[classmethod]
+    #[pyo3(signature = (path, options=None, *, render_formulas=false))]
+    fn open_template(
+        _: &Bound<'_, PyType>,
+        path: PathBuf,
+        options: Option<&OpenOptions>,
+        render_formulas: bool,
+        py: Python<'_>,
+    ) -> PyResult<Template> {
+        let bytes = std::fs::read(path)
+            .map_err(|error| PyOSError::new_err(format!("open_template: {error}")))?;
+        Self::open_template_bytes(
+            &PyType::new::<Workbook>(py),
+            &bytes,
+            options,
+            render_formulas,
+            py,
+        )
+    }
+
     fn add_worksheet(&mut self, name: String) -> PyResult<Worksheet> {
         let mut state = self.state.borrow_mut();
         validate_worksheet_name(&name, &state.worksheets)?;
@@ -1003,7 +1056,8 @@ fn validate_xml_depth<R: Read>(source: R, limit: usize, operation: &str) -> PyRe
 #[pymethods]
 impl TableSpec {
     #[new]
-    #[pyo3(signature = (headers=None, header_first_row=false, name=None, style=None, totals=None, range=None, sort_by=None))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (headers=None, header_first_row=false, name=None, style=None, totals=None, range=None, column_formats=None, sort_by=None))]
     fn new(
         headers: Option<Vec<String>>,
         header_first_row: bool,
@@ -1011,6 +1065,7 @@ impl TableSpec {
         style: Option<String>,
         totals: Option<HashMap<String, String>>,
         range: Option<String>,
+        column_formats: Option<HashMap<String, String>>,
         sort_by: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         if headers.is_some() && header_first_row {
@@ -1045,6 +1100,7 @@ impl TableSpec {
             style,
             totals,
             range,
+            column_formats: column_formats.unwrap_or_default(),
             sort_by,
         })
     }
@@ -1116,6 +1172,16 @@ impl TableSpec {
     #[setter]
     fn set_range(&mut self, range: Option<String>) {
         self.range = range;
+    }
+
+    #[getter]
+    fn column_formats(&self) -> HashMap<String, String> {
+        self.column_formats.clone()
+    }
+
+    #[setter]
+    fn set_column_formats(&mut self, column_formats: HashMap<String, String>) {
+        self.column_formats = column_formats;
     }
 
     #[getter]
@@ -1198,6 +1264,7 @@ impl ExcelTable {
             style: table.style.clone(),
             totals: table.totals.clone(),
             range: Some(cell_range_reference(table)),
+            column_formats: table.column_formats.clone(),
             sort_by: table.sort_by.clone(),
         }
     }
@@ -1250,12 +1317,35 @@ impl ExcelTable {
         }
         updated.style = spec.style.clone();
         updated.totals = spec.totals.clone();
+        updated.column_formats = spec.column_formats.clone();
         updated.sort_by = spec.sort_by.clone();
         if updated.totals.as_ref().is_some_and(|totals| {
-            totals.is_empty() || totals.keys().any(|name| !updated.headers.contains(name))
+            totals.is_empty()
+                || totals.keys().any(|name| !updated.headers.contains(name))
+                || totals.values().any(|total| {
+                    !matches!(total.as_str(), "sum" | "average" | "count" | "min" | "max")
+                })
         }) {
             return Err(PyValueError::new_err(
-                "ExcelTable.apply_spec: totals must name existing columns",
+                "ExcelTable.apply_spec: totals must name existing columns and use a supported function",
+            ));
+        }
+        if updated
+            .column_formats
+            .iter()
+            .any(|(header, format)| !updated.headers.contains(header) || format.is_empty())
+        {
+            return Err(PyValueError::new_err(
+                "ExcelTable.apply_spec: column_formats must name columns with non-empty formats",
+            ));
+        }
+        if updated
+            .style
+            .as_deref()
+            .is_some_and(|style| !is_builtin_table_style(style))
+        {
+            return Err(PyValueError::new_err(
+                "ExcelTable.apply_spec: style must be a built-in Excel Table style",
             ));
         }
         let pivot_source = state.pivot_sources.contains(&current.name);
@@ -1315,6 +1405,7 @@ impl ExcelTable {
             updated.last_column,
         );
         sort_table_rows(&mut state, &updated)?;
+        apply_table_column_formats(&mut state, &current, &updated);
         if pivot_source && current.name != updated.name {
             state.pivot_sources.remove(&current.name);
             state.pivot_sources.insert(updated.name.clone());
@@ -1344,10 +1435,16 @@ impl ExcelTable {
 #[pymethods]
 impl Template {
     #[classmethod]
-    fn compile(_: &Bound<'_, PyType>, workbook: PyRef<'_, Workbook>) -> Self {
+    #[pyo3(signature = (workbook, *, render_formulas=false))]
+    fn compile(
+        _: &Bound<'_, PyType>,
+        workbook: PyRef<'_, Workbook>,
+        render_formulas: bool,
+    ) -> Self {
         Self {
             state: workbook.state.borrow().clone(),
             origin: workbook.origin.clone(),
+            render_formulas,
         }
     }
 
@@ -1359,18 +1456,53 @@ impl Template {
             render_template_block(&mut state, context, &block)?;
         }
         let mut patches = HashMap::new();
+        let mut formula_caches = HashMap::new();
         for (position, value) in &mut state.values {
             let CellValue::Text(text) = value else {
                 continue;
             };
             let rendered = render_template_text(text, context)?;
+            if let Some(cache) = template_formula_cache(text, context)? {
+                formula_caches.insert(*position, cache);
+            }
             if self.origin.is_some() && text.contains("{{") {
                 patches.insert(*position, rendered.clone());
             }
             *value = rendered;
         }
+        for (position, cache) in formula_caches {
+            match cache {
+                Some(cache) => {
+                    state.formula_caches.insert(position, cache);
+                }
+                None => {
+                    state.formula_cache_absent.insert(position);
+                }
+            }
+        }
         if self.origin.is_some() {
             state.patches.extend(patches);
+        }
+        if self.render_formulas {
+            let formulas = state
+                .values
+                .iter()
+                .filter_map(|(position, value)| match value {
+                    CellValue::Formula(formula)
+                        if formula.contains("{{") || formula.contains("}}") =>
+                    {
+                        Some((*position, render_template_formula(formula, context)))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for (position, formula) in formulas {
+                let value = CellValue::Formula(formula?);
+                state.values.insert(position, value.clone());
+                if self.origin.is_some() {
+                    state.patches.insert(position, value);
+                }
+            }
         }
         Ok(Workbook {
             state: Rc::new(RefCell::new(state)),
@@ -1788,6 +1920,9 @@ fn render_template_text_with_item(
 }
 
 fn template_cell_value(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
+    if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
+        return Ok(CellValue::Formula(value.expression.clone()));
+    }
     let datetime = PyModule::import(value.py(), "datetime")?;
     if value.is_instance(&datetime.getattr("datetime")?)? {
         return Ok(CellValue::DateTime(datetime_from_python(value)?));
@@ -1796,6 +1931,102 @@ fn template_cell_value(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
         return Ok(CellValue::Date(date_from_python(value)?));
     }
     cell_value_from_python(value, "UTC")
+}
+
+fn template_formula_cache(text: &str, context: &Bound<'_, PyDict>) -> PyResult<FormulaCache> {
+    let Some(path) = text
+        .strip_prefix("{{")
+        .and_then(|text| text.strip_suffix("}}"))
+    else {
+        return Ok(None);
+    };
+    let Some(path) = path.trim().strip_prefix("root.") else {
+        return Ok(None);
+    };
+    Ok(template_path(context, path)?
+        .extract::<PyRef<'_, FormulaValue>>()
+        .ok()
+        .map(|value| value.cached_value.clone()))
+}
+
+fn render_template_formula(expression: &str, context: &Bound<'_, PyDict>) -> PyResult<String> {
+    let mut output = String::new();
+    let mut remaining = expression;
+    while !remaining.is_empty() {
+        if let Some(quoted) = remaining.strip_prefix('"') {
+            let mut index = 0;
+            loop {
+                let Some(end) = quoted[index..].find('"') else {
+                    return Err(PyValueError::new_err("Template: malformed formula string"));
+                };
+                index += end + 1;
+                if quoted.as_bytes().get(index) == Some(&b'"') {
+                    index += 1;
+                    continue;
+                }
+                break;
+            }
+            let literal = &remaining[..index + 1];
+            if literal.contains("{{") {
+                return Err(PyValueError::new_err(
+                    "Template: formula placeholder inside an Excel string literal",
+                ));
+            }
+            output.push_str(literal);
+            remaining = &remaining[index + 1..];
+        } else if let Some(after) = remaining.strip_prefix("{{") {
+            let end = after
+                .find("}}")
+                .ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
+            let path = after[..end].trim();
+            let path = path
+                .strip_prefix("root.")
+                .ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
+            output.push_str(&template_formula_literal(&template_path(context, path)?)?);
+            remaining = &after[end + 2..];
+        } else if remaining.starts_with("}}") {
+            return Err(PyValueError::new_err("Template: malformed placeholder"));
+        } else {
+            let length = remaining.chars().next().unwrap().len_utf8();
+            output.push_str(&remaining[..length]);
+            remaining = &remaining[length..];
+        }
+    }
+    Ok(output)
+}
+
+fn template_formula_literal(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
+        return Ok(value.expression.clone());
+    }
+    match template_cell_value(value)? {
+        CellValue::Blank => Ok("\"\"".to_owned()),
+        CellValue::Boolean(value) => Ok(if value { "TRUE" } else { "FALSE" }.to_owned()),
+        CellValue::Number(value) if value.is_finite() => Ok(value.to_string()),
+        CellValue::Number(_) => Err(PyValueError::new_err(
+            "Template: formula placeholder must be a finite scalar",
+        )),
+        CellValue::Error(value) => Ok(value.to_owned()),
+        CellValue::Formula(value) => Ok(value),
+        CellValue::Link(_) => Err(PyValueError::new_err(
+            "Template: formula placeholder cannot be a Link",
+        )),
+        CellValue::Text(value) => Ok(format!("\"{}\"", value.replace('"', "\"\""))),
+        CellValue::Date(value) => Ok(format!(
+            "\"{:04}-{:02}-{:02}\"",
+            value.year, value.month, value.day
+        )),
+        CellValue::DateTime(value) => Ok(format!(
+            "\"{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}\"",
+            value.date.year,
+            value.date.month,
+            value.date.day,
+            value.hour,
+            value.minute,
+            value.second,
+            value.microsecond
+        )),
+    }
 }
 
 fn template_path<'py>(context: &Bound<'py, PyDict>, path: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -3319,7 +3550,7 @@ impl WorkbookState {
 
         let formula_caches = read_formula_caches(bytes, &parts)?;
 
-        let tables = read_tables(bytes, &parts)?;
+        let tables = read_tables(bytes, &parts, &source_styles)?;
         let pivots = read_pivots(bytes, &worksheets, &parts)?;
         let pivot_sources = pivots
             .iter()
@@ -5835,7 +6066,11 @@ fn read_links(bytes: &[u8], sheet_part: &str) -> PyResult<Vec<(usize, usize, Str
     Ok(links)
 }
 
-fn read_tables(bytes: &[u8], sheet_parts: &[String]) -> PyResult<Vec<TableData>> {
+fn read_tables(
+    bytes: &[u8],
+    sheet_parts: &[String],
+    source_styles: &DirectStyles,
+) -> PyResult<Vec<TableData>> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let mut tables = Vec::new();
@@ -5887,6 +6122,20 @@ fn read_tables(bytes: &[u8], sheet_parts: &[String]) -> PyResult<Vec<TableData>>
                         })
                         .collect()
                 });
+            let column_formats = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(offset, header)| {
+                    let formats = (first_row + 1..=last_row)
+                        .filter_map(|row| source_styles.get(&(sheet, row, first_column + offset)))
+                        .map(|style| style.number_format.as_str())
+                        .collect::<HashSet<_>>();
+                    (formats.len() == 1)
+                        .then(|| formats.into_iter().next().unwrap().to_owned())
+                        .filter(|format| format != "General")
+                        .map(|format| (header.clone(), format))
+                })
+                .collect();
             tables.push(TableData {
                 sheet,
                 first_row,
@@ -5900,6 +6149,7 @@ fn read_tables(bytes: &[u8], sheet_parts: &[String]) -> PyResult<Vec<TableData>>
                     .nth(1)
                     .and_then(|style| xml_attribute(style, "name")),
                 totals,
+                column_formats,
                 sort_by: Vec::new(),
                 part: Some(normalize_part(directory, &target)),
                 dirty: false,
@@ -6614,6 +6864,7 @@ impl Worksheet {
                 name: spec.name.clone().unwrap_or_default(),
                 style: spec.style.clone(),
                 totals: spec.totals.clone(),
+                column_formats: spec.column_formats.clone(),
                 sort_by: spec.sort_by.clone(),
                 part: None,
                 dirty: true,
@@ -6631,6 +6882,7 @@ impl Worksheet {
             }
         }
         sort_table_rows(&mut state, &table)?;
+        apply_table_column_formats(&mut state, &table, &table);
         let index = state.tables.len();
         state.tables.push(table);
         Ok(ExcelTable {
@@ -7241,6 +7493,7 @@ impl Worksheet {
                 name: spec.name.clone().unwrap_or_default(),
                 style: spec.style.clone(),
                 totals: spec.totals.clone(),
+                column_formats: spec.column_formats.clone(),
                 sort_by: spec.sort_by.clone(),
                 part: None,
                 dirty: true,
@@ -7272,6 +7525,7 @@ impl Worksheet {
             column + width - 1,
         );
         sort_table_rows(&mut state, &table)?;
+        apply_table_column_formats(&mut state, &table, &table);
         let index = state.tables.len();
         state.tables.push(table);
         Ok(Some(ExcelTable {
@@ -7373,6 +7627,7 @@ impl Worksheet {
                 name: spec.name.clone().unwrap_or_default(),
                 style: spec.style.clone(),
                 totals: spec.totals.clone(),
+                column_formats: spec.column_formats.clone(),
                 sort_by: spec.sort_by.clone(),
                 part: None,
                 dirty: true,
@@ -7392,6 +7647,7 @@ impl Worksheet {
             column + width - 1,
         );
         sort_table_rows(&mut state, &table)?;
+        apply_table_column_formats(&mut state, &table, &table);
         let index = state.tables.len();
         state.tables.push(table);
         Ok(Some(ExcelTable {
@@ -8723,6 +8979,34 @@ fn prepare_table(state: &WorkbookState, mut table: TableData) -> PyResult<TableD
     if table.headers.iter().collect::<HashSet<_>>().len() != table.headers.len() {
         return Err(PyValueError::new_err("add_table: headers must be unique"));
     }
+    if table.totals.as_ref().is_some_and(|totals| {
+        totals.keys().any(|header| !table.headers.contains(header))
+            || totals
+                .values()
+                .any(|total| !matches!(total.as_str(), "sum" | "average" | "count" | "min" | "max"))
+    }) {
+        return Err(PyValueError::new_err(
+            "add_table: totals must name columns and use a supported function",
+        ));
+    }
+    if table
+        .column_formats
+        .iter()
+        .any(|(header, format)| !table.headers.contains(header) || format.is_empty())
+    {
+        return Err(PyValueError::new_err(
+            "add_table: column_formats must name columns with non-empty formats",
+        ));
+    }
+    if table
+        .style
+        .as_deref()
+        .is_some_and(|style| !is_builtin_table_style(style))
+    {
+        return Err(PyValueError::new_err(
+            "add_table: style must be a built-in Excel Table style",
+        ));
+    }
     if table.name.is_empty() {
         table.name = format!("Table{}", state.tables.len() + 1);
     }
@@ -8762,6 +9046,68 @@ fn prepare_table(state: &WorkbookState, mut table: TableData) -> PyResult<TableD
         ));
     }
     Ok(table)
+}
+
+fn is_builtin_table_style(style: &str) -> bool {
+    let suffix = style
+        .bytes()
+        .position(|byte| byte.is_ascii_digit())
+        .unwrap_or(style.len());
+    let (family, number) = style.split_at(suffix);
+    if family.is_empty() || number.is_empty() {
+        return false;
+    }
+    let Ok(number) = number.parse::<usize>() else {
+        return false;
+    };
+    match family {
+        "TableStyleLight" => (1..=21).contains(&number),
+        "TableStyleMedium" => (1..=28).contains(&number),
+        "TableStyleDark" => (1..=11).contains(&number),
+        _ => false,
+    }
+}
+
+fn apply_table_column_formats(state: &mut WorkbookState, current: &TableData, updated: &TableData) {
+    for (offset, header) in current.headers.iter().enumerate() {
+        if current.column_formats.contains_key(header)
+            && !updated.column_formats.contains_key(header)
+        {
+            for row in current.first_row + 1..=current.last_row {
+                let position = (current.sheet, row, current.first_column + offset);
+                let number_format = state.source_styles.get(&position).map_or_else(
+                    || default_style().number_format,
+                    |style| style.number_format.clone(),
+                );
+                let style = state
+                    .styles
+                    .get(&position)
+                    .cloned()
+                    .or_else(|| state.source_styles.get(&position).cloned())
+                    .unwrap_or_else(default_style);
+                state
+                    .styles
+                    .insert(position, style_with_number_format(style, number_format));
+            }
+        }
+    }
+    for (offset, header) in updated.headers.iter().enumerate() {
+        let Some(format) = updated.column_formats.get(header) else {
+            continue;
+        };
+        for row in updated.first_row + 1..=updated.last_row {
+            let position = (updated.sheet, row, updated.first_column + offset);
+            let style = state
+                .styles
+                .get(&position)
+                .cloned()
+                .or_else(|| state.source_styles.get(&position).cloned())
+                .unwrap_or_else(default_style);
+            state
+                .styles
+                .insert(position, style_with_number_format(style, format.clone()));
+        }
+    }
 }
 
 #[derive(Clone)]

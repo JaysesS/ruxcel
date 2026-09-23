@@ -1,7 +1,7 @@
 # 38: Template scalar rendering
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 20, 21, 47
 
 ## What to build
@@ -38,3 +38,7 @@ missing/malformed placeholders. Formula cells не меняются по умо�
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Answer
+
+`Workbook.open_template` and `_bytes` create immutable templates. Scalar render supports typed `Formula` and `Link`; `render_formulas=True` safely renders formula placeholders outside Excel string literals.
