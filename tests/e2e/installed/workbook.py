@@ -1,3 +1,4 @@
+import sys
 import warnings
 from array import array
 from collections.abc import Callable
@@ -1757,6 +1758,68 @@ def test_worksheet_writes_arrow_pandas_and_polars_dataframes() -> None:
         assert reopened.cell(f"{column}1").value == "name"
         assert reopened.cell(f"{column}2").value == "Ada"
         assert reopened.cell(f"{column}3").value == "Lin"
+
+
+def test_worksheet_sorts_dataframe_table_by_1_based_column_index() -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+
+    # Act
+    worksheet.write_dataframe(
+        "A1",
+        pyarrow.table({"name": ["Lin", "Ada"], "rank": [2, 1]}),
+        table=ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey(2)]),
+    )
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert reopened.cell("A1").value == "name"
+    assert reopened.cell("A2").value == "Ada"
+    assert reopened.cell("B2").number == 1
+
+
+@pytest.mark.parametrize(
+    ("module", "extra"),
+    [
+        ("builtins", "arrow"),
+        ("pandas.core.frame", "pandas"),
+        ("polars.dataframe.frame", "polars"),
+    ],
+    ids=["arrow", "pandas", "polars"],
+)
+def test_worksheet_reports_missing_dataframe_extra(
+    module: str, extra: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    class MissingPyarrow:
+        def find_spec(self, fullname: str, path: object = None, target: object = None) -> None:
+            if fullname == "pyarrow":
+                raise ModuleNotFoundError
+
+    dataframe_type = type("DataFrame", (), {"__module__": module})
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+    monkeypatch.delitem(sys.modules, "pyarrow", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [MissingPyarrow(), *sys.meta_path])
+
+    # Act / Assert
+    with pytest.raises(ImportError, match=rf"write_dataframe: install ruxcel\[{extra}\]"):
+        worksheet.write_dataframe("A1", dataframe_type())
+
+
+def test_worksheet_rejects_duplicate_dataframe_table_headers() -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="add_table: headers must be unique"):
+        worksheet.write_dataframe(
+            "A1",
+            pyarrow.table({"first": [1], "second": [2]}),
+            table=ruxcel.TableSpec(headers=["value", "value"]),
+        )
 
 
 def test_worksheet_rejects_unsupported_arrow_schema() -> None:

@@ -1,8 +1,7 @@
 # 31: Arrow, pandas и Polars adapters
 
 Type: task
-Status: ready-for-agent
-Blocked by: 47
+Status: resolved
 
 ## What to build
 
@@ -14,8 +13,8 @@ Blocked by: 47
 
 ## Acceptance criteria
 
-- [ ] Поддерживаемые Arrow/pandas/Polars данные записываются с оговорёнными headers без индекса.
-- [ ] Отсутствующий extra и неподдерживаемая schema завершаются понятной ошибкой.
+- [x] Поддерживаемые Arrow/pandas/Polars данные записываются с оговорёнными headers без индекса.
+- [x] Отсутствующий extra и неподдерживаемая schema завершаются понятной ошибкой.
 
 ## Предыдущая реализация
 
@@ -37,3 +36,11 @@ Blocked by: 47
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Answer
+
+`write_dataframe()` принимает Arrow Table/RecordBatch, pandas и Polars через
+optional extras, пишет headers без index и отвергает неподдерживаемые Arrow
+schemas. `SortKey` теперь принимает имя header или 1-based индекс колонки,
+согласуя DataFrame Table с решением 47 Q4; публичный stub и e2e-проверки
+обновлены.

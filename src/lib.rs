@@ -228,8 +228,14 @@ struct TableSpec {
 
 #[derive(Clone)]
 struct SortKeyData {
-    column: String,
+    column: SortColumn,
     descending: bool,
+}
+
+#[derive(Clone)]
+enum SortColumn {
+    Header(String),
+    Index(usize),
 }
 
 #[pyclass(skip_from_py_object)]
@@ -1135,18 +1141,38 @@ impl TableSpec {
 impl SortKey {
     #[new]
     #[pyo3(signature = (column, descending=false))]
-    fn new(column: String, descending: bool) -> PyResult<Self> {
-        if column.is_empty() {
-            return Err(PyValueError::new_err("SortKey: column must not be empty"));
-        }
+    fn new(column: &Bound<'_, PyAny>, descending: bool) -> PyResult<Self> {
+        let column = if let Ok(column) = column.extract::<String>() {
+            if column.is_empty() {
+                return Err(PyValueError::new_err("SortKey: column must not be empty"));
+            }
+            SortColumn::Header(column)
+        } else if column.is_instance_of::<PyBool>() {
+            return Err(PyTypeError::new_err(
+                "SortKey: column must be a header name or 1-based index",
+            ));
+        } else {
+            let index = column.extract::<usize>().map_err(|_| {
+                PyTypeError::new_err("SortKey: column must be a header name or 1-based index")
+            })?;
+            if index == 0 {
+                return Err(PyValueError::new_err(
+                    "SortKey: column index must be 1-based",
+                ));
+            }
+            SortColumn::Index(index)
+        };
         Ok(Self {
             data: SortKeyData { column, descending },
         })
     }
 
     #[getter]
-    fn column(&self) -> String {
-        self.data.column.clone()
+    fn column(&self, py: Python<'_>) -> Py<PyAny> {
+        match &self.data.column {
+            SortColumn::Header(column) => column.into_pyobject(py).unwrap().into_any().unbind(),
+            SortColumn::Index(column) => column.into_pyobject(py).unwrap().into_any().unbind(),
+        }
     }
 
     #[getter]
@@ -8694,6 +8720,9 @@ fn insert_rows(
 }
 
 fn prepare_table(state: &WorkbookState, mut table: TableData) -> PyResult<TableData> {
+    if table.headers.iter().collect::<HashSet<_>>().len() != table.headers.len() {
+        return Err(PyValueError::new_err("add_table: headers must be unique"));
+    }
     if table.name.is_empty() {
         table.name = format!("Table{}", state.tables.len() + 1);
     }
@@ -8794,13 +8823,20 @@ fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> PyResult<()>
     let sort_keys = table
         .sort_by
         .iter()
-        .map(|key| {
-            table
+        .map(|key| match &key.column {
+            SortColumn::Header(header) => table
                 .headers
                 .iter()
-                .position(|header| header == &key.column)
+                .position(|candidate| candidate == header)
                 .map(|column| (table.first_column + column, key.descending))
-                .ok_or_else(|| PyValueError::new_err("ExcelTable.apply_spec: unknown sort column"))
+                .ok_or_else(|| PyValueError::new_err("ExcelTable.apply_spec: unknown sort column")),
+            SortColumn::Index(index) => index
+                .checked_sub(1)
+                .filter(|index| *index < table.headers.len())
+                .map(|index| (table.first_column + index, key.descending))
+                .ok_or_else(|| {
+                    PyValueError::new_err("ExcelTable.apply_spec: sort index is out of bounds")
+                }),
         })
         .collect::<PyResult<Vec<_>>>()?;
     let mut rows = (table.first_row + 1..=table.last_row)

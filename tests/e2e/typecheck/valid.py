@@ -119,6 +119,7 @@ scanner = ruxcel.scan_batches(b"", sheet="Report", config=config)
 scanner.close()
 spec = ruxcel.TableSpec()
 spec.sort_by = [ruxcel.SortKey("value")]
+assert_type(ruxcel.SortKey(1).column, str | int)
 
 assert_type(workbook.to_bytes(), bytes)
 workbook.save(Path("report.xlsx"))
