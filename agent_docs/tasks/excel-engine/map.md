@@ -24,7 +24,7 @@
 - [34: Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md) — ready-for-agent.
 - [35: Создание и чтение Excel Table](issues/35-create-and-read-excel-table.md) — resolved; TableSpec formats and native round-trip verified.
 - [36: Изменение, totals и сортировка Excel Table](issues/36-edit-totals-and-sort-excel-table.md) — resolved; totals, stable body sorting and native deletion verified.
-- [37: Совместимость Pivot table и sortState](issues/37-preserve-pivot-tables-and-sort-state.md) — ready-for-agent.
+- [37: Совместимость Pivot table и sortState](issues/37-preserve-pivot-tables-and-sort-state.md) — resolved; Pivot/sortState E2E round-trip and source schema limits verified.
 - [38: Template scalar rendering](issues/38-template-scalar-rendering.md) — resolved; Template entry points and safe formula rendering verified.
 - [39: Template repeating rows](issues/39-template-repeating-rows.md) — resolved; opened-package repeating rows and Link/style round-trip verified.
 - [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — ready-for-agent.

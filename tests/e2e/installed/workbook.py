@@ -550,6 +550,11 @@ def _with_pivot_package(
                     b"</worksheet>",
                     b'<pivotTableParts count="1"><pivotTablePart r:id="rId1"/></pivotTableParts></worksheet>',
                 )
+            elif name == "xl/tables/table1.xml":
+                content = content.replace(
+                    b'<autoFilter ref="A1:A2"/>',
+                    b'<autoFilter ref="A1:A2"><sortState ref="A2:A2"><sortCondition ref="A2:A2" descending="1"/></sortState></autoFilter>',
+                )
             elif name == "[Content_Types].xml":
                 content = content.replace(
                     b"</Types>",
@@ -942,14 +947,26 @@ def test_open_edit_marks_pivot_cache_for_refresh() -> None:
         table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
     )
     workbook.add_worksheet("Pivot")
-    edited = ruxcel.Workbook.open_edit_bytes(
-        _with_pivot_package(workbook.to_bytes(), source='name="Sales"', output_sheet=2)
+    package = _with_pivot_package(
+        workbook.to_bytes(), source='name="Sales"', output_sheet=2
     )
+    with ZipFile(BytesIO(package)) as archive:
+        expected_records = archive.read("xl/pivotCache/pivotCacheRecords1.xml")
+        expected_table = archive.read("xl/pivotTables/pivotTable1.xml")
+    edited = ruxcel.Workbook.open_edit_bytes(package)
     table = edited.worksheet("Report").table("Sales")
     invalid = table.spec
     invalid.range = "A1:A3"
 
     # Act
+    with pytest.raises(ValueError, match="Pivot source"):
+        table.apply_spec(invalid)
+    invalid = table.spec
+    invalid.headers = ["Revenue"]
+    with pytest.raises(ValueError, match="Pivot source"):
+        table.apply_spec(invalid)
+    invalid = table.spec
+    invalid.column_formats = {"Amount": "0.00"}
     with pytest.raises(ValueError, match="Pivot source"):
         table.apply_spec(invalid)
     with pytest.raises(ValueError, match="Pivot source Table"):
@@ -962,14 +979,31 @@ def test_open_edit_marks_pivot_cache_for_refresh() -> None:
     renamed = table.spec
     renamed.name = "Revenue"
     table.apply_spec(renamed)
-    with ZipFile(BytesIO(edited.to_bytes())) as archive:
-        pivot = archive.read("xl/pivotCache/pivotCacheDefinition1.xml")
-        table_xml = archive.read("xl/tables/table1.xml")
+    saved = edited.to_bytes()
+    no_op = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+    repeated = edited.to_bytes()
 
     # Assert
-    assert b'refreshOnLoad="1"' in pivot
-    assert b'name="Revenue"' in pivot
-    assert b'displayName="Revenue"' in table_xml
+    for result in (saved, no_op, repeated):
+        assert_package_relationships(result)
+        with ZipFile(BytesIO(result)) as archive:
+            assert {
+                "xl/pivotCache/pivotCacheDefinition1.xml",
+                "xl/pivotCache/pivotCacheRecords1.xml",
+                "xl/pivotTables/pivotTable1.xml",
+            } <= set(archive.namelist())
+            pivot = archive.read("xl/pivotCache/pivotCacheDefinition1.xml")
+            table_xml = archive.read("xl/tables/table1.xml")
+            workbook_xml = archive.read("xl/workbook.xml")
+            pivot_sheet = archive.read("xl/worksheets/sheet2.xml")
+            assert archive.read("xl/pivotCache/pivotCacheRecords1.xml") == expected_records
+            assert archive.read("xl/pivotTables/pivotTable1.xml") == expected_table
+        assert b"<pivotCache cacheId=\"1\" r:id=\"rId99\"/>" in workbook_xml
+        assert b"<pivotTablePart r:id=\"rId1\"/>" in pivot_sheet
+        assert b"refreshOnLoad=\"1\"" in pivot
+        assert b"name=\"Revenue\"" in pivot
+        assert b"displayName=\"Revenue\"" in table_xml
+        assert b"<sortState ref=\"A2:A2\"><sortCondition ref=\"A2:A2\" descending=\"1\"/></sortState>" in table_xml
 
 
 def test_open_edit_validates_pivot_ranges_and_package() -> None:

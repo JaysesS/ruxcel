@@ -1,7 +1,7 @@
 # 37: Совместимость Pivot table и sortState
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## What to build
@@ -14,8 +14,8 @@ Blocked by: none
 
 ## Acceptance criteria
 
-- [ ] Открытый XLSX с Pivot и sortState сохраняет согласованные package parts и запрашивает refresh.
-- [ ] У Pivot source запрещены определённые спецификацией schema-changing операции до изменения Workbook.
+- [x] Открытый XLSX с Pivot и sortState сохраняет согласованные package parts и запрашивает refresh.
+- [x] У Pivot source запрещены определённые спецификацией schema-changing операции до изменения Workbook.
 
 ## Предыдущая реализация
 
@@ -42,3 +42,13 @@ bug-fixes/15 добавила согласованный Pivot fixture, пров
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Answer
+
+Согласованная Pivot fixture содержит `sortState`; E2E-сценарий через публичный API проверяет его сохранение, `refreshOnLoad`, связанные package parts и запрет изменения range/headers Pivot source до mutation.
+
+## Checks
+
+- `cargo fmt --check` — passed.
+- `cargo check` — passed.
+- `env UV_CACHE_DIR=/tmp/uv-cache uv run pytest -q` — 5 passed (включая installed E2E workbook).

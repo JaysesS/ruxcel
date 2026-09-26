@@ -1367,7 +1367,8 @@ impl ExcelTable {
                 || current.first_row != updated.first_row
                 || current.first_column != updated.first_column
                 || current.last_row != updated.last_row
-                || current.last_column != updated.last_column)
+                || current.last_column != updated.last_column
+                || current.column_formats != updated.column_formats)
         {
             return Err(PyValueError::new_err(
                 "ExcelTable.apply_spec: cannot change a Pivot source schema",
