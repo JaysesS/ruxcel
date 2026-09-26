@@ -1,7 +1,7 @@
 # 43: WorkbookDefaults и форматы semantic values
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 03, 18, 23, bug-fixes/01
 
 ## What to build
@@ -53,3 +53,7 @@ Defaults в runtime реализованы, а time overload синхрониз�
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Answer
+
+WorkbookDefaults semantic formats, explicit Style priority and `time` are verified through bytes round-trip.

@@ -1,7 +1,7 @@
 # 39: Template repeating rows
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## What to build
@@ -36,3 +36,7 @@ metadata строк; конфликтующие блоки и Formula откло
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Answer
+
+Opened XLSX templates remove source rows before patching rendered values, styles and hyperlinks; 0/1/N rows are verified through bytes round-trip.

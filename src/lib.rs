@@ -88,6 +88,8 @@ struct WorkbookState {
     requires_commit: bool,
     clears: HashSet<(usize, usize, usize)>,
     clear_sheets: HashSet<usize>,
+    deleted_tables: Vec<TableData>,
+    template_clears: HashSet<(usize, usize, usize)>,
     defaults: WorkbookDefaults,
 }
 
@@ -636,6 +638,8 @@ impl Workbook {
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
+                deleted_tables: Vec::new(),
+                template_clears: HashSet::new(),
                 defaults: defaults
                     .map_or_else(WorkbookDefaults::default, |defaults| defaults.clone()),
             })),
@@ -1317,6 +1321,15 @@ impl ExcelTable {
         }
         updated.style = spec.style.clone();
         updated.totals = spec.totals.clone();
+        match (current.totals.is_some(), updated.totals.is_some()) {
+            (false, true) => {
+                updated.last_row = updated.last_row.checked_add(1).ok_or_else(|| {
+                    PyValueError::new_err("ExcelTable.apply_spec: totals exceed worksheet bounds")
+                })?;
+            }
+            (true, false) => updated.last_row -= 1,
+            _ => {}
+        }
         updated.column_formats = spec.column_formats.clone();
         updated.sort_by = spec.sort_by.clone();
         if updated.totals.as_ref().is_some_and(|totals| {
@@ -1430,6 +1443,44 @@ impl ExcelTable {
         state.tables[self.index] = updated;
         Ok(())
     }
+
+    fn delete(&self) -> PyResult<()> {
+        self.state.borrow().ensure_writable()?;
+        let mut state = self.state.borrow_mut();
+        let table =
+            state.tables.get(self.index).cloned().ok_or_else(|| {
+                PyValueError::new_err("ExcelTable.delete: table no longer exists")
+            })?;
+        if state.pivot_sources.contains(&table.name) {
+            return Err(PyValueError::new_err(
+                "ExcelTable.delete: cannot delete a Pivot source Table",
+            ));
+        }
+        materialize_intersecting_write_blocks(
+            &mut state,
+            table.sheet,
+            table.first_row,
+            table.first_column,
+            table.last_row,
+            table.last_column,
+        );
+        for row in table.first_row..=table.last_row {
+            for column in table.first_column..=table.last_column {
+                let position = (table.sheet, row, column);
+                state.values.remove(&position);
+                state.patches.remove(&position);
+                state.styles.remove(&position);
+                state.source_styles.remove(&position);
+                state.source_style_ids.remove(&position);
+                state.formula_caches.remove(&position);
+                state.formula_cache_absent.remove(&position);
+                state.clears.insert(position);
+            }
+        }
+        state.tables.remove(self.index);
+        state.deleted_tables.push(table);
+        Ok(())
+    }
 }
 
 #[pymethods]
@@ -1451,6 +1502,26 @@ impl Template {
     fn render(&self, context: &Bound<'_, PyDict>) -> PyResult<Workbook> {
         let mut state = self.state.clone();
         let mut blocks = template_blocks(&state)?;
+        let template_sheets = blocks
+            .iter()
+            .map(|block| block.sheet)
+            .collect::<HashSet<_>>();
+        if self.origin.is_some() {
+            state.template_clears = state
+                .values
+                .keys()
+                .chain(state.source_styles.keys())
+                .filter(|(sheet, ..)| template_sheets.contains(sheet))
+                .copied()
+                .collect();
+            state.styles.extend(
+                state
+                    .source_styles
+                    .iter()
+                    .filter(|((sheet, ..), _)| template_sheets.contains(sheet))
+                    .map(|(position, style)| (*position, style.clone())),
+            );
+        }
         blocks.sort_by_key(|block| (block.sheet, std::cmp::Reverse(block.first_row)));
         for block in blocks {
             render_template_block(&mut state, context, &block)?;
@@ -1503,6 +1574,15 @@ impl Template {
                     state.patches.insert(position, value);
                 }
             }
+        }
+        if self.origin.is_some() {
+            state.patches.extend(
+                state
+                    .values
+                    .iter()
+                    .filter(|((sheet, ..), _)| template_sheets.contains(sheet))
+                    .map(|(position, value)| (*position, value.clone())),
+            );
         }
         Ok(Workbook {
             state: Rc::new(RefCell::new(state)),
@@ -3357,15 +3437,20 @@ impl Workbook {
                     .iter()
                     .map(|header| {
                         let column = TableColumn::new().set_header(header);
-                        if table_data
+                        match table_data
                             .totals
                             .as_ref()
                             .and_then(|totals| totals.get(header))
-                            .is_some_and(|total| total.eq_ignore_ascii_case("sum"))
                         {
-                            column.set_total_function(TableFunction::Sum)
-                        } else {
-                            column
+                            Some(total) => column.set_total_function(match total.as_str() {
+                                "sum" => TableFunction::Sum,
+                                "average" => TableFunction::Average,
+                                "count" => TableFunction::Count,
+                                "min" => TableFunction::Min,
+                                "max" => TableFunction::Max,
+                                _ => unreachable!("validated table total"),
+                            }),
+                            None => column,
                         }
                     })
                     .collect::<Vec<_>>();
@@ -3584,6 +3669,8 @@ impl WorkbookState {
             requires_commit: false,
             clears: HashSet::new(),
             clear_sheets: HashSet::new(),
+            deleted_tables: Vec::new(),
+            template_clears: HashSet::new(),
             defaults: WorkbookDefaults::default(),
         })
     }
@@ -4614,7 +4701,14 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
         .collect::<Result<HashMap<_, _>, _>>()?;
     let (style_ids, styles_xml) = patch_xlsx_styles(origin, state)?;
     let (link_ids, mut link_relationships) = patch_xlsx_links(origin, state, &sheet_parts)?;
-    let cleared_table_parts = cleared_table_parts(origin, state, &sheet_parts)?;
+    let mut cleared_table_parts = cleared_table_parts(origin, state, &sheet_parts)?;
+    cleared_table_parts.extend(
+        state
+            .deleted_tables
+            .iter()
+            .filter_map(|table| table.part.clone()),
+    );
+    let deleted_table_relationships = deleted_table_relationships(origin, state, &sheet_parts)?;
     let cleared_pivots = cleared_pivots(origin, state, &sheet_parts)?;
     let cleared_pivot_table_parts = cleared_pivots
         .iter()
@@ -4709,6 +4803,14 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                     )?;
                 }
             }
+            for &(_, row, column) in state
+                .template_clears
+                .iter()
+                .filter(|(index, ..)| *index == worksheet)
+            {
+                remove_cell(&mut xml, &cell_reference(row, column))?;
+                remove_hyperlink(&mut xml, &cell_reference(row, column))?;
+            }
             for (&(_, row, column), value) in state
                 .patches
                 .iter()
@@ -4771,6 +4873,9 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             )?;
             remove_merge_interior_cells(&mut xml, worksheet, &state.merges)?;
             patch_merges(&mut xml, worksheet, &state.merges);
+            if let Some(ids) = deleted_table_relationships.get(&worksheet) {
+                remove_table_parts(&mut xml, ids)?;
+            }
             add_table_parts(
                 &mut xml,
                 table_parts
@@ -4800,6 +4905,7 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
             if state.clear_sheets.contains(&worksheet)
                 || link_relationships.contains_key(&worksheet)
                 || table_parts.iter().any(|part| part.table.sheet == worksheet)
+                || deleted_table_relationships.contains_key(&worksheet)
             {
                 let mut relationships = match link_relationships.get(&worksheet) {
                     Some(relationships) => relationships.clone(),
@@ -4808,6 +4914,9 @@ fn patch_xlsx(origin: &[u8], state: &WorkbookState) -> Result<Vec<u8>, String> {
                 if state.clear_sheets.contains(&worksheet) {
                     remove_table_relationships(&mut relationships)?;
                     remove_pivot_relationships(&mut relationships)?;
+                }
+                if let Some(ids) = deleted_table_relationships.get(&worksheet) {
+                    remove_relationship_ids(&mut relationships, ids)?;
                 }
                 add_table_relationships(
                     &mut relationships,
@@ -4975,6 +5084,42 @@ fn cleared_table_parts(
         }
     }
     Ok(parts)
+}
+
+fn deleted_table_relationships(
+    origin: &[u8],
+    state: &WorkbookState,
+    sheet_parts: &[String],
+) -> Result<HashMap<usize, HashSet<String>>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
+    let mut deleted = HashMap::<usize, HashSet<String>>::new();
+    for table in &state.deleted_tables {
+        let Some(part) = &table.part else {
+            continue;
+        };
+        let sheet_part = &sheet_parts[table.sheet];
+        let relationships = zip_text(
+            &mut archive,
+            &worksheet_relationship_part(sheet_part).map_err(|error| error.to_string())?,
+        )
+        .unwrap_or_default();
+        let (directory, _) = sheet_part
+            .rsplit_once('/')
+            .ok_or_else(|| "invalid worksheet part".to_owned())?;
+        let ids = relationships
+            .split("<Relationship ")
+            .filter_map(|relationship| {
+                let target = xml_attribute(relationship, "Target")?;
+                (normalize_part(directory, &target) == *part)
+                    .then(|| xml_attribute(relationship, "Id"))
+                    .flatten()
+            })
+            .collect::<HashSet<_>>();
+        if !ids.is_empty() {
+            deleted.entry(table.sheet).or_default().extend(ids);
+        }
+    }
+    Ok(deleted)
 }
 
 fn cleared_pivots(
@@ -5309,6 +5454,58 @@ fn remove_table_relationships(xml: &mut String) -> Result<(), String> {
         } else {
             cursor = end;
         }
+    }
+    Ok(())
+}
+
+fn remove_relationship_ids(xml: &mut String, ids: &HashSet<String>) -> Result<(), String> {
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find("<Relationship ") {
+        let start = cursor + offset;
+        let end = xml[start..]
+            .find('>')
+            .map(|end| start + end + 1)
+            .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
+        if xml_attribute(&xml[start..end], "Id").is_some_and(|id| ids.contains(&id)) {
+            xml.replace_range(start..end, "");
+        } else {
+            cursor = end;
+        }
+    }
+    Ok(())
+}
+
+fn remove_table_parts(xml: &mut String, ids: &HashSet<String>) -> Result<(), String> {
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find("<tablePart ") {
+        let start = cursor + offset;
+        let end = xml[start..]
+            .find('>')
+            .map(|end| start + end + 1)
+            .ok_or_else(|| "invalid worksheet table parts".to_owned())?;
+        if xml_attribute(&xml[start..end], "r:id").is_some_and(|id| ids.contains(&id)) {
+            xml.replace_range(start..end, "");
+        } else {
+            cursor = end;
+        }
+    }
+    let Some(start) = xml.find("<tableParts") else {
+        return Ok(());
+    };
+    let tag_end = xml[start..]
+        .find('>')
+        .map(|end| start + end + 1)
+        .ok_or_else(|| "invalid worksheet table parts".to_owned())?;
+    let end = xml[tag_end..]
+        .find("</tableParts>")
+        .map(|end| tag_end + end + "</tableParts>".len())
+        .ok_or_else(|| "invalid worksheet table parts".to_owned())?;
+    let count = xml[tag_end..end].matches("<tablePart ").count();
+    if count == 0 {
+        xml.replace_range(start..end, "");
+    } else {
+        let tag = replace_xml_attribute(&xml[start..tag_end], "count", &count.to_string());
+        xml.replace_range(start..tag_end, &tag);
     }
     Ok(())
 }
@@ -6126,7 +6323,7 @@ fn read_tables(
                 .iter()
                 .enumerate()
                 .filter_map(|(offset, header)| {
-                    let formats = (first_row + 1..=last_row)
+                    let formats = (first_row + 1..=last_row - usize::from(totals.is_some()))
                         .filter_map(|row| source_styles.get(&(sheet, row, first_column + offset)))
                         .map(|style| style.number_format.as_str())
                         .collect::<HashSet<_>>();
@@ -6852,6 +7049,7 @@ impl Worksheet {
                 "add_table: specify headers or header_first_row=True",
             ));
         };
+        let last_row = last_row + usize::from(spec.totals.is_some());
         let table = prepare_table(
             &state,
             TableData {
@@ -7487,7 +7685,7 @@ impl Worksheet {
                 sheet: self.index,
                 first_row: row,
                 first_column: column,
-                last_row: table_last_row,
+                last_row: table_last_row + usize::from(spec.totals.is_some()),
                 last_column: column + width - 1,
                 headers: headers.clone(),
                 name: spec.name.clone().unwrap_or_default(),
@@ -7621,7 +7819,7 @@ impl Worksheet {
                 sheet: self.index,
                 first_row: row,
                 first_column: column,
-                last_row: row + rows.len() - 1,
+                last_row: row + rows.len() - 1 + usize::from(spec.totals.is_some()),
                 last_column: column + width - 1,
                 headers,
                 name: spec.name.clone().unwrap_or_default(),
@@ -9185,7 +9383,7 @@ fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> PyResult<()>
                 }),
         })
         .collect::<PyResult<Vec<_>>>()?;
-    let mut rows = (table.first_row + 1..=table.last_row)
+    let mut rows = (table.first_row + 1..=table_body_last_row(table))
         .map(|row| {
             let keys = sort_keys
                 .iter()
@@ -10464,6 +10662,10 @@ fn cell_range_reference(table: &TableData) -> String {
     )
 }
 
+fn table_body_last_row(table: &TableData) -> usize {
+    table.last_row - usize::from(table.totals.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -10515,6 +10717,8 @@ mod tests {
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
+                deleted_tables: Vec::new(),
+                template_clears: HashSet::new(),
                 defaults: WorkbookDefaults::default(),
             })),
             origin: None,
@@ -10557,6 +10761,8 @@ mod tests {
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
+                deleted_tables: Vec::new(),
+                template_clears: HashSet::new(),
                 defaults: WorkbookDefaults::default(),
             })),
             origin: None,
@@ -10601,6 +10807,8 @@ mod tests {
                 requires_commit: false,
                 clears: HashSet::new(),
                 clear_sheets: HashSet::new(),
+                deleted_tables: Vec::new(),
+                template_clears: HashSet::new(),
                 defaults: WorkbookDefaults::default(),
             })),
             origin: None,

@@ -306,6 +306,10 @@ def test_workbook_defaults_format_semantic_values() -> None:
     assert worksheet.cell("A6").style.number_format == "hh:mm"
     assert worksheet.cell("A7").style.number_format == "0.000"
     assert restored.worksheet("Report").cell("A1").number == 1
+    assert [
+        restored.worksheet("Report").cell(address).style.number_format
+        for address in ("A1", "A2", "A3", "A4", "A5", "A6", "A7")
+    ] == ["0.0", "€0.00", "0%", "dd/mm/yyyy", "dd/mm/yyyy hh:mm", "hh:mm", "0.000"]
     assert default_worksheet.cell("A1").style.number_format == "$#,##0.00"
 
 
@@ -810,7 +814,7 @@ def test_open_edit_adds_excel_table() -> None:
         table_xml = archive.read("xl/tables/table1.xml")
         added_table_xml = archive.read("xl/tables/table2.xml")
     assert b'name="Staff"' in table_xml
-    assert b'ref="A1:B4"' in table_xml
+    assert b'ref="A1:B5"' in table_xml
     assert b'totalsRowShown="1"' in table_xml
     assert b'name="TableStyleMedium4"' in table_xml
     assert b'id="1"' in added_table_xml
@@ -820,6 +824,33 @@ def test_open_edit_adds_excel_table() -> None:
     assert restored.worksheet("Report").cell("A1").value == "Employee"
     assert restored.worksheet("Other").table("People").name == "People"
     assert ZipFile(BytesIO(repeated)).namelist().count("xl/tables/table2.xml") == 1
+
+
+def test_excel_table_delete_removes_opened_table_and_data() -> None:
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write_matrix(
+        "A1",
+        [["Name", "Count"], ["Ada", 1]],
+        table=ruxcel.TableSpec(header_first_row=True, name="People"),
+    )
+    worksheet.write("D1", text="kept")
+
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    edited.worksheet("Report").table("People").delete()
+    result = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+
+    assert restored.tables() == []
+    assert restored.cell("A1").value == ""
+    assert restored.cell("B2").value == ""
+    assert restored.cell("D1").value == "kept"
+    with ZipFile(BytesIO(result)) as archive:
+        assert "xl/tables/table1.xml" not in archive.namelist()
+        assert b"tablePart" not in archive.read("xl/worksheets/sheet1.xml")
+        assert b"/table" not in archive.read("xl/worksheets/_rels/sheet1.xml.rels")
+        assert b"/xl/tables/table1.xml" not in archive.read("[Content_Types].xml")
+    assert_package_relationships(result)
 
 
 def test_add_table_with_headers_shifts_existing_table() -> None:
@@ -869,8 +900,36 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
     assert font is not None
     assert font.bold is True
     assert table.spec.totals == {"Rank": "sum"}
+    assert table.spec.range == "A1:B5"
     with ZipFile(BytesIO(workbook.to_bytes())) as archive:
         assert b'totalsRowShown="1"' in archive.read("xl/tables/table1.xml")
+
+
+def test_excel_table_writes_all_totals_functions() -> None:
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    totals = {
+        "Sum": "sum",
+        "Average": "average",
+        "Count": "count",
+        "Min": "min",
+        "Max": "max",
+    }
+    table = worksheet.write_matrix(
+        "A1",
+        [["Sum", "Average", "Count", "Min", "Max"], [1, 2, 3, 4, 5]],
+        table=ruxcel.TableSpec(header_first_row=True, totals=totals),
+    )
+    result = workbook.to_bytes()
+
+    assert table.spec.range == "A1:E3"
+    assert ruxcel.Workbook.open_read_bytes(result).worksheet("Report").table(
+        table.name
+    ).spec.totals == totals
+    with ZipFile(BytesIO(result)) as archive:
+        table_xml = archive.read("xl/tables/table1.xml")
+    for function in totals.values():
+        assert f'totalsRowFunction="{function}"'.encode() in table_xml
 
 
 def test_open_edit_marks_pivot_cache_for_refresh() -> None:
@@ -1060,6 +1119,37 @@ def test_template_repeats_rows() -> None:
     formula_worksheet.write("A4", text="{{/items}}")
     with pytest.raises(ValueError, match="formula"):
         ruxcel.Template.compile(formula_source).render({"items": [{"name": "Ada"}]})
+
+
+def test_opened_template_repeats_rows_in_package() -> None:
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", text="{{#items}}")
+    worksheet.write("A2", text="{{ item.name }}", style=ruxcel.Style(font=ruxcel.Font(bold=True)))
+    worksheet.write("B2", link=ruxcel.Link("https://example.com", "Example"))
+    worksheet.write("A3", text="{{/items}}")
+    worksheet.write("A4", text="Total: {{ root.total }}")
+
+    rendered = ruxcel.Workbook.open_template_bytes(source.to_bytes()).render(
+        {"items": [{"name": "Ada"}, {"name": "Lin"}], "total": 2}
+    )
+    result = ruxcel.Workbook.open_read_bytes(rendered.to_bytes()).worksheet("Report")
+
+    assert result.cell("A1").value == "Ada"
+    assert result.cell("A2").value == "Lin"
+    assert result.cell("A1").style.font is not None
+    assert result.cell("A1").style.font.bold is True
+    assert result.cell("B1").link.display_text == "Example"
+    assert result.cell("B2").link.url == "https://example.com"
+    assert result.cell("A3").value == "Total: 2"
+    assert_package_relationships(rendered.to_bytes())
+
+    empty = ruxcel.Workbook.open_template_bytes(source.to_bytes()).render(
+        {"items": [], "total": 0}
+    )
+    empty_bytes = empty.to_bytes()
+    assert ruxcel.Workbook.open_read_bytes(empty_bytes).worksheet("Report").cell("A1").value == "Total: 0"
+    assert_package_relationships(empty_bytes)
 
 
 def test_worksheet_writes_links_and_excel_errors() -> None:

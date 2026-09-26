@@ -1,7 +1,7 @@
 # 36: Изменение, totals и сортировка Excel Table
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## What to build
@@ -41,3 +41,7 @@ ExcelTable.delete отсутствует (src/lib.rs:898); writer игнорир
 После ответов снять информационную блокировку; незавершённые технические
 зависимости остаются в Blocked by. Уже определённые части можно выполнять
 в соответствующих bug-задачах независимо.
+
+## Answer
+
+`apply_spec` creates/removes a physical totals row, sorts only body rows, and all supported totals functions round-trip. `ExcelTable.delete()` removes the Table, its data/styles and opened-package OOXML parts.

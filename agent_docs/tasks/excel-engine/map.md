@@ -23,13 +23,13 @@
 - [31: Arrow, pandas и Polars adapters](issues/31-arrow-pandas-and-polars-adapters.md) — resolved; Arrow/pandas/Polars write, scalar mapping и `SortKey` по имени или 1-based индексу проверены.
 - [34: Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md) — ready-for-agent.
 - [35: Создание и чтение Excel Table](issues/35-create-and-read-excel-table.md) — resolved; TableSpec formats and native round-trip verified.
-- [36: Изменение, totals и сортировка Excel Table](issues/36-edit-totals-and-sort-excel-table.md) — ready-for-agent.
+- [36: Изменение, totals и сортировка Excel Table](issues/36-edit-totals-and-sort-excel-table.md) — resolved; totals, stable body sorting and native deletion verified.
 - [37: Совместимость Pivot table и sortState](issues/37-preserve-pivot-tables-and-sort-state.md) — ready-for-agent.
 - [38: Template scalar rendering](issues/38-template-scalar-rendering.md) — resolved; Template entry points and safe formula rendering verified.
-- [39: Template repeating rows](issues/39-template-repeating-rows.md) — ready-for-agent.
+- [39: Template repeating rows](issues/39-template-repeating-rows.md) — resolved; opened-package repeating rows and Link/style round-trip verified.
 - [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — ready-for-agent.
 - [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — ready-for-agent.
-- [43: WorkbookDefaults и форматы semantic values](issues/43-workbook-defaults.md) — ready-for-agent.
+- [43: WorkbookDefaults и форматы semantic values](issues/43-workbook-defaults.md) — resolved; semantic format overrides and bytes round-trip verified.
 
 ## Ожидают выполнения человеком
 
