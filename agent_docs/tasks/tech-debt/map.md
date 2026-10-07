@@ -13,7 +13,13 @@
 - [09: Собрать каркас генерируемой API-документации](issues/09-build-generated-api-docs.md) — ready-for-agent; blocked by 01.
 - [10: Написать пользовательскую документацию и исполнимые примеры](issues/10-write-user-docs-and-examples.md) — ready-for-agent; blocked by 09.
 - [04: Добавить MIT-лицензию](issues/04-add-mit-license.md) — ready-for-agent.
-- [07: Согласовать и обеспечить независимость Workbook IR](issues/07-workbook-domain-boundary.md) — ready-for-agent.
+- [07: Согласовать и обеспечить независимость Workbook IR](issues/07-workbook-domain-boundary.md) — ready-for-agent; родительская, blocked by 19.
+  - [14: Выделить независимую Workbook IR-модель](issues/14-independent-workbook-domain.md) — ready-for-agent.
+  - [15: Перенести правила Workbook в domain](issues/15-domain-workbook-rules.md) — ready-for-agent; blocked by 14.
+  - [16: Ввести application-сценарии Workbook и порты](issues/16-application-workbook-service.md) — ready-for-agent; blocked by 15.
+  - [17: Перенести XLSX и filesystem в adapters](issues/17-ooxml-and-filesystem-adapters.md) — ready-for-agent; blocked by 14, 16.
+  - [18: Переключить PyO3 API на application-сценарии](issues/18-migrate-python-workbook-adapter.md) — ready-for-agent; blocked by 16, 17.
+  - [19: Завершить переключение на независимый Workbook IR](issues/19-cut-over-independent-workbook-ir.md) — ready-for-agent; blocked by 18.
 
 ## Выполнено в указанном scope
 
