@@ -14,6 +14,9 @@ default = ["extension-module"]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
+ruxcel-application = { path = "src/application" }
+ruxcel-adapters = { path = "src/adapters" }
+ruxcel-domain = { path = "src/domain" }
 arrow-array = "59"
 arrow-cast = "59"
 arrow-schema = "59"

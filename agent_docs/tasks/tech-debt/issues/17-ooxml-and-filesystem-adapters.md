@@ -1,7 +1,7 @@
 # 17: Перенести XLSX и filesystem в adapters
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 14, 16
 
 ## Context
@@ -18,10 +18,10 @@ application-портов. Разместить backend session/provenance ряд
 
 ## Acceptance criteria
 
-- [ ] OOXML-adapter не импортирует PyO3 и не возвращает `PyResult`/`PyErr`.
-- [ ] XLSX ↔ domain преобразование и patch metadata изолированы в adapters.
-- [ ] Сохранение сохраняет текущую атомарность и поведение при ошибке.
-- [ ] Adapter-интеграционные тесты покрывают создание, чтение, редактирование
+- [x] OOXML-adapter не импортирует PyO3 и не возвращает `PyResult`/`PyErr`.
+- [x] XLSX ↔ domain преобразование и patch metadata изолированы в adapters.
+- [x] Сохранение сохраняет текущую атомарность и поведение при ошибке.
+- [x] Adapter-интеграционные тесты покрывают создание, чтение, редактирование
   и сохранение representative workbooks.
 
 ## Notes

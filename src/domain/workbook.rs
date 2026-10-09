@@ -1,0 +1,130 @@
+use std::collections::{HashMap, HashSet};
+
+use super::styles::StyleData;
+use super::values::{CachedValue, CellValue};
+
+#[derive(Clone)]
+pub struct WorkbookDefaults {
+    pub timezone: String,
+    pub number: String,
+    pub money: String,
+    pub percent: String,
+    pub date: String,
+    pub datetime: String,
+    pub time: String,
+}
+
+impl Default for WorkbookDefaults {
+    fn default() -> Self {
+        Self {
+            timezone: "UTC".to_owned(),
+            number: "General".to_owned(),
+            money: "$#,##0.00".to_owned(),
+            percent: "0.00%".to_owned(),
+            date: "yyyy-mm-dd".to_owned(),
+            datetime: "yyyy-mm-dd hh:mm:ss".to_owned(),
+            time: "hh:mm:ss".to_owned(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct WorkbookState {
+    pub worksheets: Vec<String>,
+    pub date_1904: bool,
+    pub values: HashMap<(usize, usize, usize), CellValue>,
+    pub styles: HashMap<(usize, usize, usize), StyleData>,
+    pub source_styles: HashMap<(usize, usize, usize), StyleData>,
+    pub named_styles: HashMap<String, StyleData>,
+    pub column_widths: HashMap<(usize, usize), f64>,
+    pub row_heights: HashMap<(usize, usize), f64>,
+    pub freeze_panes: HashMap<usize, (usize, usize)>,
+    pub merges: Vec<Merge>,
+    pub tables: Vec<TableData>,
+    pub pivot_sources: HashSet<String>,
+    pub formula_groups: Vec<FormulaGroup>,
+    pub formula_caches: HashMap<(usize, usize, usize), CachedValue>,
+    pub formula_cache_absent: HashSet<(usize, usize, usize)>,
+    pub read_only: bool,
+    pub requires_commit: bool,
+    pub defaults: WorkbookDefaults,
+}
+
+impl WorkbookState {
+    pub fn empty(named_styles: HashMap<String, StyleData>, defaults: WorkbookDefaults) -> Self {
+        Self {
+            worksheets: Vec::new(),
+            date_1904: false,
+            values: HashMap::new(),
+            styles: HashMap::new(),
+            source_styles: HashMap::new(),
+            named_styles,
+            column_widths: HashMap::new(),
+            row_heights: HashMap::new(),
+            freeze_panes: HashMap::new(),
+            merges: Vec::new(),
+            tables: Vec::new(),
+            pivot_sources: HashSet::new(),
+            formula_groups: Vec::new(),
+            formula_caches: HashMap::new(),
+            formula_cache_absent: HashSet::new(),
+            read_only: false,
+            requires_commit: false,
+            defaults,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct TableData {
+    pub sheet: usize,
+    pub first_row: usize,
+    pub first_column: usize,
+    pub last_row: usize,
+    pub last_column: usize,
+    pub headers: Vec<String>,
+    pub name: String,
+    pub style: Option<String>,
+    pub totals: Option<HashMap<String, String>>,
+    pub column_formats: HashMap<String, String>,
+    pub sort_by: Vec<SortKeyData>,
+}
+
+#[derive(Clone)]
+pub struct SortKeyData {
+    pub column: SortColumn,
+    pub descending: bool,
+}
+
+#[derive(Clone)]
+pub enum SortColumn {
+    Header(String),
+    Index(usize),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Merge {
+    pub sheet: usize,
+    pub first_row: usize,
+    pub first_column: usize,
+    pub last_row: usize,
+    pub last_column: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum FormulaGroupKind {
+    Shared,
+    Array,
+    Spill,
+}
+
+#[derive(Clone)]
+pub struct FormulaGroup {
+    pub sheet: usize,
+    pub first_row: usize,
+    pub first_column: usize,
+    pub last_row: usize,
+    pub last_column: usize,
+    pub anchor: (usize, usize),
+    pub kind: FormulaGroupKind,
+}

@@ -60,7 +60,7 @@ reader/writer. `application` зависит от domain и портов; ада�
 6. [19](19-cut-over-independent-workbook-ir.md) — финальное переключение и
    удаление legacy-пути.
 
-- [ ] Решение о сроке записано в spec и release gate, без молчаливого
+- [x] Решение о сроке записано в spec и release gate, без молчаливого
   объявления нынешней структуры соответствующей Clean Architecture.
 - [ ] Если требование сохранено для v1: domain/IR проверяются без PyO3 и
   конкретных reader/writer; adapters преобразуют внешние входы и ошибки.

@@ -18,8 +18,8 @@ Blocked by: 18
 
 ## Acceptance criteria
 
-- [ ] Domain/IR собираются и тестируются без PyO3 и конкретных reader/writer.
-- [ ] В adapters нет domain rules, а OOXML/filesystem не используют PyO3.
+- [x] Domain/IR собираются и тестируются без PyO3 и конкретных reader/writer.
+- [x] В adapters нет domain rules, а OOXML/filesystem не используют PyO3.
 - [ ] Python API использует только application-сценарии и преобразование
   внешних типов/ошибок.
 - [ ] Нет legacy `WorkbookState`/read/write пути в `lib.rs`.

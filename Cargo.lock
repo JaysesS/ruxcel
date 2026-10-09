@@ -922,8 +922,34 @@ dependencies = [
  "pyo3-arrow",
  "quick-xml 0.37.5",
  "rust_xlsxwriter",
+ "ruxcel-adapters",
+ "ruxcel-application",
+ "ruxcel-domain",
  "zip",
 ]
+
+[[package]]
+name = "ruxcel-adapters"
+version = "0.1.0"
+dependencies = [
+ "calamine",
+ "quick-xml 0.37.5",
+ "rust_xlsxwriter",
+ "ruxcel-application",
+ "ruxcel-domain",
+ "zip",
+]
+
+[[package]]
+name = "ruxcel-application"
+version = "0.1.0"
+dependencies = [
+ "ruxcel-domain",
+]
+
+[[package]]
+name = "ruxcel-domain"
+version = "0.1.0"
 
 [[package]]
 name = "ryu"

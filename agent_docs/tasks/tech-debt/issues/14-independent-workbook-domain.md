@@ -1,7 +1,7 @@
 # 14: Выделить независимую Workbook IR-модель
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Context
 
@@ -30,3 +30,7 @@ OOXML source/patch metadata не входят в `WorkbookState`.
 ## Notes
 
 Не переносить операции и I/O в рамках этой задачи: это следующие инкременты.
+
+## Answer
+
+Чистый `WorkbookState` и его value-типы перенесены в `src/domain/`; OOXML provenance, patch-журнал и operation log находятся в `WorkbookSession`. Публичный Python API сохранён. Независимый `src/domain` crate тестируется без Python linker.

@@ -1,7 +1,7 @@
 # 16: Ввести application-сценарии Workbook и порты
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 15
 
 ## Context
@@ -18,11 +18,11 @@ Python API не должен оркестрировать чтение, запи
 
 ## Acceptance criteria
 
-- [ ] Application зависит только от domain и собственных портов.
-- [ ] Создание, открытие, редактирование и сохранение проходят через service.
-- [ ] Порты выражают существующие различия reader/writer/storage и не вводят
+- [x] Application зависит только от domain и собственных портов.
+- [x] Создание, открытие, редактирование и сохранение проходят через service.
+- [x] Порты выражают существующие различия reader/writer/storage и не вводят
   спекулятивных реализаций или конфигурации.
-- [ ] Сценарии application тестируются fake-адаптерами без PyO3 и OOXML.
+- [x] Сценарии application тестируются fake-адаптерами без PyO3 и OOXML.
 
 ## Notes
 

@@ -1,7 +1,7 @@
 # 15: Перенести правила Workbook в domain
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 14
 
 ## Context
@@ -27,3 +27,12 @@ Blocked by: 14
 ## Notes
 
 Не создавать плагины или обобщения для неподтверждённых операций.
+
+## Answer
+
+Инварианты записи, очистки, merge/unmerge, вставки строк, A1-валидация и
+materialization write-blocks перенесены в `src/domain/operations.rs` и
+`src/domain/limits.rs`. Python-граница только загружает отложенные OOXML
+формульные группы, обновляет provenance и преобразует `DomainError` в
+публичные исключения. Независимый domain crate покрыт unit-тестами без Python
+linker; сценарии merge/clear/insert_rows проверены e2e.

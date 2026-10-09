@@ -1,0 +1,2674 @@
+use std::collections::{HashMap, HashSet};
+
+mod batch;
+pub use batch::{BatchCellData, BatchRowsData};
+use batch::scan_batch_rows;
+
+use crate::patcher::patch_xlsx;
+
+use calamine::{Data, Reader, Xlsx};
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::Reader as XmlReader;
+use rust_xlsxwriter::{
+    Color as XlsxColor, Format, Formula, Table, TableColumn, TableFunction, Url,
+    Workbook as XlsxWorkbook, XlsxError,
+};
+use ruxcel_application::workbook_service::{BatchReader, BatchScanConfig, OpenedWorkbook, WorkbookCodec, WorkbookLoadLimits};
+use ruxcel_domain::formulas::translate_relative;
+use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
+use ruxcel_domain::styles::{
+    AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData,
+};
+use ruxcel_domain::values::{CachedValue, CellValue, DateTimeValue, DateValue, LinkData};
+use ruxcel_domain::workbook::{
+    FormulaGroup, FormulaGroupKind, TableData, WorkbookDefaults, WorkbookState,
+};
+use std::io::{BufReader, Cursor, Read, Write};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+pub struct OoxmlCodec;
+
+impl WorkbookCodec for OoxmlCodec {
+    type Metadata = OoxmlMetadata;
+
+    fn read(&self, bytes: &[u8]) -> Result<OpenedWorkbook<Self::Metadata>, String> {
+        read_workbook(bytes)
+    }
+
+    fn write(&self, workbook: &OpenedWorkbook<Self::Metadata>) -> Result<Vec<u8>, String> {
+        if let Some(origin) = &workbook.metadata.origin {
+            return patch_xlsx(origin, &workbook.state, &workbook.metadata);
+        }
+        let bytes = build_xlsx(&workbook.state)
+            .and_then(|mut workbook| workbook.save_to_buffer())
+            .map_err(|error| error.to_string())?;
+        let errors = workbook
+            .state
+            .values
+            .iter()
+            .filter_map(|(&(sheet, row, column), value)| match value {
+                CellValue::Error(error) => Some((sheet, row, column, *error)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        write_merges(write_error_cells(bytes, &errors)?, &workbook.state.merges)
+    }
+    fn validate_load_limits(
+        &self,
+        bytes: &[u8],
+        limits: WorkbookLoadLimits,
+        operation: &str,
+    ) -> Result<(), String> {
+        validate_load_limits(
+            bytes,
+            limits.max_compressed_bytes,
+            limits.max_uncompressed_bytes,
+            limits.max_compression_ratio,
+            limits.max_xml_depth,
+            operation,
+        )
+    }
+
+    fn has_unsupported_artifacts(&self, bytes: &[u8]) -> Result<bool, String> {
+        has_unsupported_artifacts(bytes)
+    }
+
+    fn hydrate_formula_groups(
+        &self,
+        workbook: &mut OpenedWorkbook<Self::Metadata>,
+    ) -> Result<(), String> {
+        let Some(bytes) = workbook.metadata.formula_group_source.clone() else {
+            return Ok(());
+        };
+        let parts = worksheet_part_paths(&bytes, &workbook.state.worksheets)?;
+        let mut values = workbook.state.values.clone();
+        workbook.state.formula_groups = read_formula_groups(&bytes, &parts, &mut values)?;
+        workbook.state.values = values;
+        workbook.metadata.formula_group_source = None;
+        Ok(())
+    }
+}
+
+pub type DirectStyles = HashMap<(usize, usize, usize), StyleData>;
+pub type CellStyleIds = HashMap<(usize, usize, usize), usize>;
+
+#[derive(Clone, Default)]
+pub struct OoxmlMetadata {
+    pub patches: HashMap<(usize, usize, usize), CellValue>,
+    pub source_style_ids: CellStyleIds,
+    pub pivots: Vec<PivotData>,
+    pub pivot_renames: Vec<(String, String)>,
+    pub formula_group_source: Option<Vec<u8>>,
+    pub origin: Option<Vec<u8>>,
+    pub row_insertions: Vec<(usize, usize, usize)>,
+    pub clears: HashSet<(usize, usize, usize)>,
+    pub clear_sheets: HashSet<usize>,
+    pub tables: HashMap<(usize, String), TableMetadata>,
+    pub deleted_tables: Vec<DeletedTable>,
+    pub template_clears: HashSet<(usize, usize, usize)>,
+}
+
+#[derive(Clone, Default)]
+pub struct TableMetadata {
+    pub part: Option<String>,
+    pub dirty: bool,
+}
+
+#[derive(Clone)]
+pub struct DeletedTable {
+    pub sheet: usize,
+    pub part: String,
+}
+
+#[derive(Clone)]
+pub struct TablePart {
+    pub table: TableData,
+    pub part: String,
+    pub relationship_id: String,
+    pub id: usize,
+    pub target: String,
+}
+
+#[derive(Clone)]
+pub struct PivotData {
+    pub source_table: Option<String>,
+    pub source_range: Option<(usize, usize, usize, usize, usize)>,
+    pub output_sheet: usize,
+    pub output_range: (usize, usize, usize, usize),
+    pub cache_part: String,
+    pub cache_records: Vec<String>,
+    pub table_part: String,
+}
+
+pub struct FormulaXmlCell {
+    pub row: usize,
+    pub column: usize,
+    pub dynamic: bool,
+}
+
+pub struct FormulaXml {
+    pub kind: String,
+    pub range: Option<String>,
+    pub shared_index: Option<usize>,
+    pub expression: String,
+}
+
+pub fn replace_xml_attribute(tag: &str, name: &str, value: &str) -> String {
+    let marker = format!("{name}=\"");
+    if let Some(start) = tag.find(&marker) {
+        let value_start = start + marker.len();
+        if let Some(end) = tag[value_start..].find('"') {
+            let mut tag = tag.to_owned();
+            tag.replace_range(value_start..value_start + end, value);
+            return tag;
+        }
+    }
+    let end = tag.rfind('>').unwrap_or(tag.len());
+    format!("{} {name}=\"{value}\"{}", &tag[..end], &tag[end..])
+}
+
+pub fn relationship_target(xml: &str, id: &str) -> Option<String> {
+    xml.split("<Relationship ").find_map(|tag| {
+        (xml_attribute(tag, "Id").as_deref() == Some(id))
+            .then(|| xml_attribute(tag, "Target"))
+            .flatten()
+    })
+}
+
+pub fn xml_attribute(tag: &str, name: &str) -> Option<String> {
+    let marker = format!("{name}=\"");
+    let value = tag.split_once(&marker)?.1.split_once('"')?.0;
+    Some(
+        value
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
+}
+
+pub fn normalize_part(base: &str, target: &str) -> String {
+    let mut parts = base.split('/').collect::<Vec<_>>();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+pub fn relative_part(from: &str, to: &str) -> Result<String, String> {
+    let (directory, _) = from
+        .rsplit_once('/')
+        .ok_or_else(|| "invalid worksheet part".to_owned())?;
+    let from = directory.split('/').collect::<Vec<_>>();
+    let to = to.split('/').collect::<Vec<_>>();
+    let common = from
+        .iter()
+        .zip(&to)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut path = vec![".."; from.len() - common];
+    path.extend_from_slice(&to[common..]);
+    Ok(path.join("/"))
+}
+
+pub fn part_relationship_part(part: &str) -> Result<String, String> {
+    let (directory, name) = part
+        .rsplit_once('/')
+        .ok_or_else(|| "invalid package part".to_owned())?;
+    Ok(format!("{directory}/_rels/{name}.rels"))
+}
+
+pub fn cell_reference(row: usize, column: usize) -> String {
+    let mut column = column + 1;
+    let mut letters = String::new();
+    while column > 0 {
+        column -= 1;
+        letters.insert(0, char::from(b'A' + (column % 26) as u8));
+        column /= 26;
+    }
+    format!("{letters}{}", row + 1)
+}
+
+pub fn normalize_color(value: &str) -> Result<String, String> {
+    if value.len() != 7
+        || !value.starts_with('#')
+        || !value[1..]
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    {
+        return Err("Color: expected #RRGGBB".to_owned());
+    }
+    Ok(value.to_ascii_uppercase())
+}
+
+pub fn cell_range_reference(table: &TableData) -> String {
+    format!(
+        "{}:{}",
+        cell_reference(table.first_row, table.first_column),
+        cell_reference(table.last_row, table.last_column)
+    )
+}
+
+pub fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+pub fn xml_escape_attribute(value: &str) -> String {
+    xml_escape(value).replace('"', "&quot;")
+}
+
+pub fn table_xml(table: &TableData, id: usize) -> String {
+    let reference = cell_range_reference(table);
+    let columns = table_columns_xml(table);
+    let totals = if table.totals.is_some() {
+        " totalsRowShown=\"1\""
+    } else {
+        ""
+    };
+    let style = table.style.as_ref().map_or_else(String::new, |style| {
+        format!(
+            "<tableStyleInfo name=\"{}\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"1\" showColumnStripes=\"0\"/>",
+            xml_escape_attribute(style)
+        )
+    });
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><table xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" id=\"{id}\" name=\"{}\" displayName=\"{}\" ref=\"{reference}\"{totals}><autoFilter ref=\"{reference}\"/>{columns}{style}</table>",
+        xml_escape_attribute(&table.name),
+        xml_escape_attribute(&table.name),
+    )
+}
+
+pub fn table_columns_xml(table: &TableData) -> String {
+    let columns = table
+        .headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| {
+            let total = table
+                .totals
+                .as_ref()
+                .and_then(|totals| totals.get(header))
+                .map(|total| format!(" totalsRowFunction=\"{}\"", xml_escape_attribute(total)))
+                .unwrap_or_default();
+            format!(
+                "<tableColumn id=\"{}\" name=\"{}\"{total}/>",
+                index + 1,
+                xml_escape_attribute(header)
+            )
+        })
+        .collect::<String>();
+    format!(
+        "<tableColumns count=\"{}\">{columns}</tableColumns>",
+        table.headers.len()
+    )
+}
+
+pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String> {
+    let start = xml
+        .find("<table ")
+        .ok_or_else(|| "invalid table definition".to_owned())?;
+    let end = xml[start..]
+        .find('>')
+        .map(|end| start + end + 1)
+        .ok_or_else(|| "invalid table definition".to_owned())?;
+    let reference = cell_range_reference(table);
+    let mut tag =
+        replace_xml_attribute(&xml[start..end], "name", &xml_escape_attribute(&table.name));
+    tag = replace_xml_attribute(&tag, "displayName", &xml_escape_attribute(&table.name));
+    tag = replace_xml_attribute(&tag, "ref", &reference);
+    tag = replace_xml_attribute(
+        &tag,
+        "totalsRowShown",
+        if table.totals.is_some() { "1" } else { "0" },
+    );
+    xml.replace_range(start..end, &tag);
+    if let Some(auto_filter) = xml.find("<autoFilter ") {
+        let end = xml[auto_filter..]
+            .find('>')
+            .map(|end| auto_filter + end + 1)
+            .ok_or_else(|| "invalid table auto filter".to_owned())?;
+        let tag = replace_xml_attribute(&xml[auto_filter..end], "ref", &reference);
+        xml.replace_range(auto_filter..end, &tag);
+    } else {
+        xml.insert_str(
+            start + tag.len(),
+            &format!("<autoFilter ref=\"{reference}\"/>"),
+        );
+    }
+    let columns_start = xml
+        .find("<tableColumns")
+        .ok_or_else(|| "invalid table columns".to_owned())?;
+    let columns_end = xml[columns_start..]
+        .find("</tableColumns>")
+        .map(|end| columns_start + end + "</tableColumns>".len())
+        .ok_or_else(|| "invalid table columns".to_owned())?;
+    xml.replace_range(columns_start..columns_end, &table_columns_xml(table));
+    if let Some(style) = &table.style {
+        if let Some(style_start) = xml.find("<tableStyleInfo ") {
+            let style_end = xml[style_start..]
+                .find('>')
+                .map(|end| style_start + end + 1)
+                .ok_or_else(|| "invalid table style".to_owned())?;
+            let tag = replace_xml_attribute(
+                &xml[style_start..style_end],
+                "name",
+                &xml_escape_attribute(style),
+            );
+            xml.replace_range(style_start..style_end, &tag);
+        } else {
+            let end = xml
+                .rfind("</table>")
+                .ok_or_else(|| "invalid table definition".to_owned())?;
+            xml.insert_str(end, &format!("<tableStyleInfo name=\"{}\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"1\" showColumnStripes=\"0\"/>", xml_escape_attribute(style)));
+        }
+    } else if let Some(start) = xml.find("<tableStyleInfo ") {
+        if let Some(end) = xml[start..].find("/>") {
+            xml.replace_range(start..start + end + 2, "");
+        }
+    }
+    Ok(())
+}
+
+pub fn write_merges(
+    bytes: Vec<u8>,
+    merges: &[ruxcel_domain::workbook::Merge],
+) -> Result<Vec<u8>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let (name, mut contents) = {
+            let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+            let name = file.name().to_owned();
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents)
+                .map_err(|error| error.to_string())?;
+            (name, contents)
+        };
+        if let Some(sheet) = name
+            .strip_prefix("xl/worksheets/sheet")
+            .and_then(|name| name.strip_suffix(".xml"))
+            .and_then(|name| name.parse::<usize>().ok())
+        {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            patch_merges(&mut xml, sheet - 1, merges);
+            contents = xml.into_bytes();
+        }
+        output
+            .start_file(name, SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        output
+            .write_all(&contents)
+            .map_err(|error| error.to_string())?;
+    }
+    output
+        .finish()
+        .map(|cursor| cursor.into_inner())
+        .map_err(|error| error.to_string())
+}
+
+pub fn patch_merges(xml: &mut String, worksheet: usize, merges: &[ruxcel_domain::workbook::Merge]) {
+    if let Some(start) = xml.find("<mergeCells") {
+        if let Some(end) = xml[start..].find("</mergeCells>") {
+            xml.replace_range(start..start + end + "</mergeCells>".len(), "");
+        }
+    }
+    let merges = merges
+        .iter()
+        .filter(|merge| merge.sheet == worksheet)
+        .map(|merge| {
+            format!(
+                "<mergeCell ref=\"{}:{}\"/>",
+                cell_reference(merge.first_row, merge.first_column),
+                cell_reference(merge.last_row, merge.last_column)
+            )
+        })
+        .collect::<String>();
+    if !merges.is_empty() {
+        let merge_cells = format!(
+            "<mergeCells count=\"{}\">{merges}</mergeCells>",
+            merges.matches("<mergeCell ").count()
+        );
+        if let Some(start) = xml.find("<hyperlinks") {
+            xml.insert_str(start, &merge_cells);
+        } else if let Some(start) = xml.find("</worksheet>") {
+            xml.insert_str(start, &merge_cells);
+        }
+    }
+}
+
+pub fn read_merges(
+    bytes: &[u8],
+    worksheet: usize,
+    sheet_part: &str,
+) -> Result<Vec<ruxcel_domain::workbook::Merge>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut file = archive
+        .by_name(sheet_part)
+        .map_err(|error| error.to_string())?;
+    let mut xml = String::new();
+    file.read_to_string(&mut xml)
+        .map_err(|error| error.to_string())?;
+    Ok(parse_merges(&xml, worksheet))
+}
+
+pub fn parse_merges(xml: &str, worksheet: usize) -> Vec<ruxcel_domain::workbook::Merge> {
+    xml.split("<mergeCell ")
+        .skip(1)
+        .filter_map(|tag| xml_attribute(tag, "ref"))
+        .filter_map(|range| ruxcel_domain::limits::cell_range(&range).ok())
+        .map(
+            |(first_row, first_column, last_row, last_column)| ruxcel_domain::workbook::Merge {
+                sheet: worksheet,
+                first_row,
+                first_column,
+                last_row,
+                last_column,
+            },
+        )
+        .collect()
+}
+
+pub fn read_layout(
+    bytes: &[u8],
+    sheet_part: &str,
+) -> Result<(Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>), String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut file = archive
+        .by_name(sheet_part)
+        .map_err(|error| error.to_string())?;
+    let mut xml = String::new();
+    file.read_to_string(&mut xml)
+        .map_err(|error| error.to_string())?;
+    Ok(parse_layout(&xml))
+}
+
+pub fn read_links(bytes: &[u8], sheet_part: &str) -> Result<Vec<(usize, usize, String)>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let xml = {
+        let mut sheet = archive
+            .by_name(sheet_part)
+            .map_err(|error| error.to_string())?;
+        let mut xml = String::new();
+        sheet
+            .read_to_string(&mut xml)
+            .map_err(|error| error.to_string())?;
+        xml
+    };
+    let relationships = part_relationship_part(sheet_part)
+        .ok()
+        .and_then(|part| archive.by_name(&part).ok())
+        .and_then(|mut file| {
+            let mut xml = String::new();
+            file.read_to_string(&mut xml).ok().map(|_| xml)
+        })
+        .unwrap_or_default();
+    let mut links = Vec::new();
+    let mut remaining = xml.as_str();
+    while let Some(start) = remaining.find("<hyperlink ") {
+        remaining = &remaining[start..];
+        let Some(end) = remaining.find('>') else {
+            break;
+        };
+        let tag = &remaining[..=end];
+        if let Some(reference) = xml_attribute(tag, "ref") {
+            let target = xml_attribute(tag, "location").or_else(|| {
+                xml_attribute(tag, "r:id").and_then(|id| relationship_target(&relationships, &id))
+            });
+            if let Some(target) = target {
+                if let Ok((row, column)) = ruxcel_domain::limits::cell_position(
+                    reference.split(':').next().unwrap_or_default(),
+                ) {
+                    links.push((row, column, target));
+                }
+            }
+        }
+        remaining = &remaining[end + 1..];
+    }
+    Ok(links)
+}
+
+pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>) {
+    let mut columns = Vec::new();
+    for tag in xml.split("<col ").skip(1) {
+        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+        let (Some(min), Some(max), Some(width)) = (
+            xml_attribute(tag, "min").and_then(|value| value.parse::<usize>().ok()),
+            xml_attribute(tag, "max").and_then(|value| value.parse::<usize>().ok()),
+            xml_attribute(tag, "width").and_then(|value| value.parse::<f64>().ok()),
+        ) else {
+            continue;
+        };
+        columns.extend((min..=max).map(|column| (column - 1, width)));
+    }
+    let mut rows = Vec::new();
+    for tag in xml.split("<row ").skip(1) {
+        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+        if let (Some(row), Some(height)) = (
+            xml_attribute(tag, "r").and_then(|value| value.parse::<usize>().ok()),
+            xml_attribute(tag, "ht").and_then(|value| value.parse::<f64>().ok()),
+        ) {
+            rows.push((row - 1, height));
+        }
+    }
+    let panes = xml.split("<pane ").nth(1).and_then(|tag| {
+        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+        let rows = xml_attribute(tag, "ySplit")?.parse::<f64>().ok()? as usize;
+        let columns = xml_attribute(tag, "xSplit")
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or_default() as usize;
+        Some((rows, columns))
+    });
+    (columns, rows, panes)
+}
+
+pub fn read_formula_groups(
+    bytes: &[u8],
+    parts: &[String],
+    values: &mut HashMap<(usize, usize, usize), CellValue>,
+) -> Result<Vec<FormulaGroup>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut groups = Vec::new();
+    for (sheet, part) in parts.iter().enumerate() {
+        let xml = zip_text(&mut archive, part)?;
+        let mut shared = HashMap::new();
+        let mut reader = XmlReader::from_str(&xml);
+        reader.config_mut().trim_text(false);
+        let mut buffer = Vec::new();
+        let mut cell = None;
+        let mut formula = None;
+        loop {
+            match reader
+                .read_event_into(&mut buffer)
+                .map_err(|error| error.to_string())?
+            {
+                Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
+                    let reference = event_attribute(&event, b"r")
+                        .ok_or_else(|| "formula group: cell has no reference".to_owned())?;
+                    let (row, column) =
+                        cell_position(&reference).map_err(|error| error.to_string())?;
+                    cell = Some(FormulaXmlCell {
+                        row,
+                        column,
+                        dynamic: event_attribute(&event, b"cm").as_deref() == Some("1"),
+                    });
+                }
+                Event::Start(event) if xml_name(event.name().as_ref(), b"f") => {
+                    if cell.is_none() {
+                        return Err("formula group: formula is outside a cell".to_owned());
+                    }
+                    formula = Some(formula_xml(&event)?);
+                }
+                Event::Empty(event) if xml_name(event.name().as_ref(), b"f") => {
+                    let cell = cell
+                        .as_ref()
+                        .ok_or_else(|| "formula group: formula is outside a cell".to_owned())?;
+                    append_formula_group(
+                        sheet,
+                        cell,
+                        formula_xml(&event)?,
+                        &mut groups,
+                        &mut shared,
+                    )?;
+                }
+                Event::Text(event) if formula.is_some() => {
+                    formula
+                        .as_mut()
+                        .expect("formula is checked")
+                        .expression
+                        .push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())));
+                }
+                Event::CData(event) if formula.is_some() => {
+                    formula
+                        .as_mut()
+                        .expect("formula is checked")
+                        .expression
+                        .push_str(&String::from_utf8_lossy(event.as_ref()));
+                }
+                Event::End(event) if xml_name(event.name().as_ref(), b"f") => {
+                    let formula = formula
+                        .take()
+                        .ok_or_else(|| "formula group: formula end without start".to_owned())?;
+                    let cell = cell
+                        .as_ref()
+                        .ok_or_else(|| "formula group: formula is outside a cell".to_owned())?;
+                    append_formula_group(sheet, cell, formula, &mut groups, &mut shared)?;
+                }
+                Event::End(event) if xml_name(event.name().as_ref(), b"c") => cell = None,
+                Event::Eof => {
+                    if cell.is_some() || formula.is_some() {
+                        return Err("formula group: unterminated cell".to_owned());
+                    }
+                    break;
+                }
+                _ => {}
+            }
+            buffer.clear();
+        }
+        for (_, ((anchor_row, anchor_column), range, expression)) in shared {
+            let (first_row, first_column, last_row, last_column) =
+                cell_range_or_cell(&range).map_err(|error| error.to_string())?;
+            let expression = if expression.starts_with('=') {
+                expression
+            } else {
+                format!("={expression}")
+            };
+            for row in first_row..=last_row {
+                for column in first_column..=last_column {
+                    values.insert(
+                        (sheet, row, column),
+                        CellValue::Formula(
+                            translate_relative(
+                                &expression,
+                                row as isize - anchor_row as isize,
+                                column as isize - anchor_column as isize,
+                            )
+                            .map_err(|error| error.to_string())?,
+                        ),
+                    );
+                }
+            }
+            groups.push(FormulaGroup {
+                sheet,
+                first_row,
+                first_column,
+                last_row,
+                last_column,
+                anchor: (anchor_row, anchor_column),
+                kind: FormulaGroupKind::Shared,
+            });
+        }
+    }
+    Ok(groups)
+}
+
+pub fn read_formula_caches(
+    bytes: &[u8],
+    parts: &[String],
+) -> Result<HashMap<(usize, usize, usize), CachedValue>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut caches = HashMap::new();
+    for (sheet, part) in parts.iter().enumerate() {
+        let xml = zip_text(&mut archive, part)?;
+        let mut reader = XmlReader::from_str(&xml);
+        reader.config_mut().trim_text(false);
+        let mut buffer = Vec::new();
+        let mut cell = None;
+        let mut formula = false;
+        let mut has_value = false;
+        let mut in_value = false;
+        let mut text = String::new();
+        loop {
+            match reader
+                .read_event_into(&mut buffer)
+                .map_err(|error| error.to_string())?
+            {
+                Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
+                    let reference = event_attribute(&event, b"r")
+                        .ok_or_else(|| "formula cache: cell has no reference".to_owned())?;
+                    cell = Some((
+                        cell_position(&reference).map_err(|error| error.to_string())?,
+                        event_attribute(&event, b"t"),
+                    ));
+                    formula = false;
+                    has_value = false;
+                    in_value = false;
+                    text.clear();
+                }
+                Event::Start(event) if xml_name(event.name().as_ref(), b"f") => formula = true,
+                Event::Empty(event) if xml_name(event.name().as_ref(), b"f") => formula = true,
+                Event::Start(event) if formula && xml_name(event.name().as_ref(), b"v") => {
+                    has_value = true;
+                    in_value = true;
+                }
+                Event::Empty(event) if formula && xml_name(event.name().as_ref(), b"v") => {
+                    has_value = true;
+                }
+                Event::Text(event) if in_value => {
+                    text.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())));
+                }
+                Event::CData(event) if in_value => {
+                    text.push_str(&String::from_utf8_lossy(event.as_ref()));
+                }
+                Event::End(event) if xml_name(event.name().as_ref(), b"v") => in_value = false,
+                Event::End(event) if xml_name(event.name().as_ref(), b"c") => {
+                    if formula && has_value {
+                        let ((row, column), kind) = cell.as_ref().expect("cell is set");
+                        let value = match kind.as_deref() {
+                            Some("str") | Some("inlineStr") => CachedValue::Text(text.clone()),
+                            Some("b") => CachedValue::Boolean(text != "0"),
+                            Some("e") => CachedValue::Error(
+                                excel_error_from_code(&text)
+                                    .ok_or_else(|| "formula cache: invalid error".to_owned())?,
+                            ),
+                            _ if text.is_empty() => CachedValue::Text(text.clone()),
+                            _ => CachedValue::Number(
+                                text.parse::<f64>()
+                                    .map_err(|_| "formula cache: invalid number".to_owned())?,
+                            ),
+                        };
+                        caches.insert((sheet, *row, *column), value);
+                    }
+                    cell = None;
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+            buffer.clear();
+        }
+    }
+    Ok(caches)
+}
+
+fn excel_error_from_code(code: &str) -> Option<&'static str> {
+    match code {
+        "#NULL!" => Some("#NULL!"),
+        "#DIV/0!" => Some("#DIV/0!"),
+        "#VALUE!" => Some("#VALUE!"),
+        "#REF!" => Some("#REF!"),
+        "#NAME?" => Some("#NAME?"),
+        "#NUM!" => Some("#NUM!"),
+        "#N/A" => Some("#N/A"),
+        _ => None,
+    }
+}
+
+pub fn zip_text<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+) -> Result<String, String> {
+    let mut file = archive.by_name(name).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    String::from_utf8(bytes).map_err(|error| error.to_string())
+}
+
+fn formula_xml(event: &BytesStart<'_>) -> Result<FormulaXml, String> {
+    Ok(FormulaXml {
+        kind: event_attribute(event, b"t").unwrap_or_default(),
+        range: event_attribute(event, b"ref"),
+        shared_index: event_attribute(event, b"si")
+            .map(|index| index.parse::<usize>())
+            .transpose()
+            .map_err(|_| "formula group: invalid shared index".to_owned())?,
+        expression: String::new(),
+    })
+}
+
+fn append_formula_group(
+    sheet: usize,
+    cell: &FormulaXmlCell,
+    formula: FormulaXml,
+    groups: &mut Vec<FormulaGroup>,
+    shared: &mut HashMap<usize, ((usize, usize), String, String)>,
+) -> Result<(), String> {
+    if formula.kind == "shared" {
+        if let (Some(index), Some(range)) = (formula.shared_index, formula.range) {
+            if shared
+                .insert(index, ((cell.row, cell.column), range, formula.expression))
+                .is_some()
+            {
+                return Err("formula group: duplicate shared formula anchor".to_owned());
+            }
+        }
+        return Ok(());
+    }
+    if formula.kind != "array" {
+        return Ok(());
+    }
+    let range = formula
+        .range
+        .ok_or_else(|| "formula group: array formula has no range".to_owned())?;
+    let (first_row, first_column, last_row, last_column) =
+        cell_range_or_cell(&range).map_err(|error| error.to_string())?;
+    if (first_row, first_column) != (cell.row, cell.column) {
+        return Err("formula group: array formula anchor is not the first cell".to_owned());
+    }
+    groups.push(FormulaGroup {
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+        anchor: (cell.row, cell.column),
+        kind: if cell.dynamic {
+            FormulaGroupKind::Spill
+        } else {
+            FormulaGroupKind::Array
+        },
+    });
+    Ok(())
+}
+
+fn event_attribute(event: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+    event
+        .attributes()
+        .filter_map(Result::ok)
+        .find(|attribute| attribute.key.as_ref() == name)
+        .map(|attribute| xml_unescape(&String::from_utf8_lossy(attribute.value.as_ref())))
+}
+
+fn xml_name(name: &[u8], expected: &[u8]) -> bool {
+    name.rsplit(|byte| *byte == b':').next() == Some(expected)
+}
+
+pub fn validate_load_limits(
+    bytes: &[u8],
+    max_compressed_bytes: u64,
+    max_uncompressed_bytes: u64,
+    max_compression_ratio: u64,
+    max_xml_depth: usize,
+    operation: &str,
+) -> Result<(), String> {
+    if bytes.len() as u64 > max_compressed_bytes {
+        return Err(format!("{operation}: XLSX exceeds compressed size limit"));
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
+    let mut uncompressed = 0_u64;
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index(index)
+            .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
+        if file.size() > file.compressed_size().saturating_mul(max_compression_ratio) {
+            return Err(format!("{operation}: XLSX exceeds compression ratio limit"));
+        }
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
+            if read == 0 {
+                break;
+            }
+            uncompressed = uncompressed
+                .checked_add(read as u64)
+                .ok_or_else(|| format!("{operation}: XLSX exceeds uncompressed size limit"))?;
+            if uncompressed > max_uncompressed_bytes {
+                return Err(format!("{operation}: XLSX exceeds uncompressed size limit"));
+            }
+        }
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index(index)
+            .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
+        if file.name().ends_with(".xml") || file.name().ends_with(".rels") {
+            validate_xml_depth(file, max_xml_depth, operation)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_xml_depth<R: Read>(source: R, limit: usize, operation: &str) -> Result<(), String> {
+    let mut reader = XmlReader::from_reader(BufReader::new(source));
+    let mut depth = 0_usize;
+    let mut buffer = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buffer) {
+            Ok(Event::Start(_)) => {
+                depth += 1;
+                if depth > limit {
+                    return Err(format!("{operation}: XML exceeds nesting depth limit"));
+                }
+            }
+            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::Eof) => return Ok(()),
+            Err(error) => return Err(format!("{operation}: invalid XML: {error}")),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+pub fn worksheet_part_paths(bytes: &[u8], worksheets: &[String]) -> Result<Vec<String>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    worksheets
+        .iter()
+        .map(|worksheet| sheet_part(&mut archive, worksheet).map(|(part, _)| part))
+        .collect()
+}
+
+pub fn workbook_date_1904(bytes: &[u8]) -> Result<bool, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let workbook = zip_text(&mut archive, "xl/workbook.xml")?;
+    Ok(workbook_date_1904_xml(&workbook))
+}
+
+fn sheet_part<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    worksheet: &str,
+) -> Result<(String, bool), String> {
+    let workbook = zip_text(archive, "xl/workbook.xml")?;
+    let relation = workbook
+        .split("<sheet")
+        .skip(1)
+        .find_map(|tag| {
+            let tag = tag.split_once('>').map(|(tag, _)| tag)?;
+            (xml_attribute(tag, "name").is_some_and(|name| xml_unescape(&name) == worksheet))
+                .then(|| xml_attribute(tag, "r:id"))
+                .flatten()
+        })
+        .ok_or_else(|| format!("scan_batches: worksheet not found: {worksheet}"))?;
+    let relationships = zip_text(archive, "xl/_rels/workbook.xml.rels")?;
+    let target = relationships
+        .split("<Relationship")
+        .skip(1)
+        .find_map(|tag| {
+            let tag = tag.split_once('>').map(|(tag, _)| tag)?;
+            (xml_attribute(tag, "Id").as_deref() == Some(&relation))
+                .then(|| xml_attribute(tag, "Target"))
+                .flatten()
+        })
+        .ok_or_else(|| "scan_batches: worksheet relationship is missing".to_owned())?;
+    Ok((
+        normalize_part("xl", &target),
+        workbook_date_1904_xml(&workbook),
+    ))
+}
+
+fn workbook_date_1904_xml(workbook: &str) -> bool {
+    workbook
+        .split("<workbookPr")
+        .nth(1)
+        .and_then(|tag| tag.split_once('>').map(|(tag, _)| tag))
+        .and_then(|tag| xml_attribute(tag, "date1904"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+fn xml_unescape(value: &str) -> String {
+    value
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+pub fn has_unsupported_artifacts(bytes: &[u8]) -> Result<bool, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    Ok((0..archive.len()).any(|index| {
+        archive.by_index(index).is_ok_and(|file| {
+            [
+                "xl/charts/",
+                "xl/slicers/",
+                "xl/activeX/",
+                "xl/externalLinks/",
+                "xl/drawings/",
+            ]
+            .iter()
+            .any(|prefix| file.name().starts_with(prefix))
+        })
+    }))
+}
+
+pub fn read_theme_colors(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut xml = String::new();
+    if let Ok(mut part) = archive.by_name("xl/theme/theme1.xml") {
+        part.read_to_string(&mut xml)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok([
+        "lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5",
+        "accent6", "hlink", "folHlink",
+    ]
+    .into_iter()
+    .map(|name| {
+        let start = xml.find(&format!("<a:{name}"))?;
+        let end = start + xml[start..].find(&format!("</a:{name}>"))?;
+        let color = &xml[start..end];
+        let tag = xml_start_tags(color, "a:sysClr")
+            .into_iter()
+            .next()
+            .or_else(|| xml_start_tags(color, "a:srgbClr").into_iter().next())?;
+        let value = xml_attribute(tag, "lastClr").or_else(|| xml_attribute(tag, "val"))?;
+        normalize_color(&format!("#{value}")).ok()
+    })
+    .collect::<Option<Vec<_>>>()
+    .unwrap_or_default())
+}
+
+fn xml_start_tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let mut tags = Vec::new();
+    let mut cursor = 0;
+    let marker = format!("<{name}");
+    while let Some(offset) = xml[cursor..].find(&marker) {
+        let start = cursor + offset;
+        let next = xml.as_bytes().get(start + marker.len()).copied();
+        if next.is_none_or(|byte| byte.is_ascii_whitespace() || byte == b'/' || byte == b'>') {
+            if let Some(end) = xml[start..].find('>') {
+                tags.push(&xml[start..start + end + 1]);
+                cursor = start + end + 1;
+                continue;
+            }
+        }
+        cursor = start + marker.len();
+    }
+    tags
+}
+
+pub fn read_cell_style_ids(bytes: &[u8], parts: &[String]) -> Result<CellStyleIds, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut ids = HashMap::new();
+    for (sheet, part) in parts.iter().enumerate() {
+        let xml = zip_text(&mut archive, part)?;
+        for tag in xml_start_tags(&xml, "c") {
+            let Some(reference) = xml_attribute(tag, "r") else {
+                continue;
+            };
+            let Some(style_id) =
+                xml_attribute(tag, "s").and_then(|value| value.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
+            ids.insert((sheet, row, column), style_id);
+        }
+    }
+    Ok(ids)
+}
+
+pub fn read_styles_xml(bytes: &[u8]) -> Result<String, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    zip_text(&mut archive, "xl/styles.xml")
+}
+
+fn default_style() -> StyleData {
+    StyleData {
+        number_format: "General".to_owned(),
+        font: default_font(),
+        fill: default_fill(),
+        border: default_border(),
+        alignment: default_alignment(),
+    }
+}
+
+pub(crate) fn default_font() -> FontData {
+    FontData {
+        name: "Calibri".to_owned(),
+        size: 11.0,
+        bold: false,
+        italic: false,
+        underline: None,
+        strike: false,
+        color: None,
+        source_color: None,
+    }
+}
+
+pub(crate) fn default_fill() -> FillData {
+    FillData {
+        pattern: None,
+        color: None,
+        source_color: None,
+    }
+}
+
+fn default_border_side() -> BorderSideData {
+    BorderSideData {
+        style: None,
+        color: None,
+        source_color: None,
+    }
+}
+
+pub(crate) fn default_border() -> BorderData {
+    BorderData {
+        left: default_border_side(),
+        right: default_border_side(),
+        top: default_border_side(),
+        bottom: default_border_side(),
+        diagonal: default_border_side(),
+    }
+}
+
+pub(crate) fn default_alignment() -> AlignmentData {
+    AlignmentData {
+        horizontal: None,
+        vertical: None,
+        wrap: false,
+        shrink: false,
+        indent: 0,
+        rotation: 0,
+    }
+}
+pub fn read_style_definitions(xml: &str, theme: &[String]) -> Result<Vec<StyleData>, String> {
+    let number_formats = xml_start_tags(xml, "numFmt")
+        .into_iter()
+        .filter_map(|tag| {
+            Some((
+                xml_attribute(tag, "numFmtId")?.parse().ok()?,
+                xml_attribute(tag, "formatCode")?,
+            ))
+        })
+        .collect::<HashMap<usize, String>>();
+    let fonts = xml_section(xml, "fonts")
+        .map(|section| {
+            xml_elements(section, "font")
+                .into_iter()
+                .map(|element| read_font(element, theme))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec![default_font()]);
+    let fills = xml_section(xml, "fills")
+        .map(|section| {
+            xml_elements(section, "fill")
+                .into_iter()
+                .map(|element| read_fill(element, theme))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec![default_fill()]);
+    let borders = xml_section(xml, "borders")
+        .map(|section| {
+            xml_elements(section, "border")
+                .into_iter()
+                .map(|element| read_border(element, theme))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec![default_border()]);
+    Ok(xml_section(xml, "cellXfs")
+        .map(|section| {
+            xml_elements(section, "xf")
+                .into_iter()
+                .map(|element| {
+                    let tag = xml_start_tags(element, "xf")
+                        .into_iter()
+                        .next()
+                        .unwrap_or("");
+                    let number_format = xml_attribute(tag, "numFmtId")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|id| {
+                            number_formats
+                                .get(&id)
+                                .cloned()
+                                .or_else(|| builtin_number_format(id))
+                        })
+                        .unwrap_or_else(|| "General".to_owned());
+                    let font = xml_attribute(tag, "fontId")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|id| fonts.get(id))
+                        .cloned()
+                        .unwrap_or_else(default_font);
+                    let fill = xml_attribute(tag, "fillId")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|id| fills.get(id))
+                        .cloned()
+                        .unwrap_or_else(default_fill);
+                    let border = xml_attribute(tag, "borderId")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|id| borders.get(id))
+                        .cloned()
+                        .unwrap_or_else(default_border);
+                    let alignment = xml_start_tags(element, "alignment")
+                        .into_iter()
+                        .next()
+                        .map(read_alignment)
+                        .unwrap_or_else(default_alignment);
+                    StyleData {
+                        number_format,
+                        font,
+                        fill,
+                        border,
+                        alignment,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| vec![default_style()]))
+}
+
+fn builtin_number_format(id: usize) -> Option<String> {
+    match id {
+        0 => Some("General".to_owned()),
+        1 => Some("0".to_owned()),
+        2 => Some("0.00".to_owned()),
+        3 => Some("#,##0".to_owned()),
+        4 => Some("#,##0.00".to_owned()),
+        9 => Some("0%".to_owned()),
+        10 => Some("0.00%".to_owned()),
+        14 => Some("m/d/yy".to_owned()),
+        _ => None,
+    }
+}
+
+fn read_font(element: &str, theme: &[String]) -> FontData {
+    let name = xml_start_tags(element, "name")
+        .into_iter()
+        .next()
+        .and_then(|tag| xml_attribute(tag, "val"))
+        .unwrap_or_else(|| default_font().name);
+    let size = xml_start_tags(element, "sz")
+        .into_iter()
+        .next()
+        .and_then(|tag| xml_attribute(tag, "val"))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(11.0);
+    let underline = xml_start_tags(element, "u")
+        .into_iter()
+        .next()
+        .map(|tag| xml_attribute(tag, "val").unwrap_or_else(|| "single".to_owned()));
+    let (color, source_color) = xml_color(element, theme).unzip();
+    FontData {
+        name,
+        size,
+        bold: !xml_start_tags(element, "b").is_empty(),
+        italic: !xml_start_tags(element, "i").is_empty(),
+        underline,
+        strike: !xml_start_tags(element, "strike").is_empty(),
+        color,
+        source_color,
+    }
+}
+
+fn read_fill(element: &str, theme: &[String]) -> FillData {
+    let pattern = xml_start_tags(element, "patternFill")
+        .into_iter()
+        .next()
+        .and_then(|tag| xml_attribute(tag, "patternType"));
+    let (color, source_color) = xml_color(element, theme).unzip();
+    FillData {
+        color,
+        pattern,
+        source_color,
+    }
+}
+
+fn read_border_side(element: &str, name: &str, theme: &[String]) -> BorderSideData {
+    let element = xml_elements(element, name).into_iter().next().unwrap_or("");
+    let tag = xml_start_tags(element, name)
+        .into_iter()
+        .next()
+        .unwrap_or("");
+    let (color, source_color) = xml_color(element, theme).unzip();
+    BorderSideData {
+        style: xml_attribute(tag, "style"),
+        color,
+        source_color,
+    }
+}
+
+fn read_border(element: &str, theme: &[String]) -> BorderData {
+    BorderData {
+        left: read_border_side(element, "left", theme),
+        right: read_border_side(element, "right", theme),
+        top: read_border_side(element, "top", theme),
+        bottom: read_border_side(element, "bottom", theme),
+        diagonal: read_border_side(element, "diagonal", theme),
+    }
+}
+
+fn read_alignment(tag: &str) -> AlignmentData {
+    AlignmentData {
+        horizontal: xml_attribute(tag, "horizontal"),
+        vertical: xml_attribute(tag, "vertical"),
+        wrap: xml_attribute(tag, "wrapText").is_some_and(|value| value != "0"),
+        shrink: xml_attribute(tag, "shrinkToFit").is_some_and(|value| value != "0"),
+        indent: xml_attribute(tag, "indent")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+        rotation: xml_attribute(tag, "textRotation")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+    }
+}
+
+fn xml_color(element: &str, theme: &[String]) -> Option<(String, String)> {
+    xml_start_tags(element, "color")
+        .into_iter()
+        .next()
+        .or_else(|| xml_start_tags(element, "fgColor").into_iter().next())
+        .and_then(|tag| {
+            let color = xml_attribute(tag, "rgb")
+                .and_then(|value| {
+                    value
+                        .get(value.len().saturating_sub(6)..)
+                        .map(str::to_owned)
+                })
+                .and_then(|value| normalize_color(&format!("#{value}")).ok())
+                .or_else(|| {
+                    xml_attribute(tag, "theme")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|index| theme.get(index).cloned())
+                })
+                .or_else(|| {
+                    xml_attribute(tag, "indexed")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(indexed_color)
+                })?;
+            let color = xml_attribute(tag, "tint")
+                .and_then(|value| value.parse::<f64>().ok())
+                .map(|tint| tint_color(&color, tint))
+                .unwrap_or(color);
+            Some((color, tag.to_owned()))
+        })
+}
+
+fn indexed_color(index: usize) -> Option<String> {
+    const COLORS: [&str; 56] = [
+        "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "800000",
+        "008000", "000080", "808000", "800080", "008080", "C0C0C0", "808080", "9999FF", "993366",
+        "FFFFCC", "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF", "000080", "FF00FF", "FFFF00",
+        "00FFFF", "800080", "800000", "008080", "000000", "0000FF", "00CCFF", "CCFFFF", "CCFFCC",
+        "FFFF99", "99CCFF", "FF99CC", "CC99FF", "FFCC99", "3366FF", "33CCCC", "99CC00", "FFCC00",
+        "FF9900", "FF6600", "666699", "969696", "003366", "339966", "003300", "333300", "993300",
+        "993366", "333399",
+    ];
+    COLORS
+        .get(index.checked_sub(8)?)
+        .map(|color| format!("#{color}"))
+}
+
+fn tint_color(color: &str, tint: f64) -> String {
+    let tint = tint.clamp(-1.0, 1.0);
+    let channels = [1, 3, 5]
+        .map(|index| u8::from_str_radix(&color[index..index + 2], 16).unwrap() as f64 / 255.0);
+    let max = channels.iter().copied().fold(0.0, f64::max);
+    let min = channels.iter().copied().fold(1.0, f64::min);
+    let mut lightness = (max + min) / 2.0;
+    let delta = max - min;
+    let saturation = if delta == 0.0 {
+        0.0
+    } else if lightness < 0.5 {
+        delta / (max + min)
+    } else {
+        delta / (2.0 - max - min)
+    };
+    let hue = if delta == 0.0 {
+        0.0
+    } else if max == channels[0] {
+        ((channels[1] - channels[2]) / delta).rem_euclid(6.0) / 6.0
+    } else if max == channels[1] {
+        ((channels[2] - channels[0]) / delta + 2.0) / 6.0
+    } else {
+        ((channels[0] - channels[1]) / delta + 4.0) / 6.0
+    };
+    lightness = if tint < 0.0 {
+        lightness * (1.0 + tint)
+    } else {
+        lightness + (1.0 - lightness) * tint
+    };
+    let q = if lightness < 0.5 {
+        lightness * (1.0 + saturation)
+    } else {
+        lightness + saturation - lightness * saturation
+    };
+    let p = 2.0 * lightness - q;
+    let component = |offset: f64| {
+        let value = (hue + offset).rem_euclid(1.0);
+        if value < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * value
+        } else if value < 0.5 {
+            q
+        } else if value < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - value) * 6.0
+        } else {
+            p
+        }
+    };
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        (component(1.0 / 3.0) * 255.0).round() as u8,
+        (component(0.0) * 255.0).round() as u8,
+        (component(-1.0 / 3.0) * 255.0).round() as u8,
+    )
+}
+
+fn xml_section<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let start = xml.find(&format!("<{name}"))?;
+    let content = start + xml[start..].find('>')? + 1;
+    let end = content + xml[content..].find(&format!("</{name}>"))?;
+    Some(&xml[content..end])
+}
+
+fn xml_elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let mut elements = Vec::new();
+    let mut cursor = 0;
+    let marker = format!("<{name}");
+    while let Some(offset) = xml[cursor..].find(&marker) {
+        let start = cursor + offset;
+        let Some(tag_end) = xml[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + tag_end + 1;
+        if xml[start..tag_end].ends_with("/>") {
+            elements.push(&xml[start..tag_end]);
+            cursor = tag_end;
+            continue;
+        }
+        let Some(end) = xml[tag_end..].find(&format!("</{name}>")) else {
+            cursor = tag_end;
+            continue;
+        };
+        let end = tag_end + end + name.len() + 3;
+        elements.push(&xml[start..end]);
+        cursor = end;
+    }
+    elements
+}
+
+pub fn read_tables(
+    bytes: &[u8],
+    sheet_parts: &[String],
+    source_styles: &DirectStyles,
+) -> Result<(Vec<TableData>, HashMap<(usize, String), TableMetadata>), String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut tables = Vec::new();
+    let mut metadata = HashMap::new();
+    for (sheet, sheet_part) in sheet_parts.iter().enumerate() {
+        let worksheet = zip_text(&mut archive, sheet_part)?;
+        let relationships =
+            zip_text(&mut archive, &part_relationship_part(sheet_part)?).unwrap_or_default();
+        for part in worksheet.split("<tablePart ").skip(1) {
+            let Some(id) = xml_attribute(part, "r:id") else {
+                continue;
+            };
+            let Some(target) = relationship_target(&relationships, &id) else {
+                continue;
+            };
+            let (directory, _) = sheet_part
+                .rsplit_once('/')
+                .ok_or_else(|| "invalid worksheet part".to_owned())?;
+            let table_xml = zip_text(&mut archive, &normalize_part(directory, &target))?;
+            let Some(table_tag) = table_xml.split("<table ").nth(1) else {
+                continue;
+            };
+            let (name, range) = match (
+                xml_attribute(table_tag, "displayName"),
+                xml_attribute(table_tag, "ref"),
+            ) {
+                (Some(name), Some(range)) => (name, range),
+                _ => continue,
+            };
+            let (first_row, first_column, last_row, last_column) =
+                cell_range(&range).map_err(|error| error.to_string())?;
+            let columns = table_xml
+                .split("<tableColumn ")
+                .skip(1)
+                .filter_map(|column| {
+                    xml_attribute(column, "name")
+                        .map(|name| (name, xml_attribute(column, "totalsRowFunction")))
+                })
+                .collect::<Vec<_>>();
+            let headers = columns
+                .iter()
+                .map(|(header, _)| header.clone())
+                .collect::<Vec<_>>();
+            let totals = xml_attribute(table_tag, "totalsRowShown")
+                .is_some_and(|shown| shown == "1" || shown.eq_ignore_ascii_case("true"))
+                .then(|| {
+                    columns
+                        .iter()
+                        .filter_map(|(header, total)| {
+                            total.clone().map(|total| (header.clone(), total))
+                        })
+                        .collect()
+                });
+            let column_formats = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(offset, header)| {
+                    let formats = (first_row + 1..=last_row - usize::from(totals.is_some()))
+                        .filter_map(|row| source_styles.get(&(sheet, row, first_column + offset)))
+                        .map(|style| style.number_format.as_str())
+                        .collect::<HashSet<_>>();
+                    (formats.len() == 1)
+                        .then(|| formats.into_iter().next().unwrap().to_owned())
+                        .filter(|format| format != "General")
+                        .map(|format| (header.clone(), format))
+                })
+                .collect();
+            let table = TableData {
+                sheet,
+                first_row,
+                first_column,
+                last_row,
+                last_column,
+                headers,
+                name,
+                style: table_xml
+                    .split("<tableStyleInfo ")
+                    .nth(1)
+                    .and_then(|style| xml_attribute(style, "name")),
+                totals,
+                column_formats,
+                sort_by: Vec::new(),
+            };
+            metadata.insert(
+                (table.sheet, table.name.clone()),
+                TableMetadata {
+                    part: Some(normalize_part(directory, &target)),
+                    dirty: false,
+                },
+            );
+            tables.push(table);
+        }
+    }
+    Ok((tables, metadata))
+}
+#[cfg(test)]
+mod tests {
+    use super::{
+        normalize_part, parse_layout, parse_merges, part_relationship_part, patch_table_xml,
+        read_links, relationship_target, relative_part, replace_xml_attribute, table_xml,
+        write_merges,
+    };
+    use ruxcel_domain::workbook::Merge;
+    use ruxcel_domain::workbook::TableData;
+    use std::io::{Cursor, Read, Write};
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    #[test]
+    fn edits_relationship_attributes_and_parts() {
+        assert_eq!(
+            relationship_target(r#"<Relationship Id="rId1" Target="sheet1.xml"/>"#, "rId1"),
+            Some("sheet1.xml".to_owned())
+        );
+        assert_eq!(
+            replace_xml_attribute("<x count=\"1\"/>", "count", "2"),
+            "<x count=\"2\"/>"
+        );
+        assert_eq!(
+            normalize_part("xl/worksheets", "../tables/table1.xml"),
+            "xl/tables/table1.xml"
+        );
+        assert_eq!(
+            relative_part("xl/worksheets/sheet1.xml", "xl/tables/table1.xml").unwrap(),
+            "../tables/table1.xml"
+        );
+        assert_eq!(
+            part_relationship_part("xl/worksheets/sheet1.xml").unwrap(),
+            "xl/worksheets/_rels/sheet1.xml.rels"
+        );
+    }
+
+    #[test]
+    fn writes_and_updates_table_xml() {
+        let table = TableData {
+            sheet: 0,
+            first_row: 0,
+            first_column: 0,
+            last_row: 2,
+            last_column: 1,
+            headers: vec!["Name".to_owned(), "Count".to_owned()],
+            name: "Sales".to_owned(),
+            style: Some("TableStyleLight1".to_owned()),
+            totals: None,
+            column_formats: Default::default(),
+            sort_by: Vec::new(),
+        };
+        let mut xml = table_xml(&table, 1);
+        assert!(xml.contains("ref=\"A1:B3\""));
+        patch_table_xml(
+            &mut xml,
+            &TableData {
+                name: "Revenue".to_owned(),
+                ..table
+            },
+        )
+        .unwrap();
+        assert!(xml.contains("name=\"Revenue\""));
+    }
+
+    #[test]
+    fn parses_merge_ranges_without_python() {
+        let merges = parse_merges(
+            "<mergeCells><mergeCell ref=\"A1:B2\"/><mergeCell ref=\"C3:D3\"/></mergeCells>",
+            1,
+        );
+        assert_eq!(merges.len(), 2);
+        assert_eq!(
+            (merges[0].sheet, merges[0].last_row, merges[1].first_column),
+            (1, 1, 2)
+        );
+    }
+
+    #[test]
+    fn parses_layout_without_python() {
+        let (columns, rows, panes) = parse_layout("<cols><col min=\"1\" max=\"2\" width=\"12\"/></cols><row r=\"3\" ht=\"20\"/><pane ySplit=\"1\" xSplit=\"2\"/>");
+        assert_eq!(columns, vec![(0, 12.0), (1, 12.0)]);
+        assert_eq!(rows, vec![(2, 20.0)]);
+        assert_eq!(panes, Some((1, 2)));
+    }
+
+    #[test]
+    fn reads_hyperlinks_without_python() {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(br#"<worksheet><hyperlinks><hyperlink ref="B2" r:id="rId1"/></hyperlinks></worksheet>"#).unwrap();
+        archive
+            .start_file(
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+        archive.write_all(br#"<Relationships><Relationship Id="rId1" Target="https://example.com"/></Relationships>"#).unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        assert_eq!(
+            read_links(&bytes, "xl/worksheets/sheet1.xml").unwrap(),
+            vec![(1, 1, "https://example.com".to_owned())]
+        );
+    }
+
+    #[test]
+    fn reads_shared_formula_groups_without_python() {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(br#"<worksheet><sheetData><row r="1"><c r="A1"><f t="shared" ref="A1:A2" si="0">B1</f></c></row><row r="2"><c r="A2"><f t="shared" si="0"/></c></row></sheetData></worksheet>"#).unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        let mut values = Default::default();
+        let groups = super::read_formula_groups(
+            &bytes,
+            &["xl/worksheets/sheet1.xml".to_owned()],
+            &mut values,
+        )
+        .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert!(
+            matches!(values.get(&(0, 0, 0)), Some(ruxcel_domain::values::CellValue::Formula(value)) if value == "=B1")
+        );
+        assert!(
+            matches!(values.get(&(0, 1, 0)), Some(ruxcel_domain::values::CellValue::Formula(value)) if value == "=B2")
+        );
+    }
+
+    #[test]
+    fn reads_formula_caches_without_python() {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(br#"<worksheet><sheetData><row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="b"><f>TRUE</f><v>1</v></c></row></sheetData></worksheet>"#).unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        let caches =
+            super::read_formula_caches(&bytes, &["xl/worksheets/sheet1.xml".to_owned()]).unwrap();
+        assert!(
+            matches!(caches.get(&(0, 0, 0)), Some(ruxcel_domain::values::CachedValue::Number(value)) if *value == 2.0)
+        );
+        assert!(matches!(
+            caches.get(&(0, 0, 1)),
+            Some(ruxcel_domain::values::CachedValue::Boolean(true))
+        ));
+    }
+
+    #[test]
+    fn reads_style_parts_without_python() {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("xl/styles.xml", SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(b"<styleSheet/>").unwrap();
+        archive
+            .start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(b"<worksheet><sheetData><row r=\"2\"><c r=\"C2\" s=\"7\"/></row></sheetData></worksheet>").unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        assert_eq!(super::read_styles_xml(&bytes).unwrap(), "<styleSheet/>");
+        let styles = super::read_style_definitions(
+            "<styleSheet><fonts><font><name val=\"Arial\"/><b/></font></fonts><fills><fill/></fills><borders><border/></borders><cellXfs><xf fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs></styleSheet>",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(styles[0].font.name, "Arial");
+        assert!(styles[0].font.bold);
+        assert_eq!(
+            super::read_cell_style_ids(&bytes, &["xl/worksheets/sheet1.xml".to_owned()])
+                .unwrap()
+                .get(&(0, 1, 2)),
+            Some(&7),
+        );
+    }
+
+    #[test]
+    fn writes_merges_without_python() {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
+            .unwrap();
+        archive
+            .write_all(b"<worksheet><sheetData/></worksheet>")
+            .unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        let bytes = write_merges(
+            bytes,
+            &[Merge {
+                sheet: 0,
+                first_row: 0,
+                first_column: 0,
+                last_row: 1,
+                last_column: 1,
+            }],
+        )
+        .unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains("<mergeCell ref=\"A1:B2\"/>"));
+    }
+}
+pub fn read_pivots(
+    bytes: &[u8],
+    worksheets: &[String],
+    sheet_parts: &[String],
+) -> Result<Vec<PivotData>, String> {
+    let mut archive =
+        ZipArchive::new(Cursor::new(bytes)).map_err(|error| String::from(error.to_string()))?;
+    let content_types = zip_text(&mut archive, "[Content_Types].xml")?;
+    let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
+    let workbook_relationships = zip_text(&mut archive, "xl/_rels/workbook.xml.rels")?;
+    let cache_parts = workbook_relationships
+        .split("<Relationship ")
+        .filter(|relationship| {
+            xml_attribute(relationship, "Type")
+                .is_some_and(|kind| kind.ends_with("/pivotCacheDefinition"))
+        })
+        .filter_map(|relationship| {
+            Some((
+                xml_attribute(relationship, "Id")?,
+                normalize_part("xl", &xml_attribute(relationship, "Target")?),
+            ))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut caches = HashMap::new();
+    for pivot_cache in workbook_xml.split("<pivotCache ").skip(1) {
+        let cache_id = xml_attribute(pivot_cache, "cacheId")
+            .ok_or_else(|| String::from("invalid Pivot package: cache id"))?;
+        let relationship_id = xml_attribute(pivot_cache, "r:id")
+            .ok_or_else(|| String::from("invalid Pivot package: cache relationship"))?;
+        let cache_part = cache_parts
+            .get(&relationship_id)
+            .ok_or_else(|| String::from("invalid Pivot package: cache relationship"))?;
+        if !has_content_type(
+            &content_types,
+            cache_part,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml",
+        ) {
+            return Err(String::from("invalid Pivot package: cache content type"));
+        }
+        let cache_xml = zip_text(&mut archive, cache_part)?;
+        let source = cache_xml
+            .split("<worksheetSource ")
+            .nth(1)
+            .ok_or_else(|| String::from("invalid Pivot package: worksheet source"))?;
+        let source_table = xml_attribute(source, "name");
+        let source_range = match (xml_attribute(source, "sheet"), xml_attribute(source, "ref")) {
+            (Some(sheet), Some(range)) => {
+                let sheet = worksheets
+                    .iter()
+                    .position(|name| name == &sheet)
+                    .ok_or_else(|| String::from("invalid Pivot package: source sheet"))?;
+                let (first_row, first_column, last_row, last_column) =
+                    cell_range(&range).map_err(|error| error.to_string())?;
+                Some((sheet, first_row, first_column, last_row, last_column))
+            }
+            _ => None,
+        };
+        if source_table.is_none() && source_range.is_none() {
+            return Err(String::from("invalid Pivot package: worksheet source"));
+        }
+        let cache_relationships = zip_text(
+            &mut archive,
+            &part_relationship_part(cache_part).map_err(String::from)?,
+        )
+        .unwrap_or_default();
+        let cache_records = cache_relationships
+            .split("<Relationship ")
+            .filter(|relationship| {
+                xml_attribute(relationship, "Type")
+                    .is_some_and(|kind| kind.ends_with("/pivotCacheRecords"))
+            })
+            .filter_map(|relationship| xml_attribute(relationship, "Target"))
+            .map(|target| {
+                let (directory, _) = cache_part.rsplit_once('/').unwrap_or(("", ""));
+                normalize_part(directory, &target)
+            })
+            .collect::<Vec<_>>();
+        for records_part in &cache_records {
+            if !has_content_type(
+                &content_types,
+                records_part,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml",
+            ) {
+                return Err(String::from("invalid Pivot package: records content type"));
+            }
+            zip_text(&mut archive, records_part)?;
+        }
+        caches.insert(
+            cache_id,
+            (
+                source_table,
+                source_range,
+                cache_part.clone(),
+                cache_records,
+            ),
+        );
+    }
+    if caches.len() != cache_parts.len() {
+        return Err(String::from("invalid Pivot package: cache relationship"));
+    }
+    let mut pivots = Vec::new();
+    let mut used_caches = HashSet::new();
+    for (output_sheet, sheet_part) in sheet_parts.iter().enumerate() {
+        let sheet_xml = zip_text(&mut archive, sheet_part)?;
+        let relationships =
+            zip_text(&mut archive, &part_relationship_part(sheet_part)?).unwrap_or_default();
+        for pivot_part in sheet_xml.split("<pivotTablePart ").skip(1) {
+            let relationship_id = match xml_attribute(pivot_part, "r:id") {
+                Some(id) => id,
+                None => continue,
+            };
+            let table_part = relationships
+                .split("<Relationship ")
+                .find_map(|relationship| {
+                    (xml_attribute(relationship, "Id").as_deref() == Some(&relationship_id)
+                        && xml_attribute(relationship, "Type")
+                            .is_some_and(|kind| kind.ends_with("/pivotTable")))
+                    .then(|| xml_attribute(relationship, "Target"))
+                    .flatten()
+                })
+                .map(|target| {
+                    let (directory, _) = sheet_part.rsplit_once('/').unwrap_or(("", ""));
+                    normalize_part(directory, &target)
+                })
+                .ok_or_else(|| String::from("invalid Pivot package: output relationship"))?;
+            let table_xml = zip_text(&mut archive, &table_part)?;
+            if !has_content_type(
+                &content_types,
+                &table_part,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml",
+            ) {
+                return Err(String::from("invalid Pivot package: table content type"));
+            }
+            let location = table_xml
+                .split("<location ")
+                .nth(1)
+                .and_then(|location| xml_attribute(location, "ref"))
+                .ok_or_else(|| String::from("invalid Pivot package: output range"))?;
+            let output_range = cell_range(&location).map_err(|error| error.to_string())?;
+            let cache_id = table_xml
+                .split("<pivotTableDefinition")
+                .nth(1)
+                .and_then(|definition| xml_attribute(definition, "cacheId"))
+                .ok_or_else(|| String::from("invalid Pivot package: table cache"))?;
+            let (source_table, source_range, cache_part, cache_records) = caches
+                .get(&cache_id)
+                .ok_or_else(|| String::from("invalid Pivot package: table cache"))?;
+            used_caches.insert(cache_id);
+            pivots.push(PivotData {
+                source_table: source_table.clone(),
+                source_range: *source_range,
+                output_sheet,
+                output_range,
+                cache_part: cache_part.clone(),
+                cache_records: cache_records.clone(),
+                table_part,
+            });
+        }
+    }
+    if used_caches.len() != caches.len() {
+        return Err(String::from("invalid Pivot package: missing output"));
+    }
+    Ok(pivots)
+}
+
+fn has_content_type(xml: &str, part: &str, content_type: &str) -> bool {
+    xml.split("<Override ").any(|override_part| {
+        xml_attribute(override_part, "PartName").as_deref() == Some(&format!("/{part}"))
+            && xml_attribute(override_part, "ContentType").as_deref() == Some(content_type)
+    })
+}
+
+#[cfg(test)]
+mod pivot_tests {
+    use std::io::{Cursor, Write};
+
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    fn package() -> Vec<u8> {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        let files = [
+            ("[Content_Types].xml", "<Types><Override PartName=\"/xl/pivotCache/pivotCacheDefinition1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml\"/><Override PartName=\"/xl/pivotCache/pivotCacheRecords1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml\"/><Override PartName=\"/xl/pivotTables/pivotTable1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml\"/></Types>") ,
+            ("xl/workbook.xml", "<workbook><pivotCaches><pivotCache cacheId=\"1\" r:id=\"rCache\"/></pivotCaches></workbook>") ,
+            ("xl/_rels/workbook.xml.rels", "<Relationships><Relationship Id=\"rCache\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition\" Target=\"pivotCache/pivotCacheDefinition1.xml\"/></Relationships>") ,
+            ("xl/pivotCache/pivotCacheDefinition1.xml", "<pivotCacheDefinition><cacheSource><worksheetSource sheet=\"Input\" ref=\"A1:B2\"/></cacheSource></pivotCacheDefinition>") ,
+            ("xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels", "<Relationships><Relationship Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheRecords\" Target=\"pivotCacheRecords1.xml\"/></Relationships>") ,
+            ("xl/pivotCache/pivotCacheRecords1.xml", "<pivotCacheRecords/>") ,
+            ("xl/worksheets/sheet1.xml", "<worksheet/>") ,
+            ("xl/worksheets/sheet2.xml", "<worksheet><pivotTableParts><pivotTablePart r:id=\"rPivot\"/></pivotTableParts></worksheet>") ,
+            ("xl/worksheets/_rels/sheet2.xml.rels", "<Relationships><Relationship Id=\"rPivot\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable\" Target=\"../pivotTables/pivotTable1.xml\"/></Relationships>") ,
+            ("xl/pivotTables/pivotTable1.xml", "<pivotTableDefinition cacheId=\"1\"><location ref=\"D4:F8\"/></pivotTableDefinition>") ,
+        ];
+        for (name, content) in files {
+            archive
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(content.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn reads_pivot_metadata_without_python() {
+        let sheets = ["Input".to_owned(), "Summary".to_owned()];
+        let parts = [
+            "xl/worksheets/sheet1.xml".to_owned(),
+            "xl/worksheets/sheet2.xml".to_owned(),
+        ];
+        let pivots = super::read_pivots(&package(), &sheets, &parts).unwrap();
+        assert_eq!(pivots.len(), 1);
+        assert_eq!(pivots[0].source_range, Some((0, 0, 0, 1, 1)));
+        assert_eq!(pivots[0].output_sheet, 1);
+        assert_eq!(pivots[0].output_range, (3, 3, 7, 5));
+        assert_eq!(
+            pivots[0].cache_records,
+            ["xl/pivotCache/pivotCacheRecords1.xml"]
+        );
+    }
+}
+
+pub fn write_error_cells(
+    bytes: Vec<u8>,
+    errors: &[(usize, usize, usize, &str)],
+) -> Result<Vec<u8>, String> {
+    if errors.is_empty() {
+        return Ok(bytes);
+    }
+
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let (name, mut contents) = {
+            let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+            let name = file.name().to_owned();
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents)
+                .map_err(|error| error.to_string())?;
+            (name, contents)
+        };
+        if let Some(sheet) = name
+            .strip_prefix("xl/worksheets/sheet")
+            .and_then(|name| name.strip_suffix(".xml"))
+            .and_then(|name| name.parse::<usize>().ok())
+        {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            for &(_, row, column, error) in errors.iter().filter(|(index, ..)| *index + 1 == sheet)
+            {
+                replace_error_cell(&mut xml, &cell_reference(row, column), error)?;
+            }
+            contents = xml.into_bytes();
+        }
+        output
+            .start_file(name, SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        output
+            .write_all(&contents)
+            .map_err(|error| error.to_string())?;
+    }
+    output
+        .finish()
+        .map(|cursor| cursor.into_inner())
+        .map_err(|error| error.to_string())
+}
+
+fn replace_error_cell(xml: &mut String, reference: &str, error: &str) -> Result<(), String> {
+    let (start, end, style) =
+        find_cell(xml, reference)?.ok_or_else(|| format!("missing error cell: {reference}"))?;
+    let style = style
+        .map(|style| format!(" s=\"{style}\""))
+        .unwrap_or_default();
+    xml.replace_range(
+        start..end,
+        &format!("<c r=\"{reference}\"{style} t=\"e\"><v>{error}</v></c>"),
+    );
+    Ok(())
+}
+
+fn find_cell(xml: &str, reference: &str) -> Result<Option<(usize, usize, Option<String>)>, String> {
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find("<c") {
+        let start = cursor + offset;
+        if !xml
+            .as_bytes()
+            .get(start + 2)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            cursor = start + 2;
+            continue;
+        }
+        let tag_end = xml[start..]
+            .find('>')
+            .map(|end| start + end)
+            .ok_or_else(|| format!("invalid cell: {reference}"))?;
+        let tag = &xml[start..=tag_end];
+        if xml_attribute(tag, "r").as_deref() == Some(reference) {
+            let end = if tag.ends_with("/>") {
+                tag_end + 1
+            } else {
+                xml[tag_end..]
+                    .find("</c>")
+                    .map(|end| tag_end + end + 4)
+                    .ok_or_else(|| format!("invalid cell: {reference}"))?
+            };
+            return Ok(Some((start, end, xml_attribute(tag, "s"))));
+        }
+        cursor = tag_end + 1;
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod error_writer_tests {
+    use std::io::{Cursor, Read, Write};
+
+    use zip::write::SimpleFileOptions;
+    use zip::{ZipArchive, ZipWriter};
+
+    #[test]
+    fn writes_excel_error_cell_without_python() {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(b"<worksheet><sheetData><row r=\"1\"><c r=\"A1\" s=\"3\"><v>1</v></c></row></sheetData></worksheet>").unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        let bytes = super::write_error_cells(bytes, &[(0, 0, 0, "#REF!")]).unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains("<c r=\"A1\" s=\"3\" t=\"e\"><v>#REF!</v></c>"));
+    }
+}
+
+fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> {
+    let mut workbook = Xlsx::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let worksheets = workbook.sheet_names().to_vec();
+    let date_1904 = workbook_date_1904(bytes)?;
+    let mut values = HashMap::new();
+    let mut column_widths = HashMap::new();
+    let mut row_heights = HashMap::new();
+    let mut freeze_panes = HashMap::new();
+    let mut merges = Vec::new();
+
+    let parts = worksheet_part_paths(bytes, &worksheets)?;
+    let (source_styles, source_style_ids) = read_direct_styles(bytes, &parts)?;
+    for (worksheet, name) in worksheets.iter().enumerate() {
+        let range = workbook
+            .worksheet_range(name)
+            .map_err(|error| String::from(error.to_string()))?;
+        if let Some((start_row, start_column)) = range.start() {
+            for (row, cells) in range.rows().enumerate() {
+                for (column, cell) in cells.iter().enumerate() {
+                    let value = match cell {
+                        Data::String(value) => Some(CellValue::Text(value.clone())),
+                        Data::Int(value) => Some(CellValue::Number(*value as f64)),
+                        Data::Float(value) => Some(CellValue::Number(*value)),
+                        Data::Bool(value) => Some(CellValue::Boolean(*value)),
+                        Data::Error(value) => {
+                            excel_error_from_code(&value.to_string()).map(CellValue::Error)
+                        }
+                        Data::DateTime(value) => {
+                            let serial = value.as_f64();
+                            match serial_to_datetime(serial, date_1904) {
+                                Some(datetime)
+                                    if datetime.hour == 0
+                                        && datetime.minute == 0
+                                        && datetime.second == 0
+                                        && datetime.microsecond == 0 =>
+                                {
+                                    Some(CellValue::Date(datetime.date))
+                                }
+                                Some(datetime) => Some(CellValue::DateTime(datetime)),
+                                None => Some(CellValue::Number(serial)),
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(value) = value {
+                        values.insert(
+                            (
+                                worksheet,
+                                start_row as usize + row,
+                                start_column as usize + column,
+                            ),
+                            value,
+                        );
+                    }
+                }
+            }
+        }
+
+        let formulas = workbook
+            .worksheet_formula(name)
+            .map_err(|error| String::from(error.to_string()))?;
+        if let Some((start_row, start_column)) = formulas.start() {
+            for (row, cells) in formulas.rows().enumerate() {
+                for (column, formula) in cells.iter().enumerate() {
+                    if !formula.is_empty() {
+                        let formula = if formula.starts_with('=') {
+                            formula.clone()
+                        } else {
+                            format!("={formula}")
+                        };
+                        values.insert(
+                            (
+                                worksheet,
+                                start_row as usize + row,
+                                start_column as usize + column,
+                            ),
+                            CellValue::Formula(formula),
+                        );
+                    }
+                }
+            }
+        }
+
+        for (row, column, url) in read_links(bytes, &parts[worksheet])? {
+            let display_text =
+                values
+                    .get(&(worksheet, row, column))
+                    .and_then(|value| match value {
+                        CellValue::Text(text) if text != &url => Some(text.clone()),
+                        _ => None,
+                    });
+            values.insert(
+                (worksheet, row, column),
+                CellValue::Link(LinkData { url, display_text }),
+            );
+        }
+        let (columns, rows, panes) = read_layout(bytes, &parts[worksheet])?;
+        column_widths.extend(
+            columns
+                .into_iter()
+                .map(|(column, width)| ((worksheet, column), width)),
+        );
+        row_heights.extend(
+            rows.into_iter()
+                .map(|(row, height)| ((worksheet, row), height)),
+        );
+        if let Some(panes) = panes {
+            freeze_panes.insert(worksheet, panes);
+        }
+        merges.extend(read_merges(bytes, worksheet, &parts[worksheet])?);
+    }
+
+    let formula_caches = read_formula_caches(bytes, &parts)?;
+
+    let (tables, table_metadata) = read_tables(bytes, &parts, &source_styles)?;
+    let pivots = read_pivots(bytes, &worksheets, &parts)?;
+    let pivot_sources = pivots
+        .iter()
+        .filter_map(|pivot| pivot.source_table.clone())
+        .collect();
+    Ok(OpenedWorkbook {
+        state: WorkbookState {
+            worksheets,
+            date_1904,
+            values,
+            styles: HashMap::new(),
+            source_styles,
+            named_styles: HashMap::new(),
+            column_widths,
+            row_heights,
+            freeze_panes,
+            merges,
+            tables,
+            pivot_sources,
+            formula_groups: Vec::new(),
+            formula_caches,
+            formula_cache_absent: HashSet::new(),
+            read_only: false,
+            requires_commit: false,
+            defaults: WorkbookDefaults::default(),
+        },
+        metadata: OoxmlMetadata {
+            source_style_ids,
+            pivots,
+            formula_group_source: Some(bytes.to_vec()),
+            origin: Some(bytes.to_vec()),
+            tables: table_metadata,
+            ..OoxmlMetadata::default()
+        },
+    })
+}
+
+fn read_direct_styles(
+    bytes: &[u8],
+    parts: &[String],
+) -> Result<(DirectStyles, CellStyleIds), String> {
+    let xml = read_styles_xml(bytes)?;
+    let theme = read_theme_colors(bytes)?;
+    let styles = read_style_definitions(&xml, &theme)?;
+    let ids = read_cell_style_ids(bytes, parts)?;
+    let values = ids
+        .iter()
+        .filter_map(|(position, style_id)| {
+            styles
+                .get(*style_id)
+                .cloned()
+                .map(|style| (*position, style))
+        })
+        .collect();
+    Ok((values, ids))
+}
+
+fn serial_to_datetime(serial: f64, date_1904: bool) -> Option<DateTimeValue> {
+    if !serial.is_finite() {
+        return None;
+    }
+    let whole_days = serial.floor() as i64;
+    if (!date_1904 && (whole_days == 60 || whole_days < 1)) || (date_1904 && whole_days < 0) {
+        return None;
+    }
+    let microseconds = ((serial - whole_days as f64) * 86_400_000_000.0).round() as i64;
+    let days = if date_1904 {
+        days_from_civil(1904, 1, 1).checked_add(whole_days)
+    } else {
+        days_from_civil(1899, 12, 31).checked_add(whole_days - i64::from(whole_days > 60))
+    }?
+    .checked_add(microseconds.div_euclid(86_400_000_000))?;
+    if !(days_from_civil(1, 1, 1)..=days_from_civil(9999, 12, 31)).contains(&days) {
+        return None;
+    }
+    let (year, month, day) = civil_from_days(days);
+    let microseconds = microseconds.rem_euclid(86_400_000_000) as u64;
+    Some(DateTimeValue {
+        date: DateValue { year, month, day },
+        hour: (microseconds / 3_600_000_000) as u8,
+        minute: ((microseconds % 3_600_000_000) / 60_000_000) as u8,
+        second: ((microseconds % 60_000_000) / 1_000_000) as u8,
+        microsecond: (microseconds % 1_000_000) as u32,
+    })
+}
+
+fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let year = i64::from(year) - i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let month = i64::from(month);
+    let day = i64::from(day);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i32, u8, u8) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let doe = days - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let month_index = (5 * doy + 2) / 153;
+    let day = doy - (153 * month_index + 2) / 5 + 1;
+    let month = month_index + if month_index < 10 { 3 } else { -9 };
+    (
+        (year + i64::from(month <= 2)) as i32,
+        month as u8,
+        day as u8,
+    )
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use rust_xlsxwriter::Workbook;
+    use ruxcel_application::workbook_service::WorkbookCodec;
+    use ruxcel_domain::values::CellValue;
+
+    use super::OoxmlCodec;
+
+    #[test]
+    fn reads_xlsx_into_domain_without_python() {
+        let mut workbook = Workbook::new();
+        workbook
+            .add_worksheet()
+            .set_name("Report")
+            .unwrap()
+            .write_string(0, 0, "Hello")
+            .unwrap()
+            .write_number(0, 1, 7.0)
+            .unwrap();
+        let bytes = workbook.save_to_buffer().unwrap();
+
+        let opened = OoxmlCodec.read(&bytes).unwrap();
+
+        assert_eq!(opened.state.worksheets, ["Report"]);
+        assert!(matches!(
+            opened.state.values.get(&(0, 0, 0)),
+            Some(CellValue::Text(value)) if value == "Hello"
+        ));
+        assert!(matches!(
+            opened.state.values.get(&(0, 0, 1)),
+            Some(CellValue::Number(value)) if *value == 7.0
+        ));
+    }
+}
+
+fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, XlsxError> {
+    let mut workbook = XlsxWorkbook::new();
+
+    for (index, name) in state.worksheets.iter().enumerate() {
+        let worksheet = workbook.add_worksheet();
+        worksheet.set_name(name)?;
+        for (&(sheet, column), &width) in &state.column_widths {
+            if sheet == index {
+                worksheet.set_column_width(column as u16, width)?;
+            }
+        }
+        for (&(sheet, row), &height) in &state.row_heights {
+            if sheet == index {
+                worksheet.set_row_height(row as u32, height)?;
+            }
+        }
+        if let Some(&(rows, columns)) = state.freeze_panes.get(&index) {
+            worksheet.set_freeze_panes(rows as u32, columns as u16)?;
+        }
+        for (&(worksheet_index, row, column), value) in &state.values {
+            if worksheet_index == index {
+                let style = state.styles.get(&(worksheet_index, row, column));
+                match value {
+                    CellValue::Text(value) => {
+                        if let Some(style) = style {
+                            worksheet.write_with_format(
+                                row as u32,
+                                column as u16,
+                                value,
+                                &xlsx_format(style),
+                            )?;
+                        } else {
+                            worksheet.write_string(row as u32, column as u16, value)?;
+                        }
+                    }
+                    CellValue::Number(value) => {
+                        if let Some(style) = style {
+                            worksheet.write_with_format(
+                                row as u32,
+                                column as u16,
+                                *value,
+                                &xlsx_format(style),
+                            )?;
+                        } else {
+                            worksheet.write_number(row as u32, column as u16, *value)?;
+                        }
+                    }
+                    CellValue::Boolean(value) => {
+                        if let Some(style) = style {
+                            worksheet.write_boolean_with_format(
+                                row as u32,
+                                column as u16,
+                                *value,
+                                &xlsx_format(style),
+                            )?;
+                        } else {
+                            worksheet.write_boolean(row as u32, column as u16, *value)?;
+                        }
+                    }
+                    CellValue::Blank => {
+                        if let Some(style) = style {
+                            worksheet.write_blank(
+                                row as u32,
+                                column as u16,
+                                &xlsx_format(style),
+                            )?;
+                        }
+                    }
+                    CellValue::Date(value) => {
+                        let format = style
+                            .map(xlsx_format)
+                            .unwrap_or_else(|| Format::new().set_num_format("yyyy-mm-dd"));
+                        worksheet.write_with_format(
+                            row as u32,
+                            column as u16,
+                            date_to_serial(value, state.date_1904),
+                            &format,
+                        )?;
+                    }
+                    CellValue::DateTime(value) => {
+                        let format = style
+                            .map(xlsx_format)
+                            .unwrap_or_else(|| Format::new().set_num_format("yyyy-mm-dd hh:mm:ss"));
+                        worksheet.write_with_format(
+                            row as u32,
+                            column as u16,
+                            datetime_to_serial(value, state.date_1904),
+                            &format,
+                        )?;
+                    }
+                    CellValue::Formula(value) => {
+                        let formula = formula_with_cache(
+                            value,
+                            state.formula_caches.get(&(worksheet_index, row, column)),
+                            state
+                                .formula_cache_absent
+                                .contains(&(worksheet_index, row, column)),
+                        );
+                        if let Some(style) = style {
+                            worksheet.write_formula_with_format(
+                                row as u32,
+                                column as u16,
+                                formula,
+                                &xlsx_format(style),
+                            )?;
+                        } else {
+                            worksheet.write_formula(row as u32, column as u16, formula)?;
+                        }
+                    }
+                    CellValue::Link(value) => {
+                        let url = Url::new(value.url.as_str())
+                            .set_text(value.display_text.as_deref().unwrap_or(&value.url));
+                        if let Some(style) = style {
+                            worksheet.write_url_with_format(
+                                row as u32,
+                                column as u16,
+                                url,
+                                &xlsx_format(style),
+                            )?;
+                        } else {
+                            worksheet.write_url(row as u32, column as u16, url)?;
+                        }
+                    }
+                    CellValue::Error(value) => {
+                        if let Some(style) = style {
+                            worksheet.write_string_with_format(
+                                row as u32,
+                                column as u16,
+                                *value,
+                                &xlsx_format(style),
+                            )?;
+                        } else {
+                            worksheet.write_string(row as u32, column as u16, *value)?;
+                        }
+                    }
+                }
+            }
+        }
+        for table_data in state.tables.iter().filter(|table| table.sheet == index) {
+            let columns = table_data
+                .headers
+                .iter()
+                .map(|header| {
+                    let column = TableColumn::new().set_header(header);
+                    match table_data
+                        .totals
+                        .as_ref()
+                        .and_then(|totals| totals.get(header))
+                    {
+                        Some(total) => column.set_total_function(match total.as_str() {
+                            "sum" => TableFunction::Sum,
+                            "average" => TableFunction::Average,
+                            "count" => TableFunction::Count,
+                            "min" => TableFunction::Min,
+                            "max" => TableFunction::Max,
+                            _ => unreachable!("validated table total"),
+                        }),
+                        None => column,
+                    }
+                })
+                .collect::<Vec<_>>();
+            let table = Table::new()
+                .set_name(&table_data.name)
+                .set_total_row(table_data.totals.is_some())
+                .set_columns(&columns);
+            worksheet.add_table(
+                table_data.first_row as u32,
+                table_data.first_column as u16,
+                table_data.last_row as u32,
+                table_data.last_column as u16,
+                &table,
+            )?;
+        }
+    }
+
+    Ok(workbook)
+}
+
+fn xlsx_format(style: &StyleData) -> Format {
+    let mut format = Format::new().set_num_format(&style.number_format);
+    if style.font.bold {
+        format = format.set_bold();
+    }
+    if let Some(color) = &style.font.color {
+        let color = u32::from_str_radix(&color[1..], 16).expect("validated font color");
+        format = format.set_font_color(XlsxColor::RGB(color));
+    }
+    format
+}
+
+pub(crate) fn date_to_serial(date: &DateValue, date_1904: bool) -> f64 {
+    if date_1904 {
+        return (days_from_civil(date.year, date.month, date.day) - days_from_civil(1904, 1, 1))
+            as f64;
+    }
+    let mut serial =
+        days_from_civil(date.year, date.month, date.day) - days_from_civil(1899, 12, 31);
+    if (date.year, date.month, date.day) >= (1900, 3, 1) {
+        serial += 1;
+    }
+    serial as f64
+}
+
+pub(crate) fn datetime_to_serial(datetime: &DateTimeValue, date_1904: bool) -> f64 {
+    date_to_serial(&datetime.date, date_1904)
+        + (f64::from(datetime.hour) * 3_600.0
+            + f64::from(datetime.minute) * 60.0
+            + f64::from(datetime.second)
+            + f64::from(datetime.microsecond) / 1_000_000.0)
+            / 86_400.0
+}
+
+#[test]
+fn writes_new_domain_workbook_without_python() {
+    let mut workbook = XlsxWorkbook::new();
+    workbook
+        .add_worksheet()
+        .set_name("Report")
+        .unwrap()
+        .write_string(0, 0, "Hello")
+        .unwrap();
+    let bytes = workbook.save_to_buffer().unwrap();
+    let opened = OoxmlCodec.read(&bytes).unwrap();
+    let fresh = ruxcel_application::workbook_service::OpenedWorkbook {
+        state: opened.state,
+        metadata: OoxmlMetadata::default(),
+    };
+
+    let bytes = OoxmlCodec.write(&fresh).unwrap();
+    let reopened = OoxmlCodec.read(&bytes).unwrap();
+
+    assert_eq!(reopened.state.worksheets, ["Report"]);
+    assert!(
+        matches!(reopened.state.values.get(&(0, 0, 0)), Some(CellValue::Text(value)) if value == "Hello")
+    );
+}
+
+#[test]
+fn patches_opened_workbook_without_python() {
+    let mut workbook = XlsxWorkbook::new();
+    workbook
+        .add_worksheet()
+        .set_name("Report")
+        .unwrap()
+        .write_string(0, 0, "Before")
+        .unwrap();
+    let bytes = workbook.save_to_buffer().unwrap();
+    let mut opened = OoxmlCodec.read(&bytes).unwrap();
+    let value = CellValue::Text("After".to_owned());
+    opened.state.values.insert((0, 0, 0), value.clone());
+    opened.metadata.patches.insert((0, 0, 0), value);
+
+    let bytes = OoxmlCodec.write(&opened).unwrap();
+    let reopened = OoxmlCodec.read(&bytes).unwrap();
+
+    assert!(matches!(
+        reopened.state.values.get(&(0, 0, 0)),
+        Some(CellValue::Text(value)) if value == "After"
+    ));
+}
+
+fn formula_with_cache(expression: &str, cache: Option<&CachedValue>, absent: bool) -> Formula {
+    match cache {
+        Some(CachedValue::Text(value)) => Formula::new(expression).set_result(value),
+        Some(CachedValue::Number(value)) => Formula::new(expression).set_result(value.to_string()),
+        Some(CachedValue::Boolean(value)) => {
+            Formula::new(expression).set_result(if *value { "1" } else { "0" })
+        }
+        Some(CachedValue::Error(value)) => Formula::new(expression).set_result(*value),
+        None if absent => Formula::new(expression).set_result(""),
+        None => Formula::new(expression),
+    }
+}
+
+pub struct OoxmlBatchReader;
+
+impl BatchReader for OoxmlBatchReader {
+    type Batch = BatchRowsData;
+
+    fn scan(
+        &self,
+        bytes: Vec<u8>,
+        sheet: &str,
+        config: BatchScanConfig,
+        closed: &std::sync::atomic::AtomicBool,
+        sender: &std::sync::mpsc::SyncSender<Result<Self::Batch, String>>,
+    ) -> Result<(), String> {
+        scan_batch_rows(
+            Cursor::new(bytes),
+            sheet,
+            (
+                config.start_row,
+                config.start_column,
+                config.end_column,
+                config.batch_size,
+                config.metadata,
+            ),
+            closed,
+            sender,
+        )
+    }
+}

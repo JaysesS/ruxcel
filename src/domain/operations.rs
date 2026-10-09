@@ -1,0 +1,732 @@
+use super::error::DomainError;
+use super::formulas::shift_rows;
+use super::limits::{validate_range, MAX_COLUMNS, MAX_ROWS};
+use super::values::{CellValue, FormulaCacheRows};
+use super::workbook::{FormulaGroup, FormulaGroupKind, Merge, WorkbookState};
+
+pub type Position = (usize, usize, usize);
+
+#[derive(Default)]
+pub struct FormulaGroupChange {
+    pub materialized_shared: Vec<Position>,
+    pub cleared_spills: Vec<Position>,
+}
+
+#[derive(Clone)]
+pub enum WriteBlock {
+    Cells {
+        sheet: usize,
+        first_row: usize,
+        first_column: usize,
+        rows: Vec<Vec<CellValue>>,
+        formula_caches: FormulaCacheRows,
+    },
+    Fill {
+        sheet: usize,
+        first_row: usize,
+        first_column: usize,
+        last_row: usize,
+        last_column: usize,
+        value: CellValue,
+    },
+}
+
+pub fn write_block_bounds(block: &WriteBlock) -> (usize, usize, usize, usize, usize) {
+    match block {
+        WriteBlock::Cells {
+            sheet,
+            first_row,
+            first_column,
+            rows,
+            ..
+        } => (
+            *sheet,
+            *first_row,
+            *first_column,
+            *first_row + rows.len().saturating_sub(1),
+            *first_column + rows.first().map_or(0, Vec::len).saturating_sub(1),
+        ),
+        WriteBlock::Fill {
+            sheet,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+            ..
+        } => (*sheet, *first_row, *first_column, *last_row, *last_column),
+    }
+}
+
+pub fn materialize_write_block(
+    block: WriteBlock,
+) -> Vec<(
+    (usize, usize, usize),
+    CellValue,
+    Option<Option<super::values::CachedValue>>,
+)> {
+    match block {
+        WriteBlock::Cells {
+            sheet,
+            first_row,
+            first_column,
+            rows,
+            formula_caches,
+        } => rows
+            .into_iter()
+            .zip(formula_caches)
+            .enumerate()
+            .flat_map(|(row_offset, (values, caches))| {
+                values.into_iter().zip(caches).enumerate().map(
+                    move |(column_offset, (value, cache))| {
+                        (
+                            (sheet, first_row + row_offset, first_column + column_offset),
+                            value,
+                            cache,
+                        )
+                    },
+                )
+            })
+            .collect(),
+        WriteBlock::Fill {
+            sheet,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+            value,
+        } => (first_row..=last_row)
+            .flat_map(|row| {
+                let value = value.clone();
+                (first_column..=last_column)
+                    .map(move |column| ((sheet, row, column), value.clone(), None))
+            })
+            .collect(),
+    }
+}
+
+pub fn ensure_writable(read_only: bool) -> Result<(), DomainError> {
+    (!read_only)
+        .then_some(())
+        .ok_or_else(|| DomainError::new("read-only workbook: mutation is unavailable"))
+}
+
+pub fn validate_worksheet_name(name: &str, worksheets: &[String]) -> Result<(), DomainError> {
+    if name.is_empty()
+        || name.chars().count() > 31
+        || name.contains([':', '\\', '/', '?', '*', '[', ']'])
+        || worksheets
+            .iter()
+            .any(|worksheet| worksheet.eq_ignore_ascii_case(name))
+    {
+        return Err(DomainError::new("add_worksheet: invalid worksheet name"));
+    }
+    Ok(())
+}
+
+pub fn worksheet_index(worksheets: &[String], name: &str) -> Result<usize, DomainError> {
+    worksheets
+        .iter()
+        .position(|worksheet| worksheet == name)
+        .ok_or_else(|| DomainError::new(format!("worksheet: worksheet not found: {name}")))
+}
+
+pub fn merges_intersect(first: &Merge, second: &Merge) -> bool {
+    first.sheet == second.sheet
+        && first.first_row <= second.last_row
+        && second.first_row <= first.last_row
+        && first.first_column <= second.last_column
+        && second.first_column <= first.last_column
+}
+
+pub fn validate_formula_group_change(
+    groups: &[FormulaGroup],
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+    clear: bool,
+) -> Result<(), DomainError> {
+    for group in groups.iter().filter(|group| group.sheet == sheet) {
+        if !intersects(group, first_row, first_column, last_row, last_column) {
+            continue;
+        }
+        match group.kind {
+            FormulaGroupKind::Shared => {}
+            FormulaGroupKind::Array
+                if clear && matches(group, first_row, first_column, last_row, last_column) => {}
+            FormulaGroupKind::Array => {
+                return Err(DomainError::new(
+                    "formula group: array formula can only be cleared as its full range",
+                ))
+            }
+            FormulaGroupKind::Spill
+                if first_row == last_row
+                    && first_column == last_column
+                    && (first_row, first_column) == group.anchor => {}
+            FormulaGroupKind::Spill => {
+                return Err(DomainError::new(
+                    "formula group: spill formula can only be changed through its anchor",
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn prepare_write_range(
+    state: &mut WorkbookState,
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) -> Result<FormulaGroupChange, DomainError> {
+    validate_range("write", first_row, first_column, last_row, last_column)?;
+    if state.merges.iter().any(|merge| {
+        merge.sheet == sheet
+            && first_row <= merge.last_row
+            && merge.first_row <= last_row
+            && first_column <= merge.last_column
+            && merge.first_column <= last_column
+            && !(first_row == last_row
+                && first_column == last_column
+                && (first_row, first_column) == (merge.first_row, merge.first_column))
+    }) {
+        return Err(DomainError::new(
+            "write: cannot write to a non-anchor merged cell",
+        ));
+    }
+    apply_formula_group_change(
+        state,
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+        false,
+    )
+}
+
+pub fn clear_range(
+    state: &mut WorkbookState,
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) -> Result<FormulaGroupChange, DomainError> {
+    let change = apply_formula_group_change(
+        state,
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+        true,
+    )?;
+    for row in first_row..=last_row {
+        for column in first_column..=last_column {
+            let position = (sheet, row, column);
+            state.values.remove(&position);
+            state.formula_caches.remove(&position);
+            state.formula_cache_absent.remove(&position);
+            state.styles.remove(&position);
+            state.source_styles.remove(&position);
+        }
+    }
+    Ok(change)
+}
+
+pub fn clear_worksheet(
+    state: &mut WorkbookState,
+    sheet: usize,
+) -> Result<Vec<String>, DomainError> {
+    validate_formula_group_change(
+        &state.formula_groups,
+        sheet,
+        0,
+        0,
+        MAX_ROWS - 1,
+        MAX_COLUMNS - 1,
+        true,
+    )?;
+    let cleared_tables = state
+        .tables
+        .iter()
+        .filter(|table| table.sheet == sheet)
+        .map(|table| table.name.clone())
+        .collect();
+    state
+        .values
+        .retain(|(value_sheet, _, _), _| *value_sheet != sheet);
+    state
+        .formula_caches
+        .retain(|(value_sheet, _, _), _| *value_sheet != sheet);
+    state
+        .formula_cache_absent
+        .retain(|(value_sheet, _, _)| *value_sheet != sheet);
+    state
+        .styles
+        .retain(|(style_sheet, _, _), _| *style_sheet != sheet);
+    state
+        .source_styles
+        .retain(|(style_sheet, _, _), _| *style_sheet != sheet);
+    state
+        .column_widths
+        .retain(|(width_sheet, _), _| *width_sheet != sheet);
+    state
+        .row_heights
+        .retain(|(height_sheet, _), _| *height_sheet != sheet);
+    state.freeze_panes.remove(&sheet);
+    state.merges.retain(|merge| merge.sheet != sheet);
+    state.tables.retain(|table| table.sheet != sheet);
+    state.formula_groups.retain(|group| group.sheet != sheet);
+    Ok(cleared_tables)
+}
+
+pub fn merge(state: &mut WorkbookState, merge: Merge) -> Result<Vec<Position>, DomainError> {
+    if merge.first_row == merge.last_row && merge.first_column == merge.last_column {
+        return Err(DomainError::new("merge: range must contain multiple cells"));
+    }
+    if state.tables.iter().any(|table| {
+        table.sheet == merge.sheet
+            && table.first_row <= merge.last_row
+            && merge.first_row <= table.last_row
+            && table.first_column <= merge.last_column
+            && merge.first_column <= table.last_column
+    }) {
+        return Err(DomainError::new("merge: range intersects an Excel Table"));
+    }
+    if state
+        .merges
+        .iter()
+        .any(|existing| merges_intersect(existing, &merge))
+    {
+        return Err(DomainError::new(
+            "merge: range intersects an existing merge",
+        ));
+    }
+    let mut removed = Vec::new();
+    for row in merge.first_row..=merge.last_row {
+        for column in merge.first_column..=merge.last_column {
+            if (row, column) == (merge.first_row, merge.first_column) {
+                continue;
+            }
+            let position = (merge.sheet, row, column);
+            state.values.remove(&position);
+            state.formula_caches.remove(&position);
+            state.formula_cache_absent.remove(&position);
+            state.styles.remove(&position);
+            state.source_styles.remove(&position);
+            removed.push(position);
+        }
+    }
+    state.merges.push(merge);
+    Ok(removed)
+}
+
+pub fn unmerge(
+    state: &mut WorkbookState,
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) -> Result<(), DomainError> {
+    let index = state
+        .merges
+        .iter()
+        .position(|merge| {
+            merge.sheet == sheet
+                && (
+                    merge.first_row,
+                    merge.first_column,
+                    merge.last_row,
+                    merge.last_column,
+                ) == (first_row, first_column, last_row, last_column)
+        })
+        .ok_or_else(|| DomainError::new("unmerge: range is not merged"))?;
+    state.merges.remove(index);
+    Ok(())
+}
+
+pub fn insert_rows(
+    state: &mut WorkbookState,
+    sheet: usize,
+    row: usize,
+    count: usize,
+    format_from: &str,
+) -> Result<Vec<(usize, String)>, DomainError> {
+    let exceeds_bounds = |value_row: usize| value_row >= MAX_ROWS - count;
+    if state.values.keys().any(|(value_sheet, value_row, _)| {
+        *value_sheet == sheet && *value_row >= row && exceeds_bounds(*value_row)
+    }) || state.styles.keys().any(|(style_sheet, style_row, _)| {
+        *style_sheet == sheet && *style_row >= row && exceeds_bounds(*style_row)
+    }) || state.row_heights.keys().any(|(height_sheet, height_row)| {
+        *height_sheet == sheet && *height_row >= row && exceeds_bounds(*height_row)
+    }) || state.merges.iter().any(|merge| {
+        merge.sheet == sheet && merge.last_row >= row && exceeds_bounds(merge.last_row)
+    }) || state.formula_groups.iter().any(|group| {
+        group.sheet == sheet && group.last_row >= row && exceeds_bounds(group.last_row)
+    }) {
+        return Err(DomainError::new(
+            "insert_rows: insertion exceeds worksheet bounds",
+        ));
+    }
+    if state
+        .merges
+        .iter()
+        .any(|merge| merge.sheet == sheet && merge.first_row < row && row <= merge.last_row)
+        || state
+            .formula_groups
+            .iter()
+            .any(|group| group.sheet == sheet && group.first_row < row && row <= group.last_row)
+    {
+        return Err(DomainError::new(
+            "insert_rows: range intersects a merge or formula group",
+        ));
+    }
+    if state
+        .tables
+        .iter()
+        .any(|table| table.sheet == sheet && table.first_row < row && row <= table.last_row)
+    {
+        return Err(DomainError::new(
+            "insert_rows: range intersects an Excel Table",
+        ));
+    }
+
+    let shift_position = |(value_sheet, value_row, column): Position| {
+        (
+            value_sheet,
+            if value_sheet == sheet && value_row >= row {
+                value_row + count
+            } else {
+                value_row
+            },
+            column,
+        )
+    };
+    let target_sheet = state.worksheets[sheet].clone();
+    let mut values = std::collections::HashMap::new();
+    for (&position, value) in &state.values {
+        let value = match value {
+            CellValue::Formula(formula) => CellValue::Formula(shift_rows(
+                formula,
+                &state.worksheets[position.0],
+                &target_sheet,
+                row,
+                count,
+                &state.worksheets,
+            )?),
+            value => value.clone(),
+        };
+        values.insert(shift_position(position), value);
+    }
+    let mut styles = std::collections::HashMap::new();
+    for (&position, style) in &state.styles {
+        styles.insert(shift_position(position), style.clone());
+    }
+    let mut formula_caches = std::collections::HashMap::new();
+    for (&position, cache) in &state.formula_caches {
+        formula_caches.insert(shift_position(position), cache.clone());
+    }
+    let formula_cache_absent = state
+        .formula_cache_absent
+        .iter()
+        .copied()
+        .map(shift_position)
+        .collect();
+    let source_row = match format_from {
+        "above" => row.checked_sub(1),
+        _ => Some(row),
+    };
+    if let Some(source_row) = source_row {
+        let copied_styles = state
+            .styles
+            .iter()
+            .filter(|((style_sheet, style_row, _), _)| {
+                *style_sheet == sheet && *style_row == source_row
+            })
+            .map(|((_, _, column), style)| (*column, style.clone()))
+            .collect::<Vec<_>>();
+        for inserted_row in row..row + count {
+            for (column, style) in &copied_styles {
+                styles.insert((sheet, inserted_row, *column), style.clone());
+            }
+        }
+    }
+    let mut row_heights = std::collections::HashMap::new();
+    for (&(height_sheet, height_row), &height) in &state.row_heights {
+        row_heights.insert(
+            (
+                height_sheet,
+                if height_sheet == sheet && height_row >= row {
+                    height_row + count
+                } else {
+                    height_row
+                },
+            ),
+            height,
+        );
+    }
+    if let Some(source_row) = source_row {
+        if let Some(&height) = state.row_heights.get(&(sheet, source_row)) {
+            for inserted_row in row..row + count {
+                row_heights.insert((sheet, inserted_row), height);
+            }
+        }
+    }
+    for merge in &mut state.merges {
+        if merge.sheet == sheet && merge.first_row >= row {
+            merge.first_row += count;
+            merge.last_row += count;
+        }
+    }
+    for table in &mut state.tables {
+        if table.sheet == sheet && table.first_row >= row {
+            table.first_row += count;
+            table.last_row += count;
+        }
+    }
+    let moved_tables = state
+        .tables
+        .iter()
+        .filter(|table| table.sheet == sheet && table.first_row >= row)
+        .map(|table| (table.sheet, table.name.clone()))
+        .collect();
+    for group in &mut state.formula_groups {
+        if group.sheet == sheet && group.first_row >= row {
+            group.first_row += count;
+            group.last_row += count;
+            group.anchor.0 += count;
+        }
+    }
+    if let Some((rows, _)) = state.freeze_panes.get_mut(&sheet) {
+        if *rows >= row {
+            *rows += count;
+        }
+    }
+    state.values = values;
+    state.styles = styles;
+    state.formula_caches = formula_caches;
+    state.formula_cache_absent = formula_cache_absent;
+    state.row_heights = row_heights;
+    Ok(moved_tables)
+}
+
+fn apply_formula_group_change(
+    state: &mut WorkbookState,
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+    clear: bool,
+) -> Result<FormulaGroupChange, DomainError> {
+    validate_formula_group_change(
+        &state.formula_groups,
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+        clear,
+    )?;
+    let groups = state
+        .formula_groups
+        .iter()
+        .filter(|group| {
+            group.sheet == sheet
+                && intersects(group, first_row, first_column, last_row, last_column)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut change = FormulaGroupChange::default();
+    for group in &groups {
+        match group.kind {
+            FormulaGroupKind::Shared => {
+                for row in group.first_row..=group.last_row {
+                    for column in group.first_column..=group.last_column {
+                        change.materialized_shared.push((sheet, row, column));
+                    }
+                }
+            }
+            FormulaGroupKind::Spill => {
+                for row in group.first_row..=group.last_row {
+                    for column in group.first_column..=group.last_column {
+                        if (row, column) != group.anchor {
+                            let position = (sheet, row, column);
+                            state.values.remove(&position);
+                            state.formula_caches.remove(&position);
+                            state.formula_cache_absent.remove(&position);
+                            change.cleared_spills.push(position);
+                        }
+                    }
+                }
+            }
+            FormulaGroupKind::Array => {}
+        }
+    }
+    state.formula_groups.retain(|group| {
+        !groups.iter().any(|changed| {
+            group.sheet == changed.sheet
+                && group.anchor == changed.anchor
+                && group.kind == changed.kind
+        })
+    });
+    Ok(change)
+}
+
+fn intersects(
+    group: &FormulaGroup,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) -> bool {
+    group.first_row <= last_row
+        && first_row <= group.last_row
+        && group.first_column <= last_column
+        && first_column <= group.last_column
+}
+
+fn matches(
+    group: &FormulaGroup,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) -> bool {
+    (
+        group.first_row,
+        group.first_column,
+        group.last_row,
+        group.last_column,
+    ) == (first_row, first_column, last_row, last_column)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clear_range, clear_worksheet, insert_rows, merge, validate_formula_group_change};
+    use crate::values::CellValue;
+    use crate::workbook::{FormulaGroup, FormulaGroupKind, Merge, WorkbookDefaults, WorkbookState};
+
+    fn state() -> WorkbookState {
+        let mut state = WorkbookState::empty(Default::default(), WorkbookDefaults::default());
+        state.worksheets.push("Sheet1".to_owned());
+        state
+    }
+
+    #[test]
+    fn array_group_must_be_cleared_as_a_whole() {
+        let group = FormulaGroup {
+            sheet: 0,
+            first_row: 1,
+            first_column: 2,
+            last_row: 2,
+            last_column: 3,
+            anchor: (1, 2),
+            kind: FormulaGroupKind::Array,
+        };
+        assert!(validate_formula_group_change(&[group.clone()], 0, 1, 2, 2, 3, true).is_ok());
+        assert!(validate_formula_group_change(&[group], 0, 1, 2, 1, 2, true).is_err());
+    }
+
+    #[test]
+    fn read_only_workbook_rejects_mutation() {
+        assert!(super::ensure_writable(false).is_ok());
+        assert!(super::ensure_writable(true).is_err());
+    }
+
+    #[test]
+    fn materializes_fill_as_all_cells() {
+        let values = super::materialize_write_block(super::WriteBlock::Fill {
+            sheet: 0,
+            first_row: 1,
+            first_column: 2,
+            last_row: 2,
+            last_column: 3,
+            value: crate::values::CellValue::Number(7.0),
+        });
+        assert_eq!(values.len(), 4);
+    }
+
+    #[test]
+    fn detects_only_overlapping_merges_on_same_sheet() {
+        let merge = |sheet, first_row, last_row| Merge {
+            sheet,
+            first_row,
+            first_column: 0,
+            last_row,
+            last_column: 1,
+        };
+        assert!(super::merges_intersect(&merge(0, 1, 2), &merge(0, 2, 3)));
+        assert!(!super::merges_intersect(&merge(0, 1, 2), &merge(1, 1, 2)));
+    }
+
+    #[test]
+    fn rejects_invalid_or_duplicate_worksheet_names() {
+        let worksheets = vec!["Data".to_owned()];
+        assert!(super::validate_worksheet_name("data", &worksheets).is_err());
+        assert!(super::validate_worksheet_name("bad/name", &worksheets).is_err());
+        assert!(super::validate_worksheet_name("Report", &worksheets).is_ok());
+    }
+
+    #[test]
+    fn merge_and_clear_remove_interior_domain_values() {
+        let mut state = state();
+        state
+            .values
+            .insert((0, 0, 0), CellValue::Text("anchor".to_owned()));
+        state
+            .values
+            .insert((0, 0, 1), CellValue::Text("interior".to_owned()));
+        merge(
+            &mut state,
+            Merge {
+                sheet: 0,
+                first_row: 0,
+                first_column: 0,
+                last_row: 0,
+                last_column: 1,
+            },
+        )
+        .unwrap();
+        assert!(state.values.contains_key(&(0, 0, 0)));
+        assert!(!state.values.contains_key(&(0, 0, 1)));
+        clear_range(&mut state, 0, 0, 0, 0, 0).unwrap();
+        assert!(!state.values.contains_key(&(0, 0, 0)));
+    }
+
+    #[test]
+    fn inserting_rows_moves_values_and_rewrites_formulas() {
+        let mut state = state();
+        state
+            .values
+            .insert((0, 0, 0), CellValue::Formula("=A2".to_owned()));
+        state
+            .values
+            .insert((0, 1, 0), CellValue::Text("moved".to_owned()));
+        insert_rows(&mut state, 0, 1, 1, "above").unwrap();
+        assert!(
+            matches!(state.values.get(&(0, 0, 0)), Some(CellValue::Formula(formula)) if formula == "=A3")
+        );
+        assert!(
+            matches!(state.values.get(&(0, 2, 0)), Some(CellValue::Text(value)) if value == "moved")
+        );
+    }
+
+    #[test]
+    fn clearing_worksheet_removes_its_domain_data() {
+        let mut state = state();
+        state
+            .values
+            .insert((0, 0, 0), CellValue::Text("value".to_owned()));
+        state.row_heights.insert((0, 0), 20.0);
+        clear_worksheet(&mut state, 0).unwrap();
+        assert!(state.values.is_empty());
+        assert!(state.row_heights.is_empty());
+    }
+}

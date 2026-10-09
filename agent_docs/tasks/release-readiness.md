@@ -56,7 +56,7 @@ bug-задачи; повторные задачи на те же исправл�
 | Template | Нет open_template/formula render option, typed replacements и serialизации repeating rows opened package | Template methods, `patch_xlsx`, src/lib.rs | engine/38–39 |
 | Typing | Runtime и `ruxcel.pyi` синхронизированы для `time`, `scanner.close`, `TableSpec.sort_by` и dataframe inputs; полная приёмка API остаётся в engine/40 и engine/43 | ruxcel.pyi, tests/e2e/typecheck | engine/40, 43 |
 | Приёмка | ZIP/XML test — простой text case; desktop результатов и baseline нет; save ошибки не по контракту | tests/e2e/installed/workbook.py:599; src/lib.rs:530 | engine/40, 46 |
-| Архитектура | IR содержит backend I/O и PyO3-dependent methods вопреки Implementation Requirements | WorkbookState impl, src/lib.rs:1885–2173 | tech-debt/07; engine/44 Q3 |
+| Архитектура | Python boundary ещё владеет path I/O, batch orchestration и Template workflow; final cutover не завершён | src/lib.rs path open, scan_batches, Template | tech-debt/07, 18, 19; engine/44 Q3 |
 
 Источники: [runtime](../../src/lib.rs), [stubs](../../ruxcel.pyi),
 [API tests](../../tests/e2e/installed/workbook.py),

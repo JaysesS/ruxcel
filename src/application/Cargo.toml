@@ -1,0 +1,10 @@
+[package]
+name = "ruxcel-application"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "mod.rs"
+
+[dependencies]
+ruxcel-domain = { path = "../domain" }
