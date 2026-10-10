@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 mod batch;
-pub use batch::{BatchCellData, BatchRowsData};
 use batch::scan_batch_rows;
+pub use batch::{BatchCellData, BatchRowsData};
 
 use crate::patcher::patch_xlsx;
 
@@ -13,7 +13,9 @@ use rust_xlsxwriter::{
     Color as XlsxColor, Format, Formula, Table, TableColumn, TableFunction, Url,
     Workbook as XlsxWorkbook, XlsxError,
 };
-use ruxcel_application::workbook_service::{BatchReader, BatchScanConfig, OpenedWorkbook, WorkbookCodec, WorkbookLoadLimits};
+use ruxcel_application::workbook_service::{
+    BatchReader, BatchScanConfig, OpenedWorkbook, WorkbookCodec, WorkbookLoadLimits,
+};
 use ruxcel_domain::formulas::translate_relative;
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::styles::{
@@ -2670,5 +2672,87 @@ impl BatchReader for OoxmlBatchReader {
             closed,
             sender,
         )
+    }
+}
+
+impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
+    fn has_origin(&self) -> bool {
+        self.origin.is_some()
+    }
+
+    fn formula_patches(&self) -> Vec<((usize, usize, usize), String)> {
+        self.patches
+            .iter()
+            .filter_map(|(position, value)| match value {
+                CellValue::Formula(formula) => Some((*position, formula.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn prepare_template(&mut self, state: &mut WorkbookState, sheets: &HashSet<usize>) {
+        self.template_clears = state
+            .values
+            .keys()
+            .chain(state.source_styles.keys())
+            .filter(|(sheet, ..)| sheets.contains(sheet))
+            .copied()
+            .collect();
+        let source_styles = state
+            .source_styles
+            .iter()
+            .filter(|((sheet, ..), _)| sheets.contains(sheet))
+            .map(|(position, style)| (*position, style.clone()))
+            .collect::<Vec<_>>();
+        state.styles.extend(source_styles);
+    }
+
+    fn repeat_block(
+        &mut self,
+        block: &ruxcel_domain::template::TemplateBlock,
+        count: usize,
+    ) -> Result<(), String> {
+        self.patches = ruxcel_domain::template::repeat_entries(
+            std::mem::take(&mut self.patches),
+            block,
+            count,
+        )?;
+        self.clears =
+            ruxcel_domain::template::repeat_set(std::mem::take(&mut self.clears), block, count)?;
+        Ok(())
+    }
+
+    fn exceeds_bounds(
+        &self,
+        block: &ruxcel_domain::template::TemplateBlock,
+        count: usize,
+    ) -> Result<bool, String> {
+        let exceeds = |row| {
+            row > block.last_row
+                && ruxcel_domain::template::shifted_row(block, row, count)
+                    .is_ok_and(|row| row >= 1_048_576)
+        };
+        Ok(self
+            .patches
+            .keys()
+            .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row))
+            || self
+                .clears
+                .iter()
+                .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row)))
+    }
+
+    fn insert_patch(&mut self, position: (usize, usize, usize), value: CellValue) {
+        self.patches.insert(position, value);
+    }
+
+    fn finish_template(&mut self, state: &WorkbookState, sheets: &HashSet<usize>) {
+        self.patches.extend(
+            state
+                .values
+                .iter()
+                .filter(|((sheet, ..), _)| sheets.contains(sheet))
+                .map(|(position, value)| (*position, value.clone())),
+        );
     }
 }

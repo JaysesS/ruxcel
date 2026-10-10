@@ -1,7 +1,7 @@
 # 07: Согласовать и обеспечить независимость Workbook IR
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 19
 
 ## Context
@@ -62,9 +62,9 @@ reader/writer. `application` зависит от domain и портов; ада�
 
 - [x] Решение о сроке записано в spec и release gate, без молчаливого
   объявления нынешней структуры соответствующей Clean Architecture.
-- [ ] Если требование сохранено для v1: domain/IR проверяются без PyO3 и
+- [x] Если требование сохранено для v1: domain/IR проверяются без PyO3 и
   конкретных reader/writer; adapters преобразуют внешние входы и ошибки.
-- [ ] Рефакторинг сохраняет публичное поведение и проходит существующие
+- [x] Рефакторинг сохраняет публичное поведение и проходит существующие
   применимые проверки; speculative абстракции не добавляются.
 
 ## Notes
@@ -76,3 +76,9 @@ domain/IR.
 
 Решение владельца от 2026-09-20: рефакторинг независимого Workbook IR обязателен
 до первого production-релиза; см. [ADR-0006](../../../adr/0006-independent-workbook-ir-before-first-release.md).
+
+## Answer
+
+Инкременты 14–19 завершены. Domain/IR и application проверяются без PyO3,
+а PyO3 boundary делегирует public scenarios application service; OOXML и
+filesystem остаются adapter-реализациями портов.

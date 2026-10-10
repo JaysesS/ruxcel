@@ -1,7 +1,7 @@
 # 19: Завершить переключение на независимый Workbook IR
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 18
 
 ## Context
@@ -20,8 +20,14 @@ Blocked by: 18
 
 - [x] Domain/IR собираются и тестируются без PyO3 и конкретных reader/writer.
 - [x] В adapters нет domain rules, а OOXML/filesystem не используют PyO3.
-- [ ] Python API использует только application-сценарии и преобразование
+- [x] Python API использует только application-сценарии и преобразование
   внешних типов/ошибок.
-- [ ] Нет legacy `WorkbookState`/read/write пути в `lib.rs`.
-- [ ] Применимые Rust, typecheck, e2e и lint проверки проходят; 07 обновлена
+- [x] Нет legacy `WorkbookState`/read/write пути в `lib.rs`.
+- [x] Применимые Rust, typecheck, e2e и lint проверки проходят; 07 обновлена
   как resolved с ссылками на выполненные инкременты.
+
+## Answer
+
+PyO3 `Template::render` делегирует application scenario; domain формульная
+проверка и OOXML provenance разделены через port. Проверены Rust crates,
+установленные sdist/wheel e2e и `make lint`.

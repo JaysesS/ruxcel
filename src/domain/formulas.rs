@@ -1,4 +1,53 @@
 use super::error::DomainError;
+use super::template::TemplateBlock;
+
+pub fn references_rows(
+    formula: &str,
+    formula_sheet: usize,
+    block: &TemplateBlock,
+    worksheets: &[String],
+) -> bool {
+    let bytes = formula.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'"' {
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == b'"' {
+                    index += 1;
+                    if bytes.get(index) != Some(&b'"') {
+                        break;
+                    }
+                }
+                index += 1;
+            }
+            continue;
+        }
+        let (prefix, sheet) = worksheet_prefix(&formula[index..], worksheets)
+            .map(|(prefix, sheet)| {
+                (
+                    prefix.len(),
+                    worksheets
+                        .iter()
+                        .position(|name| name.eq_ignore_ascii_case(sheet)),
+                )
+            })
+            .unwrap_or((0, Some(formula_sheet)));
+        if let Some((end, start, finish)) = a1_reference(bytes, index + prefix) {
+            if sheet == Some(block.sheet)
+                && formula[start..finish]
+                    .parse::<usize>()
+                    .is_ok_and(|row| (block.first_row + 1..=block.last_row + 1).contains(&row))
+            {
+                return true;
+            }
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    false
+}
 
 pub fn shift_rows(
     formula: &str,

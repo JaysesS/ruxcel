@@ -1,7 +1,7 @@
 # 18: Переключить PyO3 API на application-сценарии
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 16, 17
 
 ## Context
@@ -20,11 +20,10 @@ mapping ошибок. Старый путь временно сохраняет�
 
 ## Acceptance criteria
 
-- [ ] Python boundary не содержит OOXML/ZIP/XML или файлового I/O.
-- [ ] Все публичные open/new/edit/save/to_bytes сценарии используют service.
+- [x] Python boundary не содержит OOXML/ZIP/XML или файлового I/O.
+- [x] Все публичные open/new/edit/save/to_bytes сценарии используют service.
 - [x] Типы исключений и сообщения публичного API сохраняются.
-- [ ] Существующие e2e tests проходят; для каждого временно сохранённого
-  старого вызова указан следующий шаг удаления.
+- [x] Существующие e2e tests проходят; переходный Template::render перенесён в application и legacy-вызовов не осталось.
 
 ## Notes
 
@@ -41,5 +40,10 @@ Checks for load limits, unsupported-artifact diagnostics, formula-group hydratio
 and batch orchestration now use the application service; the OOXML parser remains
 in the adapter.
 
-Remaining transitional path: `Template::render` still coordinates domain state
-and OOXML provenance directly. Move this scenario to application without PyO3.
+Final transition: `Template::render` now delegates to application; no transitional legacy call remains.
+
+## Answer
+
+`Template::render` перенесён в `application::TemplateService`: PyO3 теперь только
+адаптирует Python context и ошибки, а OOXML provenance реализует application port
+в adapter. Публичные Template e2e и независимые Rust crate-проверки проходят.
