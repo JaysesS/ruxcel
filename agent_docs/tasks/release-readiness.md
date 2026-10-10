@@ -111,10 +111,10 @@ benchmark-методик и ZIP policy.
    Range/WriteBlock, Table и Template; синхронизировать stubs и примеры.
    Сохранить немедленную видимость и валидацию операций. Optional scalar
    coalescing не заменяет обязательные lazy style-blocks.
-4. **Собрать пользовательскую документацию.** Выполнить
+4. **Собрать пользовательскую документацию.** Статический API Reference
    [tech-debt/09](tech-debt/issues/09-build-generated-api-docs.md) на основе
-   готовых docstrings [tech-debt/01](tech-debt/issues/01-public-stub-docstrings.md), затем
-   [tech-debt/10](tech-debt/issues/10-write-user-docs-and-examples.md).
+   docstrings [tech-debt/01](tech-debt/issues/01-public-stub-docstrings.md) готов; затем
+   выполнить [tech-debt/10](tech-debt/issues/10-write-user-docs-and-examples.md).
    Локальная docs build не добавлена в Blocked by для PyPI-релиза; публичная
    публикация сайта ожидает шага 7.
 5. **Пройти общую приёмку 40 и ручную 46.** Полная автоматическая матрица на

@@ -116,6 +116,17 @@ make test
 и `adapters`, затем Python e2e-тесты, включая сборку и установку wheel/sdist
 в чистое окружение.
 
+### Документация
+
+```bash
+uv sync --group docs --no-install-project
+make docs
+```
+
+`make docs` проверяет docstrings публичного API и создаёт автономный статический
+сайт в `site/`. Для локального preview: `uv run mkdocs serve`. Rust-extension
+для сборки документации не нужен.
+
 ### Полезные локальные действия
 
 ```bash

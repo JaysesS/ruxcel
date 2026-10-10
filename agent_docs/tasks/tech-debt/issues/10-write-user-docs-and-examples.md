@@ -2,16 +2,16 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 09
+Blocked by: none
 
 ## Goal
 
 Написать English-only пользовательскую документацию Ruxcel, которая проводит
 читателя от установки до создания, чтения, редактирования и шаблонизации XLSX.
 
-## Blockers
+## Prerequisite
 
-- [tech-debt/09: Каркас генерируемой API-документации](09-build-generated-api-docs.md).
+- [tech-debt/09: Каркас генерируемой API-документации](09-build-generated-api-docs.md) — resolved.
 
 ## Agreed
 

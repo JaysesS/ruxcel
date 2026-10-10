@@ -1,7 +1,7 @@
 # 09: Собрать каркас генерируемой API-документации
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## Goal
@@ -46,3 +46,7 @@ Blocked by: none
   return values и declared exceptions из `ruxcel.pyi`.
 - Удаление обязательного public docstring делает `make docs` неуспешной.
 - Сборка не требует импорта собранного Rust/PyO3 extension.
+
+## Answer
+
+Добавлен локальный MkDocs/Material сайт с одной API Reference page, поиском, навигацией и копированием code blocks. mkdocstrings-python строит сигнатуры и Google-style описания из `ruxcel.pyi`; временный stub-package создаётся при сборке без импорта Rust extension. `make docs` сначала проверяет docstrings публичных классов, enum members, callable и properties, затем выполняет `mkdocs build --strict`. Перегрузки методов отображаются с исходными сигнатурами. Сборка в отдельном окружении без установленного `ruxcel` прошла; HTML, CSS, JS и поисковый индекс находятся в `site/`.
