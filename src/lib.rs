@@ -4214,7 +4214,13 @@ fn sort_table_rows(state: &mut WorkbookSession, table: &TableData) -> PyResult<(
             .collect::<Vec<_>>();
         let styles = rows
             .iter()
-            .map(|(row, _)| state.styles.remove(&(table.sheet, *row, column)))
+            .map(|(row, _)| {
+                let position = (table.sheet, *row, column);
+                state
+                    .styles
+                    .remove(&position)
+                    .or_else(|| state.source_styles.get(&position).cloned())
+            })
             .collect::<Vec<_>>();
         let patches = rows
             .iter()
@@ -4241,7 +4247,10 @@ fn sort_table_rows(state: &mut WorkbookSession, table: &TableData) -> PyResult<(
             if let Some(value) = values[index].clone() {
                 state.values.insert(position, value);
             }
-            if let Some(style) = styles[index].clone() {
+            if let Some(style) = styles[index]
+                .clone()
+                .or_else(|| state.ooxml.origin.as_ref().map(|_| default_style()))
+            {
                 state.styles.insert(position, style);
             }
             if let Some(value) = patches[index].clone() {
@@ -4255,6 +4264,15 @@ fn sort_table_rows(state: &mut WorkbookSession, table: &TableData) -> PyResult<(
             }
             if clears[index] {
                 state.ooxml.clears.insert(position);
+            }
+            if state.ooxml.origin.is_some() {
+                if let Some(value) = values[index].clone() {
+                    state.ooxml.patches.insert(position, value);
+                    state.ooxml.clears.remove(&position);
+                } else {
+                    state.ooxml.patches.remove(&position);
+                    state.ooxml.clears.insert(position);
+                }
             }
         }
     }

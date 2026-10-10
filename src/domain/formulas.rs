@@ -167,6 +167,15 @@ pub fn translate_relative(
     let mut output = String::with_capacity(formula.len());
     let mut index = 0;
     while index < bytes.len() {
+        if !bytes[index].is_ascii() {
+            let character = formula[index..]
+                .chars()
+                .next()
+                .expect("valid UTF-8 boundary");
+            output.push(character);
+            index += character.len_utf8();
+            continue;
+        }
         if bytes[index] == b'"' {
             let start = index;
             index += 1;
@@ -352,7 +361,16 @@ fn a1_reference(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::shift_rows;
+    use super::{shift_rows, translate_relative};
+
+    #[test]
+    fn translates_shared_formula_with_utf8_sheet_name() {
+        assert_eq!(
+            translate_relative(r#"='Лист'!B1+"текст A1"+$C$2"#, 0, 1).unwrap(),
+            r#"='Лист'!C1+"текст A1"+$C$2"#
+        );
+        assert_eq!(translate_relative("=A1+$B2", 1, 1).unwrap(), "=B2+$B3");
+    }
 
     #[test]
     fn shifts_relative_and_qualified_a1_references() {

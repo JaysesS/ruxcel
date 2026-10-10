@@ -34,3 +34,10 @@
 
 Полный Style/API scope остаётся в Excel Engine; bug-задачи исправляют
 подтверждённые нарушения уже существующих путей без повторного выбора scope.
+
+## Новые ошибки ревью 2026-10-10
+
+- [23: scan_batches теряет anchor shared formula вне выбранных колонок](issues/23-scan-shared-formula-outside-selected-columns.md) — resolved; исправлено и проверено через публичный API.
+- [24: Shared formula с UTF-8 вызывает panic](issues/24-shared-formula-utf8.md) — resolved; исправлено и проверено через публичный API.
+- [25: Сортировка открытой Excel Table оставляет direct styles на старых строках](issues/25-opened-table-sort-keeps-direct-styles.md) — resolved; исправлено и проверено через публичный API.
+- [26: Параллельные save одного пути используют общий временный файл](issues/26-concurrent-save-temp-file.md) — resolved; уникальные временные файлы и конкурентная запись проверены Rust-тестами.

@@ -96,19 +96,17 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                         .ok_or_else(|| "scan_batches: cell without reference".to_owned())?;
                     let (_row, column) =
                         cell_position(&reference).map_err(|error| error.to_string())?;
-                    if (start_column..=end_column).contains(&column) {
-                        current_cell = Some(XmlCell {
-                            row: _row,
-                            column,
-                            kind: xml_event_attribute(&event, b"t"),
-                            style: xml_event_attribute(&event, b"s")
-                                .and_then(|value| value.parse().ok()),
-                            value: String::new(),
-                            formula: None,
-                            shared_index: None,
-                            text_target: None,
-                        });
-                    }
+                    current_cell = Some(XmlCell {
+                        row: _row,
+                        column,
+                        kind: xml_event_attribute(&event, b"t"),
+                        style: xml_event_attribute(&event, b"s")
+                            .and_then(|value| value.parse().ok()),
+                        value: String::new(),
+                        formula: None,
+                        shared_index: None,
+                        text_target: None,
+                    });
                 }
                 b"f" => {
                     text_target = Some(event.name().as_ref().to_vec());
@@ -158,15 +156,25 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 b"f" | b"v" | b"t" => text_target = None,
                 b"c" => {
                     if let Some(cell) = current_cell.take() {
-                        let value = xml_batch_cell(
-                            cell,
-                            &shared_strings,
-                            &date_styles,
-                            date_1904,
-                            &mut shared_formulas,
-                        )?;
-                        if let Some(row) = &mut current_row {
-                            row.insert(value.0, value.1);
+                        let selected = (start_column..=end_column).contains(&cell.column);
+                        let shared_anchor = cell.shared_index.is_some()
+                            && cell
+                                .formula
+                                .as_ref()
+                                .is_some_and(|formula| !formula.is_empty());
+                        if selected || shared_anchor {
+                            let value = xml_batch_cell(
+                                cell,
+                                &shared_strings,
+                                &date_styles,
+                                date_1904,
+                                &mut shared_formulas,
+                            )?;
+                            if selected {
+                                if let Some(row) = &mut current_row {
+                                    row.insert(value.0, value.1);
+                                }
+                            }
                         }
                     }
                 }

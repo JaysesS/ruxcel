@@ -110,10 +110,10 @@ Linux-wheel с тегом `linux_*` предназначен для устано
 
 ```bash
 make test
-cargo test --lib --no-default-features --locked
 ```
 
-`make test` запускает Python e2e-тесты, включая сборку и установку wheel/sdist
+`make test` запускает Rust unit-тесты корневого crate, `domain`, `application`
+и `adapters`, затем Python e2e-тесты, включая сборку и установку wheel/sdist
 в чистое окружение.
 
 ### Полезные локальные действия

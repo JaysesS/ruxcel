@@ -32,4 +32,9 @@
 - [08: Спроектировать генерируемую пользовательскую документацию](issues/08-design-generated-api-docs.md) — resolved; результат: 09 и 10.
 - [11: Синхронизировать план пользовательской документации](issues/11-sync-generated-docs-plan.md) — resolved.
 
-Аудиты 03 и 05 сохранены как история; актуальное состояние отражает аудит 06.
+Аудиты 03, 05 и 06 сохранены как история; новые находки перечислены ниже.
+
+## Новые задачи ревью 2026-10-10
+
+- [20: Общий test gate не запускает Rust unit-тесты внутренних crates](issues/20-run-all-rust-tests-in-common-gate.md) — resolved; make test запускает все четыре Rust crates и Python e2e.
+- [21: Вынести сортировку Excel Table из Python-адаптера](issues/21-move-excel-table-sort-out-of-python-adapter.md) — ready-for-agent; bug-fixes/25 resolved, зависимость снята.

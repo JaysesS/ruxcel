@@ -644,6 +644,36 @@ def test_editing_shared_formula_materializes_the_group() -> None:
     assert reopened.cell("A2").number == 3
 
 
+def test_shared_formula_with_utf8_sheet_name_reads_and_materializes() -> None:
+    for sheet_name in ("Лист", "Report"):
+        source = ruxcel.Workbook.new()
+        worksheet = source.add_worksheet(sheet_name)
+        worksheet.write("A1", formula=f"='{sheet_name}'!C1")
+        worksheet.write("B1", formula=f"='{sheet_name}'!D1")
+        shared = _replace_sheet_xml(
+            source.to_bytes(),
+            lambda xml, sheet_name=sheet_name: xml.replace(
+                f"<f>'{sheet_name}'!C1</f>",
+                f"<f t=\"shared\" ref=\"A1:B1\" si=\"0\">'{sheet_name}'!C1</f>",
+            ).replace(f"<f>'{sheet_name}'!D1</f>", '<f t="shared" si="0"/>'),
+        )
+
+        read = ruxcel.Workbook.open_read_bytes(shared).worksheet(sheet_name)
+        assert read.cell("B1").formula.expression == f"='{sheet_name}'!D1"
+        with ruxcel.scan_batches(
+            shared,
+            sheet=sheet_name,
+            config=ruxcel.BatchConfig(start_column="B", end_column="B"),
+        ) as batches:
+            assert next(batches).rows[0][0].formula == f"='{sheet_name}'!D1"
+
+        edited = ruxcel.Workbook.open_edit_bytes(shared)
+        edited.worksheet(sheet_name).write("B1", number=5)
+        reopened = ruxcel.Workbook.open_read_bytes(edited.to_bytes()).worksheet(sheet_name)
+        assert reopened.cell("A1").formula.expression == f"='{sheet_name}'!C1"
+        assert reopened.cell("B1").number == 5
+
+
 def test_insert_rows_updates_a1_references() -> None:
     workbook = ruxcel.Workbook.new()
     report = workbook.add_worksheet("Report")
@@ -908,6 +938,35 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
     assert table.spec.range == "A1:B5"
     with ZipFile(BytesIO(workbook.to_bytes())) as archive:
         assert b'totalsRowShown="1"' in archive.read("xl/tables/table1.xml")
+
+
+def test_opened_table_sort_moves_direct_styles_with_formula_and_link() -> None:
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write_matrix(
+        "A1",
+        [["Rank", "Note"], [2, "first"], [1, "second"], [2, "third"]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
+    worksheet.write("B2", formula="=1", style=ruxcel.Style(font=ruxcel.Font(bold=True)))
+    worksheet.write("B3", link="https://example.com")
+
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    report = edited.worksheet("Report")
+    table = report.table("Sales")
+    spec = table.spec
+    spec.sort_by = [ruxcel.SortKey("Rank")]
+    edited.commit()
+    table.apply_spec(spec)
+
+    reopened = ruxcel.Workbook.open_read_bytes(edited.to_bytes()).worksheet("Report")
+    for result in (report, reopened):
+        assert result.cell("A2").number == 1
+        assert result.cell("B2").link.url == "https://example.com"
+        assert result.cell("B2").style.font.bold is False
+        assert result.cell("A3").number == 2
+        assert result.cell("B3").formula.expression == "=1"
+        assert result.cell("B3").style.font.bold is True
 
 
 def test_excel_table_writes_all_totals_functions() -> None:
@@ -2057,6 +2116,39 @@ def test_scan_batches_preserves_gaps_and_link_metadata(tmp_path: Path) -> None:
     assert plain[1].rows[0][1].type is ruxcel.CellType.TEXT
     assert linked[0].rows[2][1].type is ruxcel.CellType.LINK
     assert linked[0].rows[2][1].link.url == "https://example.com"
+
+
+def test_scan_batches_resolves_shared_anchor_outside_selected_columns() -> None:
+    source = ruxcel.Workbook.new()
+    worksheet = source.add_worksheet("Report")
+    worksheet.write("A1", formula="=C1")
+    worksheet.write("B1", formula="=D1")
+    worksheet.write("B2", text="tail")
+    shared = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace(
+            "<f>C1</f>", '<f t="shared" ref="A1:B1" si="0">C1</f>'
+        ).replace("<f>D1</f>", '<f t="shared" si="0"/>'),
+    )
+
+    with ruxcel.scan_batches(
+        shared,
+        sheet="Report",
+        config=ruxcel.BatchConfig(start_column="B", end_column="B", batch_size=1),
+    ) as batches:
+        selected = list(batches)
+    with ruxcel.scan_batches(
+        shared, sheet="Report", config=ruxcel.BatchConfig(end_column="B")
+    ) as batches:
+        complete = list(batches)
+
+    assert len(selected) == 2
+    assert [batch.start_row for batch in selected] == [1, 2]
+    assert [len(batch.rows[0]) for batch in selected] == [1, 1]
+    assert selected[0].rows[0][0].formula == "=D1"
+    assert selected[1].rows[0][0].value == "tail"
+    assert complete[0].rows[0][0].formula == "=C1"
+    assert complete[0].rows[0][1].formula == "=D1"
 
 
 def test_scan_batches_reads_formula_and_closes_early() -> None:
