@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -31,6 +30,7 @@ use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
 use ruxcel_adapters::filesystem::FileSystemStorage;
 use ruxcel_adapters::ooxml::{self, DeletedTable, OoxmlBatchReader, OoxmlCodec, OoxmlMetadata};
+use ruxcel_application::table_sort_service::TableSortService;
 use ruxcel_application::template_service::{TemplateContext, TemplateService};
 use ruxcel_application::workbook_service::{
     BatchScan, BatchScanConfig, BatchScanSource, OpenedWorkbook, WorkbookLoadLimits,
@@ -4095,188 +4095,9 @@ fn apply_table_column_formats(
     }
 }
 
-#[derive(Clone)]
-enum SortValue {
-    Blank,
-    Text(String),
-    Number(f64),
-    Boolean(bool),
-    Date((i32, u8, u8)),
-    DateTime((i32, u8, u8, u8, u8, u8, u32)),
-}
-
-fn table_sort_value(value: Option<&CellValue>) -> PyResult<SortValue> {
-    Ok(match value {
-        None | Some(CellValue::Blank) => SortValue::Blank,
-        Some(CellValue::Text(value)) => SortValue::Text(value.clone()),
-        Some(CellValue::Number(value)) => SortValue::Number(*value),
-        Some(CellValue::Boolean(value)) => SortValue::Boolean(*value),
-        Some(CellValue::Date(value)) => SortValue::Date((value.year, value.month, value.day)),
-        Some(CellValue::DateTime(value)) => SortValue::DateTime((
-            value.date.year,
-            value.date.month,
-            value.date.day,
-            value.hour,
-            value.minute,
-            value.second,
-            value.microsecond,
-        )),
-        Some(CellValue::Formula(_) | CellValue::Error(_) | CellValue::Link(_)) => {
-            return Err(PyValueError::new_err(
-                "ExcelTable.apply_spec: Formula, Error, and Link cannot be sort keys",
-            ));
-        }
-    })
-}
-
-fn compare_table_sort_values(left: &SortValue, right: &SortValue) -> PyResult<CmpOrdering> {
-    Ok(match (left, right) {
-        (SortValue::Blank, SortValue::Blank) => CmpOrdering::Equal,
-        (SortValue::Blank, _) => CmpOrdering::Greater,
-        (_, SortValue::Blank) => CmpOrdering::Less,
-        (SortValue::Text(left), SortValue::Text(right)) => left.cmp(right),
-        (SortValue::Number(left), SortValue::Number(right)) => left.total_cmp(right),
-        (SortValue::Boolean(left), SortValue::Boolean(right)) => left.cmp(right),
-        (SortValue::Date(left), SortValue::Date(right)) => left.cmp(right),
-        (SortValue::DateTime(left), SortValue::DateTime(right)) => left.cmp(right),
-        _ => {
-            return Err(PyValueError::new_err(
-                "ExcelTable.apply_spec: sort key values must have one type",
-            ));
-        }
-    })
-}
-
 fn sort_table_rows(state: &mut WorkbookSession, table: &TableData) -> PyResult<()> {
-    if table.sort_by.is_empty() {
-        return Ok(());
-    }
-    let sort_keys = table
-        .sort_by
-        .iter()
-        .map(|key| match &key.column {
-            SortColumn::Header(header) => table
-                .headers
-                .iter()
-                .position(|candidate| candidate == header)
-                .map(|column| (table.first_column + column, key.descending))
-                .ok_or_else(|| PyValueError::new_err("ExcelTable.apply_spec: unknown sort column")),
-            SortColumn::Index(index) => index
-                .checked_sub(1)
-                .filter(|index| *index < table.headers.len())
-                .map(|index| (table.first_column + index, key.descending))
-                .ok_or_else(|| {
-                    PyValueError::new_err("ExcelTable.apply_spec: sort index is out of bounds")
-                }),
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    let mut rows = (table.first_row + 1..=table_body_last_row(table))
-        .map(|row| {
-            let keys = sort_keys
-                .iter()
-                .map(|(column, _)| table_sort_value(state.values.get(&(table.sheet, row, *column))))
-                .collect::<PyResult<Vec<_>>>()?;
-            Ok((row, keys))
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    for index in 1..rows.len() {
-        let mut current = index;
-        while current > 0 {
-            let mut order = CmpOrdering::Equal;
-            for ((left, right), (_, descending)) in rows[current]
-                .1
-                .iter()
-                .zip(&rows[current - 1].1)
-                .zip(&sort_keys)
-            {
-                order = compare_table_sort_values(left, right)?;
-                if order != CmpOrdering::Equal {
-                    if *descending
-                        && !matches!(left, SortValue::Blank)
-                        && !matches!(right, SortValue::Blank)
-                    {
-                        order = order.reverse();
-                    }
-                    break;
-                }
-            }
-            if order != CmpOrdering::Less {
-                break;
-            }
-            rows.swap(current - 1, current);
-            current -= 1;
-        }
-    }
-    for column in table.first_column..=table.last_column {
-        let values = rows
-            .iter()
-            .map(|(row, _)| state.values.remove(&(table.sheet, *row, column)))
-            .collect::<Vec<_>>();
-        let styles = rows
-            .iter()
-            .map(|(row, _)| {
-                let position = (table.sheet, *row, column);
-                state
-                    .styles
-                    .remove(&position)
-                    .or_else(|| state.source_styles.get(&position).cloned())
-            })
-            .collect::<Vec<_>>();
-        let patches = rows
-            .iter()
-            .map(|(row, _)| state.ooxml.patches.remove(&(table.sheet, *row, column)))
-            .collect::<Vec<_>>();
-        let formula_caches = rows
-            .iter()
-            .map(|(row, _)| state.formula_caches.remove(&(table.sheet, *row, column)))
-            .collect::<Vec<_>>();
-        let formula_cache_absent = rows
-            .iter()
-            .map(|(row, _)| {
-                state
-                    .formula_cache_absent
-                    .remove(&(table.sheet, *row, column))
-            })
-            .collect::<Vec<_>>();
-        let clears = rows
-            .iter()
-            .map(|(row, _)| state.ooxml.clears.remove(&(table.sheet, *row, column)))
-            .collect::<Vec<_>>();
-        for (index, _) in rows.iter().enumerate() {
-            let position = (table.sheet, table.first_row + 1 + index, column);
-            if let Some(value) = values[index].clone() {
-                state.values.insert(position, value);
-            }
-            if let Some(style) = styles[index]
-                .clone()
-                .or_else(|| state.ooxml.origin.as_ref().map(|_| default_style()))
-            {
-                state.styles.insert(position, style);
-            }
-            if let Some(value) = patches[index].clone() {
-                state.ooxml.patches.insert(position, value);
-            }
-            if let Some(value) = formula_caches[index].clone() {
-                state.formula_caches.insert(position, value);
-            }
-            if formula_cache_absent[index] {
-                state.formula_cache_absent.insert(position);
-            }
-            if clears[index] {
-                state.ooxml.clears.insert(position);
-            }
-            if state.ooxml.origin.is_some() {
-                if let Some(value) = values[index].clone() {
-                    state.ooxml.patches.insert(position, value);
-                    state.ooxml.clears.remove(&position);
-                } else {
-                    state.ooxml.patches.remove(&position);
-                    state.ooxml.clears.insert(position);
-                }
-            }
-        }
-    }
-    Ok(())
+    TableSortService::sort(&mut state.state, &mut state.ooxml, table)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 fn shift_formula_rows(
@@ -5114,10 +4935,6 @@ fn cell_reference(row: usize, column: usize) -> String {
 
 fn cell_range_reference(table: &TableData) -> String {
     ooxml::cell_range_reference(table)
-}
-
-fn table_body_last_row(table: &TableData) -> usize {
-    table.last_row - usize::from(table.totals.is_some())
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 # 21: Вынести сортировку Excel Table из Python-адаптера
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: None
 
 ## What to build
@@ -24,9 +24,13 @@ bug-fixes/25 resolved: корректное поведение открытой 
 
 ## Acceptance criteria
 
-- [ ] Правила сортировки проверяются Rust unit-тестами без Python и OOXML.
-- [ ] Python API делегирует сортировку в application/domain и сохраняет типы
+- [x] Правила сортировки проверяются Rust unit-тестами без Python и OOXML.
+- [x] Python API делегирует сортировку в application/domain и сохраняет типы
   ошибок, порядок строк, direct styles, формулы и links.
-- [ ] E2E сортировки новой и открытой Table проходят без изменения контракта.
+- [x] E2E сортировки новой и открытой Table проходят без изменения контракта.
+
+## Answer
+
+Сортировка вынесена в `domain::table_sort` и вызывается через `application::table_sort_service`. OOXML-адаптер обновляет патчи открытой книги, а Python-слой делегирует вызов и преобразует ошибку в `ValueError`. Rust unit-тесты покрывают ключи сортировки и перенос значений, direct styles, формул, кэшей и links; Python E2E проверяет новый и открытый Workbook и отказ на формуле в ключе.
 
 ## Comments

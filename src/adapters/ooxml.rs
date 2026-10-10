@@ -111,6 +111,28 @@ pub struct OoxmlMetadata {
     pub template_clears: HashSet<(usize, usize, usize)>,
 }
 
+impl ruxcel_application::table_sort_service::TableSortMetadata for OoxmlMetadata {
+    fn prepare_sorted_rows(&mut self, state: &mut WorkbookState, table: &TableData) {
+        if self.origin.is_none() {
+            return;
+        }
+        let last_row = table.last_row - usize::from(table.totals.is_some());
+        for row in table.first_row + 1..=last_row {
+            for column in table.first_column..=table.last_column {
+                let position = (table.sheet, row, column);
+                state.styles.entry(position).or_insert_with(default_style);
+                if let Some(value) = state.values.get(&position).cloned() {
+                    self.patches.insert(position, value);
+                    self.clears.remove(&position);
+                } else {
+                    self.patches.remove(&position);
+                    self.clears.insert(position);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct TableMetadata {
     pub part: Option<String>,

@@ -37,4 +37,4 @@
 ## Новые задачи ревью 2026-10-10
 
 - [20: Общий test gate не запускает Rust unit-тесты внутренних crates](issues/20-run-all-rust-tests-in-common-gate.md) — resolved; make test запускает все четыре Rust crates и Python e2e.
-- [21: Вынести сортировку Excel Table из Python-адаптера](issues/21-move-excel-table-sort-out-of-python-adapter.md) — ready-for-agent; bug-fixes/25 resolved, зависимость снята.
+- [21: Вынести сортировку Excel Table из Python-адаптера](issues/21-move-excel-table-sort-out-of-python-adapter.md) — resolved; сортировка вынесена из Python-адаптера.

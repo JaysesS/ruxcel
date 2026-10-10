@@ -940,6 +940,26 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
         assert b'totalsRowShown="1"' in archive.read("xl/tables/table1.xml")
 
 
+def test_excel_table_sort_rejects_formula_key_without_mutation() -> None:
+    workbook = ruxcel.Workbook.new()
+    worksheet = workbook.add_worksheet("Report")
+    table = worksheet.write_matrix(
+        "A1",
+        [["Rank", "Note"], [1, "first"], [2, "second"]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
+    worksheet.write("A2", formula="=1")
+    spec = table.spec
+    spec.sort_by = [ruxcel.SortKey("Rank")]
+    workbook.commit()
+
+    with pytest.raises(ValueError, match="Formula, Error, and Link cannot be sort keys"):
+        table.apply_spec(spec)
+    assert worksheet.cell("A2").formula.expression == "=1"
+    assert worksheet.cell("B2").value == "first"
+    assert worksheet.cell("A3").number == 2
+
+
 def test_opened_table_sort_moves_direct_styles_with_formula_and_link() -> None:
     source = ruxcel.Workbook.new()
     worksheet = source.add_worksheet("Report")
