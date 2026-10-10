@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 02, 40, 45, tech-debt/04
+Blocked by: 02, 40, 45
 
 ## What to build
 
@@ -37,7 +37,7 @@ Blocked by: 02, 40, 45, tech-debt/04
 Добавлены package `description` и `readme` в Python и Cargo metadata; локально
 собран sdist. Проверка wheel в чистом окружении и публикация в TestPyPI требуют
 release build и доступа владельца к TestPyPI. Для первого релиза выбрана MIT;
-до публикации нужно добавить её текст в `LICENSE` и metadata дистрибутива.
+текст и metadata дистрибутива добавлены в [tech-debt/04](../../tech-debt/issues/04-add-mit-license.md).
 
 ## Ответы, необходимые для закрытия задачи
 

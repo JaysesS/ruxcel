@@ -28,7 +28,7 @@
 - [38: Template scalar rendering](issues/38-template-scalar-rendering.md) — resolved; Template entry points and safe formula rendering verified.
 - [39: Template repeating rows](issues/39-template-repeating-rows.md) — resolved; opened-package repeating rows and Link/style round-trip verified.
 - [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — ready-for-agent.
-- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — ready-for-agent.
+- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — ready-for-agent; MIT готова в tech-debt/04, остаются 40 и приёмка релиза.
 - [43: WorkbookDefaults и форматы semantic values](issues/43-workbook-defaults.md) — resolved; semantic format overrides and bytes round-trip verified.
 
 ## Ожидают выполнения человеком

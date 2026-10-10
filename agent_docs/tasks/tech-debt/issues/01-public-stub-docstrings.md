@@ -1,7 +1,7 @@
 # 01: Docstrings для публичных методов stub API
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Goal
 
@@ -41,3 +41,11 @@ Docstrings отсутствуют. Перечень Known facts выше ист�
 ## Downstream
 
 Задача разблокирует [09: каркас генерируемой API-документации](09-build-generated-api-docs.md).
+
+## Answer
+
+English Google-style docstrings добавлены для 27 публичных классов, 16 enum
+members и 153 объявлений callable/properties в `ruxcel.pyi`. Для
+`Worksheet.write` сохранён один общий docstring для semantic aliases.
+Публичные сигнатуры сверены с исходным `HEAD` и не изменены. Проверка Ruff
+и `make lint` прошли.

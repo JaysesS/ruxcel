@@ -7,6 +7,8 @@ name = "ruxcel"
 dynamic = ["version"]
 description = "Python library for creating, reading, and editing Excel workbooks"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 classifiers = [
     "Programming Language :: Python",

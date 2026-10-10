@@ -1,7 +1,7 @@
 # 04: Добавить MIT-лицензию
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 ## Goal
 
@@ -34,3 +34,10 @@ Status: ready-for-agent
 ### Решение владельца — 2026-09-20
 
 Q1: copyright notice для MIT License — `Copyright (c) 2026 Vladislav Olshansky`.
+
+## Answer
+
+Добавлен канонический текст MIT License с подтверждённым notice в `LICENSE`.
+Python metadata (`pyproject.toml`) и все Cargo manifests объявляют MIT.
+Проверены локально собранные wheel и sdist: оба содержат точный текст
+`LICENSE`, `License-Expression: MIT` и `License-File: LICENSE`.

@@ -2,16 +2,16 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 01
+Blocked by: none
 
 ## Goal
 
 Добавить локальную строгую сборку статического сайта Ruxcel с автоматически
 сгенерированным из `ruxcel.pyi` API Reference.
 
-## Blockers
+## Prerequisite
 
-- [tech-debt/01: Docstrings для публичных методов stub API](01-public-stub-docstrings.md).
+- [tech-debt/01: Docstrings для публичных методов stub API](01-public-stub-docstrings.md) — resolved.
 
 ## Agreed
 

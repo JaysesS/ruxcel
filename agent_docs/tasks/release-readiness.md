@@ -1,5 +1,9 @@
 # Ruxcel 0.1.0 — состояние после сверки 2026-09-13
 
+Обновление 2026-10-10: [tech-debt/01](tech-debt/issues/01-public-stub-docstrings.md)
+и [tech-debt/04](tech-debt/issues/04-add-mit-license.md) выполнены; шаги 4 и 6
+ниже актуализированы. Таблица и остальной аудит — срез 2026-09-13.
+
 До первого релиза остаётся реализация обещанных возможностей и исправление
 нарушений контракта, затем полная приёмка и упаковка. Прежнее состояние
 «осталось опубликовать» не подтверждается кодом. Scope ADR-0001, MIT, имя
@@ -79,7 +83,7 @@ benchmark-методик и ZIP policy.
 | --- | --- | --- |
 | Публичные сигнатуры | [47](excel-engine/issues/47-public-api-decisions.md) — resolved | Недостающий API и зависимая полная приёмка |
 | Ресурсный предел fill | [bug-fixes/17](bug-fixes/issues/17-range-fill-limit.md) — 1_000_000 ячеек на операцию | Безопасное исправление fill и engine/29 |
-| Правообладатель MIT | [tech-debt/04 Q1](tech-debt/issues/04-add-mit-license.md#q1--copyright-notice) — `Copyright (c) 2026 Vladislav Olshansky` | LICENSE и release metadata |
+| Правообладатель MIT | [tech-debt/04 Q1](tech-debt/issues/04-add-mit-license.md#q1--copyright-notice) — `Copyright (c) 2026 Vladislav Olshansky` | LICENSE и release metadata готовы |
 | Матрица сред | [45](excel-engine/issues/45-release-support-matrix.md) — resolved | Набор wheel/чистых установок и desktop Excel на Windows 11 |
 | Барьер выпуска | [44](excel-engine/issues/44-production-release-gate.md) — resolved | Политика регрессий, роль сравнений, независимый IR до 0.1.0 |
 | Методика измерений | [benchmarks/01](benchmarks/issues/01-write-benchmark-method.md), [02](benchmarks/issues/02-multisheet-io-benchmark-method.md), [ZIP policy](optimization/issues/03-zip-compression-policy.md) | Сравнительный runner и optional оптимизации |
@@ -98,7 +102,7 @@ benchmark-методик и ZIP policy.
    [bug-fixes/02](bug-fixes/issues/02-open-edit-write-cells-and-types.md)
    и [bug-fixes/03](bug-fixes/issues/03-open-edit-clear-then-write.md) решены;
    устойчивость editing обеспечена задачами 08 и 12.
-   Stub docstrings tech-debt/01 также не требуют нового решения.
+   Stub docstrings tech-debt/01 выполнены.
 2. **Завершить editing и сохранность данных.** После общей обработки XML/parts
    проверить clear/merge/layout, structural edits, Table/Pivot lifecycle,
    затем Template lifecycle. Исправления — в bug-fixes, приёмка возможностей —
@@ -107,9 +111,9 @@ benchmark-методик и ZIP policy.
    Range/WriteBlock, Table и Template; синхронизировать stubs и примеры.
    Сохранить немедленную видимость и валидацию операций. Optional scalar
    coalescing не заменяет обязательные lazy style-blocks.
-4. **Собрать пользовательскую документацию.** После
-   [tech-debt/01](tech-debt/issues/01-public-stub-docstrings.md) выполнить
-   [tech-debt/09](tech-debt/issues/09-build-generated-api-docs.md), затем
+4. **Собрать пользовательскую документацию.** Выполнить
+   [tech-debt/09](tech-debt/issues/09-build-generated-api-docs.md) на основе
+   готовых docstrings [tech-debt/01](tech-debt/issues/01-public-stub-docstrings.md), затем
    [tech-debt/10](tech-debt/issues/10-write-user-docs-and-examples.md).
    Локальная docs build не добавлена в Blocked by для PyPI-релиза; публичная
    публикация сайта ожидает шага 7.
@@ -117,8 +121,8 @@ benchmark-методик и ZIP policy.
    валидных fixtures; release baseline; desktop Excel без repair dialog,
    пересчёт Formula, refresh Pivot и fixture поведения insert_rows.
    Оформить решение/результат tech-debt/07. Каждый результат привязан к ревизии.
-6. **Подготовить артефакты 41.** Добавить подтверждённый MIT notice, собрать
-   wheel/sdist по матрице 45, проверить metadata/typing/README и чистую
+6. **Подготовить артефакты 41.** Подтверждённый MIT notice уже добавлен;
+   собрать wheel/sdist по матрице 45, проверить metadata/typing/README и чистую
    установку, затем TestPyPI. Пробную упаковку можно делать раньше, но закрыть
    41 можно только на итоговом candidate после приёмки.
 7. **Опубликовать 42 владельцем.** После 41 и принятых условий 44 — production

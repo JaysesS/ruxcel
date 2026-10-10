@@ -1,6 +1,7 @@
 [package]
 name = "ruxcel"
 version = "0.1.0"
+license = "MIT"
 description = "Python library for creating, reading, and editing Excel workbooks"
 readme = "README.md"
 edition = "2021"
