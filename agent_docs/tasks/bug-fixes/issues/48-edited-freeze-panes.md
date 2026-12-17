@@ -22,3 +22,5 @@ Blocked by: none
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+Из ревью [44](44-self-closing-sheet-data.md) на `4843fbe`. При `<pane xSplit="1" ySplit="1" state="split"/>` явный `freeze_panes(1,1)` оставляет `split`. Сохранение неизменённой панели по числу строк и колонок нужно отличать от явной замены. Проверить обе операции с одинаковыми координатами, разными состояниями и двумя сохранениями. На обычной frozen-панели B44 уже сохраняет исходные атрибуты при no-op.
