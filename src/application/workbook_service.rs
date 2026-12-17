@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc::{sync_channel, Receiver, SyncSender, TrySendError},
+    mpsc::{sync_channel, Receiver, RecvError, SyncSender, TrySendError},
     Arc,
 };
 use std::thread::JoinHandle;
@@ -290,18 +290,19 @@ pub trait BatchReader: Send + 'static {
 }
 
 pub struct BatchScan<T> {
-    receiver: Receiver<Result<T, String>>,
+    receiver: Option<Receiver<Result<T, String>>>,
     closed: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl<T> BatchScan<T> {
-    pub fn recv(&self) -> Result<Result<T, String>, std::sync::mpsc::RecvError> {
-        self.receiver.recv()
+    pub fn recv(&self) -> Result<Result<T, String>, RecvError> {
+        self.receiver.as_ref().ok_or(RecvError)?.recv()
     }
 
     pub fn close(&mut self) {
         self.closed.store(true, Ordering::Relaxed);
+        self.receiver = None;
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -357,7 +358,7 @@ impl<C, S: WorkbookStorage + Send + 'static> WorkbookService<C, S> {
             }
         });
         BatchScan {
-            receiver,
+            receiver: Some(receiver),
             closed,
             worker: Some(worker),
         }
@@ -368,7 +369,8 @@ impl<C, S: WorkbookStorage + Send + 'static> WorkbookService<C, S> {
 mod batch_tests {
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc::SyncSender;
+    use std::sync::mpsc::{channel, RecvError, Sender, SyncSender};
+    use std::time::Duration;
 
     use super::{BatchReader, BatchScanConfig, BatchScanSource, WorkbookService, WorkbookStorage};
 
@@ -386,7 +388,9 @@ mod batch_tests {
         }
     }
 
-    struct FakeBatchReader;
+    struct FakeBatchReader {
+        queued: Option<Sender<()>>,
+    }
 
     impl BatchReader for FakeBatchReader {
         type Batch = String;
@@ -401,7 +405,11 @@ mod batch_tests {
         ) -> Result<(), String> {
             sender
                 .send(String::from_utf8(bytes).map_err(|error| error.to_string()))
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            if let Some(queued) = &self.queued {
+                queued.send(()).unwrap();
+            }
+            Ok(())
         }
     }
 
@@ -418,7 +426,7 @@ mod batch_tests {
     #[test]
     fn batch_scan_reads_bytes_and_paths_through_ports() {
         let bytes = WorkbookService::new((), FakeStorage).start_batch_scan(
-            FakeBatchReader,
+            FakeBatchReader { queued: None },
             BatchScanSource::Bytes(b"from-bytes".to_vec()),
             "Data".to_owned(),
             config(),
@@ -426,12 +434,32 @@ mod batch_tests {
         assert_eq!(bytes.recv().unwrap().unwrap(), "from-bytes");
 
         let path = WorkbookService::new((), FakeStorage).start_batch_scan(
-            FakeBatchReader,
+            FakeBatchReader { queued: None },
             BatchScanSource::Path("source.xlsx".into()),
             "Data".to_owned(),
             config(),
         );
         assert_eq!(path.recv().unwrap().unwrap(), "from-path");
+    }
+
+    #[test]
+    fn closed_batch_scan_discards_queued_data_and_errors() {
+        for bytes in [b"queued".to_vec(), vec![0xff]] {
+            let (queued, ready) = channel();
+            let mut scan = WorkbookService::new((), FakeStorage).start_batch_scan(
+                FakeBatchReader {
+                    queued: Some(queued),
+                },
+                BatchScanSource::Bytes(bytes),
+                "Data".to_owned(),
+                config(),
+            );
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+
+            scan.close();
+
+            assert_eq!(scan.recv(), Err(RecvError));
+        }
     }
 }
 

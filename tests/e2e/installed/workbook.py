@@ -15003,6 +15003,67 @@ def test_scan_batches_reads_formula_and_closes_early() -> None:
         formula.value = "changed"  # type: ignore[misc]  # BatchCell is immutable
 
 
+def _two_batch_sources() -> tuple[bytes, bytes]:
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Data")
+    sheet.write("A1", text="first")
+    sheet.write("A2", text="second")
+    data = workbook.to_bytes()
+    invalid = _replace_sheet_xml(
+        data,
+        lambda xml: xml.replace('<c r="A2" t="s"><v>1</v></c>', '<c r="A2" t="s"><v>99</v></c>'),
+    )
+    return data, invalid
+
+
+@pytest.mark.parametrize("metadata", [False, True])
+@pytest.mark.parametrize("late_error", [False, True], ids=["data", "error"])
+def test_scan_batches_closed_iterator(metadata: bool, late_error: bool) -> None:
+    # Arrange
+    data, invalid = _two_batch_sources()
+    source = invalid if late_error else data
+    config = ruxcel.BatchConfig(end_column="A", batch_size=1, metadata=metadata)
+
+    # Act
+    with ruxcel.scan_batches(source, sheet="Data", config=config) as batches:
+        first = next(batches)
+        reopened = ruxcel.Workbook.open_read_bytes(data).worksheet("Data")
+        batches.close()
+        after_close = next(batches, None)
+        batches.close()
+        after_second_close = next(batches, None)
+    with ruxcel.scan_batches(source, sheet="Data", config=config) as context:
+        first_in_context = next(context)
+
+    # Assert
+    assert first.rows[0][0].value == first_in_context.rows[0][0].value == "first"
+    assert first.rows[0][0].value == reopened.cell("A1").value
+    assert after_close is None
+    assert after_second_close is None
+    assert next(context, None) is None
+
+
+@pytest.mark.parametrize("metadata", [False, True])
+def test_scan_batches_open_iterator_reports_late_error(metadata: bool) -> None:
+    # Arrange
+    data, invalid = _two_batch_sources()
+    config = ruxcel.BatchConfig(end_column="A", batch_size=1, metadata=metadata)
+
+    # Act
+    with ruxcel.scan_batches(data, sheet="Data", config=config) as batches:
+        values = [batch.rows[0][0].value for batch in batches]
+    with ruxcel.scan_batches(invalid, sheet="Data", config=config) as damaged:
+        first = next(damaged)
+
+        # Act / Assert
+        with pytest.raises(ValueError, match=r"^scan_batches: .*Data!A2.*shared string index"):
+            next(damaged)
+
+    # Assert
+    assert values == ["first", "second"]
+    assert first.rows[0][0].value == "first"
+
+
 def test_scan_batches_reads_date_systems() -> None:
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
