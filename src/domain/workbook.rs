@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use unicase::UniCase;
+
 use super::error::DomainError;
 use super::styles::StyleData;
 use super::values::{CachedValue, CellValue};
@@ -113,7 +115,7 @@ impl TableData {
             if header.is_empty() {
                 return Err(DomainError::new("header row must contain non-empty text"));
             }
-            if !names.insert(header.to_lowercase()) {
+            if !names.insert(UniCase::unicode(header.as_str())) {
                 return Err(DomainError::new("headers must be unique"));
             }
         }

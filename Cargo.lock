@@ -950,6 +950,9 @@ dependencies = [
 [[package]]
 name = "ruxcel-domain"
 version = "0.1.0"
+dependencies = [
+ "unicase",
+]
 
 [[package]]
 name = "ryu"
@@ -1117,6 +1120,12 @@ checksum = "2c9d3793400a45f954c52e73d068316d76b6f4e36977e3fcebb13a2721e80237"
 dependencies = [
  "crunchy",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-ident"

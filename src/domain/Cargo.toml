@@ -7,3 +7,6 @@ publish = false
 
 [lib]
 path = "mod.rs"
+
+[dependencies]
+unicase = "2.8"

@@ -997,6 +997,24 @@ def _table_parts(data: bytes) -> dict[str, bytes]:
         }
 
 
+def _assert_rejected_headers_preserve_data(
+    workbook: ruxcel.Workbook,
+    before: dict[str, bytes],
+    stock_headers: list[str],
+) -> None:
+    sheet = workbook.worksheet("Report")
+    assert sheet.cell("A2").number == 11
+    assert sheet.cell("B2").formula.cached_value == 42
+    assert [table.name for table in sheet.tables()] == ["Stock"]
+
+    workbook.commit()
+    saved = workbook.to_bytes()
+    assert _table_parts(saved) == before
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.cell("B2").formula.expression == "=6*7"
+    assert restored.table("Stock").spec.headers == stock_headers
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 @pytest.mark.parametrize(
     ("operation", "address", "headers", "reason"),
@@ -1004,6 +1022,9 @@ def _table_parts(data: bytes) -> dict[str, bytes]:
         ("write_matrix", "A1", ["Name", "name"], "unique"),
         ("write_dataframe", "A1", None, "unique"),
         ("add_table", "A1:B2", None, "unique"),
+        ("write_matrix", "A1", ["ΟΣ", "Οσ"], "unique"),
+        ("write_dataframe", "A1", ["Σ", "ς"], "unique"),
+        ("add_table", "A1:B2", ["ΟΣ", "Οσ"], "unique"),
         ("write_matrix", "A1", ["Name", ""], "non-empty"),
         ("write_dataframe", "A1", ["Name", ""], "non-empty"),
         ("add_table", "A1:B2", ["Name", ""], "non-empty"),
@@ -1046,15 +1067,7 @@ def test_excel_table_rejects_invalid_headers_before_writing(
     assert str(error.value).startswith(f"{operation}: Report!{address}:")
     assert sheet.cell("A1").value == "Имя"
     assert sheet.cell("B1").value == "имя"
-    assert sheet.cell("A2").number == 11
-    assert sheet.cell("B2").formula.cached_value == 42
-    assert [table.name for table in sheet.tables()] == ["Stock"]
-    workbook.commit()
-    saved = workbook.to_bytes()
-    assert _table_parts(saved) == before
-    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
-    assert restored.cell("B2").formula.expression == "=6*7"
-    assert restored.table("Stock").spec.headers == ["Item"]
+    _assert_rejected_headers_preserve_data(workbook, before, ["Item"])
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -1063,12 +1076,14 @@ def test_excel_table_rejects_invalid_headers_before_writing(
     [
         (["Name", "Name"], "A1:B2", "unique"),
         (["Имя", "имя"], "A1:B2", "unique"),
+        (["Σ", "ς"], "A1:B2", "unique"),
+        (["Straße", "STRASSE"], "A1:B2", "unique"),
         (["Value", ""], "A1:B2", "non-empty"),
         (None, "A1:C2", "width"),
         (None, "A1:A2", "width"),
         (["Value"], "A1:B2", "width"),
     ],
-    ids=["duplicate", "case", "empty", "expand", "shrink", "short"],
+    ids=["duplicate", "case", "sigma", "sharp_s", "empty", "expand", "shrink", "short"],
 )
 def test_excel_table_apply_spec_rejects_invalid_headers(
     opened: bool,
@@ -1104,14 +1119,27 @@ def test_excel_table_apply_spec_rejects_invalid_headers(
     assert table.spec.range == "A1:B2"
     assert sheet.cell("A1").value == "Value"
     assert sheet.cell("B1").value == "Amount"
-    assert sheet.cell("A2").number == 11
-    assert sheet.cell("B2").formula.cached_value == 42
-    workbook.commit()
+    _assert_rejected_headers_preserve_data(workbook, before, ["Value", "Amount"])
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_excel_table_preserves_distinct_unicode_headers(opened: bool) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    headers = ["i", "ı", "İ"]
+
+    # Act
+    sheet.write_matrix("A1", [[1, 2, 3]], table=ruxcel.TableSpec(headers=headers, name="Sales"))
     saved = workbook.to_bytes()
-    assert _table_parts(saved) == before
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
-    assert restored.cell("B2").formula.expression == "=6*7"
-    assert restored.table("Stock").spec.headers == ["Value", "Amount"]
+
+    # Assert
+    assert restored.table("Sales").spec.headers == headers
+    assert [restored.cell(cell).value for cell in ("A1", "B1", "C1")] == headers
+    definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table2.xml"])
+    columns = definition.findall("{*}tableColumns/{*}tableColumn")
+    assert [column.attrib["name"] for column in columns] == headers
 
 
 @pytest.mark.parametrize(

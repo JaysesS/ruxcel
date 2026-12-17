@@ -46,8 +46,14 @@ table=TableSpec(headers=[""], name="Sales", totals={"": "sum"}))`
 При создании Table сравнивались исходные строки с учётом регистра.
 `apply_spec` проверял только длину явно заданного списка. Теперь
 `TableData::validate_headers` проверяет итоговую ширину, непустые имена
-и их уникальность по Unicode `to_lowercase()` до записи. Исходный регистр
-сохраняется. В `ValueError` указаны метод, лист и адрес или диапазон.
+и их уникальность до записи. В `ValueError` указаны метод, лист и адрес
+или диапазон.
+
+Ревью `a3370d2` выявило пропущенные дубликаты с греческой сигмой.
+Приведение к нижнему регистру различало `ΟΣ` и `Οσ`, а также `Σ` и `ς`.
+Для сравнения заголовков применяется полный Unicode case folding через
+`unicase` 2.10.0. Пара `Straße` и `STRASSE` тоже отклоняется. Заголовки
+`i`, `ı` и `İ` остаются разными и сохраняются в исходном виде.
 
 Для pandas с повторяющимися метками столбцов `write_dataframe` передаёт
 в Arrow упорядоченные Series через `Table.from_arrays`. Сохраняются оба
@@ -57,6 +63,6 @@ table=TableSpec(headers=[""], name="Sales", totals={"": "sum"}))`
 Проверки выполнены через установленный пакет на CPython 3.14 после
 `bash target/ruxcel-rebuild.sh`.
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'rejects_invalid_headers or duplicate_dataframe or pandas_multiindex'` — 39 passed.
-- Тот же запуск с `-k 'table or dataframe or arrow or pandas or matrix or pivot'` — 118 passed, включая целевые. Для новой и открытой Workbook сверены ячейки, Formula и cache, Tables, ZIP/XML до и после отказа, commit и повторного открытия.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'rejects_invalid_headers or distinct_unicode_headers or duplicate_dataframe or pandas_multiindex'` — 51 passed. До перехода на Unicode case folding падали 10 проверок.
+- Тот же запуск с `-k 'table or dataframe or arrow or pandas or matrix or pivot'` — 132 passed, включая целевые. Для новой и открытой Workbook сверены ячейки, Formula и cache, Tables, ZIP/XML до и после отказа, commit и повторного открытия.
 - `cargo test --offline --locked --manifest-path src/domain/Cargo.toml table_sort` — 4 passed. Прошли `cargo fmt -- --check`, `cargo check --offline --locked --lib`, `cargo clippy --offline --locked --all-targets -- -D warnings` и `uv run mypy scripts/*.py` (2 файла).
