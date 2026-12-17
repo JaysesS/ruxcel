@@ -38,7 +38,7 @@
 - [46. Разрешать абсолютные пути Worksheet в relationships](issues/46-absolute-package-targets.md) — resolved. Оба reader и patch используют проверенные пути листов, проверены идентификаторы, глубина XML и система дат (`dd51496`).
 - [47. Записать формулы итогов Table в открытой Workbook](issues/47-edited-table-totals.md) — resolved. Проверены пять функций, синхронизация итогов и фильтра, сохранность Formula и cache, повторное редактирование XML с BOM (`bf5d260`).
 - [48. Записывать freeze panes внутри sheetView и сохранять исходную панель](issues/48-edited-freeze-panes.md) — resolved. В первичном окне сохраняются параметры панели, явная замена и снятие проверены через XML двух сохранений (`1269513`).
-- [49. Открывать книги без необязательного styles part](issues/49-workbook-without-styles-part.md) — ready-for-agent.
+- [49. Открывать книги без необязательного styles part](issues/49-workbook-without-styles-part.md) — resolved. Проверены необязательный и минимальный styles part, согласованность связей и типов, глубина XML, стили соседей и потоковое чтение (`31d9cfb`).
 - [50. Сохранить изменённый Style при повторе строк открытой книги](issues/50-repeating-style-precedence.md) — resolved. Проверены перенос Style и очистка исходных позиций, после 40 подтверждены шрифт и формат (`8e17ab3`).
 
 ## Дополнительные сценарии из ревью создания Table

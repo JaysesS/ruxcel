@@ -1,7 +1,7 @@
 # 49. Открывать книги без необязательного styles part
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
