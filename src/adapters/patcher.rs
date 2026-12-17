@@ -91,8 +91,29 @@ pub fn patch_xlsx(
         Ok(())
     }
 
-    let sheet_parts =
-        worksheet_part_paths(origin, &state.worksheets).map_err(|error| error.to_string())?;
+    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
+    let origin_names = (0..archive.len())
+        .map(|index| {
+            archive
+                .by_index(index)
+                .map(|file| (file.name().to_owned(), index))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    let added = new_worksheet_parts(&mut archive, &state, &origin_names)?;
+    let (main_ns, relationship_ns) = if metadata.strict {
+        (
+            STRICT_MAIN_NS,
+            "http://purl.oclc.org/ooxml/officeDocument/relationships",
+        )
+    } else {
+        (
+            MAIN_NS,
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        )
+    };
+    let mut sheet_parts = metadata.source_sheet_parts.clone();
+    sheet_parts.extend(added.iter().map(|sheet| sheet.part.clone()));
     let sheet_indexes = sheet_parts
         .iter()
         .enumerate()
@@ -110,7 +131,8 @@ pub fn patch_xlsx(
     let (style_ids, styles_xml) =
         patch_xlsx_styles(origin, &state.styles, state.ooxml.source_style_ids.clone())?;
     let (link_ids, mut link_relationships) = patch_xlsx_links(origin, &state, &sheet_parts)?;
-    let mut cleared_table_parts = cleared_table_parts(origin, &state, &sheet_parts)?;
+    let mut cleared_table_parts =
+        cleared_table_parts(origin, &state, &metadata.source_sheet_parts)?;
     cleared_table_parts.extend(
         state
             .ooxml
@@ -119,7 +141,7 @@ pub fn patch_xlsx(
             .map(|table| table.part.clone()),
     );
     let deleted_table_relationships = deleted_table_relationships(origin, &state, &sheet_parts)?;
-    let cleared_pivots = cleared_pivots(origin, &state, &sheet_parts)?;
+    let cleared_pivots = cleared_pivots(origin, &state, &metadata.source_sheet_parts)?;
     let cleared_pivot_table_parts = cleared_pivots
         .iter()
         .map(|pivot| pivot.table_part.clone())
@@ -153,15 +175,6 @@ pub fn patch_xlsx(
         .collect::<HashSet<_>>();
     let cleared_pivot_cache_ids = pivot_cache_ids(origin, &cleared_pivot_cache_parts)?;
     let table_parts = new_table_parts(origin, &state, &sheet_parts, &link_relationships)?;
-    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
-    let origin_names = (0..archive.len())
-        .map(|index| {
-            archive
-                .by_index(index)
-                .map(|file| (file.name().to_owned(), index))
-                .map_err(|error| error.to_string())
-        })
-        .collect::<Result<HashMap<_, _>, _>>()?;
     // The final sheet determines which source hyperlink IDs are still in use.
     let mut order = (0..archive.len()).collect::<Vec<_>>();
     for (part, &worksheet) in &relationship_indexes {
@@ -177,15 +190,21 @@ pub fn patch_xlsx(
     let mut removed_links = HashMap::new();
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let mut written_link_relationships = HashSet::new();
-    for index in order {
-        let (name, mut contents) = {
-            let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
-            let name = file.name().to_owned();
-            let mut contents = Vec::new();
-            file.read_to_end(&mut contents)
-                .map_err(|error| error.to_string())?;
-            (name, contents)
-        };
+    let originals = order.into_iter().map(|index| {
+        let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+        let mut contents = Vec::new();
+        file.read_to_end(&mut contents)
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>((file.name().to_owned(), contents))
+    });
+    let new_sheets = added.iter().map(|sheet| {
+        let xml = format!(
+            r#"<worksheet xmlns="{main_ns}" xmlns:r="{relationship_ns}"><sheetData/></worksheet>"#
+        );
+        Ok((sheet.part.clone(), xml.into_bytes()))
+    });
+    for entry in originals.chain(new_sheets) {
+        let (name, mut contents) = entry?;
         if cleared_table_parts.contains(&name) || cleared_pivot_parts.contains(&name) {
             continue;
         }
@@ -314,7 +333,8 @@ pub fn patch_xlsx(
         } else if name == "[Content_Types].xml"
             && (!cleared_table_parts.is_empty()
                 || !cleared_pivot_parts.is_empty()
-                || !table_parts.is_empty())
+                || !table_parts.is_empty()
+                || !added.is_empty())
         {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
             for table in &cleared_table_parts {
@@ -323,7 +343,7 @@ pub fn patch_xlsx(
             for part in &cleared_pivot_parts {
                 remove_xml_element(&mut xml, &format!("<Override PartName=\"/{part}\""), "/>");
             }
-            add_table_content_types(&mut xml, &table_parts)?;
+            add_content_types(&mut xml, &table_parts, &added)?;
             contents = xml.into_bytes();
         } else if name == "xl/styles.xml" {
             if let Some(styles_xml) = &styles_xml {
@@ -359,20 +379,41 @@ pub fn patch_xlsx(
                     written_link_relationships.insert(worksheet);
                 }
             }
-        } else if name == "xl/_rels/workbook.xml.rels" && !cleared_pivot_cache_parts.is_empty() {
+        } else if name == "xl/_rels/workbook.xml.rels"
+            && (!cleared_pivot_cache_parts.is_empty() || !added.is_empty())
+        {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
-            remove_relationship_targets(
-                &mut xml,
-                &cleared_pivot_cache_parts
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<HashSet<_>>(),
-                "xl",
-            )?;
+            if !cleared_pivot_cache_parts.is_empty() {
+                remove_relationship_targets(
+                    &mut xml,
+                    &cleared_pivot_cache_parts
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<HashSet<_>>(),
+                    "xl",
+                )?;
+            }
+            for sheet in &added {
+                append_relationship(
+                    &mut xml,
+                    &format!(
+                        r#"Id="{}" Type="{relationship_ns}/worksheet" Target="{}""#,
+                        sheet.relationship_id,
+                        relative_part("xl/workbook.xml", &sheet.part)?
+                    ),
+                )?;
+            }
             contents = xml.into_bytes();
-        } else if name == "xl/workbook.xml" && !cleared_pivot_cache_ids.is_empty() {
+        } else if name == "xl/workbook.xml"
+            && (!cleared_pivot_cache_ids.is_empty() || !added.is_empty())
+        {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
-            remove_pivot_cache_entries(&mut xml, &cleared_pivot_cache_ids)?;
+            if !cleared_pivot_cache_ids.is_empty() {
+                remove_pivot_cache_entries(&mut xml, &cleared_pivot_cache_ids)?;
+            }
+            if !added.is_empty() {
+                add_workbook_sheets(&mut xml, &added, relationship_ns)?;
+            }
             contents = xml.into_bytes();
         } else if name.starts_with("xl/pivotCache/pivotCacheDefinition") && name.ends_with(".xml") {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
@@ -462,6 +503,79 @@ pub fn patch_xlsx(
         .map_err(|error| error.to_string())
 }
 
+struct NewWorksheet<'a> {
+    name: &'a str,
+    id: u32,
+    relationship_id: String,
+    part: String,
+}
+
+fn new_worksheet_parts<'a>(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    state: &'a PatchState<'_>,
+    origin_names: &HashMap<String, usize>,
+) -> Result<Vec<NewWorksheet<'a>>, String> {
+    let names = &state.worksheets[state.ooxml.source_sheet_parts.len()..];
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let relationships = zip_text(archive, "xl/_rels/workbook.xml.rels")?;
+    let mut relationship_ids = available_relationship_ids(&relationships)?;
+    let reserved = origin_names
+        .keys()
+        .map(|name| name.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
+    let mut ids = (1..=u32::MAX).filter(|id| {
+        !state.ooxml.source_sheet_ids.contains(id)
+            && !reserved.contains(&format!("xl/worksheets/sheet{id}.xml"))
+            && !reserved.contains(&format!("xl/worksheets/_rels/sheet{id}.xml.rels"))
+    });
+    let mut sheets = Vec::new();
+    for name in names {
+        let id = ids.next().ok_or("no available worksheet ID")?;
+        sheets.push(NewWorksheet {
+            name,
+            id,
+            relationship_id: relationship_ids
+                .next()
+                .ok_or("no available relationship ID")?,
+            part: format!("xl/worksheets/sheet{id}.xml"),
+        });
+    }
+    Ok(sheets)
+}
+
+fn add_workbook_sheets(
+    xml: &mut String,
+    sheets: &[NewWorksheet<'_>],
+    relationship_ns: &str,
+) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    loop {
+        let (_, event) =
+            next_spreadsheet_tag(&mut reader, |name| matches!(name, b"workbook" | b"sheets"))?;
+        match event {
+            Event::Start(tag) if tag.local_name().as_ref() == b"sheets" => {
+                let namespace = namespace_attribute(&reader, &tag)?;
+                let content = reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+                let mut entries = String::new();
+                for sheet in sheets {
+                    entries.push_str(&format!(
+                        r#"<sheet{namespace} xmlns:r="{relationship_ns}" name="{}" sheetId="{}" r:id="{}"/>"#,
+                        xml_escape_attribute(sheet.name), sheet.id, sheet.relationship_id
+                    ));
+                }
+                xml.insert_str(content.end as usize, &entries);
+                return Ok(());
+            }
+            Event::Eof => return Err("missing workbook sheets".to_owned()),
+            _ => {}
+        }
+    }
+}
+
 fn cleared_table_parts(
     origin: &[u8],
     state: &PatchState<'_>,
@@ -470,7 +584,9 @@ fn cleared_table_parts(
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut parts = HashSet::new();
     for sheet in &state.ooxml.clear_sheets {
-        let sheet_part = &sheet_parts[*sheet];
+        let Some(sheet_part) = sheet_parts.get(*sheet) else {
+            continue;
+        };
         let worksheet = zip_text(&mut archive, sheet_part).map_err(|error| error.to_string())?;
         let relationships = zip_text(
             &mut archive,
@@ -689,22 +805,39 @@ fn add_table_parts<'a>(
     Ok(())
 }
 
-fn add_table_content_types(xml: &mut String, parts: &[TablePart]) -> Result<(), String> {
-    if parts.is_empty() {
+fn add_content_types(
+    xml: &mut String,
+    tables: &[TablePart],
+    sheets: &[NewWorksheet<'_>],
+) -> Result<(), String> {
+    if tables.is_empty() && sheets.is_empty() {
         return Ok(());
     }
-    let end = xml
-        .rfind("</Types>")
-        .ok_or_else(|| "invalid content types".to_owned())?;
-    for part in parts {
-        xml.insert_str(
-            end,
-            &format!(
-                "<Override PartName=\"/{}\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml\"/>",
-                part.part
-            ),
-        );
+    let mut reader = NsReader::from_str(xml);
+    let root = loop {
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(tag) if tag.local_name().as_ref() == b"Types" => break tag,
+            Event::Start(_) | Event::Empty(_) | Event::Eof => {
+                return Err("invalid content types".to_owned())
+            }
+            _ => {}
+        }
+    };
+    let namespace = namespace_attribute(&reader, &root)?;
+    let content = reader
+        .read_to_end(root.name())
+        .map_err(|error| error.to_string())?;
+    let mut overrides = String::new();
+    for (part, kind) in tables
+        .iter()
+        .map(|table| (&table.part, "table"))
+        .chain(sheets.iter().map(|sheet| (&sheet.part, "worksheet")))
+    {
+        overrides.push_str(&format!(
+            r#"<Override PartName="/{part}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.{kind}+xml"{namespace}/>"#
+        ));
     }
+    xml.insert_str(content.end as usize, &overrides);
     Ok(())
 }
 

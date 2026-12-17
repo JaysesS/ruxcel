@@ -1,7 +1,7 @@
 # 33. Новый Worksheet в открытой Workbook не попадает в XLSX
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -21,13 +21,49 @@ Blocked by: none
 
 ## Acceptance criteria
 
-- [ ] Создать новый part с уникальными идентификаторами и зарегистрировать
+- [x] Создать новый part с уникальными идентификаторами и зарегистрировать
   его в Workbook, relationships и content types по [ADR-0002](../../../adr/0002-patch-opened-xlsx-packages.md).
-- [ ] Проверить пустой и заполненный лист, нестандартные имена исходных
+- [x] Проверить пустой и заполненный лист, нестандартные имена исходных
   parts, повторное сохранение и повторное открытие через path и bytes.
-- [ ] Исходные листы, общие стили, Pivot и sortState сохранены. Дубликат
+- [x] Исходные листы, общие стили, Pivot и sortState сохранены. Дубликат
   имени отклоняется до изменений.
 
 ## Comments
 
 На сборке `6c94101` воспроизведено через установленный API. Новая книга допускает пару `Лист` и `лист` или имя с апострофом в начале либо конце. Ошибка возникает только в `to_bytes()` как RuntimeError. По [контракту](../../excel-engine/spec.md#implementation-decisions) проверять при добавлении до изменения Workbook в новой и открытой книге. Сохранить валидность внутреннего апострофа в `O'Brien` и разных имён `Straße` и `Strasse`, которые вместе проходят сохранение. Отдельно проверять дубликат ASCII без учёта регистра.
+
+## Answer
+
+На `11c3f87` первая запись в `Extra` завершалась `ValueError`, а сохранение
+даже пустого нового листа — `RuntimeError` с сообщением
+`scan_batches: worksheet not found: Extra`. Загрузчик групп Formula и патчер
+искали в исходном ZIP все листы текущей Workbook.
+
+OOXML metadata сохраняет исходные пути, sheetId и вид пространства имён.
+Патчер выделяет свободные пути и идентификаторы, дописывает листы в
+`workbook.xml`, его relationships и `[Content_Types].xml`. Новый part проходит
+общую обработку ячеек. Загрузка групп Formula и чтение исходных Pivot и Table
+используют только исходные parts.
+
+`add_worksheet` до изменения новой и открытой книги отклоняет дубликаты с
+учётом Unicode lowercasing, крайние апострофы и недопустимые в XML 1.0 символы.
+Отдельно проверены `Straße`, `Strasse`, `O'Brien`, сохранение TAB, LF и CR в
+имени добавленного в открытую книгу листа. Для новой Workbook writer по-прежнему
+записывает TAB и CR буквально, и ElementTree заменяет их пробелами. Это
+отдельное расхождение передано координатору.
+
+После пересборки и установки wheel через `bash target/ruxcel-rebuild.sh`
+прошли 82 проверки, включая 26 новых случаев. Они покрывают path и bytes,
+повторный save, пустой и заполненный листы, нестандартные пути, Strict OOXML,
+исходные идентификаторы, стили, Pivot, sortState и независимую проверку ZIP/XML.
+
+```bash
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'add_worksheet or worksheet_relationship or worksheet_identity or renamed_worksheet or pivot or empty_sheet or adds_excel_table or formula_groups or direct_style'
+cargo test --manifest-path src/domain/Cargo.toml --locked --offline rejects_invalid_or_duplicate_worksheet_names
+cargo test --manifest-path src/application/Cargo.toml --locked --offline create_edit_open_and_save_use_ports
+cargo test --manifest-path src/adapters/Cargo.toml --locked --offline -- patches_opened_workbook_without_python reads_xlsx_into_domain_without_python reads_pivot_metadata_without_python edits_relationship_attributes_and_parts
+```
+
+Прошли 6 Rust-тестов, rustfmt, ruff-check и `mypy scripts/*.py`. Прямой
+запуск mypy на `workbook.py` показал те же 10 ошибок, что и на `11c3f87`.
+Desktop Excel не проверялся.

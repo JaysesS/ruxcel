@@ -177,12 +177,20 @@ pub fn ensure_writable(read_only: bool) -> Result<(), DomainError> {
 }
 
 pub fn validate_worksheet_name(name: &str, worksheets: &[String]) -> Result<(), DomainError> {
+    let xml_character = |c| matches!(c, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..);
     if name.is_empty()
         || name.chars().count() > 31
         || name.contains([':', '\\', '/', '?', '*', '[', ']'])
-        || worksheets
-            .iter()
-            .any(|worksheet| worksheet.eq_ignore_ascii_case(name))
+        || name.starts_with('\'')
+        || name.ends_with('\'')
+        || !name.chars().all(xml_character)
+    {
+        return Err(DomainError::new("add_worksheet: invalid worksheet name"));
+    }
+    let lowercase = name.to_lowercase();
+    if worksheets
+        .iter()
+        .any(|worksheet| worksheet.to_lowercase() == lowercase)
     {
         return Err(DomainError::new("add_worksheet: invalid worksheet name"));
     }

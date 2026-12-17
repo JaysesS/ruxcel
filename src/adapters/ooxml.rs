@@ -87,9 +87,11 @@ impl WorkbookCodec for OoxmlCodec {
         let Some(bytes) = workbook.metadata.formula_group_source.clone() else {
             return Ok(());
         };
-        let parts = worksheet_part_paths(&bytes, &workbook.state.worksheets)?;
-        workbook.state.formula_groups =
-            read_formula_groups(&bytes, &parts, &workbook.state.worksheets)?;
+        workbook.state.formula_groups = read_formula_groups(
+            &bytes,
+            &workbook.metadata.source_sheet_parts,
+            &workbook.state.worksheets,
+        )?;
         workbook.metadata.formula_group_source = None;
         Ok(())
     }
@@ -100,6 +102,10 @@ pub type CellStyleIds = HashMap<(usize, usize, usize), usize>;
 
 #[derive(Clone, Default)]
 pub struct OoxmlMetadata {
+    // Added worksheets follow the original sheets in the IR and have no source XML.
+    pub(crate) source_sheet_parts: Vec<String>,
+    pub(crate) source_sheet_ids: HashSet<u32>,
+    pub(crate) strict: bool,
     pub patches: HashMap<(usize, usize, usize), CellValue>,
     pub source_style_ids: CellStyleIds,
     pub pivots: Vec<PivotData>,
@@ -909,10 +915,9 @@ pub(crate) fn next_worksheet_tag<'a>(
     })
 }
 
-const SPREADSHEET_NAMESPACES: &[&[u8]] = &[
-    b"http://schemas.openxmlformats.org/spreadsheetml/2006/main",
-    b"http://purl.oclc.org/ooxml/spreadsheetml/main",
-];
+pub(crate) const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+pub(crate) const STRICT_MAIN_NS: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+const SPREADSHEET_NAMESPACES: &[&[u8]] = &[MAIN_NS.as_bytes(), STRICT_MAIN_NS.as_bytes()];
 
 pub(crate) fn next_spreadsheet_tag<'a>(
     reader: &mut NsReader<&'a [u8]>,
@@ -1443,6 +1448,8 @@ pub fn workbook_date_1904(bytes: &[u8]) -> Result<bool, String> {
 struct WorkbookSheets {
     names: Vec<String>,
     parts: Vec<String>,
+    sheet_ids: HashSet<u32>,
+    strict: bool,
     date_1904: bool,
     needs_aliases: bool,
 }
@@ -1530,13 +1537,18 @@ fn workbook_sheets<R: Read + std::io::Seek>(
         &mut sheets,
     )?;
     let mut names = HashSet::new();
-    let mut sheet_ids = HashSet::new();
     let mut parents = Vec::new();
     loop {
         let event = reader.read_event().map_err(|error| error.to_string())?;
         match &event {
             Event::Start(tag) | Event::Empty(tag) => {
                 let local = tag.local_name();
+                if parents.is_empty() {
+                    sheets.strict = matches!(
+                        reader.resolve_element(tag.name()).0,
+                        ResolveResult::Bound(uri) if uri.as_ref() == STRICT_MAIN_NS.as_bytes()
+                    );
+                }
                 if parents.as_slice() == [true]
                     && local.as_ref() == b"workbookPr"
                     && matches_namespace(&reader, tag, SPREADSHEET_NAMESPACES)
@@ -1563,7 +1575,7 @@ fn workbook_sheets<R: Read + std::io::Seek>(
                             .and_then(|id| id.trim().parse::<u32>().ok())
                             .filter(|&id| id > 0)
                             .ok_or("invalid sheetId")?;
-                        if !sheet_ids.insert(sheet_id) {
+                        if !sheets.sheet_ids.insert(sheet_id) {
                             return Err("duplicate sheetId".to_owned());
                         }
                         let id = relationship_id(&reader, tag)?
@@ -2970,6 +2982,9 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             defaults: WorkbookDefaults::default(),
         },
         metadata: OoxmlMetadata {
+            source_sheet_parts: parts,
+            source_sheet_ids: sheets.sheet_ids,
+            strict: sheets.strict,
             source_style_ids,
             pivots,
             formula_group_source: Some(bytes.to_vec()),

@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, time
 from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
-from posixpath import dirname, normpath
+from posixpath import dirname, join, normpath
 from types import MappingProxyType
 from typing import Any, Literal
 from xml.etree import ElementTree
@@ -71,6 +71,92 @@ def test_workbook_creates_named_worksheet() -> None:
     assert worksheet.name == "Report"
     with pytest.raises(ValueError):
         workbook.add_worksheet("Report")
+
+
+@pytest.mark.parametrize("name", ["Extra", "A\tB\nC\rD🚀"], ids=["plain", "xml-whitespace"])
+def test_open_edit_add_worksheet_round_trip(name: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Source").write("A1", text="Keep")
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+
+    # Act
+    extra = edited.add_worksheet(name)
+    extra.write("A1", text="New")
+    visible = edited.worksheet(name).cell("A1").value
+    saved = edited.to_bytes()
+    edited.commit()
+    repeated = edited.to_bytes()
+
+    # Assert
+    assert visible == "New"
+    assert extra.cell("A1").value == "New"
+    for data in (saved, repeated):
+        assert_package_relationships(data)
+        reopened = ruxcel.Workbook.open_read_bytes(data)
+        assert reopened.worksheet("Source").cell("A1").value == "Keep"
+        assert reopened.worksheet(name).cell("A1").value == "New"
+        with ZipFile(BytesIO(data)) as archive:
+            root = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+            sheets = root.findall("{*}sheets/{*}sheet")
+            assert [sheet.attrib["name"] for sheet in sheets] == ["Source", name]
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("original", "invalid"),
+    [
+        pytest.param("Data", "Data", id="exact"),
+        pytest.param("Data", "dATA", id="ascii-duplicate"),
+        pytest.param("Лист", "лист", id="unicode-duplicate"),
+        pytest.param("Data", "'Jan", id="leading-apostrophe"),
+        pytest.param("Data", "Jan'", id="trailing-apostrophe"),
+        pytest.param("Data", "A\x00B", id="null"),
+        pytest.param("Data", "A\x01B", id="control"),
+        pytest.param("Data", "A\x1fB", id="unit-separator"),
+        pytest.param("Data", "A\ufffeB", id="fffe"),
+        pytest.param("Data", "A\uffffB", id="ffff"),
+    ],
+)
+def test_add_worksheet_rejects_invalid_name_before_mutation(
+    opened: bool, original: str, invalid: str
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet(original).write("A1", text="Keep")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="add_worksheet"):
+        workbook.add_worksheet(invalid)
+
+    # Assert
+    assert workbook.worksheet(original).cell("A1").value == "Keep"
+    with ZipFile(BytesIO(workbook.to_bytes())) as archive:
+        root = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+        assert [sheet.attrib["name"] for sheet in root.findall("{*}sheets/{*}sheet")] == [original]
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_add_worksheet_allows_distinct_names_and_internal_apostrophe(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Straße").write("A1", number=1)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+
+    # Act
+    workbook.add_worksheet("Strasse").write("A1", number=2)
+    workbook.add_worksheet("O'Brien")
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved)
+
+    # Assert
+    assert_package_relationships(saved)
+    assert restored.worksheet("Straße").cell("A1").number == 1
+    assert restored.worksheet("Strasse").cell("A1").number == 2
+    assert restored.worksheet("O'Brien").cell("A1").type is ruxcel.CellType.EMPTY
 
 
 def test_worksheet_returns_blank_cell_view() -> None:
@@ -479,6 +565,138 @@ def test_formula_preserves_cached_value_states() -> None:
     edited.write("A1", formula="=3+3")
     assert edited.cell("A1").formula.cached_value is None
     assert edited.cell("A1").formula.has_cached_value is False
+
+
+def test_open_edit_add_worksheets_preserves_source_package(tmp_path: Path) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_matrix(
+        "A1",
+        [["Amount"], [1]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
+    report.write("C2", number=12, style=ruxcel.Style(number_format="0.000"))
+    source.add_worksheet("Pivot").write("E2", text="Summary")
+    original = _with_pivot_package(source.to_bytes(), source='name="Sales"', output_sheet=2)
+    original = _rename_worksheet_part(
+        original, target="/xl/worksheets/sheet3.xml", part="xl/worksheets/sheet3.xml"
+    )
+    original = _replace_zip_part(
+        original,
+        "xl/workbook.xml",
+        lambda xml: xml.replace('sheetId="2"', 'sheetId="4"'),
+    )
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(original)
+    edited = ruxcel.Workbook.open_edit(path)
+
+    # Act
+    edited.add_worksheet("Empty")
+    extra = edited.add_worksheet('Q4 & "Q1"')
+    extra.write("A1", link="https://example.com")
+    edited.save(path)
+    first = path.read_bytes()
+    edited.save(path)
+    reopened = ruxcel.Workbook.open_read(path)
+    reedited = ruxcel.Workbook.open_edit(path).to_bytes()
+
+    # Assert
+    assert reopened.worksheet("Report").cell("C2").number == 12
+    assert reopened.worksheet("Report").cell("C2").style.number_format == "0.000"
+    assert reopened.worksheet("Pivot").cell("E2").value == "Summary"
+    assert reopened.worksheet("Empty").cell("A1").type is ruxcel.CellType.EMPTY
+    assert reopened.worksheet('Q4 & "Q1"').cell("A1").link.url == "https://example.com"
+    for data in (first, path.read_bytes(), reedited):
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(original)) as before, ZipFile(BytesIO(data)) as after:
+            assert len(after.namelist()) == len(set(after.namelist()))
+            assert set(before.namelist()) <= set(after.namelist())
+            for part in (
+                "xl/styles.xml",
+                "xl/tables/table1.xml",
+                "xl/pivotTables/pivotTable1.xml",
+                "xl/pivotCache/pivotCacheRecords1.xml",
+            ):
+                assert after.read(part) == before.read(part)
+            assert b"<sortState " in after.read("xl/tables/table1.xml")
+            cache = ElementTree.fromstring(after.read("xl/pivotCache/pivotCacheDefinition1.xml"))
+            assert cache.get("refreshOnLoad") == "1"
+            _assert_added_worksheet_parts(after)
+
+
+def _assert_added_worksheet_parts(archive: ZipFile) -> None:
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+    sheets = workbook.findall("{*}sheets/{*}sheet")
+    assert [sheet.attrib["name"] for sheet in sheets] == ["Report", "Pivot", "Empty", 'Q4 & "Q1"']
+    assert len({int(sheet.attrib["sheetId"]) for sheet in sheets}) == 4
+    assert [(sheet.get("sheetId"), sheet.get(f"{{{rel}}}id")) for sheet in sheets[:2]] == [
+        ("1", "rId1"),
+        ("4", "rId2"),
+    ]
+    relationships = ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+    by_id = {item.attrib["Id"]: item for item in relationships}
+    assert by_id["rId1"].get("Target") == "worksheets/reports/custom.xml"
+    assert by_id["rId2"].get("Target") == "/xl/worksheets/sheet3.xml"
+    assert by_id["rId99"].get("Target") == "pivotCache/pivotCacheDefinition1.xml"
+    content_types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+    targets = set()
+    for sheet in sheets:
+        relationship = by_id[sheet.attrib[f"{{{rel}}}id"]]
+        assert relationship.get("Type") == f"{rel}/worksheet"
+        part = normpath(join("/xl", relationship.attrib["Target"]))
+        targets.add(part)
+        overrides = content_types.findall(f"{{*}}Override[@PartName='{part}']")
+        assert len(overrides) == 1
+        assert overrides[0].get("ContentType") == (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+        )
+        root = ElementTree.fromstring(archive.read(part.lstrip("/")))
+        assert root.find("{*}sheetData") is not None
+    assert len(targets) == 4
+
+
+def test_open_edit_add_worksheet_to_prefixed_strict_workbook() -> None:
+    # Arrange
+    main = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+    rel = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Source").write("A1", number=1)
+    output = BytesIO()
+    with ZipFile(BytesIO(source.to_bytes())) as before, ZipFile(output, "w") as after:
+        for name in before.namelist():
+            xml = before.read(name).decode()
+            xml = xml.replace("http://schemas.openxmlformats.org/spreadsheetml/2006/main", main)
+            xml = xml.replace(
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships", rel
+            )
+            if name in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels", "[Content_Types].xml"):
+                xml = ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode")
+            after.writestr(name, xml)
+    edited = ruxcel.Workbook.open_edit_bytes(output.getvalue())
+
+    # Act
+    edited.add_worksheet("Extra").write("A1", number=2)
+    saved = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(saved)
+
+    # Assert
+    assert reopened.worksheet("Extra").cell("A1").number == 2
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+        relationships = ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+        sheet = workbook.find(f"{{{main}}}sheets/{{{main}}}sheet[@name='Extra']")
+        assert sheet is not None
+        identifier = sheet.attrib[f"{{{rel}}}id"]
+        relationship = relationships.find(f"{{*}}Relationship[@Id='{identifier}']")
+        assert relationship is not None
+        assert relationship.get("Type") == f"{rel}/worksheet"
+        part = normpath(join("xl", relationship.attrib["Target"]))
+        root = ElementTree.fromstring(archive.read(part.lstrip("/")))
+        assert root.tag == f"{{{main}}}worksheet"
+        assert root.find(f"{{{main}}}sheetData") is not None
 
 
 def test_open_edit_resolves_renamed_worksheet_part() -> None:
