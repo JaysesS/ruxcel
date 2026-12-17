@@ -1,7 +1,7 @@
 # 71. Читать CDATA в выражениях Formula и значениях ячеек
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 55, 65, 67
 
 ## What to build
@@ -14,11 +14,25 @@ Blocked by: 55, 65, 67
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить обычное чтение, редактирование и поток на малом XLSX с целым и разделённым текстом узла, через путь и bytes. Сверить тип, выражение, cache и числа. Проверить ложное логическое значение, XML-сущности и отсутствие повторного декодирования. Учесть соседние shared strings и inline text.
-- [ ] Проверить сохранность оригинала при редактировании соседней ячейки и повторном сохранении, исходный XML, не потерять защиту от ошибочных индексов и результаты для shared Formula. Не вводить новый reader значений.
+- [x] Проверить обычное чтение, редактирование и поток на малом XLSX с целым и разделённым текстом узла, через путь и bytes. Сверить тип, выражение, cache и числа. Проверить ложное логическое значение, XML-сущности и отсутствие повторного декодирования. Учесть соседние shared strings и inline text.
+- [x] Проверить сохранность оригинала при редактировании соседней ячейки и повторном сохранении, исходный XML, не потерять защиту от ошибочных индексов и результаты для shared Formula. Не вводить новый reader значений.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+Оба случая `test_read_worksheet_cdata` падали на установленной сборке до исправления. Calamine пропускал CDATA в `f` и `v`. В `src/adapters/ooxml.rs` адаптер заменяет такие секции XML-экранированным текстом в копии для чтения. Источники полей IR и исходный пакет для редактирования сохранены.
+
+В `tests/e2e/installed/workbook.py` проверены путь и bytes для обычного открытия, редактирования и потока, включая `False`, числа, строковый и числовой cache, XML-сущности, буквальный `_x0041_`, shared strings и inline text. После правки соседней ячейки и повторного сохранения проверены связи ZIP, исходные фрагменты XML с CDATA, новое значение и выражения shared Formula. Ошибочный индекс общей строки с частью цифр в CDATA отклоняется.
+
+После `bash target/ruxcel-rebuild.sh` оба исходных случая прошли. На CPython 3.14 выборка из 129 тестов прошла без ошибок.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'worksheet_cdata or shared_formula or shared_string or spreadsheet_text_decodes or formula_decodes or formula_cache or inline_text or open_sparse_worksheet_round_trip'
+```
+
+Прошли `cargo fmt -- --check`, `cargo check --locked --offline --manifest-path src/adapters/Cargo.toml`, корневой `cargo clippy --locked --offline --lib -- -D warnings`, hook `ruff-check` и `mypy scripts/*.py`. Вне штатной конфигурации отдельный Clippy адаптера с `-D warnings` сообщает о трёх прежних замечаниях в `ooxml.rs` на строках 2561, 2899 и 2955. Прямой вызов mypy для исключённого из проверки `workbook.py` даёт те же 29 ошибок, что на `544cf20`.

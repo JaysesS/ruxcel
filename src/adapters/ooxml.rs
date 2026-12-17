@@ -3426,8 +3426,8 @@ fn read_inline_string<R: std::io::BufRead>(
     }
 }
 
-// Calamine indexes the table directly and ignores CDATA in v. Exclude
-// extensions and rewrite non-literal indices only in the reader's copy.
+// Calamine indexes the shared string table directly and ignores CDATA in f and v.
+// Exclude extensions and normalize cell content only in the reader's copy.
 fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<String>, String> {
     // quick-xml reports offsets after the BOM.
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
@@ -3498,6 +3498,11 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
                     let address = event_attribute(&cell, b"r").unwrap_or_default();
                     return Err(format!("{sheet}!{address}: missing shared string index"));
                 }
+            }
+            Event::CData(text) => {
+                output.push_str(&xml[copied..start]);
+                output.push_str(&xml_escape(&String::from_utf8_lossy(text.as_ref())));
+                copied = reader.buffer_position() as usize;
             }
             Event::Eof => break,
             _ => {}

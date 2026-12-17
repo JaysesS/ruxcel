@@ -1061,6 +1061,108 @@ def test_write_preserves_formula_cache(
         assert uncached.cached_value is None
 
 
+@pytest.mark.parametrize(
+    ("expression", "number"),
+    [
+        ("<![CDATA[1+2]]>", "<![CDATA[12]]>"),
+        ("1<![CDATA[+]]>2", "1<![CDATA[2]]>"),
+    ],
+    ids=["whole", "split"],
+)
+def test_read_worksheet_cdata(tmp_path: Path, expression: str, number: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text="shared")
+    cells = (
+        f'<c r="B1"><f>{expression}</f><v><![CDATA[3]]></v></c>'
+        f'<c r="C1"><v>{number}</v></c>'
+        '<c r="D1" t="b"><v><![CDATA[0]]></v></c>'
+        '<c r="E1" t="inlineStr"><is><t>in<![CDATA[line]]></t></is></c>'
+        '<c r="F1" t="str"><f>&quot;A&amp;<![CDATA[<Б> &amp; _x0041_]]>&quot;</f>'
+        "<v>A&amp;<![CDATA[<Б> &amp; _x005F_]]>x0041_</v></c>"
+    )
+    data = _replace_sheet_xml(
+        workbook.to_bytes(), lambda xml: xml.replace("</row>", cells + "</row>")
+    )
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(data)
+    config = ruxcel.BatchConfig(end_column="F")
+
+    # Act
+    opened = (
+        ruxcel.Workbook.open_read_bytes(data),
+        ruxcel.Workbook.open_read(path),
+        ruxcel.Workbook.open_edit_bytes(data),
+        ruxcel.Workbook.open_edit(path),
+    )
+    streamed = []
+    for source in (data, path):
+        with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
+            streamed.append(next(batches).rows[0])
+
+    # Assert
+    expected = "A&<Б> &amp; _x0041_"
+    sheets = [book.worksheet("Report") for book in opened]
+    rows = [tuple(sheet.cell(f"{col}1") for col in "ABCDEF") for sheet in sheets]
+    all_rows: tuple[tuple[ruxcel.Cell | ruxcel.BatchCell, ...], ...] = (*rows, *streamed)
+    for shared, formula, numeric, boolean, inline, text in all_rows:
+        assert shared.value == "shared"
+        assert formula.type is ruxcel.CellType.FORMULA
+        assert numeric.type is ruxcel.CellType.NUMBER
+        assert numeric.number == 12
+        assert boolean.type is ruxcel.CellType.BOOLEAN
+        assert boolean.boolean is False
+        assert inline.value == "inline"
+        assert text.type is ruxcel.CellType.FORMULA
+    for row in rows:
+        assert row[1].formula.expression == "=1+2"
+        assert row[1].formula.cached_value == 3
+        assert row[5].formula.expression == f'="{expected}"'
+        assert row[5].formula.cached_value == expected
+    for batch_row in streamed:
+        assert batch_row[1].formula == "=1+2"
+        assert batch_row[1].cached_value == "3"
+        assert batch_row[5].formula == f'="{expected}"'
+        assert batch_row[5].cached_value == expected
+
+
+def test_edit_preserves_worksheet_cdata_and_shared_formula() -> None:
+    # Arrange
+    anchor = "C<![CDATA[1+]]>1</f><v>1<![CDATA[3]]></v>"
+    number = '<c r="C1"><v><![CDATA[12]]></v></c>'
+    data = _replace_sheet_xml(
+        _shared_formula_pair("=C1+1", "B1"),
+        lambda xml: xml.replace("C1+1</f>", anchor).replace("</row>", number + "</row>"),
+    )
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+    config = ruxcel.BatchConfig(end_column="C")
+
+    # Act
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        row = next(batches).rows[0]
+    edit.worksheet("Report").write("D1", number=42)
+    saved = edit.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    assert row[0].formula == "=C1+1"
+    assert row[0].cached_value == "13"
+    assert row[1].formula == "=D1+1"
+    assert row[2].number == 12
+    for output in (saved, repeated):
+        assert_package_relationships(output)
+        with ZipFile(BytesIO(output)) as archive:
+            xml = archive.read("xl/worksheets/sheet1.xml")
+        assert anchor.encode() in xml
+        assert number.encode() in xml
+        assert ElementTree.fromstring(xml).findtext(".//{*}c[@r='D1']/{*}v") == "42"
+        sheet = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+        assert sheet.cell("A1").formula.expression == "=C1+1"
+        assert sheet.cell("A1").formula.cached_value == 13
+        assert sheet.cell("B1").formula.expression == "=D1+1"
+        assert sheet.cell("C1").number == 12
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize("expression", ['="_x0041_"', '="A\rB"', '="_x000D_\r&#xD;"'])
 def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool, expression: str) -> None:
@@ -7148,6 +7250,7 @@ def test_edit_preserves_source_shared_strings() -> None:
         '<c r="C2" t="s"></c>',
         '<c r="C2" t="s"><v/></c>',
         '<c r="C2" t="s"><v>2</v></c>',
+        '<c r="C2" t="s"><v>0<![CDATA[2]]></v></c>',
         '<c r="C2" t="s"><v>-1</v></c>',
         '<c r="C2" t="s"><f>A1</f><v>9</v></c>',
         '<c r="C2" t="s"><is><t>0</t></is></c>',
@@ -7162,6 +7265,7 @@ def test_edit_preserves_source_shared_strings() -> None:
         "missing",
         "empty",
         "out-of-range",
+        "out-of-range-cdata",
         "negative",
         "formula",
         "inline",
