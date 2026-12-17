@@ -96,6 +96,10 @@
 - [68. Учитывать пропущенные scalar при подстановке Template](issues/68-template-missing-values.md) — resolved. Проверены пропуски и однократная подстановка исходного текста и Formula, сценарии экранирования собраны в 55 (`62670c3`).
 - [69. Согласовать ошибки числовых scalar и контекст отказа](issues/69-scalar-numeric-errors.md) — resolved. Проверены числовые типы, точность Decimal, ошибки значений и сохранность данных при отказе (`0c16f9b`).
 
+## Внутренние ссылки
+
+- [70. Сохранять внутренние Link при создании Workbook](issues/70-internal-link-writer.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
