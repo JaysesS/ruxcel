@@ -48,11 +48,17 @@ visual effects from table styles and conditional formatting. Use
 `patch_style` to change selected fields or `set_style` to replace the whole
 direct style. See the [Create guide](guides/create.md).
 
-Inside an Excel table, edit values in the body. Use
-[ExcelTable.apply_spec](api.md#ruxcel.ExcelTable.apply_spec) to change
-headers or totals. A range you clear must stay within the body if it touches
-the table. The table's `column_formats` settings are separate from an
-individual cell's direct style.
+Inside an Excel table, edit values in the body. If a range you clear touches
+the table, it must stay within the body. Use
+[ExcelTable.apply_spec](api.md#ruxcel.ExcelTable.apply_spec) for changes to
+headers or totals. The table's `column_formats` settings are separate from
+an individual cell's direct style.
+
+If a Pivot table uses the Excel table as its source, you can edit body
+values and rename the source table. Ruxcel updates the Pivot cache when you
+rename it. You cannot delete the source table with `ExcelTable.delete()`,
+change its range, headers or column formats, or add or remove columns.
+Changes to the table style or totals must keep the same range and columns.
 
 ## Save changes
 
@@ -68,10 +74,16 @@ to insert a header row or sort existing rows.
 ## Best-effort editing
 
 When you [edit an existing XLSX](guides/edit.md), Ruxcel updates supported
-parts of the original workbook. It preserves existing Pivot tables and
-table sort metadata. You cannot create a Pivot table with Ruxcel.
+parts of the original workbook and preserves table sort metadata. Editing
+source values keeps existing Pivot tables. Ruxcel marks them for refresh
+when you open the result in Excel. You cannot create a Pivot table with Ruxcel.
+
+[Worksheet.clear](api.md#ruxcel.Worksheet.clear) removes Pivot tables on the
+cleared sheet and their unused caches. It raises `ValueError` if a Pivot
+table on another worksheet still uses an Excel table on the sheet you
+want to clear.
 
 Charts, drawings, slicers, ActiveX controls and external connections may
-stop working after an edit. By default, Ruxcel warns when it detects
-unsupported features on opening a workbook. Keep the original and inspect
-a saved copy in Excel, even if you saw no warning.
+stop working after an edit. When you open a workbook for editing, Ruxcel
+warns by default if it detects unsupported features. Keep the original and
+inspect a saved copy in Excel, even if you saw no warning.

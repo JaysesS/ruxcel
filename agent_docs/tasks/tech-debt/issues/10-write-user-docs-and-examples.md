@@ -86,3 +86,12 @@ README описывает подготовку через `uv sync --locked --gr
 
 Для проверки использован уже установленный пакет. Установка из PyPI,
 публикация сайта и ручная проверка в desktop Excel не выполнялись.
+
+После ревью по ADR 0003 и реализации `2b721f7` в Concepts уточнены запрет
+изменения схемы Excel Table, служащей источником Pivot, и последствия
+`Worksheet.clear()` для сводных таблиц и их caches. Предупреждение о
+неподдерживаемых артефактах описано для открытия книги на редактирование.
+Повторная сборка `make docs` прошла со всеми пятью примерами. В HTML
+проверены ограничения и ссылка на `Worksheet.clear`.
+`target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'pivot or open_edit_warns_for_unsupported_ooxml_artifacts'`
+— 29 passed.
