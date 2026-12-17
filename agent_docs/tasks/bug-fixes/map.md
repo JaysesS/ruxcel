@@ -38,6 +38,8 @@
 - [46. Разрешать абсолютные пути Worksheet в relationships](issues/46-absolute-package-targets.md) — ready-for-agent.
 - [47. Записать формулы итогов Table в открытой Workbook](issues/47-edited-table-totals.md) — ready-for-agent.
 - [48. Записывать freeze panes внутри sheetView и сохранять исходную панель](issues/48-edited-freeze-panes.md) — ready-for-agent.
+- [49. Открывать книги без необязательного styles part](issues/49-workbook-without-styles-part.md) — ready-for-agent.
+- [50. Сохранить изменённый Style при повторе строк открытой книги](issues/50-repeating-style-precedence.md) — ready-for-agent.
 
 ## Решены
 
