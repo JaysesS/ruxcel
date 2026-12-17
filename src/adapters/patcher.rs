@@ -6,7 +6,7 @@ use std::ops::Deref;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use ruxcel_domain::limits::{cell_position, cell_range};
+use ruxcel_domain::limits::{cell_position, cell_range_or_cell};
 use ruxcel_domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData};
 use ruxcel_domain::values::{CachedValue, CellValue, LinkData};
 use ruxcel_domain::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
@@ -220,7 +220,7 @@ pub fn patch_xlsx(
                     if let Some(group) = state.formula_groups.iter().find(|group| {
                         group.sheet == worksheet
                             && group.anchor == (row, column)
-                            && group.kind != FormulaGroupKind::Shared
+                            && !matches!(group.kind, FormulaGroupKind::Shared(_))
                     }) {
                         patch_array_formula(&mut xml, group, expression)?;
                         continue;
@@ -1183,6 +1183,20 @@ fn xml_append_to_section(xml: &mut String, section: &str, child: &str) -> Result
     Ok(())
 }
 
+fn tag_with_reference(tag: &BytesStart<'_>, key: &str, value: &str) -> Result<String, String> {
+    let mut updated = tag.clone();
+    updated.clear_attributes();
+    for attribute in tag.attributes() {
+        let attribute = attribute.map_err(|error| error.to_string())?;
+        if attribute.key.as_ref() == key.as_bytes() {
+            updated.push_attribute((key, value));
+        } else {
+            updated.push_attribute(attribute);
+        }
+    }
+    Ok(String::from_utf8_lossy(&updated).into_owned())
+}
+
 fn patch_array_formula(
     xml: &mut String,
     group: &FormulaGroup,
@@ -1196,26 +1210,18 @@ fn patch_array_formula(
     loop {
         let tag = start + reader.buffer_position() as usize;
         match reader.read_event().map_err(|error| error.to_string())? {
-            Event::Start(event) if event.name().as_ref() == b"f" => {
-                let mut formula = BytesStart::new("f");
-                for attribute in event.attributes() {
-                    let attribute = attribute.map_err(|error| error.to_string())?;
-                    if attribute.key.as_ref() != b"ref" {
-                        formula.push_attribute(attribute);
-                    }
-                }
+            Event::Start(event) if event.local_name().as_ref() == b"f" => {
                 let range = if first == last {
                     first
                 } else {
                     format!("{first}:{last}")
                 };
-                formula.push_attribute(("ref", range.as_str()));
                 let text = reader
                     .read_to_end(event.name())
                     .map_err(|error| error.to_string())?;
                 let replacement = format!(
                     "<{}>{}",
-                    String::from_utf8_lossy(&formula),
+                    tag_with_reference(&event, "ref", &range)?,
                     xml_escape(expression.trim_start_matches('='))
                 );
                 xml.replace_range(tag..start + text.end as usize, &replacement);
@@ -1300,36 +1306,31 @@ fn patch_cell(
 }
 
 fn find_cell(xml: &str, reference: &str) -> Result<Option<(usize, usize, Option<String>)>, String> {
-    let mut cursor = 0;
-    while let Some(offset) = xml[cursor..].find("<c") {
-        let start = cursor + offset;
-        if !xml
-            .as_bytes()
-            .get(start + 2)
-            .is_some_and(u8::is_ascii_whitespace)
+    let mut reader = Reader::from_str(xml);
+    loop {
+        let start = reader.buffer_position() as usize;
+        let (tag, empty) = match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(tag) => (tag, false),
+            Event::Empty(tag) => (tag, true),
+            Event::Eof => return Ok(None),
+            _ => continue,
+        };
+        if tag.local_name().as_ref() != b"c"
+            || event_attribute(&tag, b"r").as_deref() != Some(reference)
         {
-            cursor = start + 2;
             continue;
         }
-        let tag_end = xml[start..]
-            .find('>')
-            .map(|end| start + end)
-            .ok_or_else(|| format!("invalid cell: {reference}"))?;
-        let tag = &xml[start..=tag_end];
-        if xml_attribute(tag, "r").as_deref() == Some(reference) {
-            let end = if tag.ends_with("/>") {
-                tag_end + 1
-            } else {
-                xml[tag_end..]
-                    .find("</c>")
-                    .map(|end| tag_end + end + 4)
-                    .ok_or_else(|| format!("invalid cell: {reference}"))?
-            };
-            return Ok(Some((start, end, xml_attribute(tag, "s"))));
+        if !empty {
+            reader
+                .read_to_end(tag.name())
+                .map_err(|error| error.to_string())?;
         }
-        cursor = tag_end + 1;
+        return Ok(Some((
+            start,
+            reader.buffer_position() as usize,
+            event_attribute(&tag, b"s"),
+        )));
     }
-    Ok(None)
 }
 
 fn insert_cell(xml: &mut String, reference: &str, cell: &str) -> Result<(), String> {
@@ -1396,69 +1397,55 @@ fn insert_cell(xml: &mut String, reference: &str, cell: &str) -> Result<(), Stri
 
 fn insert_xml_rows(xml: &mut String, row: usize, count: usize) -> Result<(), String> {
     let mut replacements = Vec::new();
-    for marker in ["<row", "<c", "<hyperlink"] {
-        let mut cursor = 0;
-        while let Some(offset) = xml[cursor..].find(marker) {
-            let start = cursor + offset;
-            if !xml
-                .as_bytes()
-                .get(start + marker.len())
-                .is_some_and(u8::is_ascii_whitespace)
-            {
-                cursor = start + marker.len();
-                continue;
-            }
-            let end = xml[start..]
-                .find('>')
-                .map(|offset| start + offset + 1)
-                .ok_or_else(|| "invalid worksheet row".to_owned())?;
-            let tag = &xml[start..end];
-            let reference = xml_attribute(tag, if marker == "<hyperlink" { "ref" } else { "r" });
-            let replacement = if marker == "<row" {
-                reference
+    let mut reader = Reader::from_str(xml);
+    let shift = |value| if value >= row { value + count } else { value };
+    loop {
+        let start = reader.buffer_position() as usize;
+        let (tag, empty) = match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(tag) => (tag, false),
+            Event::Empty(tag) => (tag, true),
+            Event::Eof => break,
+            _ => continue,
+        };
+        let (key, reference) = match tag.local_name().as_ref() {
+            b"row" => (
+                "r",
+                event_attribute(&tag, b"r")
                     .and_then(|value| value.parse::<usize>().ok())
                     .filter(|value| *value > row)
-                    .map(|value| replace_xml_attribute(tag, "r", &(value + count).to_string()))
-            } else if marker == "<c" {
-                reference
+                    .map(|value| (value + count).to_string()),
+            ),
+            b"c" => (
+                "r",
+                event_attribute(&tag, b"r")
                     .and_then(|value| cell_position(&value).ok())
                     .filter(|(value_row, _)| *value_row >= row)
-                    .map(|(value_row, column)| {
-                        replace_xml_attribute(tag, "r", &cell_reference(value_row + count, column))
-                    })
-            } else {
-                reference.and_then(|value| {
-                    cell_position(&value)
-                        .map(|(row, column)| (row, column, row, column))
-                        .or_else(|_| cell_range(&value))
-                        .ok()
-                        .map(|(first_row, first_column, last_row, last_column)| {
-                            let shift = |value_row| {
-                                if value_row >= row {
-                                    value_row + count
-                                } else {
-                                    value_row
-                                }
-                            };
-                            let first = cell_reference(shift(first_row), first_column);
-                            let last = cell_reference(shift(last_row), last_column);
-                            let reference = if first == last {
-                                first
-                            } else {
-                                format!("{first}:{last}")
-                            };
-                            replace_xml_attribute(tag, "ref", &reference)
-                        })
-                })
-            };
-            if let Some(replacement) = replacement {
-                replacements.push((start, end, replacement));
-            }
-            cursor = end;
+                    .map(|(value_row, column)| cell_reference(value_row + count, column)),
+            ),
+            b"hyperlink" => (
+                "ref",
+                event_attribute(&tag, b"ref")
+                    .and_then(|value| cell_range_or_cell(&value).ok())
+                    .map(|(first_row, first_column, last_row, last_column)| {
+                        let first = cell_reference(shift(first_row), first_column);
+                        let last = cell_reference(shift(last_row), last_column);
+                        if first == last {
+                            first
+                        } else {
+                            format!("{first}:{last}")
+                        }
+                    }),
+            ),
+            _ => continue,
+        };
+        if let Some(reference) = reference {
+            let end = reader.buffer_position() as usize;
+            let updated = tag_with_reference(&tag, key, &reference)?;
+            let close = if empty { "/>" } else { ">" };
+            replacements.push((start, end, format!("<{updated}{close}")));
         }
     }
-    replacements.sort_unstable_by_key(|(start, _, _)| std::cmp::Reverse(*start));
-    for (start, end, replacement) in replacements {
+    for (start, end, replacement) in replacements.into_iter().rev() {
         xml.replace_range(start..end, &replacement);
     }
     Ok(())

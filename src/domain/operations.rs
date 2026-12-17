@@ -223,7 +223,7 @@ pub fn validate_formula_group_change(
             continue;
         }
         match group.kind {
-            FormulaGroupKind::Shared => {}
+            FormulaGroupKind::Shared(_) => {}
             FormulaGroupKind::Array
                 if clear && matches(group, first_row, first_column, last_row, last_column) => {}
             FormulaGroupKind::Array => {
@@ -609,7 +609,22 @@ pub fn insert_rows(
         .map(|table| (table.sheet, table.name.clone()))
         .collect();
     state.formula_groups.retain_mut(|group| {
-        if group.sheet == sheet && group.first_row >= row {
+        let moved = group.sheet == sheet && group.first_row >= row;
+        if let FormulaGroupKind::Shared(members) = &group.kind {
+            // A shared anchor cannot represent a shift that affects only some followers.
+            let positions = members
+                .iter()
+                .map(|&(row, column)| shift_position((group.sheet, row, column)))
+                .filter(|position| matches!(values.get(position), Some(CellValue::Formula(_))));
+            if moved
+                || positions
+                    .clone()
+                    .any(|position| changed_formulas.contains(&position))
+            {
+                changed_formulas.extend(positions);
+                return false;
+            }
+        } else if moved {
             group.first_row += count;
             group.last_row += count;
             group.anchor.0 += count;
@@ -617,16 +632,6 @@ pub fn insert_rows(
             if matches!(values.get(&anchor), Some(CellValue::Formula(_))) {
                 changed_formulas.insert(anchor);
             }
-        }
-        // A shared anchor cannot represent a shift that affects only some followers.
-        let contains = |&(index, row, column): &Position| {
-            index == group.sheet && intersects(group, row, column, row, column)
-        };
-        if group.kind == FormulaGroupKind::Shared && changed_formulas.iter().any(contains) {
-            changed_formulas.extend(values.iter().filter_map(|(position, value)| {
-                (contains(position) && matches!(value, CellValue::Formula(_))).then_some(*position)
-            }));
-            return false;
         }
         true
     });
@@ -675,13 +680,11 @@ fn apply_formula_group_change(
         .collect::<Vec<_>>();
     let mut change = FormulaGroupChange::default();
     for group in &groups {
-        match group.kind {
-            FormulaGroupKind::Shared => {
-                for row in group.first_row..=group.last_row {
-                    for column in group.first_column..=group.last_column {
-                        change.materialized_shared.push((sheet, row, column));
-                    }
-                }
+        match &group.kind {
+            FormulaGroupKind::Shared(members) => {
+                change
+                    .materialized_shared
+                    .extend(members.iter().map(|&(row, column)| (sheet, row, column)));
             }
             FormulaGroupKind::Spill => {
                 for row in group.first_row..=group.last_row {
@@ -716,6 +719,11 @@ fn intersects(
     last_row: usize,
     last_column: usize,
 ) -> bool {
+    if let FormulaGroupKind::Shared(members) = &group.kind {
+        return members.iter().any(|&(row, column)| {
+            (first_row..=last_row).contains(&row) && (first_column..=last_column).contains(&column)
+        });
+    }
     group.first_row <= last_row
         && first_row <= group.last_row
         && group.first_column <= last_column
@@ -888,7 +896,7 @@ mod tests {
             last_row: 3,
             last_column: 0,
             anchor: (0, 0),
-            kind: FormulaGroupKind::Shared,
+            kind: FormulaGroupKind::Shared(vec![(0, 0), (3, 0)]),
         });
         state
             .values

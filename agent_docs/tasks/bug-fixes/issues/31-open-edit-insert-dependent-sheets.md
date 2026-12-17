@@ -71,3 +71,25 @@ shared и array Formula, отказ при выходе ссылки за гра
 - `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or formula_group or shared_formula or formula_preserves_cached_value_states'` — 46 passed.
 - `cargo test --offline --locked --manifest-path src/domain/Cargo.toml inserting_rows` — 2 passed.
 - `cargo fmt -- --check` в корне, domain и adapters, `cargo clippy --locked --offline --all-targets -- -D warnings`, `uv run mypy scripts/*.py` — без ошибок.
+
+### После ревью fd1d752
+
+На сборке `6cb7e98` воспроизведены четыре случая из Comments. Reader
+собирает участников shared group по `si` для обеих форм тега `f`. Domain
+использует эти адреса при сдвиге и распускании группы. Число и пропуск
+внутри `ref` сохраняются. После замены anchor числом у исходной Formula
+без cache не появляется `<v>0</v>`.
+
+Патчер находит ячейки и формулы по локальному имени XML и сохраняет
+префикс array Formula. В XML остаётся одна ячейка с обновлённой ссылкой
+как после вставки в Report, так и после следующей вставки в Other.
+Проверены `m:c` с `f` и `m:f`, повторное открытие и relationships.
+
+После пересборки прошли проверки
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or formula_group or shared_formula or formula_preserves_cached_value_states or open_edit'` — 108 passed, включая 11 по `open_edit_insert_rows`.
+- `cargo test --offline --locked --manifest-path src/domain/Cargo.toml inserting_rows` — 2 passed.
+- `cargo test --offline --locked --manifest-path src/adapters/Cargo.toml reads_shared_formula_groups_without_python` — 1 passed.
+- `cargo fmt -- --check` в корне, domain и adapters, `cargo clippy --locked --offline --all-targets -- -D warnings`, `uv run mypy scripts/*.py` — без ошибок.
+
+Финальная проверка перевода относительных ссылок остаётся за [56](56-shared-formula-relative-references.md).

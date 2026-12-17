@@ -144,9 +144,9 @@ pub struct Merge {
     pub last_column: usize,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum FormulaGroupKind {
-    Shared,
+    Shared(Vec<(usize, usize)>),
     Array,
     Spill,
 }

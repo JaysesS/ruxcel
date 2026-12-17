@@ -182,6 +182,14 @@ pub struct FormulaXml {
     pub expression: String,
 }
 
+#[derive(Default)]
+struct SharedFormulaXml {
+    anchor: Option<(usize, usize)>,
+    range: String,
+    expression: String,
+    members: Vec<(usize, usize)>,
+}
+
 pub fn replace_xml_attribute(tag: &str, name: &str, value: &str) -> String {
     let marker = format!("{name}=\"");
     if let Some(start) = tag.find(&marker) {
@@ -713,28 +721,34 @@ pub fn read_formula_groups(
             }
             buffer.clear();
         }
-        for (_, ((anchor_row, anchor_column), range, expression)) in shared {
+        for mut group in shared.into_values() {
+            let Some((anchor_row, anchor_column)) = group.anchor else {
+                continue;
+            };
             let (first_row, first_column, last_row, last_column) =
-                cell_range_or_cell(&range).map_err(|error| error.to_string())?;
+                cell_range_or_cell(&group.range).map_err(|error| error.to_string())?;
+            let expression = group.expression;
             let expression = if expression.starts_with('=') {
                 expression
             } else {
                 format!("={expression}")
             };
-            for row in first_row..=last_row {
-                for column in first_column..=last_column {
-                    values.insert(
-                        (sheet, row, column),
-                        CellValue::Formula(
-                            translate_relative(
-                                &expression,
-                                row as isize - anchor_row as isize,
-                                column as isize - anchor_column as isize,
-                            )
-                            .map_err(|error| error.to_string())?,
-                        ),
-                    );
-                }
+            group.members.retain(|&(row, column)| {
+                (first_row..=last_row).contains(&row)
+                    && (first_column..=last_column).contains(&column)
+            });
+            for &(row, column) in &group.members {
+                values.insert(
+                    (sheet, row, column),
+                    CellValue::Formula(
+                        translate_relative(
+                            &expression,
+                            row as isize - anchor_row as isize,
+                            column as isize - anchor_column as isize,
+                        )
+                        .map_err(|error| error.to_string())?,
+                    ),
+                );
             }
             groups.push(FormulaGroup {
                 sheet,
@@ -743,7 +757,7 @@ pub fn read_formula_groups(
                 last_row,
                 last_column,
                 anchor: (anchor_row, anchor_column),
-                kind: FormulaGroupKind::Shared,
+                kind: FormulaGroupKind::Shared(group.members),
             });
         }
     }
@@ -869,16 +883,21 @@ fn append_formula_group(
     cell: &FormulaXmlCell,
     formula: FormulaXml,
     groups: &mut Vec<FormulaGroup>,
-    shared: &mut HashMap<usize, ((usize, usize), String, String)>,
+    shared: &mut HashMap<usize, SharedFormulaXml>,
 ) -> Result<(), String> {
     if formula.kind == "shared" {
-        if let (Some(index), Some(range)) = (formula.shared_index, formula.range) {
-            if shared
-                .insert(index, ((cell.row, cell.column), range, formula.expression))
-                .is_some()
-            {
+        let Some(index) = formula.shared_index else {
+            return Ok(());
+        };
+        let group = shared.entry(index).or_default();
+        let position = (cell.row, cell.column);
+        group.members.push(position);
+        if let Some(range) = formula.range {
+            if group.anchor.replace(position).is_some() {
                 return Err("formula group: duplicate shared formula anchor".to_owned());
             }
+            group.range = range;
+            group.expression = formula.expression;
         }
         return Ok(());
     }
@@ -909,7 +928,7 @@ fn append_formula_group(
     Ok(())
 }
 
-fn event_attribute(event: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+pub(crate) fn event_attribute(event: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     event
         .attributes()
         .filter_map(Result::ok)

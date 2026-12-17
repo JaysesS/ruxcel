@@ -4366,6 +4366,9 @@ fn record_formula_group_change(
 ) {
     for position in change.materialized_shared {
         if let Some(CellValue::Formula(formula)) = state.values.get(&position).cloned() {
+            if !state.formula_caches.contains_key(&position) {
+                state.formula_cache_absent.insert(position);
+            }
             state
                 .ooxml
                 .patches
