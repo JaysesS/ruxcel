@@ -1,7 +1,7 @@
 # 29. Template.compile теряет отложенные batch-записи и стили
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 38, 50
 
 ## What to build

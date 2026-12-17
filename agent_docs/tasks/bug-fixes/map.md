@@ -15,7 +15,7 @@
 
 - [27. После удаления Excel Table ссылка может указывать на соседнюю таблицу](issues/27-stable-excel-table-handles.md) — resolved. Ссылки проверены после удаления и переименования, отдельная проверка стиля в 1205c79 (`500ba41`).
 - [28. Чтение меняет результат пересекающихся fill и Style](issues/28-overlapping-block-read-order.md) — resolved. Порядок записей и наследование Style проверены до и после сохранения (`2d2ba16`).
-- [29. Template.compile теряет отложенные batch-записи и стили](issues/29-template-pending-writes.md) — claimed. Итоговая проверка после 38 и 50.
+- [29. Template.compile теряет отложенные batch-записи и стили](issues/29-template-pending-writes.md) — resolved. Проверены снимок отложенных значений и Style, вставки после render с commit и без него (`571df45`).
 - [30. insert_rows меняет имена столбцов и отвергает внутренние ссылки](issues/30-insert-row-reference-tokens.md) — resolved. Проверены A1, границы листа, структурированные ссылки и совпадения с именами Table (`320e332`).
 - [31. Сохранить межлистовые ссылки после вставки в открытой книге](issues/31-open-edit-insert-dependent-sheets.md) — resolved. Вставка обновляет зависимые листы и группы Formula, повторная проверка проведена после 56 (`6c94101`).
 - [32. Template пропускает ссылки на диапазон повторяемых строк](issues/32-template-formula-range-intersection.md) — resolved. Проверены диапазоны и подстановки Formula при повторном render и точном выборе листа (`2b6d021`).
