@@ -113,8 +113,17 @@ impl TemplateService {
         repeat_styles: impl FnOnce(&TemplateBlock, usize) -> Result<(), String>,
     ) -> Result<(), C::Error> {
         let state = &workbook.state;
-        let has_formula = state.values.iter().any(|(&(sheet, row, _), value)| matches!(value, CellValue::Formula(formula) if (sheet == block.sheet && row >= block.first_row) || references_rows(formula, sheet, block, &state.worksheets)))
-            || workbook.metadata.formula_patches().into_iter().any(|((sheet, row, _), formula)| (sheet == block.sheet && row >= block.first_row) || references_rows(&formula, sheet, block, &state.worksheets));
+        let conflicts = |sheet, row, formula: &str| {
+            (sheet == block.sheet && row >= block.first_row)
+                || references_rows(formula, sheet, block, &state.worksheets, &state.tables)
+        };
+        let has_formula = state.values.iter().any(|(&(sheet, row, _), value)| {
+            matches!(value, CellValue::Formula(formula) if conflicts(sheet, row, formula))
+        }) || workbook
+            .metadata
+            .formula_patches()
+            .into_iter()
+            .any(|((sheet, row, _), formula)| conflicts(sheet, row, &formula));
         if state.merges.iter().any(|merge| {
             merge.sheet == block.sheet
                 && merge.first_row <= block.last_row

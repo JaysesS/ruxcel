@@ -2543,6 +2543,98 @@ def test_template_repeats_rows() -> None:
         ruxcel.Template.compile(formula_source).render({"items": [{"name": "Ada"}]})
 
 
+def _workbook_with_repeating_rows(sheet: str) -> ruxcel.Workbook:
+    source = ruxcel.Workbook.new()
+    data = source.add_worksheet(sheet)
+    data.write("A3", text="{{#items}}")
+    data.write("A4", text="{{ item.name }}")
+    data.write("A5", text="{{/items}}")
+    source.add_worksheet("Other")
+    return source
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("sheet", "formula"),
+    [
+        ("Data", "=SUM(Data!A1:A7)"),
+        ("Data", "=SUM(Data!A1:A4)"),
+        ("Data", "=SUM(Data!$A$1:B$3)"),
+        ("Data", "=SUM(Data!$B7:$A5)"),
+        ("Лист '26", "=SUM('Лист ''26'!$A$7 : 'Лист ''26'!B1)"),
+        ("Data", '=INDIRECT("Other!A1")+SUM(Data!A1:A7)'),
+        ("Data", "=IFERROR(#N/A,Data!A4)"),
+        ("Data", "=Итого+Data!A4"),
+    ],
+    ids=["cover", "partial", "first", "last", "quoted-reverse", "indirect", "error", "unicode"],
+)
+def test_template_rejects_range_across_repeating_rows(
+    opened: bool,
+    sheet: str,
+    formula: str,
+) -> None:
+    # Arrange
+    source = _workbook_with_repeating_rows(sheet)
+    source.worksheet("Other").write("C1", formula=formula)
+    if opened:
+        source = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    template = ruxcel.Template.compile(source)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="formula"):
+        template.render({"items": [{"name": "Ada"}, {"name": "Lin"}]})
+    with pytest.raises(ValueError, match="formula"):
+        template.render({"items": []})
+    data = source.worksheet(sheet)
+    assert data.cell("A3").value == "{{#items}}"
+    assert data.cell("A4").value == "{{ item.name }}"
+    assert data.cell("A5").value == "{{/items}}"
+    assert source.worksheet("Other").cell("C1").formula.expression == formula
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "=SUM(Other!A1:A4)",
+        "=SUM(A1:A2,Data!$A6:A$7)",
+        '="Literal ""Data!A1:A7"" A4"&INDIRECT("Data!A4")',
+        "=SUM(Items[[#Data],[Q4]],Items[Объём])",
+    ],
+    ids=["other-sheet", "disjoint", "literal", "table-headers"],
+)
+def test_template_preserves_formula_outside_repeating_rows(opened: bool, formula: str) -> None:
+    # Arrange
+    source = _workbook_with_repeating_rows("Data")
+    source.worksheet("Other").write_matrix(
+        "A1",
+        [["Q4", "Объём"], [10, 20]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Items"),
+    )
+    source.worksheet("Data").write("C1", formula=formula)
+    if opened:
+        source = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    template = ruxcel.Template.compile(source)
+
+    # Act
+    first = template.render({"items": [{"name": "Ada"}, {"name": "Lin"}]})
+    second = template.render({"items": [{"name": "Bob"}]})
+
+    # Assert
+    for rendered, names in ((first, ["Ada", "Lin"]), (second, ["Bob", ""])):
+        result = rendered.worksheet("Data")
+        assert [result.cell(address).value for address in ("A3", "A4")] == names
+        assert result.cell("C1").formula.expression == formula
+        output = rendered.to_bytes()
+        reopened = ruxcel.Workbook.open_read_bytes(output).worksheet("Data")
+        assert [reopened.cell(address).value for address in ("A3", "A4")] == names
+        assert reopened.cell("C1").formula.expression == formula
+        assert_package_relationships(output)
+        with ZipFile(BytesIO(output)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert xml.findtext(".//{*}c[@r='C1']/{*}f") == formula[1:]
+
+
 def test_opened_template_repeats_rows_in_package() -> None:
     source = ruxcel.Workbook.new()
     worksheet = source.add_worksheet("Report")

@@ -10,44 +10,32 @@ pub fn references_rows(
     formula_sheet: usize,
     block: &TemplateBlock,
     worksheets: &[String],
+    tables: &[TableData],
 ) -> bool {
-    let bytes = formula.as_bytes();
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'"' {
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == b'"' {
-                    index += 1;
-                    if bytes.get(index) != Some(&b'"') {
-                        break;
-                    }
-                }
-                index += 1;
-            }
+    let local_sheet = &worksheets[formula_sheet];
+    let row_index = |digits: Range<usize>| worksheet_row(&formula[digits]).map(|row| row - 1);
+    while index < formula.len() {
+        // Template only inspects A1 references. A token unsafe to shift (e.g. INDIRECT)
+        // does not prevent a later reference from intersecting the block.
+        let Ok(Some(reference)) = next_reference(
+            formula,
+            &mut index,
+            worksheets,
+            tables,
+            ReferenceUse::Template(local_sheet),
+        ) else {
+            continue;
+        };
+        if reference.sheet.unwrap_or(local_sheet) != worksheets[block.sheet] {
             continue;
         }
-        let (prefix, sheet) = worksheet_prefix(&formula[index..], worksheets)
-            .map(|(prefix, sheet)| {
-                (
-                    prefix.len(),
-                    worksheets
-                        .iter()
-                        .position(|name| name.eq_ignore_ascii_case(sheet)),
-                )
-            })
-            .unwrap_or((0, Some(formula_sheet)));
-        if let Some(digits) = a1_reference(bytes, index + prefix) {
-            if sheet == Some(block.sheet)
-                && formula[digits.clone()]
-                    .parse::<usize>()
-                    .is_ok_and(|row| (block.first_row + 1..=block.last_row + 1).contains(&row))
-            {
-                return true;
-            }
-            index = digits.end;
-        } else {
-            index += 1;
+        let Some(first) = row_index(reference.first) else {
+            continue;
+        };
+        let last = reference.last.and_then(row_index).unwrap_or(first);
+        if first.min(last) <= block.last_row && first.max(last) >= block.first_row {
+            return true;
         }
     }
     false
@@ -64,7 +52,14 @@ pub fn shift_rows(
 ) -> Result<String, DomainError> {
     let mut output = String::with_capacity(formula.len());
     let mut copied = 0;
-    while let Some(reference) = next_reference(formula, copied, worksheets, tables)? {
+    let mut index = 0;
+    while let Some(reference) = next_reference(
+        formula,
+        &mut index,
+        worksheets,
+        tables,
+        ReferenceUse::InsertRows,
+    )? {
         let sheet = reference.sheet.unwrap_or(formula_sheet);
         for digits in std::iter::once(reference.first).chain(reference.last) {
             output.push_str(&formula[copied..digits.start]);
@@ -103,26 +98,36 @@ struct A1Reference<'a> {
     last: Option<Range<usize>>,
 }
 
+enum ReferenceUse<'a> {
+    Template(&'a str),
+    InsertRows,
+}
+
 fn next_reference<'a>(
     formula: &'a str,
-    mut index: usize,
+    cursor: &mut usize,
     worksheets: &'a [String],
     tables: &[TableData],
+    usage: ReferenceUse<'_>,
 ) -> Result<Option<A1Reference<'a>>, DomainError> {
     let bytes = formula.as_bytes();
-    while index < bytes.len() {
+    while *cursor < bytes.len() {
+        let mut index = *cursor;
         let rest = &formula[index..];
+        // Advance on unsupported tokens too, always to a UTF-8 boundary.
+        *cursor += rest.chars().next().unwrap().len_utf8();
         match bytes[index] {
             b'"' => {
                 // Doubled quotes close one literal segment and immediately open the next.
+                *cursor = bytes.len();
                 let end = rest[1..]
                     .find('"')
                     .ok_or_else(|| DomainError::new("insert_rows: unterminated string"))?;
-                index += end + 2;
+                *cursor = index + end + 2;
                 continue;
             }
             b'[' => {
-                index = structured_reference_end(bytes, index)?;
+                *cursor = structured_reference_end(bytes, index)?;
                 continue;
             }
             b'#' | b'!' | b':' | b']' => {
@@ -148,6 +153,7 @@ fn next_reference<'a>(
         if name_start {
             let sheet = worksheet_prefix(rest, worksheets).map(|(prefix, sheet)| {
                 index += prefix.len();
+                *cursor = index;
                 sheet
             });
             if let Some(first) = a1_reference(bytes, index) {
@@ -162,25 +168,24 @@ fn next_reference<'a>(
                         .iter()
                         .any(|table| table.name.eq_ignore_ascii_case(token))
                 {
-                    index = first.end;
+                    *cursor = first.end;
                     continue;
                 }
                 let last = if let Some(after_colon) = suffix.strip_prefix(':') {
                     let endpoint = after_colon.trim_start();
-                    let mut start = formula.len() - endpoint.len();
-                    if let Some((prefix, last_sheet)) = worksheet_prefix(endpoint, worksheets) {
-                        if sheet != Some(last_sheet) {
-                            return Err(DomainError::new("insert_rows: unsupported 3D range"));
+                    match usage {
+                        ReferenceUse::InsertRows => {
+                            Some(range_end(formula, endpoint, sheet, worksheets)?)
                         }
-                        start += prefix.len();
+                        // Inspect endpoints independently when they do not form one A1 range.
+                        ReferenceUse::Template(local) => {
+                            range_end(formula, endpoint, sheet.or(Some(local)), worksheets).ok()
+                        }
                     }
-                    Some(
-                        a1_reference(bytes, start)
-                            .ok_or_else(|| DomainError::new("insert_rows: invalid A1 range"))?,
-                    )
                 } else {
                     None
                 };
+                *cursor = last.as_ref().unwrap_or(&first).end;
                 return Ok(Some(A1Reference { sheet, first, last }));
             }
             if sheet.is_some() {
@@ -195,9 +200,25 @@ fn next_reference<'a>(
         if bytes[index] == b'\'' {
             return Err(DomainError::new("insert_rows: unsupported sheet reference"));
         }
-        index += rest.chars().next().unwrap().len_utf8();
     }
     Ok(None)
+}
+
+fn range_end(
+    formula: &str,
+    endpoint: &str,
+    sheet: Option<&str>,
+    worksheets: &[String],
+) -> Result<Range<usize>, DomainError> {
+    let mut start = formula.len() - endpoint.len();
+    if let Some((prefix, last_sheet)) = worksheet_prefix(endpoint, worksheets) {
+        if sheet != Some(last_sheet) {
+            return Err(DomainError::new("insert_rows: unsupported 3D range"));
+        }
+        start += prefix.len();
+    }
+    a1_reference(formula.as_bytes(), start)
+        .ok_or_else(|| DomainError::new("insert_rows: invalid A1 range"))
 }
 
 fn structured_reference_end(bytes: &[u8], start: usize) -> Result<usize, DomainError> {
@@ -435,7 +456,28 @@ fn a1_reference(bytes: &[u8], start: usize) -> Option<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{shift_rows, translate_relative};
+    use super::{references_rows, shift_rows, translate_relative, TemplateBlock};
+
+    #[test]
+    fn template_checks_each_qualified_endpoint_and_only_spans_a_single_sheet() {
+        let sheets = ["Лист".into(), "Data".into(), "Other".into()];
+        let block = TemplateBlock {
+            sheet: 1,
+            first_row: 2,
+            last_row: 4,
+            name: "items".into(),
+        };
+        let intersects = |formula, sheet| references_rows(formula, sheet, &block, &sheets, &[]);
+
+        assert!(intersects("=SUM(A1:A7)", 1));
+        assert!(!intersects("=SUM(A1:A7)", 2));
+        assert!(intersects("=SUM(A1:Data!A7)", 1));
+        assert!(!intersects("=SUM(A1:Data!A7)", 2));
+        assert!(intersects("=SUM(Data!A3:Other!A7)", 2));
+        assert!(intersects("=SUM(Other!A1:Data!A4)", 2));
+        assert!(!intersects("=SUM(Data!A1:Other!A7)", 2));
+        assert!(intersects("=SUM(Data!A3:INDEX(Data!A1,1,1))", 2));
+    }
 
     #[test]
     fn translates_shared_formula_with_utf8_sheet_name() {
