@@ -767,7 +767,7 @@ fn spreadsheet_namespace(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>) -> Opti
 
 // Skip sheetData and extensions as entire subtrees. Their text can contain
 // markup that must never be treated as a direct worksheet child.
-fn worksheet_section<'a>(
+pub(crate) fn worksheet_section<'a>(
     reader: &mut NsReader<&'a [u8]>,
     section: &[u8],
     follows: impl Fn(&[u8]) -> bool,
@@ -800,6 +800,54 @@ fn worksheet_section<'a>(
             }
             Event::End(_) => return Ok((prefix, insertion.unwrap_or(start), event)),
             _ => return Err("incomplete worksheet".to_owned()),
+        }
+    }
+}
+
+pub(crate) fn worksheet_part_ids(
+    xml: &str,
+    section: &[u8],
+    part: &[u8],
+) -> Result<Vec<String>, String> {
+    let mut reader = NsReader::from_str(xml);
+    reader.config_mut().expand_empty_elements = true;
+    let mut ids = Vec::new();
+    let (_, _, Event::Start(parent)) = worksheet_section(&mut reader, section, |_| false)? else {
+        return Ok(ids);
+    };
+    visit_worksheet_parts(&mut reader, &parent, part, |_, id| ids.extend(id))?;
+    Ok(ids)
+}
+
+// Use the same direct children for reading relationship IDs and patching their
+// byte ranges. Return the beginning of the closing tag for new references.
+pub(crate) fn visit_worksheet_parts(
+    reader: &mut NsReader<&[u8]>,
+    parent: &BytesStart<'_>,
+    part: &[u8],
+    mut visit: impl FnMut(std::ops::Range<usize>, Option<String>),
+) -> Result<usize, String> {
+    let namespace = spreadsheet_namespace(reader, parent);
+    loop {
+        let (start, event) = next_spreadsheet_tag(reader, |name| name == part)?;
+        let tag = match &event {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::End(_) => return Ok(start),
+            _ => return Err("incomplete worksheet parts".to_owned()),
+        };
+        let direct = spreadsheet_namespace(reader, tag) == namespace;
+        let id = if direct {
+            relationship_id(reader, tag)?
+        } else {
+            None
+        };
+        if matches!(event, Event::Start(_)) {
+            reader
+                .read_to_end(tag.name())
+                .map_err(|error| error.to_string())?;
+        }
+        if direct {
+            visit(start..reader.buffer_position() as usize, id);
         }
     }
 }
@@ -2653,10 +2701,7 @@ pub fn read_tables(
         let worksheet = zip_text(&mut archive, sheet_part)?;
         let relationships =
             zip_text(&mut archive, &part_relationship_part(sheet_part)?).unwrap_or_default();
-        for part in worksheet.split("<tablePart ").skip(1) {
-            let Some(id) = xml_attribute(part, "r:id") else {
-                continue;
-            };
+        for id in worksheet_part_ids(&worksheet, b"tableParts", b"tablePart")? {
             let Some(target) = relationship_target(&relationships, &id) else {
                 continue;
             };
@@ -3083,11 +3128,9 @@ pub fn read_pivots(
         let sheet_xml = zip_text(&mut archive, sheet_part)?;
         let relationships =
             zip_text(&mut archive, &part_relationship_part(sheet_part)?).unwrap_or_default();
-        for pivot_part in sheet_xml.split("<pivotTablePart ").skip(1) {
-            let relationship_id = match xml_attribute(pivot_part, "r:id") {
-                Some(id) => id,
-                None => continue,
-            };
+        for relationship_id in
+            worksheet_part_ids(&sheet_xml, b"pivotTableParts", b"pivotTablePart")?
+        {
             let table_part = relationships
                 .split("<Relationship ")
                 .find_map(|relationship| {

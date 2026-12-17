@@ -298,8 +298,6 @@ pub fn patch_xlsx(
             }
             if state.ooxml.clear_sheets.contains(&worksheet) {
                 clear_sheet_data(&mut xml)?;
-                remove_xml_element(&mut xml, "<tableParts", "</tableParts>");
-                remove_xml_element(&mut xml, "<pivotTableParts", "</pivotTableParts>");
             }
             for &(_, row, column) in state
                 .ooxml
@@ -392,11 +390,11 @@ pub fn patch_xlsx(
             }
             patch_layout(&mut xml, worksheet, &state)?;
             patch_merges(&mut xml, worksheet, &state.merges)?;
-            if let Some(ids) = deleted_table_relationships.get(&worksheet) {
-                remove_table_parts(&mut xml, ids)?;
-            }
-            add_table_parts(
+            patch_table_parts(
                 &mut xml,
+                main_ns,
+                relationship_ns,
+                deleted_table_relationships.get(&worksheet),
                 table_parts
                     .iter()
                     .filter(|part| part.table.sheet == worksheet),
@@ -731,10 +729,7 @@ fn cleared_table_parts(
             &worksheet_relationship_part(sheet_part).map_err(|error| error.to_string())?,
         )
         .unwrap_or_default();
-        for table in worksheet.split("<tablePart ").skip(1) {
-            let Some(id) = xml_attribute(table, "r:id") else {
-                continue;
-            };
+        for id in worksheet_part_ids(&worksheet, b"tableParts", b"tablePart")? {
             let Some(target) = relationship_target(&relationships, &id) else {
                 continue;
             };
@@ -916,50 +911,60 @@ fn new_table_parts(
     Ok(parts)
 }
 
-fn add_table_parts<'a>(
+fn patch_table_parts<'a>(
     xml: &mut String,
+    main_ns: &str,
+    relationship_ns: &str,
+    deleted: Option<&HashSet<String>>,
     parts: impl Iterator<Item = &'a TablePart>,
 ) -> Result<(), String> {
-    let parts = parts.collect::<Vec<_>>();
-    if parts.is_empty() {
+    let mut parts = parts.peekable();
+    if parts.peek().is_none() && deleted.is_none() {
         return Ok(());
     }
-    let references = parts.iter().fold(String::new(), |mut references, part| {
-        references.push_str(&format!("<tablePart r:id=\"{}\"/>", part.relationship_id));
-        references
-    });
-    if let Some(start) = xml.find("<tableParts") {
-        let tag_end = xml[start..]
-            .find('>')
-            .map(|end| start + end + 1)
-            .ok_or_else(|| "invalid worksheet table parts".to_owned())?;
-        let tag = replace_xml_attribute(
-            &xml[start..tag_end],
-            "count",
-            &(xml_attribute(&xml[start..tag_end], "count")
-                .and_then(|count| count.parse::<usize>().ok())
-                .unwrap_or(0)
-                + parts.len())
-            .to_string(),
-        );
-        xml.replace_range(start..tag_end, &tag);
-        let end = xml[start + tag.len()..]
-            .find("</tableParts>")
-            .map(|end| start + tag.len() + end)
-            .ok_or_else(|| "invalid worksheet table parts".to_owned())?;
-        xml.insert_str(end, &references);
-    } else {
-        let end = xml
-            .rfind("</worksheet>")
-            .ok_or_else(|| "invalid worksheet".to_owned())?;
-        xml.insert_str(
-            end,
-            &format!(
-                "<tableParts count=\"{}\">{references}</tableParts>",
-                parts.len()
-            ),
-        );
+    let mut reader = NsReader::from_str(xml);
+    let (prefix, start, event) =
+        worksheet_section(&mut reader, b"tableParts", |name| name == b"extLst")?;
+    let mut contents = String::new();
+    let mut count = 0;
+    if let Event::Start(parent) = &event {
+        let mut copied = reader.buffer_position() as usize;
+        let close = visit_worksheet_parts(&mut reader, parent, b"tablePart", |range, id| {
+            if deleted.zip(id).is_some_and(|(ids, id)| ids.contains(&id)) {
+                contents.push_str(&xml[copied..range.start]);
+                copied = range.end;
+            } else {
+                count += 1;
+            }
+        })?;
+        contents.push_str(&xml[copied..close]);
     }
+    for part in parts {
+        contents.push_str(&format!(
+            r#"<tablePart xmlns="{main_ns}" xmlns:r="{relationship_ns}" r:id="{}"/>"#,
+            part.relationship_id
+        ));
+        count += 1;
+    }
+    let end = match &event {
+        Event::Start(_) | Event::Empty(_) => reader.buffer_position() as usize,
+        _ => start,
+    };
+    if count == 0 {
+        xml.replace_range(start..end, "");
+        return Ok(());
+    }
+    let (opening, name) = match event {
+        Event::Start(tag) | Event::Empty(tag) => (
+            tag_with_attributes(&tag, &[("count", &count.to_string())])?,
+            String::from_utf8_lossy(tag.name().as_ref()).into_owned(),
+        ),
+        _ => (
+            format!(r#"{prefix}tableParts count="{count}""#),
+            format!("{prefix}tableParts"),
+        ),
+    };
+    xml.replace_range(start..end, &format!("<{opening}>{contents}</{name}>"));
     Ok(())
 }
 
@@ -1076,41 +1081,6 @@ fn remove_worksheet_relationships(
     }
     for range in removed.into_iter().rev() {
         xml.replace_range(range, "");
-    }
-    Ok(())
-}
-
-fn remove_table_parts(xml: &mut String, ids: &HashSet<String>) -> Result<(), String> {
-    let mut cursor = 0;
-    while let Some(offset) = xml[cursor..].find("<tablePart ") {
-        let start = cursor + offset;
-        let end = xml[start..]
-            .find('>')
-            .map(|end| start + end + 1)
-            .ok_or_else(|| "invalid worksheet table parts".to_owned())?;
-        if xml_attribute(&xml[start..end], "r:id").is_some_and(|id| ids.contains(&id)) {
-            xml.replace_range(start..end, "");
-        } else {
-            cursor = end;
-        }
-    }
-    let Some(start) = xml.find("<tableParts") else {
-        return Ok(());
-    };
-    let tag_end = xml[start..]
-        .find('>')
-        .map(|end| start + end + 1)
-        .ok_or_else(|| "invalid worksheet table parts".to_owned())?;
-    let end = xml[tag_end..]
-        .find("</tableParts>")
-        .map(|end| tag_end + end + "</tableParts>".len())
-        .ok_or_else(|| "invalid worksheet table parts".to_owned())?;
-    let count = xml[tag_end..end].matches("<tablePart ").count();
-    if count == 0 {
-        xml.replace_range(start..end, "");
-    } else {
-        let tag = replace_xml_attribute(&xml[start..tag_end], "count", &count.to_string());
-        xml.replace_range(start..tag_end, &tag);
     }
     Ok(())
 }
@@ -2453,7 +2423,15 @@ fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
     let mut has_data = false;
     loop {
         let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
-            matches!(name, b"worksheet" | b"cols" | b"sheetData" | b"hyperlinks")
+            matches!(
+                name,
+                b"worksheet"
+                    | b"cols"
+                    | b"sheetData"
+                    | b"hyperlinks"
+                    | b"tableParts"
+                    | b"pivotTableParts"
+            )
         })?;
         let tag = match &event {
             Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() != b"worksheet" => {

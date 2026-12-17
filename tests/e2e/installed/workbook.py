@@ -1440,6 +1440,137 @@ def test_worksheet_merges_ignore_foreign_and_nested_elements() -> None:
     assert references == ["E1:F1", "G1:H1"]
 
 
+def _assert_cdata_formula(data: bytes, text: str) -> tuple[ElementTree.Element, ruxcel.Worksheet]:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        xml = archive.read("xl/worksheets/sheet1.xml")
+    literal = '"' + text.replace('"', '""') + '"'
+    assert f"<f><![CDATA[{literal}]]></f><v><![CDATA[{text}]]></v>".encode() in xml
+    sheet = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    assert sheet.cell("B1").formula.expression == "=" + literal
+    assert sheet.cell("B1").formula.cached_value == text
+    return ElementTree.fromstring(xml), sheet
+
+
+@pytest.mark.parametrize("with_pivot", [False, True])
+def test_worksheet_cdata_ignores_pivot_part(with_pivot: bool) -> None:
+    # Arrange
+    text = '<pivotTablePart r:id="rId1"/>'
+    data = _worksheet_with_cdata_formula(text)
+    if with_pivot:
+        source = ruxcel.Workbook.open_edit_bytes(data)
+        source.add_worksheet("Pivot")
+        data = _with_pivot_package(
+            source.to_bytes(), source='sheet="Report" ref="A1:B1"', output_sheet=2
+        )
+
+    # Act
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+    edit.worksheet("Report").write("C1", number=7)
+    saved = edit.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for output in (data, saved, repeated):
+        root, _ = _assert_cdata_formula(output, text)
+        assert root.find("{*}pivotTableParts") is None
+        with ZipFile(BytesIO(output)) as archive:
+            assert ("xl/pivotTables/pivotTable1.xml" in archive.namelist()) is with_pivot
+            if with_pivot:
+                pivot = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+                assert len(pivot.findall("{*}pivotTableParts/{*}pivotTablePart")) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['<tablePart r:id="rId1"/>', "<tableParts></tableParts>"],
+    ids=["duplicate", "container"],
+)
+def test_worksheet_cdata_preserves_table_references(text: str) -> None:
+    # Arrange
+    edit = ruxcel.Workbook.open_edit_bytes(_worksheet_with_cdata_formula(text))
+    spec = ruxcel.TableSpec(header_first_row=True, name="Orders")
+    relationship = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+    # Act
+    edit.worksheet("Report").write_matrix("G1", [["Units"], [1]], table=spec)
+    saved = edit.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for output in (saved, repeated):
+        root, sheet = _assert_cdata_formula(output, text)
+        (parts,) = root.findall("{*}tableParts")
+        assert parts.get("count") == "1"
+        (reference,) = parts.findall("{*}tablePart")
+        assert reference.get(relationship) == "rId1"
+        assert [table.name for table in sheet.tables()] == ["Orders"]
+
+
+def _orders_table_with_cdata(text: str) -> bytes:
+    source = ruxcel.Workbook.open_edit_bytes(_worksheet_with_cdata_formula(text))
+    source.worksheet("Report").write_matrix(
+        "G1", [["Units"], [1]], table=ruxcel.TableSpec(header_first_row=True, name="Orders")
+    )
+    return source.to_bytes()
+
+
+def test_worksheet_cdata_survives_table_delete() -> None:
+    # Arrange
+    text = '<tableParts><tablePart r:id="rId1"/></tableParts>'
+    edit = ruxcel.Workbook.open_edit_bytes(_orders_table_with_cdata(text))
+
+    # Act
+    edit.worksheet("Report").table("Orders").delete()
+    saved = edit.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for output in (saved, repeated):
+        root, sheet = _assert_cdata_formula(output, text)
+        with ZipFile(BytesIO(output)) as archive:
+            assert "xl/tables/table1.xml" not in archive.namelist()
+        assert root.find("{*}tableParts") is None
+        assert sheet.tables() == []
+
+
+@pytest.mark.parametrize("prefixed", [False, True])
+def test_worksheet_cdata_keeps_neighboring_table_without_count(prefixed: bool) -> None:
+    # Arrange
+    text = '<tablePart r:id="rId1"/>'
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    start = f'<m:tableParts xmlns:m="{main}">' if prefixed else "<tableParts>"
+    end = "</m:tableParts>" if prefixed else "</tableParts>"
+    data = _replace_sheet_xml(
+        _orders_table_with_cdata(text),
+        lambda xml: xml.replace('<tableParts count="1">', start).replace("</tableParts>", end),
+    )
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edit.worksheet("Report").write_matrix(
+        "I1", [["Units"], [2]], table=ruxcel.TableSpec(header_first_row=True, name="Stock")
+    )
+    added = edit.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(added)
+    reopened.worksheet("Report").table("Orders").delete()
+    saved = reopened.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(data)) as archive:
+        original = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    (original_parts,) = original.findall(f"{{{main}}}tableParts")
+    assert "count" not in original_parts.attrib
+    for output, names in ((added, ["Orders", "Stock"]), (saved, ["Stock"]), (repeated, ["Stock"])):
+        root, sheet = _assert_cdata_formula(output, text)
+        (parts,) = root.findall(f"{{{main}}}tableParts")
+        assert parts.get("count") == str(len(names))
+        assert len(parts.findall(f"{{{main}}}tablePart")) == len(names)
+        assert [table.name for table in sheet.tables()] == names
+        assert sheet.cell("I2").number == 2
+
+
 def test_edit_preserves_worksheet_cdata_and_shared_formula() -> None:
     # Arrange
     anchor = "C<![CDATA[1+]]>1</f><v>1<![CDATA[3]]></v>"

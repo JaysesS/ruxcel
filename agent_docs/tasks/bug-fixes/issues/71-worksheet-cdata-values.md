@@ -49,3 +49,18 @@ cargo test --manifest-path src/adapters/Cargo.toml --locked --offline merge
 ```
 
 Форматирование Rust, проверка сборки адаптера, корневой Clippy, `ruff-check` и `mypy scripts/*.py` прошли. Список замечаний mypy при отдельной проверке `workbook.py` совпал с `174bbd0`.
+
+### Доработка после ревью — Table и Pivot
+
+При чтении XML-подобного текста в CDATA возникали ложная ошибка связи Pivot и повторная Table. При добавлении или удалении Table патчер мог изменить Formula либо cache. Эти случаи воспроизведены до исправления. При добавлении второй Table в исходный `tableParts` без `count` также воспроизведено неверное количество ссылок.
+
+Теперь reader и патчер обходят прямые дочерние элементы `tableParts` и `pivotTableParts` в пространстве имён листа. При правке Table патчер сохраняет соседние ссылки и считает оставшиеся и добавленные элементы. Проверены исходная CDATA в `f` и `v`, выражение и cache, наличие и отсутствие настоящего Pivot, добавление и удаление Table, повторное сохранение, связи пакета и список таблиц с префиксом и без него.
+
+После пересборки прошли 191 тест Python и 4 теста Rust.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'worksheet_cdata or merge or pivot or table or worksheet_clear or clear_then_write or add_worksheets_preserves_source_package'
+cargo test --manifest-path src/adapters/Cargo.toml --locked --offline --lib -- pivot table merge
+```
+
+Прошли `cargo fmt -- --check`, проверка сборки адаптера, корневой Clippy, `ruff-check` и `mypy scripts/*.py`. Прямой вызов mypy для `workbook.py` показал те же 29 замечаний, что на `77eb551`.
