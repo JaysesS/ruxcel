@@ -1,7 +1,7 @@
 # 32. Template пропускает ссылки на диапазон повторяемых строк
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
