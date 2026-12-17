@@ -1343,6 +1343,7 @@ def test_overlapping_formula_fills_keep_only_the_last_cache(opened: bool) -> Non
     restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
 
     # Assert
+    assert_package_relationships(data)
     for current in sheet, restored:
         assert current.cell("A1").formula.cached_value == "first"
         for address in ("B1", "F1"):
