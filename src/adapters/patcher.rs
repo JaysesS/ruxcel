@@ -414,10 +414,10 @@ pub fn patch_xlsx(
                     None => xml_for_patch(contents)?,
                 };
                 if clear || !links.is_empty() {
-                    remove_worksheet_relationships(&mut relationships, &links, clear)?;
+                    remove_relationships(&mut relationships, &links, clear)?;
                 }
                 if let Some(ids) = deleted_table_relationships.get(&worksheet) {
-                    remove_worksheet_relationships(&mut relationships, ids, false)?;
+                    remove_relationships(&mut relationships, ids, false)?;
                 }
                 add_table_relationships(
                     &mut relationships,
@@ -429,18 +429,11 @@ pub fn patch_xlsx(
                 contents = relationships.into_bytes();
             }
         } else if name == "xl/_rels/workbook.xml.rels"
-            && (!cleared_pivot_cache_parts.is_empty() || !added.is_empty())
+            && (!cleared_pivot_cache_ids.is_empty() || !added.is_empty())
         {
             let mut xml = xml_for_patch(contents)?;
-            if !cleared_pivot_cache_parts.is_empty() {
-                remove_relationship_targets(
-                    &mut xml,
-                    &cleared_pivot_cache_parts
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<HashSet<_>>(),
-                    "xl",
-                )?;
+            if !cleared_pivot_cache_ids.is_empty() {
+                remove_relationships(&mut xml, &cleared_pivot_cache_ids, false)?;
             }
             for sheet in &added {
                 append_relationship(
@@ -782,18 +775,19 @@ fn pivot_cache_ids(
         return Ok(HashSet::new());
     }
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
-    let relationships =
-        zip_text(&mut archive, "xl/_rels/workbook.xml.rels").map_err(|error| error.to_string())?;
-    Ok(relationships
-        .split("<Relationship ")
-        .filter_map(|relationship| {
-            let target = xml_attribute(relationship, "Target")?;
-            cache_parts
-                .contains(&normalize_part("xl", &target))
-                .then(|| xml_attribute(relationship, "Id"))
-                .flatten()
-        })
-        .collect())
+    let relationships = zip_text(&mut archive, "xl/_rels/workbook.xml.rels")?;
+    let mut reader = NsReader::from_str(&relationships);
+    let mut ids = HashSet::new();
+    while let Some(tag) = next_internal_relationship(&mut reader)? {
+        if event_attribute(&tag, b"Type")
+            .is_some_and(|kind| kind.ends_with("/pivotCacheDefinition"))
+            && event_attribute(&tag, b"Target")
+                .is_some_and(|target| cache_parts.contains(&normalize_part("xl", &target)))
+        {
+            ids.extend(event_attribute(&tag, b"Id"));
+        }
+    }
+    Ok(ids)
 }
 
 fn new_table_parts(
@@ -1042,10 +1036,10 @@ fn available_relationship_ids(xml: &str) -> Result<impl Iterator<Item = String>,
         .filter(move |id| !used.contains(id)))
 }
 
-fn remove_worksheet_relationships(
+fn remove_relationships(
     xml: &mut String,
     ids: &HashSet<String>,
-    clear: bool,
+    clear_worksheet: bool,
 ) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
     let mut removed = Vec::new();
@@ -1060,7 +1054,7 @@ fn remove_worksheet_relationships(
             Event::Eof => break,
             _ => continue,
         };
-        let clear_part = clear
+        let clear_part = clear_worksheet
             && event_attribute(tag, b"Type")
                 .is_some_and(|kind| kind.ends_with("/table") || kind.ends_with("/pivotTable"));
         if matches!(event, Event::Start(_)) {
@@ -1079,44 +1073,31 @@ fn remove_worksheet_relationships(
 }
 
 fn remove_pivot_cache_entries(xml: &mut String, ids: &HashSet<String>) -> Result<(), String> {
-    let mut cursor = 0;
-    while let Some(offset) = xml[cursor..].find("<pivotCache ") {
-        let start = cursor + offset;
-        let end = xml[start..]
-            .find('>')
-            .map(|end| start + end + 1)
-            .ok_or_else(|| "invalid pivot cache definition".to_owned())?;
-        if xml_attribute(&xml[start..end], "r:id").is_some_and(|id| ids.contains(&id)) {
-            xml.replace_range(start..end, "");
+    let mut reader = NsReader::from_str(xml);
+    let (_, Event::Start(_)) = next_spreadsheet_tag(&mut reader, |name| name == b"workbook")?
+    else {
+        return Err("invalid workbook".to_owned());
+    };
+    let (start, Event::Start(parent)) =
+        next_spreadsheet_tag(&mut reader, |name| name == b"pivotCaches")?
+    else {
+        return Err("missing pivot caches".to_owned());
+    };
+    let mut removed = Vec::new();
+    let mut keep_container = false;
+    visit_worksheet_parts(&mut reader, &parent, b"pivotCache", |range, id| {
+        if id.is_some_and(|id| ids.contains(&id)) {
+            removed.push(range);
         } else {
-            cursor = end;
+            keep_container = true;
         }
-    }
-    if !xml.contains("<pivotCache ") {
-        remove_xml_element(xml, "<pivotCaches", "</pivotCaches>");
-    }
-    Ok(())
-}
-
-fn remove_relationship_targets(
-    xml: &mut String,
-    targets: &HashSet<&str>,
-    base: &str,
-) -> Result<(), String> {
-    let mut cursor = 0;
-    while let Some(offset) = xml[cursor..].find("<Relationship ") {
-        let start = cursor + offset;
-        let end = xml[start..]
-            .find('>')
-            .map(|end| start + end + 1)
-            .ok_or_else(|| "invalid package relationships".to_owned())?;
-        if xml_attribute(&xml[start..end], "Target")
-            .is_some_and(|target| targets.contains(normalize_part(base, &target).as_str()))
-        {
-            xml.replace_range(start..end, "");
-        } else {
-            cursor = end;
+    })?;
+    if keep_container {
+        for range in removed.into_iter().rev() {
+            xml.replace_range(range, "");
         }
+    } else {
+        xml.replace_range(start..reader.buffer_position() as usize, "");
     }
     Ok(())
 }
@@ -2460,18 +2441,6 @@ fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
     remove_hyperlink(xml, reference)
 }
 
-fn remove_xml_element(xml: &mut String, start_marker: &str, end_marker: &str) {
-    if let Some(start) = xml.find(start_marker) {
-        if let Some(end) = xml[start..].find(end_marker) {
-            xml.replace_range(start..start + end + end_marker.len(), "");
-        }
-    }
-}
-
 fn relationship_target(xml: &str, id: &str) -> Option<String> {
     crate::ooxml::relationship_target(xml, id)
-}
-
-fn xml_attribute(tag: &str, name: &str) -> Option<String> {
-    crate::ooxml::xml_attribute(tag, name)
 }

@@ -6153,6 +6153,43 @@ def _shared_sales_pivot_package() -> bytes:
     return output.getvalue()
 
 
+def _separate_sales_pivot_caches() -> bytes:
+    with ZipFile(BytesIO(_shared_sales_pivot_package())) as archive:
+        parts = {part: archive.read(part) for part in archive.namelist()}
+
+    workbook = "xl/workbook.xml"
+    parts[workbook] = parts[workbook].replace(
+        b'<pivotCache cacheId="1" r:id="rId99"/>',
+        b'<pivotCache cacheId="1" r:id="rId99"></pivotCache>'
+        b'<pivotCache cacheId="2" r:id="rId98"/>',
+    )
+    relationships = "xl/_rels/workbook.xml.rels"
+    parts[relationships] = parts[relationships].replace(
+        b"</Relationships>",
+        b'<Relationship Id="rId98" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+        b'relationships/pivotCacheDefinition" Target="pivotCache/pivotCacheDefinition2.xml"/>'
+        b"</Relationships>",
+    )
+    types = "[Content_Types].xml"
+    parts[types] = parts[types].replace(
+        b"</Types>",
+        b'<Override PartName="/xl/pivotCache/pivotCacheDefinition2.xml" '
+        b'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.'
+        b'pivotCacheDefinition+xml"/></Types>',
+    )
+    cache = "xl/pivotCache/pivotCacheDefinition1.xml"
+    parts["xl/pivotCache/pivotCacheDefinition2.xml"] = parts[cache]
+    definition = "xl/pivotTables/pivotTable2.xml"
+    parts[definition] = parts[definition].replace(b'cacheId="1"', b'cacheId="2"')
+    link = "xl/pivotTables/_rels/pivotTable2.xml.rels"
+    parts[link] = parts[link].replace(b"pivotCacheDefinition1.xml", b"pivotCacheDefinition2.xml")
+    output = BytesIO()
+    with ZipFile(output, "w") as archive:
+        for part, content in parts.items():
+            archive.writestr(part, content)
+    return output.getvalue()
+
+
 def _assert_pivots_and_table_removed(data: bytes) -> None:
     assert_package_relationships(data)
     with ZipFile(BytesIO(data)) as archive:
@@ -6163,6 +6200,45 @@ def _assert_pivots_and_table_removed(data: bytes) -> None:
         types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
         for override in types.findall("{*}Override"):
             assert override.attrib["PartName"].lstrip("/") in names
+
+
+@pytest.mark.parametrize(
+    ("cleared", "removed", "kept", "relationship"),
+    [("Pivot", 1, 2, "rId98"), ("Other", 2, 1, "rId99")],
+    ids=["paired", "empty"],
+)
+def test_clear_pivot_preserves_other_cache(
+    cleared: str,
+    removed: int,
+    kept: int,
+    relationship: str,
+) -> None:
+    # Arrange
+    package = _separate_sales_pivot_caches()
+    edited = ruxcel.Workbook.open_edit_bytes(package)
+    _rename_table(edited.worksheet("Report").table("Sales"), "Revenue")
+
+    # Act
+    edited.worksheet(cleared).clear()
+    saved = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    id_attribute = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    for data in (saved, reopened.to_bytes()):
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+            (entry,) = workbook.findall("{*}pivotCaches/{*}pivotCache")
+            assert entry.attrib == {"cacheId": str(kept), id_attribute: relationship}
+            assert f"xl/pivotCache/pivotCacheDefinition{removed}.xml" not in archive.namelist()
+            cache_part = f"xl/pivotCache/pivotCacheDefinition{kept}.xml"
+            cache = ElementTree.fromstring(archive.read(cache_part))
+            source = cache.find("{*}cacheSource/{*}worksheetSource")
+            assert source is not None and source.get("name") == "Revenue"
+
+    # Act / Assert
+    _assert_pivot_source_protected(reopened.worksheet("Report"), "Revenue")
 
 
 def test_clear_pivot_keeps_shared_cache_until_last_output() -> None:
@@ -6205,9 +6281,28 @@ def test_clear_pivot_keeps_shared_cache_until_last_output() -> None:
         _assert_pivots_and_table_removed(data)
 
 
-def test_clear_renamed_pivot_source_after_clearing_output() -> None:
+@pytest.mark.parametrize("paired", [False, True], ids=["empty", "paired"])
+def test_clear_renamed_pivot_source_after_clearing_output(paired: bool) -> None:
     # Arrange
-    edited = ruxcel.Workbook.open_edit_bytes(_sales_pivot_package())
+    part = "xl/_rels/workbook.xml.rels"
+    target = 'Target="pivotCache/pivotCacheDefinition1.xml"'
+
+    def vary_relationships(xml: str) -> str:
+        if paired:
+            xml = xml.replace(f"{target}/>", f"{target}></Relationship>")
+        return xml.replace(
+            "</Relationships>",
+            '<Relationship Id="rIdExternal" TargetMode="External" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+            f"{target}/></Relationships>",
+        )
+
+    package = _replace_zip_part(_sales_pivot_package(), part, vary_relationships)
+    with ZipFile(BytesIO(package)) as archive:
+        original = ElementTree.fromstring(archive.read(part))
+        expected = {item.attrib["Id"]: item.attrib for item in original}
+        del expected["rId99"]
+    edited = ruxcel.Workbook.open_edit_bytes(package)
     report = edited.worksheet("Report")
     _rename_table(report.table("Sales"), "Revenue")
     edited.worksheet("Pivot").clear()
@@ -6216,12 +6311,19 @@ def test_clear_renamed_pivot_source_after_clearing_output() -> None:
     report.clear()
     saved = edited.to_bytes()
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
 
     # Assert
-    for sheet in (report, restored):
+    for sheet in (report, restored, reopened.worksheet("Report")):
         assert sheet.tables() == []
         assert sheet.cell("A2").type is ruxcel.CellType.EMPTY
-    _assert_pivots_and_table_removed(saved)
+    for data in (saved, reopened.to_bytes()):
+        _assert_pivots_and_table_removed(data)
+        with ZipFile(BytesIO(data)) as archive:
+            remaining = ElementTree.fromstring(archive.read(part))
+            assert {item.attrib["Id"]: item.attrib for item in remaining} == expected
+            workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+            assert workbook.find("{*}pivotCaches") is None
 
 
 def test_open_edit_marks_pivot_cache_for_refresh() -> None:

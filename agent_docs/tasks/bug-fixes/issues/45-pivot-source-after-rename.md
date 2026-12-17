@@ -67,3 +67,20 @@ cache и records сохраняются до удаления последнег
 ```sh
 target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'pivot or test_open_edit_add_worksheets_preserves_source_package or test_template_render_preserves_opened_package_origin or test_template_snapshots_batch_writes_and_styles or table_delete or table_relationships or relationship_content_type'
 ```
+
+### Доработка после ревью e815a2c
+
+На `bf79394` очистка после переименования оставляла закрывающий тег парного
+`Relationship` или `pivotCache`. Повторное открытие заканчивалось `OSError`.
+Также удалялась внешняя связь с тем же `Target`, что у cache. Теперь патчер удаляет
+целые XML-элементы по ID внутренних связей Pivot. Проверены оба порядка удаления
+из двух независимых caches, защита оставшегося источника, удаление пустого
+`pivotCaches` и сохранность остальных связей при повторном открытии и записи.
+
+После пересборки прошли 95 E2E, 1 Rust-тест Pivot, Ruff, оба cargo fmt и корневой
+Clippy. Отдельный строгий Clippy adapters по-прежнему сообщает о трёх проблемах
+в `ooxml.rs`, а mypy тестового файла выдаёт те же 29 ошибок, что на `bf79394`.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'pivot or relationship or test_open_edit_add_worksheets_preserves_source_package or test_template_render_preserves_opened_package_origin or test_template_snapshots_batch_writes_and_styles or table_delete'
+```
