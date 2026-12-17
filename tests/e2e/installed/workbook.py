@@ -4179,6 +4179,44 @@ def test_template_preserves_formula_outside_repeating_rows(opened: bool, formula
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize("commit", [False, True], ids=["pending", "committed"])
+def test_template_repeats_direct_font_with_range_patch(opened: bool, commit: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    if opened:
+        source = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+        sheet = source.worksheet("Report")
+    sheet.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    font = ruxcel.Font(italic=True, name="Arial", size=13)
+    sheet.cell("A2").set_style(ruxcel.Style(number_format="0.00", font=font))
+    sheet.range("A2:A2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    if commit:
+        source.commit()
+
+    # Act
+    template = ruxcel.Template.compile(source)
+    rendered = template.render({"items": [{"name": "Ada"}, {"name": "Lin"}]})
+    data = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data)
+
+    # Assert
+    for address, name in (("A1", "Ada"), ("A2", "Lin")):
+        styles, xf = _xml_direct_style(data, address)
+        xml_font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
+        assert xml_font.find("{*}name[@val='Arial']") is not None
+        assert xml_font.find("{*}sz[@val='13']") is not None
+        assert xml_font.find("{*}b") is not None and xml_font.find("{*}i") is not None
+        for result in rendered, restored:
+            current = result.worksheet("Report").cell(address)
+            assert current.value == name
+            assert current.style.number_format == "0.00"
+            direct = current.style.font
+            assert direct is not None and direct.name == "Arial" and direct.size == 13
+            assert direct.bold is True and direct.italic is True
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("commit", [False, True], ids=["pending", "committed"])
 def test_template_repeats_patched_styles_without_inheriting_markers(
     opened: bool, commit: bool
 ) -> None:
@@ -5276,6 +5314,251 @@ def test_cell_patches_nested_font_values() -> None:
     assert str(font.color) == "#112233"
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("commit", [False, True], ids=["pending", "committed"])
+def test_styled_blanks_survive_save(opened: bool, commit: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    style = ruxcel.Style(number_format="0.00", font=ruxcel.Font(bold=True))
+
+    # Act
+    sheet.range("A1:A1").set_style(style)
+    sheet.write("C2", blank=True, style=style)
+    sheet.write("B3", number=7, style=style)
+    sheet.write("B3", number=None)
+    if commit:
+        workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    expected = {address: (None, "0.00", True) for address in ("A1", "C2", "B3")}
+    assert _xml_values_formats_and_bold(data) == expected
+    for current in sheet, restored:
+        for address in expected:
+            cell = current.cell(address)
+            assert cell.type is ruxcel.CellType.EMPTY
+            assert cell.style.number_format == "0.00"
+            assert cell.style.font is not None and cell.style.font.bold is True
+
+
+@pytest.mark.parametrize("clear_range", [False, True], ids=["clear-cell", "clear-range"])
+@pytest.mark.parametrize("commit", [False, True], ids=["pending", "committed"])
+def test_open_edit_restyles_cleared_cells(clear_range: bool, commit: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    previous = ruxcel.Style(number_format="0.0000")
+    report.write("A1", number=7, style=previous)
+    report.write("B1", link="https://old.example.com", style=previous)
+    report.write("C1", number=8, style=previous)
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    sheet = edited.worksheet("Report")
+    sheet.range("A1:B2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+
+    # Act
+    if clear_range:
+        sheet.range("A1:A1").clear()
+    else:
+        sheet.cell("A1").clear()
+    sheet.range("A1:A1").set_style(ruxcel.Style(number_format="0.000"))
+    sheet.cell("B1").clear()
+    sheet.cell("B1").patch_style(ruxcel.Style(number_format="0.00"))
+    sheet.cell("C1").clear()
+    sheet.cell("C1").set_style(ruxcel.Style(number_format="0.0"))
+    if commit:
+        edited.commit()
+    outputs = edited.to_bytes(), edited.to_bytes()
+
+    # Assert
+    expected = {"A1": "0.000", "B1": "0.00", "C1": "0.0"}
+    for data in outputs:
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            rels = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+        assert xml.find("{*}hyperlinks") is None
+        assert not any(rel.attrib["Type"].endswith("/hyperlink") for rel in rels)
+        cells = _xml_values_formats_and_bold(data)
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        for address, code in expected.items():
+            assert cells[address] == (None, code, False)
+            for current in sheet, restored:
+                cell = current.cell(address)
+                assert cell.type is ruxcel.CellType.EMPTY
+                assert cell.style.number_format == code
+                assert cell.style.font is not None and cell.style.font.bold is False
+        assert cells["A2"] == cells["B2"] == (None, None, True)
+
+
+def test_styled_dynamic_formula_keeps_array_metadata_and_cache() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    style = ruxcel.Style(number_format="0.000")
+
+    # Act
+    report.write("A1", formula=ruxcel.Formula("=SEQUENCE(2)", "001"), style=style)
+    created = workbook.to_bytes()
+    editable = ruxcel.Workbook.open_edit_bytes(created)
+    editable.worksheet("Report").cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    edited = editable.to_bytes()
+
+    # Assert
+    for data, bold in ((created, False), (edited, True)):
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            assert "xl/metadata.xml" in archive.namelist()
+        cell = xml.find(".//{*}c[@r='A1']")
+        assert cell is not None and cell.get("cm") == "1" and cell.get("t") == "str"
+        assert cell.findtext("{*}f[@t='array'][@ref='A1']") == "_xlfn.SEQUENCE(2)"
+        assert _xml_values_formats_and_bold(data)["A1"] == ("001", "0.000", bold)
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1")
+        assert restored.formula.cached_value == "001"
+        assert restored.style.number_format == "0.000"
+        assert restored.style.font is not None and restored.style.font.bold is bold
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_direct_styles_on_table_header_and_totals(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_matrix(
+        "B2",
+        [["Name", "Sum"], ["X", 5]],
+        table=ruxcel.TableSpec(name="Items", header_first_row=True, totals={"Sum": "sum"}),
+    )
+    workbook.commit()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    bold = ruxcel.Font(bold=True)
+    expected = {"C2": "0.0000", "B4": "0.00%", "C4": "0.00%"}
+
+    # Act
+    sheet.cell("C2").set_style(ruxcel.Style(font=bold, number_format="0.0000"))
+    sheet.range("B4:C4").set_style(ruxcel.Style(font=bold, number_format="0.00%"))
+    pending = {address: sheet.cell(address).style for address in expected}
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        table = ElementTree.fromstring(archive.read("xl/tables/table1.xml"))
+    assert table.get("ref") == "B2:C4" and table.get("totalsRowCount") == "1"
+    assert table.find(".//{*}tableColumn[@name='Sum'][@totalsRowFunction='sum']") is not None
+    assert xml.findtext(".//{*}c[@r='C4']/{*}f") == "SUBTOTAL(109,[Sum])"
+    assert restored.table("Items").spec.totals == {"Sum": "sum"}
+    assert restored.cell("C2").value == "Sum"
+    assert restored.cell("B4").type is ruxcel.CellType.EMPTY
+    assert restored.cell("C4").formula.has_cached_value is False
+    cells = _xml_values_formats_and_bold(data)
+    assert cells["B4"][0] is None
+    assert cells["C4"][0] is None
+    for address, code in expected.items():
+        assert cells[address][1:] == (code, True)
+        for style in pending[address], sheet.cell(address).style, restored.cell(address).style:
+            assert style.number_format == code
+            assert style.font is not None and style.font.bold is True
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_reset_direct_style_keeps_default_colors(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    color = ruxcel.Color.hex("#112233")
+    original = ruxcel.Style(font=ruxcel.Font(color=color), fill=ruxcel.Fill(color=color))
+    sheet.write("A1", text="Name", style=original)
+    sheet.write("A2", text="Sum", style=original)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.cell("A1").set_style(ruxcel.Style.default())
+    sheet.cell("A2").patch_style(ruxcel.Style(fill=ruxcel.Fill(color=None)))
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        reset = current.cell("A1").style
+        assert reset.font is not None and reset.font.color is None
+        assert reset.fill is not None and reset.fill.pattern is None and reset.fill.color is None
+        patched = current.cell("A2").style
+        assert patched.font is not None and str(patched.font.color) == "#112233"
+        assert patched.fill is not None and patched.fill.pattern == "solid"
+        assert patched.fill.color is None
+
+
+@pytest.mark.parametrize(("rotation", "encoded"), [(-90, "180"), (-25, "115"), (255, "255")])
+def test_direct_alignment_rotation(rotation: int, encoded: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    alignment = ruxcel.Alignment(vertical="top", shrink=True, rotation=rotation)
+
+    # Act
+    sheet.write("A1", text="Title", style=ruxcel.Style(alignment=alignment))
+    created = workbook.to_bytes()
+    editable = ruxcel.Workbook.open_edit_bytes(created)
+    editable.worksheet("Report").cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    edited = editable.to_bytes()
+
+    # Assert
+    for data in created, edited:
+        _, xf = _xml_direct_style(data, "A1")
+        assert xf.find(f"{{*}}alignment[@textRotation='{encoded}']") is not None
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1")
+        direct = restored.style.alignment
+        assert direct is not None and direct.rotation == rotation
+        assert direct.vertical == "top" and direct.shrink is True
+
+
+def _xml_direct_style(
+    data: bytes, address: str
+) -> tuple[ElementTree.Element, ElementTree.Element]:
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
+    cell = xml.find(f".//{{*}}c[@r='{address}']")
+    assert cell is not None
+    return styles, styles.findall("{*}cellXfs/{*}xf")[int(cell.attrib["s"])]
+
+
+def _assert_full_direct_style_xml(data: bytes, address: str, code: str) -> None:
+    styles, xf = _xml_direct_style(data, address)
+    num_format = styles.find(f"{{*}}numFmts/{{*}}numFmt[@numFmtId='{xf.attrib['numFmtId']}']")
+    assert num_format is not None and num_format.get("formatCode") == code
+    font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
+    assert font.find("{*}name[@val='Arial']") is not None
+    assert font.find("{*}sz[@val='12']") is not None
+    assert font.find("{*}color[@rgb='FF112233']") is not None
+    assert font.find("{*}u[@val='single']") is not None
+    for prop in ("b", "i", "strike"):
+        assert font.find(f"{{*}}{prop}") is not None
+    fill = styles.findall("{*}fills/{*}fill")[int(xf.attrib["fillId"])]
+    assert fill.find("{*}patternFill[@patternType='solid']/{*}fgColor[@rgb='FF112233']") is not None
+    border = styles.findall("{*}borders/{*}border")[int(xf.attrib["borderId"])]
+    assert border.find("{*}left[@style='thin']/{*}color[@rgb='FF112233']") is not None
+    alignment = xf.find("{*}alignment")
+    assert alignment is not None
+    assert alignment.get("horizontal") == "center"
+    assert alignment.get("wrapText") == "1"
+    assert alignment.get("indent") == "2"
+    assert alignment.get("textRotation") == "45"
+
+
 def test_worksheet_round_trips_full_direct_style_and_formula_cache() -> None:
     # Arrange
     color = ruxcel.Color.rgba(17, 34, 51, 1.0)
@@ -5306,12 +5589,20 @@ def test_worksheet_round_trips_full_direct_style_and_formula_cache() -> None:
     worksheet.write("B5", formula=ruxcel.Formula("=1"))
 
     # Act
-    editable = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    created = workbook.to_bytes()
+    editable = ruxcel.Workbook.open_edit_bytes(created)
     editable_sheet = editable.worksheet("Report")
     editable_sheet.write("A1", number=2)
-    restored = ruxcel.Workbook.open_read_bytes(editable.to_bytes()).worksheet("Report")
+    editable_sheet.write("A2", percent=3)
+    edited = editable.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(edited).worksheet("Report")
 
     # Assert
+    for data, code in ((created, "$#,##0.00"), (edited, "0.00%")):
+        _assert_full_direct_style_xml(data, "A1", "0.000")
+        _assert_full_direct_style_xml(data, "A2", code)
+    assert restored.cell("A1").number == 2
+    assert restored.cell("A2").number == 3
     direct = restored.cell("A1").style
     assert direct.number_format == "0.000"
     assert direct.font is not None
@@ -5325,16 +5616,18 @@ def test_worksheet_round_trips_full_direct_style_and_formula_cache() -> None:
     assert str(direct.font.color) == "#112233"
     assert direct.fill is not None
     assert direct.fill.pattern == "solid"
+    assert str(direct.fill.color) == "#112233"
     assert direct.border is not None
     assert direct.border.left is not None
     assert direct.border.left.style == "thin"
+    assert str(direct.border.left.color) == "#112233"
     assert direct.alignment is not None
     assert direct.alignment.horizontal == "center"
     assert direct.alignment.wrap is True
     assert direct.alignment.indent == 2
     assert direct.alignment.rotation == 45
     semantic = restored.cell("A2").style
-    assert semantic.number_format == "$#,##0.00"
+    assert semantic.number_format == "0.00%"
     assert semantic.font is not None
     assert semantic.font.name == "Arial"
     assert semantic.fill is not None
@@ -6403,6 +6696,7 @@ def test_add_table_inherits_overlapping_styles_across_the_inserted_row(read_abov
     sheet.add_table("A2:A2", ruxcel.TableSpec(headers=["Count"], name="Stats"))
     sheet.range("B2:B2").fill(5)
     pending = _number_and_format(sheet.cell("B2"))
+    pending_header = sheet.cell("A2").style.number_format
     workbook.commit()
     committed = _number_and_format(sheet.cell("B2"))
     data = workbook.to_bytes()
@@ -6411,7 +6705,12 @@ def test_add_table_inherits_overlapping_styles_across_the_inserted_row(read_abov
     # Assert
     assert pending == committed == expected
     assert _number_and_format(restored.cell("B2")) == expected
-    assert _xml_values_formats_and_bold(data)["B2"] == ("5", "0.00000", False)
+    assert restored.cell("A2").value == "Count"
+    assert pending_header == sheet.cell("A2").style.number_format == "0.0000"
+    assert restored.cell("A2").style.number_format == "0.0000"
+    cells = _xml_values_formats_and_bold(data)
+    assert cells["A2"][1:] == ("0.0000", False)
+    assert cells["B2"] == ("5", "0.00000", False)
 
 
 def test_reading_middle_of_overlapping_ranges_preserves_neighboring_styles() -> None:

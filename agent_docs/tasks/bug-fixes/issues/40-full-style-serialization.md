@@ -1,7 +1,7 @@
 # 40. Сохранить полный прямой Style и оформление пустых ячеек
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -14,8 +14,8 @@ Blocked by: none
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить font, fill, border, alignment и number format в XML и при повторном открытии.
-- [ ] Проверить стилизованный Blank и сохранение Style при замене значения, включая semantic format. Проверка cache выделена в 41.
+- [x] Проверить font, fill, border, alignment и number format в XML и при повторном открытии.
+- [x] Проверить стилизованный Blank и сохранение Style при замене значения, включая semantic format. Проверка cache выделена в 41.
 
 ## Контекст
 
@@ -30,3 +30,26 @@ Blocked by: none
 В проверке [41](41-formula-cache-writer.md) на `4847073` подтверждено и для динамического массива. В новой книге вызвать `write('A1', formula=Formula('=SEQUENCE(2)', '001'), style=Style(number_format='0.000'))`. XML содержит `<c r="A1" cm="1" t="str">` без `s`, после чтения General. Обычная Formula с тем же результатом сохраняет `s`. При проверке сохранить метаданные массива, тип и cache.
 
 При диагностике [60](60-protect-table-headers-totals.md) на `dd51496` воспроизведена потеря прямых Style в заголовке и итогах. Новая Workbook, `write_matrix('B2', [['Name', 'Sum'], ['X', 5]], table=TableSpec(name='Items', header_first_row=True, totals={'Sum':'sum'}))`, commit. После `cell('C2').set_style(Style(font=Font(bold=True), number_format='0.0000'))` и `range('B4:C4').set_style(Style(font=Font(bold=True), number_format='0.00%'))` три ячейки оформлены до и после commit. Сохранение и повторное открытие дают всем трём General и bold=False. Проверить обе ветки, не затрагивая формулу итогов и метаданные Table.
+
+## Answer
+
+На `877817f` writer передавал только number format, bold и цвет шрифта, пропускал
+координаты без значения и терял оформление при генерации ячеек Table и массива.
+Патчер удалял повторно оформленную ячейку после применения Style.
+
+Новая Workbook и best-effort edit используют общую сериализацию частей Style.
+Writer создаёт стилизованные Blank и назначает итоговый Style после формирования
+ячеек. Патчер сначала удаляет старое содержимое, затем оформляет пустую ячейку.
+Исправлены также сброс цветов, отсутствие заливки и кодирование отрицательного
+угла поворота в OOXML.
+
+В установленном wheel проверены XML и повторное чтение полного Style при замене
+значения, `money` и `percent`, Blank, очистке с последующими Cell и Range Style,
+повторном сохранении без старой ссылки, `Template.render` двух строк и
+наследовании формата заголовком A2. Сохранены метаданные и cache `"001"` у
+`SEQUENCE`, оформление C2 и B4:C4, описание Table и `SUBTOTAL` без cache.
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'style or direct_alignment_rotation or template or insert_rows or formula or clear or hyperlink or totals or defaults or empty_sheet or writes_dates' --tb=short` — 315 passed, 220 deselected.
+- `cargo test --locked --offline --manifest-path src/adapters/Cargo.toml --lib ooxml::` — 15 passed.
+- Прошли `cargo fmt -- --check`, корневой `cargo clippy --locked --offline --all-targets -- -D warnings`, Ruff и `mypy scripts/*.py`.
+- Дополнительный Clippy с `--manifest-path src/adapters/Cargo.toml --all-targets -- -D warnings` отклоняет шесть прежних предупреждений в неизменённых строках `ooxml.rs` (`type_complexity`, `useless_conversion`). Desktop Excel не запускался.

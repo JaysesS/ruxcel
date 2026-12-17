@@ -4,15 +4,14 @@ mod batch;
 use batch::scan_batch_rows;
 pub use batch::{BatchCellData, BatchRowsData};
 
-use crate::patcher::patch_xlsx;
+use crate::patcher::{patch_xlsx, patch_xlsx_styles, tag_with_attributes};
 
 use calamine::{Data, Reader, Xlsx};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader as XmlReader};
 use rust_xlsxwriter::{
-    Color as XlsxColor, Format, Formula, Table, TableColumn, TableFunction, Url,
-    Workbook as XlsxWorkbook, XlsxError,
+    Format, Formula, Table, TableColumn, TableFunction, Url, Workbook as XlsxWorkbook, XlsxError,
 };
 use ruxcel_application::workbook_service::{
     BatchReader, BatchScanConfig, OpenedWorkbook, WorkbookCodec, WorkbookLoadLimits,
@@ -517,6 +516,10 @@ fn finalize_worksheets(
     state: Option<&WorkbookState>,
 ) -> Result<Vec<u8>, String> {
     let tables = state.map_or(&[][..], |state| state.tables.as_slice());
+    let (style_ids, styles_xml) = match state {
+        Some(state) => patch_xlsx_styles(&bytes, &state.styles, CellStyleIds::new())?,
+        None => (CellStyleIds::new(), None),
+    };
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -535,10 +538,14 @@ fn finalize_worksheets(
         {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
             if let Some(state) = state {
-                write_formula_caches(&mut xml, sheet - 1, state)?;
+                write_cell_metadata(&mut xml, sheet - 1, state, &style_ids)?;
             }
             patch_merges(&mut xml, sheet - 1, merges);
             contents = xml.into_bytes();
+        } else if name == "xl/styles.xml" {
+            if let Some(styles) = &styles_xml {
+                contents = styles.as_bytes().to_vec();
+            }
         } else if !tables.is_empty() && name.starts_with("xl/tables/") && name.ends_with(".xml") {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
             let (start, end) = table_tag_bounds(&xml)?;
@@ -1915,7 +1922,8 @@ fn read_fill(element: &str, theme: &[String]) -> FillData {
     let pattern = xml_start_tags(element, "patternFill")
         .into_iter()
         .next()
-        .and_then(|tag| xml_attribute(tag, "patternType"));
+        .and_then(|tag| xml_attribute(tag, "patternType"))
+        .filter(|pattern| pattern != "none");
     let (color, source_color) = xml_color(element, theme).unzip();
     FillData {
         color,
@@ -1959,6 +1967,10 @@ fn read_alignment(tag: &str) -> AlignmentData {
             .unwrap_or(0),
         rotation: xml_attribute(tag, "textRotation")
             .and_then(|value| value.parse().ok())
+            .map(|angle| match angle {
+                91..=180 => 90 - angle,
+                _ => angle,
+            })
             .unwrap_or(0),
     }
 }
@@ -3099,115 +3111,79 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, XlsxError> {
         if let Some(&(rows, columns)) = state.freeze_panes.get(&index) {
             worksheet.set_freeze_panes(rows as u32, columns as u16)?;
         }
+        // The writer omits blanks with Format::new(). Give them an explicit
+        // format so write_cell_metadata can attach the final direct style.
+        let blank_format = Format::new().set_num_format("General");
+        for &(sheet, row, column) in state.styles.keys() {
+            if sheet == index
+                && matches!(
+                    state.values.get(&(sheet, row, column)),
+                    None | Some(CellValue::Blank)
+                )
+            {
+                worksheet.write_blank(row as u32, column as u16, &blank_format)?;
+            }
+        }
         for (&(worksheet_index, row, column), value) in &state.values {
             if worksheet_index == index {
-                let style = state.styles.get(&(worksheet_index, row, column));
+                let styled = state.styles.contains_key(&(index, row, column));
+                let (row, column) = (row as u32, column as u16);
                 match value {
                     CellValue::Text(value) => {
-                        if let Some(style) = style {
-                            worksheet.write_with_format(
-                                row as u32,
-                                column as u16,
+                        if styled && value.is_empty() {
+                            worksheet.write_string_with_format(
+                                row,
+                                column,
                                 value,
-                                &xlsx_format(style),
+                                &blank_format,
                             )?;
                         } else {
-                            worksheet.write_string(row as u32, column as u16, value)?;
+                            worksheet.write_string(row, column, value)?;
                         }
                     }
                     CellValue::Number(value) => {
-                        if let Some(style) = style {
-                            worksheet.write_with_format(
-                                row as u32,
-                                column as u16,
-                                *value,
-                                &xlsx_format(style),
-                            )?;
-                        } else {
-                            worksheet.write_number(row as u32, column as u16, *value)?;
-                        }
+                        worksheet.write_number(row, column, *value)?;
                     }
                     CellValue::Boolean(value) => {
-                        if let Some(style) = style {
-                            worksheet.write_boolean_with_format(
-                                row as u32,
-                                column as u16,
-                                *value,
-                                &xlsx_format(style),
-                            )?;
-                        } else {
-                            worksheet.write_boolean(row as u32, column as u16, *value)?;
-                        }
+                        worksheet.write_boolean(row, column, *value)?;
                     }
-                    CellValue::Blank => {
-                        if let Some(style) = style {
-                            worksheet.write_blank(
-                                row as u32,
-                                column as u16,
-                                &xlsx_format(style),
-                            )?;
-                        }
-                    }
+                    CellValue::Blank => {}
                     CellValue::Date(value) => {
-                        let format = style
-                            .map(xlsx_format)
-                            .unwrap_or_else(|| Format::new().set_num_format("yyyy-mm-dd"));
-                        worksheet.write_with_format(
-                            row as u32,
-                            column as u16,
-                            date_to_serial(value, state.date_1904),
-                            &format,
-                        )?;
+                        let serial = date_to_serial(value, state.date_1904);
+                        if styled {
+                            worksheet.write_number(row, column, serial)?;
+                        } else {
+                            worksheet.write_with_format(
+                                row,
+                                column,
+                                serial,
+                                &Format::new().set_num_format("yyyy-mm-dd"),
+                            )?;
+                        }
                     }
                     CellValue::DateTime(value) => {
-                        let format = style
-                            .map(xlsx_format)
-                            .unwrap_or_else(|| Format::new().set_num_format("yyyy-mm-dd hh:mm:ss"));
-                        worksheet.write_with_format(
-                            row as u32,
-                            column as u16,
-                            datetime_to_serial(value, state.date_1904),
-                            &format,
-                        )?;
+                        let serial = datetime_to_serial(value, state.date_1904);
+                        if styled {
+                            worksheet.write_number(row, column, serial)?;
+                        } else {
+                            worksheet.write_with_format(
+                                row,
+                                column,
+                                serial,
+                                &Format::new().set_num_format("yyyy-mm-dd hh:mm:ss"),
+                            )?;
+                        }
                     }
                     CellValue::Formula(value) => {
-                        let formula = Formula::new(value);
-                        if let Some(style) = style {
-                            worksheet.write_formula_with_format(
-                                row as u32,
-                                column as u16,
-                                formula,
-                                &xlsx_format(style),
-                            )?;
-                        } else {
-                            worksheet.write_formula(row as u32, column as u16, formula)?;
-                        }
+                        worksheet.write_formula(row, column, Formula::new(value))?;
                     }
                     CellValue::Link(value) => {
                         let url = Url::new(value.url.as_str())
                             .set_text(value.display_text.as_deref().unwrap_or(&value.url));
-                        if let Some(style) = style {
-                            worksheet.write_url_with_format(
-                                row as u32,
-                                column as u16,
-                                url,
-                                &xlsx_format(style),
-                            )?;
-                        } else {
-                            worksheet.write_url(row as u32, column as u16, url)?;
-                        }
+                        worksheet.write_url(row, column, url)?;
                     }
                     CellValue::Error(value) => {
-                        if let Some(style) = style {
-                            worksheet.write_string_with_format(
-                                row as u32,
-                                column as u16,
-                                *value,
-                                &xlsx_format(style),
-                            )?;
-                        } else {
-                            worksheet.write_string(row as u32, column as u16, *value)?;
-                        }
+                        worksheet.write_string(row, column, *value)?;
                     }
                 }
             }
@@ -3250,18 +3226,6 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, XlsxError> {
     }
 
     Ok(workbook)
-}
-
-fn xlsx_format(style: &StyleData) -> Format {
-    let mut format = Format::new().set_num_format(&style.number_format);
-    if style.font.bold {
-        format = format.set_bold();
-    }
-    if let Some(color) = &style.font.color {
-        let color = u32::from_str_radix(&color[1..], 16).expect("validated font color");
-        format = format.set_font_color(XlsxColor::RGB(color));
-    }
-    format
 }
 
 pub(crate) fn date_to_serial(date: &DateValue, date_1904: bool) -> f64 {
@@ -3335,14 +3299,15 @@ fn patches_opened_workbook_without_python() {
     ));
 }
 
-// rust_xlsxwriter infers the cache type from text and defaults to zero. Keep its
-// formula markup (including array metadata), replacing only the result and type.
-fn write_formula_caches(
+// rust_xlsxwriter generates table and array cells after ordinary writes. Apply
+// direct styles to the final cells and preserve formula markup when typing caches.
+fn write_cell_metadata(
     xml: &mut String,
     sheet: usize,
     state: &WorkbookState,
+    style_ids: &CellStyleIds,
 ) -> Result<(), String> {
-    if !xml.contains("</f>") {
+    if style_ids.is_empty() && !xml.contains("</f>") {
         return Ok(());
     }
     // Adding a table generates SUBTOTAL after the worksheet cells are written.
@@ -3362,21 +3327,29 @@ fn write_formula_caches(
     let mut output = String::with_capacity(xml.len());
     let mut copied = 0;
     loop {
-        match reader.read_event().map_err(|error| error.to_string())? {
-            Event::Start(tag) if tag.name().as_ref() == b"c" => {
-                cell = Some((tag, reader.buffer_position() as usize - 1));
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        match event {
+            Event::Start(ref tag) | Event::Empty(ref tag) if tag.name().as_ref() == b"c" => {
+                let reference = event_attribute(tag, b"r").ok_or("missing cell address")?;
+                let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
+                let empty = matches!(event, Event::Empty(_));
+                let tag_end = reader.buffer_position() as usize - if empty { 2 } else { 1 };
+                if let Some(id) = style_ids.get(&(sheet, row, column)) {
+                    output.push_str(&xml[copied..tag_end - tag.len()]);
+                    output.push_str(&tag_with_attributes(tag, &[("s", &id.to_string())])?);
+                    copied = tag_end;
+                }
+                cell = Some((row, column, tag_end));
             }
             Event::End(tag) if tag.name().as_ref() == b"f" => {
-                let (tag, cell_tag_end) = cell.take().ok_or("formula outside cell")?;
-                let reference = event_attribute(&tag, b"r").ok_or("missing formula address")?;
-                let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
+                let (row, column, cell_tag_end) = cell.take().ok_or("formula outside cell")?;
                 let cache = state
                     .formula_caches
                     .get(&(sheet, row, column))
                     .filter(|_| !generated_totals.contains(&(row, column)));
                 let (kind, cache) = formula_cache_xml(cache);
                 let result = reader
-                    .read_to_end(tag.name())
+                    .read_to_end(quick_xml::name::QName(b"c"))
                     .map_err(|error| error.to_string())?;
                 output.push_str(&xml[copied..cell_tag_end]);
                 output.push_str(kind);

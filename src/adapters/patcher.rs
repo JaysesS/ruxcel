@@ -107,7 +107,8 @@ pub fn patch_xlsx(
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<HashMap<_, _>, _>>()?;
-    let (style_ids, styles_xml) = patch_xlsx_styles(origin, &state)?;
+    let (style_ids, styles_xml) =
+        patch_xlsx_styles(origin, &state.styles, state.ooxml.source_style_ids.clone())?;
     let (link_ids, mut link_relationships) = patch_xlsx_links(origin, &state, &sheet_parts)?;
     let mut cleared_table_parts = cleared_table_parts(origin, &state, &sheet_parts)?;
     cleared_table_parts.extend(
@@ -267,6 +268,15 @@ pub fn patch_xlsx(
                     _ => remove_hyperlink(&mut xml, &cell_reference(row, column))?,
                 }
             }
+            // A clear removes the old value even if a later style creates a blank.
+            for &(_, row, column) in state
+                .ooxml
+                .clears
+                .iter()
+                .filter(|(index, ..)| *index == worksheet)
+            {
+                remove_cell(&mut xml, &cell_reference(row, column))?;
+            }
             for (&(_, row, column), _) in state
                 .styles
                 .iter()
@@ -280,14 +290,6 @@ pub fn patch_xlsx(
                         .expect("changed style has an id"),
                     state.date_1904,
                 )?;
-            }
-            for &(_, row, column) in state
-                .ooxml
-                .clears
-                .iter()
-                .filter(|(index, ..)| *index == worksheet)
-            {
-                remove_cell(&mut xml, &cell_reference(row, column))?;
             }
             patch_layout(&mut xml, worksheet, &state)?;
             remove_merge_interior_cells(&mut xml, worksheet, &state.merges)?;
@@ -934,20 +936,15 @@ fn append_relationship(xml: &mut String, attributes: &str) -> Result<(), String>
     Ok(())
 }
 
-fn patch_xlsx_styles(
+pub(crate) fn patch_xlsx_styles(
     origin: &[u8],
-    state: &PatchState<'_>,
+    direct_styles: &DirectStyles,
+    mut style_ids: CellStyleIds,
 ) -> Result<(CellStyleIds, Option<String>), String> {
-    if state.styles.is_empty() {
-        return Ok((state.ooxml.source_style_ids.clone(), None));
+    if direct_styles.is_empty() {
+        return Ok((style_ids, None));
     }
-    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
-    let mut xml = String::new();
-    archive
-        .by_name("xl/styles.xml")
-        .map_err(|error| error.to_string())?
-        .read_to_string(&mut xml)
-        .map_err(|error| error.to_string())?;
+    let mut xml = read_styles_xml(origin)?;
     let mut formats = HashMap::new();
     let mut next_format = 164;
     for tag in xml.split("<numFmt ").skip(1) {
@@ -964,8 +961,7 @@ fn patch_xlsx_styles(
     let mut fills = HashMap::new();
     let mut borders = HashMap::new();
     let mut styles = HashMap::new();
-    let mut style_ids = state.ooxml.source_style_ids.clone();
-    let mut positions = state.styles.iter().collect::<Vec<_>>();
+    let mut positions = direct_styles.iter().collect::<Vec<_>>();
     positions.sort_by_key(|(position, _)| **position);
     for (position, style) in positions {
         let format = if style.number_format == "General" {
@@ -986,27 +982,23 @@ fn patch_xlsx_styles(
             )?;
             id
         };
-        let font = if style.font == default_font() {
-            0
-        } else {
-            let key = format!("{:?}", style.font);
-            if let Some(id) = fonts.get(&key) {
-                *id
-            } else {
-                let id = next_font;
-                next_font += 1;
-                fonts.insert(key, id);
-                xml_append_to_section(&mut xml, "fonts", &style_font_xml(&style.font))?;
-                id
-            }
-        };
+        // Font zero can carry a theme color even when direct color was reset.
+        let font = style_part_id(
+            &mut xml,
+            "fonts",
+            &mut fonts,
+            &mut next_font,
+            &style.font,
+            None,
+            style_font_xml,
+        )?;
         let fill = style_part_id(
             &mut xml,
             "fills",
             &mut fills,
             &mut next_fill,
             &style.fill,
-            &default_fill(),
+            Some(&default_fill()),
             style_fill_xml,
         )?;
         let border = style_part_id(
@@ -1015,7 +1007,7 @@ fn patch_xlsx_styles(
             &mut borders,
             &mut next_border,
             &style.border,
-            &default_border(),
+            Some(&default_border()),
             style_border_xml,
         )?;
         let key = format!("{format}:{font}:{fill}:{border}:{:?}", style.alignment);
@@ -1027,7 +1019,7 @@ fn patch_xlsx_styles(
             styles.insert(key, id);
             xml_append_to_section(
                 &mut xml,
-                    "cellXfs",
+                "cellXfs",
                 &format!(
                     "<xf numFmtId=\"{format}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\"{}",
                     style_alignment_xml(&style.alignment)
@@ -1046,10 +1038,10 @@ fn style_part_id<T: std::fmt::Debug + PartialEq>(
     values: &mut HashMap<String, usize>,
     next_id: &mut usize,
     value: &T,
-    default: &T,
+    default: Option<&T>,
     serialize: fn(&T) -> String,
 ) -> Result<usize, String> {
-    if value == default {
+    if Some(value) == default {
         return Ok(0);
     }
     let key = format!("{value:?}");
@@ -1063,11 +1055,11 @@ fn style_part_id<T: std::fmt::Debug + PartialEq>(
     Ok(id)
 }
 
-fn style_color_xml(color: &Option<String>, source_color: &Option<String>) -> String {
+fn style_color_xml(tag: &str, color: &Option<String>, source_color: &Option<String>) -> String {
     source_color.clone().unwrap_or_else(|| {
         color
             .as_ref()
-            .map(|color| format!("<color rgb=\"FF{}\"/>", &color[1..]))
+            .map(|color| format!("<{tag} rgb=\"FF{}\"/>", &color[1..]))
             .unwrap_or_default()
     })
 }
@@ -1085,15 +1077,14 @@ fn style_font_xml(font: &FontData) -> String {
         "<font><name val=\"{}\"/><sz val=\"{}\"/>{bold}{italic}{underline}{strike}{}</font>",
         xml_escape_attribute(&font.name),
         font.size,
-        style_color_xml(&font.color, &font.source_color)
+        style_color_xml("color", &font.color, &font.source_color)
     )
 }
 
 fn style_fill_xml(fill: &FillData) -> String {
-    match &fill.pattern {
-        Some(pattern) => format!("<fill><patternFill patternType=\"{pattern}\">{}<bgColor indexed=\"64\"/></patternFill></fill>", fill.source_color.clone().unwrap_or_else(|| format!("<fgColor rgb=\"FF{}\"/>", &fill.color.as_deref().unwrap_or("#000000")[1..]))),
-        None => "<fill><patternFill patternType=\"none\"/></fill>".to_owned(),
-    }
+    let pattern = fill.pattern.as_deref().unwrap_or("none");
+    let color = style_color_xml("fgColor", &fill.color, &fill.source_color);
+    format!("<fill><patternFill patternType=\"{pattern}\">{color}<bgColor indexed=\"64\"/></patternFill></fill>")
 }
 
 fn style_border_side_xml(name: &str, side: &BorderSideData) -> String {
@@ -1104,7 +1095,7 @@ fn style_border_side_xml(name: &str, side: &BorderSideData) -> String {
         .unwrap_or_default();
     format!(
         "<{name}{style}>{}</{name}>",
-        style_color_xml(&side.color, &side.source_color)
+        style_color_xml("color", &side.color, &side.source_color)
     )
 }
 
@@ -1149,10 +1140,10 @@ fn style_alignment_xml(alignment: &AlignmentData) -> String {
     } else {
         String::new()
     };
-    let rotation = if alignment.rotation != 0 {
-        format!(" textRotation=\"{}\"", alignment.rotation)
-    } else {
-        String::new()
+    let rotation = match alignment.rotation {
+        0 => String::new(),
+        angle @ -90..=-1 => format!(" textRotation=\"{}\"", 90 - angle),
+        angle => format!(" textRotation=\"{angle}\""),
     };
     format!(" applyAlignment=\"1\"><alignment{horizontal}{vertical}{wrap}{shrink}{indent}{rotation}/></xf>")
 }
@@ -1200,7 +1191,10 @@ fn xml_append_to_section(xml: &mut String, section: &str, child: &str) -> Result
     Ok(())
 }
 
-fn tag_with_attributes(tag: &BytesStart<'_>, changes: &[(&str, &str)]) -> Result<String, String> {
+pub(crate) fn tag_with_attributes(
+    tag: &BytesStart<'_>,
+    changes: &[(&str, &str)],
+) -> Result<String, String> {
     let mut updated = tag.clone();
     updated.clear_attributes();
     for attribute in tag.attributes() {
