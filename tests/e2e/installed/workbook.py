@@ -274,31 +274,37 @@ def test_opened_workbook_preserves_date_1904() -> None:
     )
 
 
-def test_prefixed_workbook_preserves_date_1904() -> None:
+@pytest.mark.parametrize("flag", ["1", " 1 ", " true "], ids=["one", "padded-one", "padded-true"])
+def test_prefixed_workbook_preserves_date_1904(flag: str) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").write("A1", date=date(1904, 1, 2))
     data = _replace_zip_part(
         _with_date_1904(source.to_bytes()),
         "xl/workbook.xml",
-        lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
+        lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode").replace(
+            'date1904="1"', f'date1904="{flag}"'
+        ),
     )
+    config = ruxcel.BatchConfig(end_column="A")
 
     # Act
     opened = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        streamed = next(batches).rows[0][0].date
     edited = ruxcel.Workbook.open_edit_bytes(data)
     edited.worksheet("Report").write("A2", date=date(1904, 1, 3))
     output = edited.to_bytes()
     restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
 
     # Assert
-    assert opened.cell("A1").date == restored.cell("A1").date == date(1904, 1, 2)
+    assert opened.cell("A1").date == streamed == restored.cell("A1").date == date(1904, 1, 2)
     assert restored.cell("A2").date == date(1904, 1, 3)
     assert_package_relationships(output)
     with ZipFile(BytesIO(output)) as archive:
         workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
         sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-    assert workbook.find("{*}workbookPr[@date1904='1']") is not None
+    assert workbook.find(f"{{*}}workbookPr[@date1904='{flag}']") is not None
     assert sheet.findtext(".//{*}c[@r='A2']/{*}v") == "2"
 
 
@@ -726,6 +732,40 @@ def test_worksheet_relationship_rejects_wrong_part(
         ruxcel.Workbook.open_edit_bytes(data)
     with (
         pytest.raises(ValueError, match=error),
+        ruxcel.scan_batches(data, sheet="Sales", config=config) as batches,
+    ):
+        next(batches)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/xl//worksheets/sheet1.xml",
+        "worksheets//sheet1.xml",
+        "//xl/worksheets/sheet1.xml",
+        "/../xl/worksheets/sheet1.xml",
+        "../../xl/worksheets/sheet1.xml",
+        "worksheets/../../../xl/worksheets/sheet1.xml",
+    ],
+)
+def test_worksheet_relationship_rejects_invalid_path(target: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Sales").write("A1", number=24)
+    data = _replace_zip_part(
+        source.to_bytes(),
+        "xl/_rels/workbook.xml.rels",
+        lambda xml: xml.replace("worksheets/sheet1.xml", target),
+    )
+    config = ruxcel.BatchConfig(end_column="A")
+
+    # Act / Assert
+    with pytest.raises(OSError, match="invalid worksheet target"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match="invalid worksheet target"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with (
+        pytest.raises(ValueError, match="invalid worksheet target"),
         ruxcel.scan_batches(data, sheet="Sales", config=config) as batches,
     ):
         next(batches)

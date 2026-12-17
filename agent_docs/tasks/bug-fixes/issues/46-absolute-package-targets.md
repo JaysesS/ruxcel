@@ -68,3 +68,18 @@ namespace атрибута связи и URI от корня пакета либ
 `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=line -k 'worksheet_relationship or worksheet_identity or worksheet_depth_limit or worksheet_readers or load_limit or root_worksheet or hyperlink or table_relationships or renamed_worksheet_part or shared_formula or shared_anchor or package_relationships or consistent_relationships or date_1904 or prefixed or pivot or scan_batches'` — 116 passed.
 Три Rust-теста и проверка форматирования выше прошли повторно.
 В mypy и отдельном clippy адаптера остаются те же 10 и 6 замечаний.
+
+### По ревью 2a878d2
+
+На `c3be9a7` значения date1904 `" 1 "` и `" true "` сдвигали дату
+1904-01-02 на 1900-01-01. После удаления пробелов при чтении обычный
+reader и scan возвращают 1904-01-02, при записи 1904-01-03 сериализуется
+как 2. Исходный атрибут сохраняется.
+
+Для Worksheet отклоняются пустые сегменты Target и переходы выше корня
+пакета до нормализации пути. Воспроизведены и проверены шесть случаев
+для относительных и абсолютных путей. Общий нормализатор не менялся.
+
+После пересборки предыдущая выборка pytest дала 124 passed.
+Прошли три Rust-теста, cargo fmt и ruff-check. Прямой mypy для workbook.py
+показывает те же 10 ошибок, что на `c3be9a7`.

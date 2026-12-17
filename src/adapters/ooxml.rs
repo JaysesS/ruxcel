@@ -1490,6 +1490,28 @@ fn workbook_targets(
     }
 }
 
+fn valid_worksheet_target(target: &str) -> bool {
+    // Relative targets start in xl/, absolute targets at the package root.
+    let (path, mut depth) = match target.strip_prefix('/') {
+        Some(path) => (path, 0_usize),
+        None => (target, 1),
+    };
+    let mut parts = path.split('/');
+    if matches!(parts.next_back(), Some("" | "." | "..")) {
+        return false;
+    }
+    for part in parts {
+        match part {
+            "" => return false,
+            "." => {}
+            ".." if depth == 0 => return false,
+            ".." => depth -= 1,
+            _ => depth += 1,
+        }
+    }
+    true
+}
+
 fn workbook_sheets<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     xml: &str,
@@ -1512,8 +1534,10 @@ fn workbook_sheets<R: Read + std::io::Seek>(
                     && local.as_ref() == b"workbookPr"
                     && matches_namespace(&reader, tag, SPREADSHEET_NAMESPACES)
                 {
-                    sheets.date_1904 = event_attribute(tag, b"date1904")
-                        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+                    sheets.date_1904 = event_attribute(tag, b"date1904").is_some_and(|value| {
+                        let value = value.trim();
+                        value == "1" || value.eq_ignore_ascii_case("true")
+                    });
                 }
                 let on_path = parents.last().copied().unwrap_or(true)
                     && matches!(
@@ -1541,7 +1565,7 @@ fn workbook_sheets<R: Read + std::io::Seek>(
                             .get(&id)
                             .and_then(Option::as_deref)
                             .ok_or("invalid worksheet relationship")?;
-                        if matches!(target.rsplit('/').next(), Some("" | "." | "..")) {
+                        if !valid_worksheet_target(target) {
                             return Err("invalid worksheet target".to_owned());
                         }
                         let part = normalize_part("xl", target);
