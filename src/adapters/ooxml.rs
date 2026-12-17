@@ -207,14 +207,7 @@ pub fn relationship_target(xml: &str, id: &str) -> Option<String> {
 pub fn xml_attribute(tag: &str, name: &str) -> Option<String> {
     let marker = format!("{name}=\"");
     let value = tag.split_once(&marker)?.1.split_once('"')?.0;
-    Some(
-        value
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&"),
-    )
+    Some(xml_unescape(value))
 }
 
 pub fn normalize_part(base: &str, target: &str) -> String {
@@ -293,7 +286,11 @@ pub fn xml_escape(value: &str) -> String {
 }
 
 pub fn xml_escape_attribute(value: &str) -> String {
-    xml_escape(value).replace('"', "&quot;")
+    xml_escape(value)
+        .replace('"', "&quot;")
+        .replace('\n', "&#xA;")
+        .replace('\r', "&#xD;")
+        .replace('\t', "&#x9;")
 }
 
 pub fn table_xml(table: &TableData, id: usize) -> String {
@@ -379,6 +376,10 @@ pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String
             &format!("<autoFilter ref=\"{reference}\"/>"),
         );
     }
+    patch_table_columns_and_style(xml, table)
+}
+
+fn patch_table_columns_and_style(xml: &mut String, table: &TableData) -> Result<(), String> {
     let columns_start = xml
         .find("<tableColumns")
         .ok_or_else(|| "invalid table columns".to_owned())?;
@@ -458,7 +459,7 @@ fn write_merges_and_table_specs(
                 let tag = replace_xml_attribute(&xml[start..end], "totalsRowShown", "1");
                 xml.replace_range(start..end, &tag);
             }
-            patch_table_style(&mut xml, table.style.as_deref())?;
+            patch_table_columns_and_style(&mut xml, table)?;
             contents = xml.into_bytes();
         }
         output
@@ -1015,7 +1016,7 @@ fn sheet_part<R: Read + std::io::Seek>(
         .skip(1)
         .find_map(|tag| {
             let tag = tag.split_once('>').map(|(tag, _)| tag)?;
-            (xml_attribute(tag, "name").is_some_and(|name| xml_unescape(&name) == worksheet))
+            (xml_attribute(tag, "name").as_deref() == Some(worksheet))
                 .then(|| xml_attribute(tag, "r:id"))
                 .flatten()
         })
@@ -1047,12 +1048,9 @@ fn workbook_date_1904_xml(workbook: &str) -> bool {
 }
 
 fn xml_unescape(value: &str) -> String {
-    value
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    quick_xml::escape::unescape(value)
+        .unwrap_or_else(|_| value.into())
+        .into_owned()
 }
 
 pub fn has_unsupported_artifacts(bytes: &[u8]) -> Result<bool, String> {

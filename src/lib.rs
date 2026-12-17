@@ -1161,9 +1161,11 @@ impl ExcelTable {
             .as_deref()
             .is_some_and(|style| !is_builtin_table_style(style))
         {
-            return Err(PyValueError::new_err(
-                "ExcelTable.apply_spec: style must be a built-in Excel Table style",
-            ));
+            return Err(PyValueError::new_err(format!(
+                "ExcelTable.apply_spec: {}!{}: style must be a built-in Excel Table style",
+                state.worksheets[updated.sheet],
+                cell_range_reference(&updated)
+            )));
         }
         let pivot_source = state.pivot_sources.contains(&current.name);
         if pivot_source
@@ -4044,9 +4046,9 @@ fn prepare_table(
         .as_deref()
         .is_some_and(|style| !is_builtin_table_style(style))
     {
-        return Err(PyValueError::new_err(
-            "add_table: style must be a built-in Excel Table style",
-        ));
+        return Err(PyValueError::new_err(format!(
+            "{context}: style must be a built-in Excel Table style"
+        )));
     }
     if table.name.is_empty() {
         table.name = format!("Table{}", state.tables.len() + 1);
@@ -4107,7 +4109,7 @@ fn is_builtin_table_style(style: &str) -> bool {
         .position(|byte| byte.is_ascii_digit())
         .unwrap_or(style.len());
     let (family, number) = style.split_at(suffix);
-    if family.is_empty() || number.is_empty() {
+    if family.is_empty() || number.is_empty() || number.starts_with('0') {
         return false;
     }
     let Ok(number) = number.parse::<usize>() else {

@@ -127,7 +127,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
             },
             Event::Text(event) => {
                 if let (Some(cell), Some(target)) = (&mut current_cell, &text_target) {
-                    let text = String::from_utf8_lossy(event.as_ref());
+                    let text = xml_unescape(&String::from_utf8_lossy(event.as_ref()));
                     if target.as_slice() == b"f" {
                         cell.formula.get_or_insert_with(String::new).push_str(&text);
                     } else if target.as_slice() == b"v" || target.as_slice() == b"t" {
@@ -341,7 +341,6 @@ fn xml_batch_cell(
         .as_ref()
         .and_then(|_| (!cell.value.is_empty()).then(|| cell.value.clone()));
     if let Some(formula) = cell.formula {
-        let formula = xml_unescape(&formula);
         let formula = if formula.is_empty() {
             let (source_row, source_column, source) = shared_formulas
                 .get(&cell.shared_index.ok_or("scan_batches: empty formula")?)
@@ -376,7 +375,7 @@ fn xml_batch_cell(
         ));
     }
     let kind = cell.kind.as_deref().unwrap_or_default();
-    let value = xml_unescape(&cell.value);
+    let value = cell.value;
     let result = match kind {
         "s" => BatchCellData {
             value: shared_strings
@@ -577,7 +576,7 @@ fn read_shared_strings<R: Read + std::io::Seek>(
                 value.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())))
             }
             Event::CData(event) if in_string => {
-                value.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())))
+                value.push_str(&String::from_utf8_lossy(event.as_ref()))
             }
             Event::End(event) if event.name().as_ref() == b"si" => {
                 values.push(value.clone());

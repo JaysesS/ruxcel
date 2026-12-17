@@ -906,6 +906,15 @@ def test_excel_table_apply_spec_removes_style_and_totals() -> None:
     assert restored.cell("B2").value == "Units"
     assert restored.cell("B3").number == 42
     assert restored.cell("B4").value == ""
+    parts = _table_parts(result)
+    definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert definition.attrib["ref"] == "B2:B3"
+    assert definition.find("{*}tableStyleInfo") is None
+    assert definition.get("totalsRowShown") == "0"
+    assert definition.get("totalsRowCount", "0") == "0"
+    assert definition.find(".//{*}tableColumn[@totalsRowFunction]") is None
+    assert worksheet.find(".//{*}c[@r='B4']") is None
 
 
 def _table_workbook(opened: bool) -> ruxcel.Workbook:
@@ -927,6 +936,56 @@ def _table_parts(data: bytes) -> dict[str, bytes]:
             if name.startswith(("xl/worksheets/", "xl/tables/"))
             or name in ("xl/styles.xml", "xl/sharedStrings.xml", "[Content_Types].xml")
         }
+
+
+@pytest.mark.parametrize(
+    ("operation", "style", "address"),
+    [
+        ("write_matrix", "TableStyleMedium04", "A1"),
+        ("write_dataframe", "TableStyleDark001", "A1"),
+        ("add_table", "TableStyleLight01", "A1:A2"),
+        ("ExcelTable.apply_spec", "TableStyleMedium04", "D1:D2"),
+    ],
+)
+def test_excel_table_rejects_style_with_leading_zero(
+    operation: str,
+    style: str,
+    address: str,
+) -> None:
+    # Arrange
+    workbook = _table_workbook(opened=False)
+    sheet = workbook.worksheet("Report")
+    sheet.write_matrix("A1", [["Units"], [42]])
+    stock = sheet.table("Stock")
+    before = _table_parts(workbook.to_bytes())
+    spec = (
+        stock.spec
+        if operation == "ExcelTable.apply_spec"
+        else ruxcel.TableSpec(header_first_row=True)
+    )
+    spec.style = style
+    if operation == "write_dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table({"Qty": [5]})
+
+    # Act
+    with pytest.raises(ValueError, match="built-in Excel Table style") as error:
+        if operation == "write_matrix":
+            sheet.write_matrix("A1", [["Qty"], [5]], table=spec)
+        elif operation == "write_dataframe":
+            sheet.write_dataframe("A1", frame, table=spec)
+        elif operation == "add_table":
+            sheet.add_table("A1:A2", spec)
+        else:
+            stock.apply_spec(spec)
+
+    # Assert
+    assert str(error.value).startswith(f"{operation}: Report!{address}:")
+    assert sheet.cell("A1").value == "Units"
+    assert sheet.cell("A2").number == 42
+    assert stock.spec.style is None
+    assert [table.name for table in sheet.tables()] == ["Stock"]
+    assert _table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -1632,6 +1691,82 @@ def test_excel_table_writes_all_totals_functions() -> None:
         "SUBTOTAL(105,[Min])",
         "SUBTOTAL(104,[Max])",
     ]
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_excel_table_preserves_distinct_xml_headers_and_totals(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    name = "Report &lt; Budget"
+    headers = ["Net\nUSD", "Net&#xA;USD", "Net\tUSD", "Net&lt;USD", "Net<USD"]
+    totals = {
+        "Net\nUSD": "sum",
+        "Net&#xA;USD": "min",
+        "Net\tUSD": "max",
+        "Net&lt;USD": "average",
+        "Net<USD": "count",
+    }
+    workbook.add_worksheet(name).write_matrix(
+        "A1",
+        [headers, [1, 2, 3, 4, 5]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales", totals=totals),
+    )
+
+    # Act
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        table = workbook.worksheet(name).table("Sales")
+        spec = table.spec
+        spec.style = "TableStyleDark2"
+        table.apply_spec(spec)
+    workbook.commit()
+    data = workbook.to_bytes()
+    sheet = ruxcel.Workbook.open_read_bytes(data).worksheet(name)
+    saved = sheet.table("Sales").spec
+    config = ruxcel.BatchConfig(end_column="E", batch_size=3)
+    with ruxcel.scan_batches(data, sheet=name, config=config) as batches:
+        rows = next(batches).rows
+
+    # Assert
+    assert saved.headers == headers
+    assert saved.totals == totals
+    assert saved.style == ("TableStyleDark2" if opened else None)
+    assert [sheet.cell(f"{col}1").value for col in "ABCDE"] == headers
+    definition = ElementTree.fromstring(_table_parts(data)["xl/tables/table1.xml"])
+    columns = definition.findall("{*}tableColumns/{*}tableColumn")
+    assert [column.attrib["name"] for column in columns] == headers
+    assert [column.attrib["totalsRowFunction"] for column in columns] == list(totals.values())
+    assert [cell.value for cell in rows[0]] == headers
+    assert rows[2][3].formula == "=SUBTOTAL(101,[Net&lt;USD])"
+    assert rows[2][4].formula == "=SUBTOTAL(103,[Net<USD])"
+
+
+def test_scan_batches_preserves_cdata_in_table_headers_and_totals() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write_matrix(
+        "A1",
+        [["Net&lt;USD"], [42]],
+        table=ruxcel.TableSpec(header_first_row=True, totals={"Net&lt;USD": "sum"}),
+    )
+
+    def use_cdata(xml: str) -> str:
+        return xml.replace("Net&amp;lt;USD", "<![CDATA[Net&lt;USD]]>")
+
+    data = _replace_zip_part(workbook.to_bytes(), "xl/sharedStrings.xml", use_cdata)
+    data = _replace_sheet_xml(data, use_cdata)
+    config = ruxcel.BatchConfig(end_column="A", batch_size=3)
+
+    # Act
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        rows = next(batches).rows
+
+    # Assert
+    parts = _table_parts(data)
+    assert b"<![CDATA[" in parts["xl/sharedStrings.xml"]
+    assert b"<![CDATA[" in parts["xl/worksheets/sheet1.xml"]
+    assert rows[0][0].value == "Net&lt;USD"
+    assert rows[2][0].formula == "=SUBTOTAL(109,[Net&lt;USD])"
 
 
 @pytest.mark.parametrize("omitted", ["totalsRowShown", "totalsRowCount"])
