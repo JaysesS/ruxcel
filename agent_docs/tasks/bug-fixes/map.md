@@ -91,9 +91,10 @@
 - [66. Проверять границу закрепления до вставки строк](issues/66-insert-rows-pane-bounds.md) — ready-for-agent.
 - [67. Исключить аварийное завершение при чтении разреженного Worksheet](issues/67-sparse-worksheet-open.md) — ready-for-agent.
 
-## Подстановка scalar
+## Подстановка и проверка scalar
 
 - [68. Учитывать пропущенные scalar при подстановке Template](issues/68-template-missing-values.md) — ready-for-agent.
+- [69. Согласовать ошибки числовых scalar и контекст отказа](issues/69-scalar-numeric-errors.md) — ready-for-agent.
 
 ## Решены
 
