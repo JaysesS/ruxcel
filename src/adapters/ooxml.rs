@@ -22,7 +22,8 @@ use ruxcel_domain::formulas::translate_relative;
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::operations::{BlockBounds, Position};
 use ruxcel_domain::styles::{
-    AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData,
+    AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, Protection,
+    SourceColor, SourceStyle, StyleData,
 };
 use ruxcel_domain::template::{repeat_row_entries, TemplateBlock};
 use ruxcel_domain::values::{CachedValue, CellValue, DateTimeValue, DateValue, LinkData};
@@ -1866,43 +1867,60 @@ pub fn read_theme_colors(bytes: &[u8]) -> Result<Vec<String>, String> {
         part.read_to_string(&mut xml)
             .map_err(|error| error.to_string())?;
     }
-    Ok([
-        "lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5",
-        "accent6", "hlink", "folHlink",
-    ]
-    .into_iter()
-    .map(|name| {
-        let start = xml.find(&format!("<a:{name}"))?;
-        let end = start + xml[start..].find(&format!("</a:{name}>"))?;
-        let color = &xml[start..end];
-        let tag = xml_start_tags(color, "a:sysClr")
-            .into_iter()
-            .next()
-            .or_else(|| xml_start_tags(color, "a:srgbClr").into_iter().next())?;
-        let value = xml_attribute(tag, "lastClr").or_else(|| xml_attribute(tag, "val"))?;
-        normalize_color(&format!("#{value}")).ok()
-    })
-    .collect::<Option<Vec<_>>>()
-    .unwrap_or_default())
-}
-
-fn xml_start_tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
-    let mut tags = Vec::new();
-    let mut cursor = 0;
-    let marker = format!("<{name}");
-    while let Some(offset) = xml[cursor..].find(&marker) {
-        let start = cursor + offset;
-        let next = xml.as_bytes().get(start + marker.len()).copied();
-        if next.is_none_or(|byte| byte.is_ascii_whitespace() || byte == b'/' || byte == b'>') {
-            if let Some(end) = xml[start..].find('>') {
-                tags.push(&xml[start..start + end + 1]);
-                cursor = start + end + 1;
-                continue;
-            }
+    const DRAWING_NAMESPACES: &[&[u8]] = &[
+        b"http://schemas.openxmlformats.org/drawingml/2006/main",
+        b"http://purl.oclc.org/ooxml/drawingml/main",
+    ];
+    const ROLES: &[&[u8]] = &[
+        b"lt1",
+        b"dk1",
+        b"lt2",
+        b"dk2",
+        b"accent1",
+        b"accent2",
+        b"accent3",
+        b"accent4",
+        b"accent5",
+        b"accent6",
+        b"hlink",
+        b"folHlink",
+    ];
+    let mut reader = NsReader::from_str(&xml);
+    reader.config_mut().expand_empty_elements = true;
+    for element in [b"theme".as_slice(), b"themeElements", b"clrScheme"] {
+        let (_, event) = next_xml_tag(&mut reader, DRAWING_NAMESPACES, |name| name == element)?;
+        if !matches!(event, Event::Start(_)) {
+            return Ok(Vec::new());
         }
-        cursor = start + marker.len();
     }
-    tags
+
+    let mut colors = HashMap::new();
+    while let Event::Start(role) = next_xml_tag(&mut reader, DRAWING_NAMESPACES, |name| {
+        ROLES.contains(&name)
+    })?
+    .1
+    {
+        while let Event::Start(tag) = next_xml_tag(&mut reader, DRAWING_NAMESPACES, |name| {
+            matches!(name, b"sysClr" | b"srgbClr")
+        })?
+        .1
+        {
+            if let Some(color) = event_attribute(&tag, b"lastClr")
+                .or_else(|| event_attribute(&tag, b"val"))
+                .and_then(|value| normalize_color(&format!("#{value}")).ok())
+            {
+                colors.insert(role.local_name().as_ref().to_vec(), color);
+            }
+            reader
+                .read_to_end(tag.name())
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(ROLES
+        .iter()
+        .map(|name| colors.remove(*name))
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default())
 }
 
 fn worksheet_root<R: std::io::BufRead>(
@@ -1965,6 +1983,7 @@ pub fn read_styles_xml(bytes: &[u8]) -> Result<String, String> {
 fn default_style() -> StyleData {
     StyleData {
         number_format: "General".to_owned(),
+        source: Default::default(),
         font: default_font(),
         fill: default_fill(),
         border: default_border(),
@@ -2044,81 +2063,137 @@ pub(crate) fn read_number_formats(xml: &str) -> Result<HashMap<u32, String>, Str
     }
 }
 
+// Keep the namespace context of the stylesheet while reading each record.
+// The deepest supported properties are patternFill/fgColor and border side/color.
+struct StyleElement<'a> {
+    tag: BytesStart<'a>,
+    children: Vec<StyleElement<'a>>,
+}
+
+impl<'a> StyleElement<'a> {
+    fn read(
+        reader: &mut NsReader<&'a [u8]>,
+        tag: BytesStart<'a>,
+        levels: u8,
+    ) -> Result<Self, String> {
+        let mut children = Vec::new();
+        while let Event::Start(child) = next_spreadsheet_tag(reader, |_| levels > 0)?.1 {
+            children.push(Self::read(reader, child, levels - 1)?);
+        }
+        Ok(Self { tag, children })
+    }
+
+    fn child(&self, name: &[u8]) -> Option<&Self> {
+        self.children
+            .iter()
+            .find(|child| child.tag.local_name().as_ref() == name)
+    }
+
+    fn attr(&self, name: &[u8]) -> Option<String> {
+        event_attribute(&self.tag, name)
+    }
+
+    fn flag(&self, name: &[u8]) -> Option<bool> {
+        match self.attr(name)?.trim() {
+            "1" | "true" => Some(true),
+            "0" | "false" => Some(false),
+            _ => None,
+        }
+    }
+
+    fn index(&self, name: &[u8]) -> Option<usize> {
+        self.attr(name)?.trim().parse().ok()
+    }
+}
+
+fn read_style_records<T>(
+    reader: &mut NsReader<&[u8]>,
+    record: &[u8],
+    parse: impl Fn(&StyleElement<'_>) -> T,
+) -> Result<Vec<T>, String> {
+    let mut records = Vec::new();
+    while let Event::Start(tag) = next_spreadsheet_tag(reader, |name| name == record)?.1 {
+        records.push(parse(&StyleElement::read(reader, tag, 2)?));
+    }
+    Ok(records)
+}
+
 pub fn read_style_definitions(xml: &str, theme: &[String]) -> Result<Vec<StyleData>, String> {
     let number_formats = read_number_formats(xml)?;
-    let fonts = xml_section(xml, "fonts")
-        .map(|section| {
-            xml_elements(section, "font")
-                .into_iter()
-                .map(|element| read_font(element, theme))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|| vec![default_font()]);
-    let fills = xml_section(xml, "fills")
-        .map(|section| {
-            xml_elements(section, "fill")
-                .into_iter()
-                .map(|element| read_fill(element, theme))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|| vec![default_fill()]);
-    let borders = xml_section(xml, "borders")
-        .map(|section| {
-            xml_elements(section, "border")
-                .into_iter()
-                .map(|element| read_border(element, theme))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|| vec![default_border()]);
-    Ok(xml_section(xml, "cellXfs")
-        .map(|section| {
-            xml_elements(section, "xf")
-                .into_iter()
-                .map(|element| {
-                    let tag = xml_start_tags(element, "xf")
-                        .into_iter()
-                        .next()
-                        .unwrap_or("");
-                    let number_format = xml_attribute(tag, "numFmtId")
-                        .and_then(|value| value.parse::<u32>().ok())
+    let mut reader = NsReader::from_str(xml);
+    reader.config_mut().expand_empty_elements = true;
+    let mut fonts = Vec::new();
+    let mut fills = Vec::new();
+    let mut borders = Vec::new();
+    loop {
+        let (_, event) = next_spreadsheet_tag(&mut reader, |name| {
+            matches!(
+                name,
+                b"styleSheet" | b"fonts" | b"fills" | b"borders" | b"cellXfs"
+            )
+        })?;
+        let section = match event {
+            Event::Start(tag) => tag,
+            Event::Eof => return Ok(vec![default_style()]),
+            _ => continue,
+        };
+        match section.local_name().as_ref() {
+            b"fonts" => {
+                fonts = read_style_records(&mut reader, b"font", |item| read_font(item, theme))?
+            }
+            b"fills" => {
+                fills = read_style_records(&mut reader, b"fill", |item| read_fill(item, theme))?
+            }
+            b"borders" => {
+                borders =
+                    read_style_records(&mut reader, b"border", |item| read_border(item, theme))?
+            }
+            b"cellXfs" => {
+                return read_style_records(&mut reader, b"xf", |item| StyleData {
+                    number_format: item
+                        .attr(b"numFmtId")
+                        .and_then(|value| value.trim().parse::<u32>().ok())
                         .and_then(|id| {
                             number_formats
                                 .get(&id)
                                 .cloned()
                                 .or_else(|| builtin_number_format(id))
                         })
-                        .unwrap_or_else(|| "General".to_owned());
-                    let font = xml_attribute(tag, "fontId")
-                        .and_then(|value| value.parse::<usize>().ok())
+                        .unwrap_or_else(|| "General".to_owned()),
+                    source: SourceStyle {
+                        base_style: item.index(b"xfId").unwrap_or(0),
+                        quote_prefix: item.flag(b"quotePrefix"),
+                        pivot_button: item.flag(b"pivotButton"),
+                        apply_protection: item.flag(b"applyProtection"),
+                        protection: item.child(b"protection").map(|protection| Protection {
+                            locked: protection.flag(b"locked"),
+                            hidden: protection.flag(b"hidden"),
+                        }),
+                    },
+                    font: item
+                        .index(b"fontId")
                         .and_then(|id| fonts.get(id))
                         .cloned()
-                        .unwrap_or_else(default_font);
-                    let fill = xml_attribute(tag, "fillId")
-                        .and_then(|value| value.parse::<usize>().ok())
+                        .unwrap_or_else(default_font),
+                    fill: item
+                        .index(b"fillId")
                         .and_then(|id| fills.get(id))
                         .cloned()
-                        .unwrap_or_else(default_fill);
-                    let border = xml_attribute(tag, "borderId")
-                        .and_then(|value| value.parse::<usize>().ok())
+                        .unwrap_or_else(default_fill),
+                    border: item
+                        .index(b"borderId")
                         .and_then(|id| borders.get(id))
                         .cloned()
-                        .unwrap_or_else(default_border);
-                    let alignment = xml_start_tags(element, "alignment")
-                        .into_iter()
-                        .next()
+                        .unwrap_or_else(default_border),
+                    alignment: item
+                        .child(b"alignment")
                         .map(read_alignment)
-                        .unwrap_or_else(default_alignment);
-                    StyleData {
-                        number_format,
-                        font,
-                        fill,
-                        border,
-                        alignment,
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_else(|| vec![default_style()]))
+                        .unwrap_or_else(default_alignment),
+                });
+            }
+            _ => {}
+        }
+    }
 }
 
 fn builtin_number_format(id: u32) -> Option<String> {
@@ -2135,42 +2210,45 @@ fn builtin_number_format(id: u32) -> Option<String> {
     }
 }
 
-fn read_font(element: &str, theme: &[String]) -> FontData {
-    let name = xml_start_tags(element, "name")
-        .into_iter()
-        .next()
-        .and_then(|tag| xml_attribute(tag, "val"))
+fn read_font(element: &StyleElement<'_>, theme: &[String]) -> FontData {
+    let name = element
+        .child(b"name")
+        .and_then(|item| item.attr(b"val"))
         .unwrap_or_else(|| default_font().name);
-    let size = xml_start_tags(element, "sz")
-        .into_iter()
-        .next()
-        .and_then(|tag| xml_attribute(tag, "val"))
+    let size = element
+        .child(b"sz")
+        .and_then(|item| item.attr(b"val"))
         .and_then(|value| value.parse().ok())
         .unwrap_or(11.0);
-    let underline = xml_start_tags(element, "u")
-        .into_iter()
-        .next()
-        .map(|tag| xml_attribute(tag, "val").unwrap_or_else(|| "single".to_owned()));
-    let (color, source_color) = xml_color(element, theme).unzip();
+    let underline = element
+        .child(b"u")
+        .map(|item| item.attr(b"val").unwrap_or_else(|| "single".to_owned()));
+    let (color, source_color) = read_color(element.child(b"color"), theme);
+    let enabled = |name| {
+        element
+            .child(name)
+            .is_some_and(|item| item.flag(b"val").unwrap_or(true))
+    };
     FontData {
         name,
         size,
-        bold: !xml_start_tags(element, "b").is_empty(),
-        italic: !xml_start_tags(element, "i").is_empty(),
+        bold: enabled(b"b"),
+        italic: enabled(b"i"),
         underline,
-        strike: !xml_start_tags(element, "strike").is_empty(),
+        strike: enabled(b"strike"),
         color,
         source_color,
     }
 }
 
-fn read_fill(element: &str, theme: &[String]) -> FillData {
-    let pattern = xml_start_tags(element, "patternFill")
-        .into_iter()
-        .next()
-        .and_then(|tag| xml_attribute(tag, "patternType"))
+fn read_fill(element: &StyleElement<'_>, theme: &[String]) -> FillData {
+    let Some(fill) = element.child(b"patternFill") else {
+        return default_fill();
+    };
+    let pattern = fill
+        .attr(b"patternType")
         .filter(|pattern| pattern != "none");
-    let (color, source_color) = xml_color(element, theme).unzip();
+    let (color, source_color) = read_color(fill.child(b"fgColor"), theme);
     FillData {
         color,
         pattern,
@@ -2178,40 +2256,39 @@ fn read_fill(element: &str, theme: &[String]) -> FillData {
     }
 }
 
-fn read_border_side(element: &str, name: &str, theme: &[String]) -> BorderSideData {
-    let element = xml_elements(element, name).into_iter().next().unwrap_or("");
-    let tag = xml_start_tags(element, name)
-        .into_iter()
-        .next()
-        .unwrap_or("");
-    let (color, source_color) = xml_color(element, theme).unzip();
-    BorderSideData {
-        style: xml_attribute(tag, "style"),
-        color,
-        source_color,
-    }
-}
-
-fn read_border(element: &str, theme: &[String]) -> BorderData {
+fn read_border(element: &StyleElement<'_>, theme: &[String]) -> BorderData {
+    let side = |name| {
+        let Some(side) = element.child(name) else {
+            return default_border_side();
+        };
+        let (color, source_color) = read_color(side.child(b"color"), theme);
+        BorderSideData {
+            style: side.attr(b"style"),
+            color,
+            source_color,
+        }
+    };
     BorderData {
-        left: read_border_side(element, "left", theme),
-        right: read_border_side(element, "right", theme),
-        top: read_border_side(element, "top", theme),
-        bottom: read_border_side(element, "bottom", theme),
-        diagonal: read_border_side(element, "diagonal", theme),
+        left: side(b"left"),
+        right: side(b"right"),
+        top: side(b"top"),
+        bottom: side(b"bottom"),
+        diagonal: side(b"diagonal"),
     }
 }
 
-fn read_alignment(tag: &str) -> AlignmentData {
+fn read_alignment(item: &StyleElement<'_>) -> AlignmentData {
     AlignmentData {
-        horizontal: xml_attribute(tag, "horizontal"),
-        vertical: xml_attribute(tag, "vertical"),
-        wrap: xml_attribute(tag, "wrapText").is_some_and(|value| value != "0"),
-        shrink: xml_attribute(tag, "shrinkToFit").is_some_and(|value| value != "0"),
-        indent: xml_attribute(tag, "indent")
+        horizontal: item.attr(b"horizontal"),
+        vertical: item.attr(b"vertical"),
+        wrap: item.flag(b"wrapText").unwrap_or(false),
+        shrink: item.flag(b"shrinkToFit").unwrap_or(false),
+        indent: item
+            .attr(b"indent")
             .and_then(|value| value.parse().ok())
             .unwrap_or(0),
-        rotation: xml_attribute(tag, "textRotation")
+        rotation: item
+            .attr(b"textRotation")
             .and_then(|value| value.parse().ok())
             .map(|angle| match angle {
                 91..=180 => 90 - angle,
@@ -2221,37 +2298,36 @@ fn read_alignment(tag: &str) -> AlignmentData {
     }
 }
 
-fn xml_color(element: &str, theme: &[String]) -> Option<(String, String)> {
-    xml_start_tags(element, "color")
-        .into_iter()
-        .next()
-        .or_else(|| xml_start_tags(element, "fgColor").into_iter().next())
-        .and_then(|tag| {
-            let color = xml_attribute(tag, "rgb")
-                .and_then(|value| {
-                    value
-                        .get(value.len().saturating_sub(6)..)
-                        .map(str::to_owned)
-                })
-                .and_then(|value| normalize_color(&format!("#{value}")).ok())
-                .or_else(|| {
-                    xml_attribute(tag, "theme")
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .and_then(|index| theme.get(index).cloned())
-                })
-                .or_else(|| {
-                    xml_attribute(tag, "indexed")
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .and_then(indexed_color)
-                })?;
-            let color = xml_attribute(tag, "tint")
-                .and_then(|value| value.parse::<f64>().ok())
-                .map(|tint| tint_color(&color, tint))
-                .unwrap_or(color);
-            // xml_start_tags returns only the opening tag of a paired element.
-            let source = tag.strip_suffix('>')?.trim_end_matches('/');
-            Some((color, format!("{source}/>")))
-        })
+fn read_color(
+    item: Option<&StyleElement<'_>>,
+    theme: &[String],
+) -> (Option<String>, Option<SourceColor>) {
+    let Some(item) = item else {
+        return (None, None);
+    };
+    let value = if let Some(rgb) = item.attr(b"rgb") {
+        ColorValue::Rgb(rgb)
+    } else if let Some(index) = item.index(b"theme") {
+        ColorValue::Theme(index)
+    } else if let Some(index) = item.index(b"indexed") {
+        ColorValue::Indexed(index)
+    } else {
+        return (None, None);
+    };
+    let tint = item
+        .attr(b"tint")
+        .and_then(|value| value.trim().parse().ok());
+    let mut color = match &value {
+        ColorValue::Rgb(rgb) => rgb
+            .get(rgb.len().saturating_sub(6)..)
+            .and_then(|value| normalize_color(&format!("#{value}")).ok()),
+        ColorValue::Theme(index) => theme.get(*index).cloned(),
+        ColorValue::Indexed(index) => indexed_color(*index),
+    };
+    if let Some(tint) = tint {
+        color = color.map(|rgb| tint_color(&rgb, tint));
+    }
+    (color, Some(SourceColor { value, tint }))
 }
 
 fn indexed_color(index: usize) -> Option<String> {
@@ -2322,39 +2398,6 @@ fn tint_color(color: &str, tint: f64) -> String {
         (component(0.0) * 255.0).round() as u8,
         (component(-1.0 / 3.0) * 255.0).round() as u8,
     )
-}
-
-fn xml_section<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    let start = xml.find(&format!("<{name}"))?;
-    let content = start + xml[start..].find('>')? + 1;
-    let end = content + xml[content..].find(&format!("</{name}>"))?;
-    Some(&xml[content..end])
-}
-
-fn xml_elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
-    let mut elements = Vec::new();
-    let mut cursor = 0;
-    let marker = format!("<{name}");
-    while let Some(offset) = xml[cursor..].find(&marker) {
-        let start = cursor + offset;
-        let Some(tag_end) = xml[start..].find('>') else {
-            break;
-        };
-        let tag_end = start + tag_end + 1;
-        if xml[start..tag_end].ends_with("/>") {
-            elements.push(&xml[start..tag_end]);
-            cursor = tag_end;
-            continue;
-        }
-        let Some(end) = xml[tag_end..].find(&format!("</{name}>")) else {
-            cursor = tag_end;
-            continue;
-        };
-        let end = tag_end + end + name.len() + 3;
-        elements.push(&xml[start..end]);
-        cursor = end;
-    }
-    elements
 }
 
 pub fn read_tables(

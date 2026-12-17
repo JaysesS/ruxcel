@@ -9,7 +9,10 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use ruxcel_domain::limits::{cell_position, cell_range_or_cell, MAX_COLUMNS, MAX_ROWS};
-use ruxcel_domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData};
+use ruxcel_domain::styles::{
+    AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, SourceColor,
+    StyleData,
+};
 use ruxcel_domain::values::{CachedValue, CellValue, LinkData};
 use ruxcel_domain::workbook::{FormulaGroup, FormulaGroupKind, TableData, WorkbookState};
 
@@ -1294,19 +1297,12 @@ pub(crate) fn patch_xlsx_styles(
             Some(&default_border()),
             style_border_xml,
         )?;
-        let key = format!("{format}:{font}:{fill}:{border}:{:?}", style.alignment);
-        let style = if let Some(id) = styles.get(&key) {
+        let xf = style_xf_xml(style, format, font, fill, border);
+        let style = if let Some(id) = styles.get(&xf) {
             *id
         } else {
-            let id = xml_append_to_section(
-                &mut xml,
-                "cellXfs",
-                format!(
-                    "<xf numFmtId=\"{format}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\"{}",
-                    style_alignment_xml(&style.alignment)
-                ),
-            )?;
-            styles.insert(key, id);
+            let id = xml_append_to_section(&mut xml, "cellXfs", xf.clone())?;
+            styles.insert(xf, id);
             id
         };
         style_ids.insert(*position, style);
@@ -1334,13 +1330,23 @@ fn style_part_id<T: std::fmt::Debug + PartialEq>(
     Ok(id)
 }
 
-fn style_color_xml(tag: &str, color: &Option<String>, source_color: &Option<String>) -> String {
-    source_color.clone().unwrap_or_else(|| {
-        color
-            .as_ref()
-            .map(|color| format!("<{tag} rgb=\"FF{}\"/>", &color[1..]))
-            .unwrap_or_default()
-    })
+fn style_color_xml(tag: &str, color: &Option<String>, source: &Option<SourceColor>) -> String {
+    if let Some(source) = source {
+        let value = match &source.value {
+            ColorValue::Rgb(rgb) => format!(r#"rgb="{}""#, xml_escape_attribute(rgb)),
+            ColorValue::Theme(index) => format!(r#"theme="{index}""#),
+            ColorValue::Indexed(index) => format!(r#"indexed="{index}""#),
+        };
+        let tint = source
+            .tint
+            .map(|value| format!(r#" tint="{value}""#))
+            .unwrap_or_default();
+        return format!("<{tag} {value}{tint}/>");
+    }
+    color
+        .as_ref()
+        .map(|color| format!("<{tag} rgb=\"FF{}\"/>", &color[1..]))
+        .unwrap_or_default()
 }
 
 fn style_font_xml(font: &FontData) -> String {
@@ -1390,10 +1396,40 @@ fn style_border_xml(border: &BorderData) -> String {
     )
 }
 
-fn style_alignment_xml(alignment: &AlignmentData) -> String {
-    if alignment == &default_alignment() {
-        return "/>".to_owned();
+fn style_xf_xml(style: &StyleData, format: u32, font: usize, fill: usize, border: usize) -> String {
+    let source = &style.source;
+    let mut xf = format!(
+        r#"<xf numFmtId="{format}" fontId="{font}" fillId="{fill}" borderId="{border}" xfId="{}" applyNumberFormat="1" applyFont="1""#,
+        source.base_style
+    );
+    let flag = |name: &str, value: Option<bool>| {
+        value
+            .map(|value| format!(r#" {name}="{}""#, u8::from(value)))
+            .unwrap_or_default()
+    };
+    xf.push_str(&flag("quotePrefix", source.quote_prefix));
+    xf.push_str(&flag("pivotButton", source.pivot_button));
+    xf.push_str(&flag("applyProtection", source.apply_protection));
+    let mut children = String::new();
+    if style.alignment != default_alignment() {
+        xf.push_str(r#" applyAlignment="1""#);
+        children.push_str(&style_alignment_xml(&style.alignment));
     }
+    if let Some(protection) = &source.protection {
+        children.push_str(&format!(
+            "<protection{}{}/>",
+            flag("locked", protection.locked),
+            flag("hidden", protection.hidden)
+        ));
+    }
+    if children.is_empty() {
+        format!("{xf}/>")
+    } else {
+        format!("{xf}>{children}</xf>")
+    }
+}
+
+fn style_alignment_xml(alignment: &AlignmentData) -> String {
     let horizontal = alignment
         .horizontal
         .as_ref()
@@ -1424,7 +1460,7 @@ fn style_alignment_xml(alignment: &AlignmentData) -> String {
         angle @ -90..=-1 => format!(" textRotation=\"{}\"", 90 - angle),
         angle => format!(" textRotation=\"{angle}\""),
     };
-    format!(" applyAlignment=\"1\"><alignment{horizontal}{vertical}{wrap}{shrink}{indent}{rotation}/></xf>")
+    format!("<alignment{horizontal}{vertical}{wrap}{shrink}{indent}{rotation}/>")
 }
 
 // A record's index is the number of preceding records. The optional count may be stale.

@@ -221,6 +221,7 @@ mod tests {
         };
         StyleData {
             number_format: "General".to_owned(),
+            source: Default::default(),
             font: FontData {
                 name: "Calibri".to_owned(),
                 size: 11.0,

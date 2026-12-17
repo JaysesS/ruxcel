@@ -2356,6 +2356,7 @@ impl Style {
 fn default_style() -> StyleData {
     StyleData {
         number_format: "General".to_owned(),
+        source: Default::default(),
         font: default_font(),
         fill: default_fill(),
         border: default_border(),
