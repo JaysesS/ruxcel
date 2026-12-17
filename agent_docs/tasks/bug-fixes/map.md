@@ -34,7 +34,7 @@
 - [42. Отличать пустой текст от Blank после сохранения](issues/42-empty-text-round-trip.md) — resolved. Проверены пустой текст, Blank, подпись Link, сохранность Style и результаты Template в обоих режимах записи (`183a0dd`).
 - [43. Сохранить тип DATETIME для полуночи с форматом даты и времени](issues/43-midnight-datetime.md) — resolved. Проверены полночь, обе эпохи, выбор секции для нуля и сохранность времени после сортировки (`77eb551`).
 - [44. Записать данные в пустой лист открытой Workbook](issues/44-self-closing-sheet-data.md) — resolved. Проверены первая запись, очистка и перезапись, сохранность соседних ссылок и атрибутов строк и колонок (`832c983`).
-- [45. Защитить источник Pivot после переименования Table](issues/45-pivot-source-after-rename.md) — ready-for-agent.
+- [45. Защитить источник Pivot после переименования Table](issues/45-pivot-source-after-rename.md) — resolved. Проверены переименование, защита источников, очистка независимых и общих кешей, парные теги и внешние связи (`2459dd4`).
 - [46. Разрешать абсолютные пути Worksheet в relationships](issues/46-absolute-package-targets.md) — resolved. Оба reader и patch используют проверенные пути листов, проверены идентификаторы, глубина XML и система дат (`dd51496`).
 - [47. Записать формулы итогов Table в открытой Workbook](issues/47-edited-table-totals.md) — ready-for-agent.
 - [48. Записывать freeze panes внутри sheetView и сохранять исходную панель](issues/48-edited-freeze-panes.md) — resolved. В первичном окне сохраняются параметры панели, явная замена и снятие проверены через XML двух сохранений (`1269513`).

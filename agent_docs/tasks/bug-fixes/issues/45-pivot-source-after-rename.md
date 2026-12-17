@@ -1,7 +1,7 @@
 # 45. Защитить источник Pivot после переименования Table
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
