@@ -95,6 +95,10 @@ A1-адреса, функции и структурированные ссылк
 Запись внутренних ссылок в новую книгу проверяется в [70](issues/70-internal-link-writer.md).
 Чтение CDATA в выражениях и значениях ячеек проверяется в [71](issues/71-worksheet-cdata-values.md).
 Удаление связей Excel Table при разных формах XML проверяется в [72](issues/72-deleted-table-relationships.md).
+В ходе автоматической приёмки выделены проверки LoadLimits и закрытия потока ([73](issues/73-workbook-open-load-limits.md), [74](issues/74-closed-batch-scanner.md)),
+заполнения Formula и контекста ошибок ([75](issues/75-fill-formula-cache.md), [76](issues/76-worksheet-address-error-context.md)),
+пересчёта и предупреждений ([77](issues/77-edited-formula-recalculation.md), [78](issues/78-workbook-open-warnings.md)),
+длины выражения и имени Table ([79](issues/79-formula-length-before-mutation.md), [80](issues/80-table-name-validation.md)).
 Исследование [57](issues/57-range-style-materialization.md) разделяет
 промежуточное состояние Style и размер итогового XLSX. Поведение при
 выходе за границы классического ZIP требует [решения владельца](issues/57-range-style-materialization.md#q4-поведение-при-выходе-xlsx-за-границы-классического-zip).

@@ -105,6 +105,17 @@
 - [71. Читать CDATA в выражениях Formula и значениях ячеек](issues/71-worksheet-cdata-values.md) — resolved. Проверены выражения и значения в CDATA, повторные сохранения с merge, Table и Pivot (`d432e78`).
 - [72. Удалять связи Table независимо от записи XML-атрибутов](issues/72-deleted-table-relationships.md) — resolved. Сверены связи, content types, повторное открытие и добавление новой таблицы после удаления (`bf79394`).
 
+## Границы открытия и автоматическая приёмка 2026-12-18
+
+- [73. Проверять LoadLimits до материализации Workbook](issues/73-workbook-open-load-limits.md) — ready-for-agent.
+- [74. Завершать итерацию BatchScanner сразу после close](issues/74-closed-batch-scanner.md) — ready-for-agent.
+- [75. Поддержать Formula и её cache при заполнении диапазона](issues/75-fill-formula-cache.md) — ready-for-agent.
+- [76. Указывать операцию и координаты в ошибках адресов и размеров](issues/76-worksheet-address-error-context.md) — ready-for-agent.
+- [77. Запрашивать пересчёт формул после edit и render](issues/77-edited-formula-recalculation.md) — ready-for-agent.
+- [78. Предупреждать о неподдерживаемых частях при каждом способе открытия](issues/78-workbook-open-warnings.md) — ready-for-agent.
+- [79. Проверять длину выражения Formula до изменения книги](issues/79-formula-length-before-mutation.md) — ready-for-agent.
+- [80. Проверять имена новых таблиц и переименования до изменения Workbook](issues/80-table-name-validation.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
