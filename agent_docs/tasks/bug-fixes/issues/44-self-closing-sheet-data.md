@@ -71,3 +71,19 @@ Reader и патчер теперь распознают элементы Worksh
 дал 4 passed. Проверки cargo fmt и cargo clippy прошли. Прямой запуск mypy
 для workbook.py до и после доработки показал по 10 прежних ошибок.
 Приёмка изменения pane остаётся в [48](48-edited-freeze-panes.md).
+
+### Доработка после ревью 86d8bdc
+
+На `da98b5f` у Worksheet с префиксом после `clear()` оставались cols,
+hyperlinks и связь со старым URL. Даже без префикса в .rels оставался
+старый URL. Чтение ширины A и сохранение новой ширины B после очистки
+также зависели от префикса. Чтение, очистка и запись колонок теперь
+учитывают пространство имён. Патчер удаляет связи по идентификаторам
+исходных hyperlink, сохраняя новую ссылку, соседнюю связь с изображением
+и ссылки другого листа. Проверены XML листа и .rels, повторная запись
+и чтение через установленный API.
+
+После пересборки с изменениями [48](48-edited-freeze-panes.md) из `facc0fa`
+команда `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'open_edit or layout or prefixed or freeze_panes or shared_formula or hyperlink or column_width'`
+дала 160 passed. Повторены 4 Rust-теста из предыдущей проверки, cargo fmt
+и cargo clippy. У mypy те же 10 ошибок вне правок, что на `da98b5f`.

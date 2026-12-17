@@ -662,15 +662,29 @@ pub fn read_links(bytes: &[u8], sheet_part: &str) -> Result<Vec<(usize, usize, S
 
 pub(crate) fn parse_column_widths(xml: &str) -> Vec<(usize, f64)> {
     let mut columns = Vec::new();
-    for tag in xml.split("<col ").skip(1) {
-        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+    let mut reader = NsReader::from_str(xml);
+    while let Ok((_, event)) = next_spreadsheet_tag(&mut reader, |name| {
+        matches!(name, b"worksheet" | b"cols" | b"col" | b"sheetData")
+    }) {
+        let tag = match event {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"col" => tag,
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"sheetData" => {
+                break
+            }
+            Event::End(tag) if tag.local_name().as_ref() == b"cols" => break,
+            Event::Eof => break,
+            _ => continue,
+        };
         let (Some(min), Some(max), Some(width)) = (
-            xml_attribute(tag, "min").and_then(|value| value.parse::<usize>().ok()),
-            xml_attribute(tag, "max").and_then(|value| value.parse::<usize>().ok()),
-            xml_attribute(tag, "width").and_then(|value| value.parse::<f64>().ok()),
+            event_attribute(&tag, b"min").and_then(|value| value.parse::<usize>().ok()),
+            event_attribute(&tag, b"max").and_then(|value| value.parse::<usize>().ok()),
+            event_attribute(&tag, b"width").and_then(|value| value.parse::<f64>().ok()),
         ) else {
             continue;
         };
+        if min == 0 || max > ruxcel_domain::limits::MAX_COLUMNS {
+            continue;
+        }
         columns.extend((min..=max).map(|column| (column - 1, width)));
     }
     columns

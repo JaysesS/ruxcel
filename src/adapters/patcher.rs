@@ -1,7 +1,7 @@
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::ops::{Deref, Range};
 use zip::write::SimpleFileOptions;
@@ -202,7 +202,6 @@ pub fn patch_xlsx(
             }
             if state.ooxml.clear_sheets.contains(&worksheet) {
                 clear_sheet_data(&mut xml)?;
-                remove_xml_element(&mut xml, "<hyperlinks", "</hyperlinks>");
                 remove_xml_element(&mut xml, "<tableParts", "</tableParts>");
                 remove_xml_element(&mut xml, "<pivotTableParts", "</pivotTableParts>");
             }
@@ -330,6 +329,8 @@ pub fn patch_xlsx(
                     None => String::from_utf8(contents).map_err(|error| error.to_string())?,
                 };
                 if state.ooxml.clear_sheets.contains(&worksheet) {
+                    let sheet = zip_text(&mut archive, &sheet_parts[worksheet])?;
+                    remove_relationship_ids(&mut relationships, &worksheet_hyperlink_ids(&sheet)?)?;
                     remove_table_relationships(&mut relationships)?;
                     remove_pivot_relationships(&mut relationships)?;
                 }
@@ -740,6 +741,39 @@ fn remove_table_relationships(xml: &mut String) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn worksheet_hyperlink_ids(xml: &str) -> Result<HashSet<String>, String> {
+    let mut ids = HashSet::new();
+    let mut reader = NsReader::from_str(xml);
+    loop {
+        let (_, event) = next_spreadsheet_tag(&mut reader, |name| {
+            matches!(name, b"worksheet" | b"hyperlinks" | b"hyperlink")
+        })?;
+        let tag = match event {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"hyperlink" => {
+                tag
+            }
+            Event::Eof => return Ok(ids),
+            _ => continue,
+        };
+        for attribute in tag.attributes() {
+            let attribute = attribute.map_err(|error| error.to_string())?;
+            let (namespace, name) = reader.resolve_attribute(attribute.key);
+            if name.as_ref() == b"id"
+                && matches!(namespace, ResolveResult::Bound(uri) if matches!(uri.as_ref(),
+                    b"http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                    | b"http://purl.oclc.org/ooxml/officeDocument/relationships"))
+            {
+                ids.insert(
+                    attribute
+                        .decode_and_unescape_value(reader.decoder())
+                        .map_err(|error| error.to_string())?
+                        .into_owned(),
+                );
+            }
+        }
+    }
 }
 
 fn remove_relationship_ids(xml: &mut String, ids: &HashSet<String>) -> Result<(), String> {
@@ -1714,30 +1748,9 @@ fn patch_layout(
         .iter()
         .filter(|((sheet, _), _)| *sheet == worksheet)
         .map(|((_, column), width)| (*column, *width))
-        .collect::<HashMap<_, _>>();
+        .collect::<BTreeMap<_, _>>();
     if !columns.is_empty() && (clear || columns != parse_column_widths(xml).into_iter().collect()) {
-        let columns = columns
-            .into_iter()
-            .fold(String::new(), |mut columns, (column, width)| {
-                columns.push_str(&format!(
-                    "<col min=\"{}\" max=\"{}\" width=\"{width}\" customWidth=\"1\"/>",
-                    column + 1,
-                    column + 1
-                ));
-                columns
-            });
-        let replacement = format!("<cols>{columns}</cols>");
-        if let Some(start) = xml.find("<cols>") {
-            let end = xml[start..]
-                .find("</cols>")
-                .map(|end| start + end + 7)
-                .ok_or_else(|| "invalid columns".to_owned())?;
-            xml.replace_range(start..end, &replacement);
-        } else if let Some(start) = xml.find("<sheetData") {
-            xml.insert_str(start, &replacement);
-        }
-    } else if clear {
-        remove_xml_element(xml, "<cols>", "</cols>");
+        patch_columns(xml, columns)?;
     }
     for ((_, row), height) in row_heights
         .iter()
@@ -1746,6 +1759,43 @@ fn patch_layout(
         patch_row(xml, row + 1, RowEdit::Height(*height))?;
     }
     patch_freeze_panes(xml, freeze_panes.get(&worksheet).copied(), clear)
+}
+
+fn patch_columns(xml: &mut String, columns: BTreeMap<usize, f64>) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    loop {
+        let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
+            matches!(name, b"worksheet" | b"cols" | b"sheetData")
+        })?;
+        let tag = match &event {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() != b"worksheet" => {
+                tag
+            }
+            Event::Eof => return Err("missing sheet data".to_owned()),
+            _ => continue,
+        };
+        let namespace = namespace_attribute(&reader, tag)?;
+        let end = if tag.local_name().as_ref() == b"cols" {
+            if matches!(event, Event::Start(_)) {
+                reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+            }
+            reader.buffer_position() as usize
+        } else {
+            start
+        };
+        let mut replacement = format!("<cols{namespace}>");
+        for (index, width) in columns {
+            let column = index + 1;
+            replacement.push_str(&format!(
+                r#"<col min="{column}" max="{column}" width="{width}" customWidth="1"/>"#
+            ));
+        }
+        replacement.push_str("</cols>");
+        xml.replace_range(start..end, &replacement);
+        return Ok(());
+    }
 }
 
 fn frozen_pane_xml(panes: Option<(usize, usize)>, namespace: &str) -> String {
@@ -1846,20 +1896,44 @@ fn patch_freeze_panes(
 
 fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
+    let mut removed = Vec::new();
+    let mut has_data = false;
     loop {
-        match next_worksheet_tag(&mut reader)?.1 {
-            Event::Empty(tag) if tag.local_name().as_ref() == b"sheetData" => return Ok(()),
-            Event::Start(tag) if tag.local_name().as_ref() == b"sheetData" => {
-                let contents = reader
-                    .read_to_end(tag.name())
-                    .map_err(|error| error.to_string())?;
-                xml.replace_range(contents.start as usize..contents.end as usize, "");
-                return Ok(());
+        let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
+            matches!(name, b"worksheet" | b"cols" | b"sheetData" | b"hyperlinks")
+        })?;
+        let tag = match &event {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() != b"worksheet" => {
+                tag
             }
-            Event::Eof => return Err("missing sheet data".to_owned()),
-            _ => {}
+            Event::Eof => break,
+            _ => continue,
+        };
+        let contents = if matches!(event, Event::Start(_)) {
+            Some(
+                reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?,
+            )
+        } else {
+            None
+        };
+        if tag.local_name().as_ref() == b"sheetData" {
+            has_data = true;
+            if let Some(contents) = contents {
+                removed.push(contents.start as usize..contents.end as usize);
+            }
+        } else {
+            removed.push(start..reader.buffer_position() as usize);
         }
     }
+    if !has_data {
+        return Err("missing sheet data".to_owned());
+    }
+    for range in removed.into_iter().rev() {
+        xml.replace_range(range, "");
+    }
+    Ok(())
 }
 
 fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
