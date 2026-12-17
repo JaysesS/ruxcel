@@ -5918,12 +5918,15 @@ def test_edit_preserves_source_shared_strings() -> None:
         '<c r="C2" t="s"/>',
         '<c r="C2" t="s"></c>',
         '<c r="C2" t="s"><v/></c>',
-        '<c r="C2" t="s"><v>1</v></c>',
+        '<c r="C2" t="s"><v>2</v></c>',
         '<c r="C2" t="s"><v>-1</v></c>',
         '<c r="C2" t="s"><f>A1</f><v>9</v></c>',
         '<c r="C2" t="s"><is><t>0</t></is></c>',
         '<c r="C2" t="s"><extLst><ext uri="abc"><v>0</v></ext></extLst></c>',
         '<c r="C2" t="s"><x:v xmlns:x="urn:other">0</x:v></c>',
+        '<c r="C2" t="s"><v/><v>1</v></c>',
+        '<c r="C2" t="s"><v><x/>1</v></c>',
+        '<c r="C2" t="s"><v>1</v><v>0</v></c>',
     ],
     ids=[
         "self-closing",
@@ -5935,6 +5938,9 @@ def test_edit_preserves_source_shared_strings() -> None:
         "inline",
         "nested",
         "foreign",
+        "empty-first",
+        "nested-in-value",
+        "two-values",
     ],
 )
 @pytest.mark.parametrize("metadata", [False, True])
@@ -5943,13 +5949,16 @@ def test_invalid_shared_string_index_rejects_open_and_scan(
 ) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
-    workbook.add_worksheet("Report").write("C2", text="only")
+    report = workbook.add_worksheet("Report")
+    report.write("C2", text="first")
+    report.write("D2", text="second")
     data = _replace_sheet_xml(
         workbook.to_bytes(), lambda xml: xml.replace('<c r="C2" t="s"><v>0</v></c>', cell)
     )
     path = tmp_path / "report.xlsx"
     path.write_bytes(data)
     config = ruxcel.BatchConfig(end_column="C", metadata=metadata)
+    selected = ruxcel.BatchConfig(start_row=2, start_column="D", end_column="D", metadata=metadata)
 
     # Act / Assert
     with pytest.raises(OSError, match=r"^open_read: .*Report!C2.*shared string index"):
@@ -5966,6 +5975,8 @@ def test_invalid_shared_string_index_rejects_open_and_scan(
             pytest.raises(ValueError, match=r"^scan_batches: .*Report!C2.*shared string index"),
         ):
             next(batches)
+        with ruxcel.scan_batches(source, sheet="Report", config=selected) as batches:
+            assert next(batches).rows[0][0].value == "second"
     assert path.read_bytes() == data
 
 
@@ -5975,8 +5986,22 @@ def test_invalid_shared_string_index_rejects_open_and_scan(
         "<sst><si/><si><t>second</t></si>",
         "<sst><si><t><![CDATA[A]]>&foo;</t></si></sst>",
         "<sst><si><t><![CDATA[A]]></t><rPh><t>&foo;</t></rPh></si></sst>",
+        "<![CDATA[bad]]><sst><si/></sst>",
+        "<sst><si/></sst><![CDATA[bad]]>",
+        '<sst><si><t x="&foo;"><![CDATA[A]]></t></si></sst>',
+        '<sst><si><t x="a" x="b"><![CDATA[A]]></t></si></sst>',
+        '<sst><si><t>A</t><rPh><t x="&foo;"/></rPh></si></sst>',
     ],
-    ids=["unclosed", "undefined-entity", "undefined-phonetic-entity"],
+    ids=[
+        "unclosed",
+        "undefined-entity",
+        "undefined-phonetic-entity",
+        "cdata-before-root",
+        "cdata-after-root",
+        "attribute-entity",
+        "duplicate-attribute",
+        "phonetic-attribute-entity",
+    ],
 )
 def test_invalid_shared_strings_xml_rejected_before_edit(xml: str) -> None:
     # Arrange

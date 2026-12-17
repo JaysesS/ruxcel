@@ -108,7 +108,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
             Ok(())
         };
     let mut path = SheetDataPath::default();
-    let mut skipped = Vec::new();
+    let mut scratch = Vec::new();
     let mut root_seen = false;
     loop {
         if closed.load(Ordering::Relaxed) {
@@ -121,13 +121,30 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
             root_seen = worksheet_root(&reader, &event, &sheet_part)?;
         }
         if let Event::Start(tag) | Event::Empty(tag) = &event {
-            let shared = current_cell.as_ref().and_then(|cell| cell.kind.as_deref()) == Some("s");
-            if path.skip_element(&reader, tag, shared) {
+            let shared = current_cell
+                .as_mut()
+                .filter(|cell| cell.kind.as_deref() == Some("s"));
+            if path.skip_element(&reader, tag, shared.is_some()) {
                 if matches!(event, Event::Start(_)) {
                     reader
-                        .read_to_end_into(tag.name(), &mut skipped)
+                        .read_to_end_into(tag.name(), &mut scratch)
                         .map_err(|error| error.to_string())?;
                 }
+                buffer.clear();
+                continue;
+            }
+            if let Some(cell) = shared.filter(|cell| {
+                matches!(event, Event::Start(_))
+                    && path.depth == 4
+                    && tag.local_name().as_ref() == b"v"
+                    && (start_column..=end_column).contains(&cell.column)
+            }) {
+                let (_, text) = read_shared_index(&mut reader, &mut scratch, cell.value.is_some())
+                    .map_err(|error| {
+                        let address = cell_reference(cell.row, cell.column);
+                        format!("scan_batches: {sheet}!{address}: {error}")
+                    })?;
+                cell.value = Some(text);
                 buffer.clear();
                 continue;
             }

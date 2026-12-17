@@ -35,6 +35,11 @@ Blocked by: 63
 появление посторонней ячейки из расширения. Нормализация позволяла
 сохранить повреждённый XML с незакрытым `sst` или неизвестной сущностью.
 
+После ревью `6565ba0` на сборке `d402e04` проверены два прямых `v` и
+вложенный тег внутри `v`. В этих случаях поток мог вернуть соседнюю
+строку или склеить индексы. Открытие также пропускало CDATA вне корня
+`sst`, повторные атрибуты и неизвестные сущности в атрибутах.
+
 ## Answer
 
 Адаптеры чтения используют общий разбор `xl/sharedStrings.xml`. Каждому
@@ -61,8 +66,14 @@ ASCII-регистра и находят единственную часть sha
 мешающие расширения, а индексы с CDATA, комментариями и XML-сущностями
 записываются цифрами. Патчер сохраняет исходные формы записи и расширения.
 
-- После `bash target/ruxcel-rebuild.sh` прошли 180 тестов
-  `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'shared_string or scan_batches or shared_formula or worksheet_relationship or add_worksheet or link_round_trip or absolute_worksheet'`.
+Оба пути используют общий разбор текста индекса. Повторный `v` и вложенные
+элементы внутри `v` приводят к отказу. Поток продолжает пропускать
+недействительный индекс за пределами выбранных колонок. В sharedStrings
+проверяются дубли атрибутов и XML-сущности в них, включая пропускаемые
+фонетические подсказки. CDATA до и после корня отклоняется.
+
+- После `bash target/ruxcel-rebuild.sh` прошли 195 тестов
+  `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'shared_string or scan_batches or shared_formula or worksheet_relationship or add_worksheet or link_round_trip or absolute_worksheet or load_limit or depth_limit'`.
 - Прошли 20 тестов `cargo test --manifest-path src/adapters/Cargo.toml --offline --locked`,
   `cargo fmt -- --check` для корня и adapters, `cargo clippy --locked --offline --all-targets -- -D warnings`
   и `ruff-check` для изменённого Python-файла.

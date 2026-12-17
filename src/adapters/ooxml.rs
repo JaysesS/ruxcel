@@ -3214,9 +3214,18 @@ fn read_shared_strings<R: Read + std::io::Seek>(
         match reader.read_event().map_err(|error| error.to_string())? {
             // Ignore phonetic hints and extensions as values, but still check
             // their XML text because edits preserve the original part.
-            Event::Start(_) if ignored_depth != 0 => ignored_depth += 1,
             Event::End(_) if ignored_depth != 0 => ignored_depth -= 1,
             Event::Start(tag) => {
+                for attribute in tag.attributes() {
+                    attribute
+                        .map_err(|error| format!("sharedStrings: {error}"))?
+                        .decode_and_unescape_value(reader.decoder())
+                        .map_err(|error| format!("sharedStrings: {error}"))?;
+                }
+                if ignored_depth != 0 {
+                    ignored_depth += 1;
+                    continue;
+                }
                 let name = tag.local_name();
                 let spreadsheet = matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES);
                 if depth == 0 {
@@ -3250,6 +3259,9 @@ fn read_shared_strings<R: Read + std::io::Seek>(
                     return Err("invalid text outside sharedStrings".to_owned());
                 }
             }
+            Event::CData(_) if depth == 0 => {
+                return Err("invalid CDATA outside sharedStrings".to_owned());
+            }
             Event::CData(event) if in_text && ignored_depth == 0 => {
                 table.needs_normalization = true;
                 value.push_str(&String::from_utf8_lossy(event.as_ref()))
@@ -3279,23 +3291,28 @@ fn shared_string_index(value: &str, count: usize) -> Result<usize, &'static str>
     Ok(index)
 }
 
-fn read_shared_index(
-    reader: &mut NsReader<&[u8]>,
-    count: usize,
+fn read_shared_index<R: std::io::BufRead>(
+    reader: &mut NsReader<R>,
+    buffer: &mut Vec<u8>,
+    has_index: bool,
 ) -> Result<(usize, String), String> {
+    if has_index {
+        return Err("duplicate shared string index".to_owned());
+    }
     let mut text = String::new();
     loop {
         let start = reader.buffer_position() as usize;
-        match reader.read_event().map_err(|error| error.to_string())? {
+        buffer.clear();
+        match reader
+            .read_event_into(buffer)
+            .map_err(|error| error.to_string())?
+        {
             Event::Text(event) => {
                 text.push_str(&event.unescape().map_err(|error| error.to_string())?)
             }
             Event::CData(event) => text.push_str(&String::from_utf8_lossy(event.as_ref())),
             Event::Comment(_) | Event::PI(_) => {}
-            Event::End(_) => {
-                shared_string_index(&text, count)?;
-                return Ok((start, text));
-            }
+            Event::End(_) => return Ok((start, text)),
             _ => return Err("invalid shared string index".to_owned()),
         }
     }
@@ -3313,6 +3330,7 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
     let mut path = SheetDataPath::default();
     let mut shared_cell: Option<BytesStart<'_>> = None;
     let mut has_index = false;
+    let mut buffer = Vec::new();
     loop {
         let start = reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|error| error.to_string())?;
@@ -3328,10 +3346,13 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
             if let Some(cell) = &shared_cell {
                 if path.depth == 4 && tag.local_name().as_ref() == b"v" {
                     let start = reader.buffer_position() as usize;
-                    let (end, text) = read_shared_index(&mut reader, count).map_err(|error| {
+                    let failure = |error: &str| {
                         let address = event_attribute(cell, b"r").unwrap_or_default();
                         format!("{sheet}!{address}: {error}")
-                    })?;
+                    };
+                    let (end, text) = read_shared_index(&mut reader, &mut buffer, has_index)
+                        .map_err(|error| failure(&error))?;
+                    shared_string_index(&text, count).map_err(failure)?;
                     if xml[start..end] != text {
                         output.push_str(&xml[copied..start]);
                         output.push_str(&text);
