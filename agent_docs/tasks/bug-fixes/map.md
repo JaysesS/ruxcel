@@ -62,6 +62,10 @@
 - [58. Переносить высоту пустой строки при повторе строк Template](issues/58-repeating-row-heights.md) — ready-for-agent.
 - [59. Согласовать ошибки числовых границ Worksheet и BatchConfig](issues/59-worksheet-integer-input-errors.md) — ready-for-agent.
 
+## Защита заголовков и итогов Excel Table
+
+- [60. Исключить потерю значения при записи поверх заголовков и итогов Table](issues/60-protect-table-headers-totals.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.

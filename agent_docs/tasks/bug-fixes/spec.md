@@ -83,6 +83,7 @@ Excel Engine и сохранить воспроизводимый регресс
 A1-адреса, функции и структурированные ссылки Table.
 При повторе строк исходная высота пустой строки проверяется в [58](issues/58-repeating-row-heights.md).
 Неверные числовые аргументы Worksheet и BatchConfig проверяются в [59](issues/59-worksheet-integer-input-errors.md).
+Прямые изменения заголовков и итогов Table проверяются в [60](issues/60-protect-table-headers-totals.md).
 Исследование [57](issues/57-range-style-materialization.md) разделяет
 промежуточное состояние Style и размер итогового XLSX. Поведение при
 выходе за границы классического ZIP требует [решения владельца](issues/57-range-style-materialization.md#q4-поведение-при-выходе-xlsx-за-границы-классического-zip).
