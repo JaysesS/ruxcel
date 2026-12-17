@@ -639,7 +639,7 @@ fn next_internal_relationship<'a>(
 }
 
 // Decode for validation only. Unmodified .rels keep their original bytes.
-fn relationship_xml_for_check(contents: &[u8]) -> Result<Cow<'_, str>, String> {
+pub(crate) fn relationship_xml_for_check(contents: &[u8]) -> Result<Cow<'_, str>, String> {
     let from_bytes: fn([u8; 2]) -> u16 = match contents {
         [0xff, 0xfe, ..] => u16::from_le_bytes,
         [0xfe, 0xff, ..] => u16::from_be_bytes,

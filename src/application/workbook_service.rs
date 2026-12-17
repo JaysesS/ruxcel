@@ -46,7 +46,6 @@ pub trait WorkbookCodec {
         &self,
         _bytes: &[u8],
         _limits: WorkbookLoadLimits,
-        _operation: &str,
     ) -> Result<(), String> {
         Ok(())
     }
@@ -64,7 +63,11 @@ pub trait WorkbookCodec {
 }
 
 pub trait WorkbookStorage {
-    fn read(&self, path: &Path) -> Result<Vec<u8>, String>;
+    fn read(&self, path: &Path) -> Result<Vec<u8>, String> {
+        self.read_limited(path, u64::MAX)
+    }
+
+    fn read_limited(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String>;
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<(), String>;
 }
 
@@ -150,7 +153,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        ApplicationError, OpenedWorkbook, WorkbookCodec, WorkbookService, WorkbookStorage,
+        ApplicationError, OpenedWorkbook, WorkbookCodec, WorkbookLoadLimits, WorkbookService,
+        WorkbookStorage,
     };
     use ruxcel_domain::workbook::{WorkbookDefaults, WorkbookState};
 
@@ -184,18 +188,39 @@ mod tests {
     struct FakeStorage(RefCell<HashMap<PathBuf, Vec<u8>>>);
 
     impl WorkbookStorage for FakeStorage {
-        fn read(&self, path: &Path) -> Result<Vec<u8>, String> {
-            self.0
-                .borrow()
+        fn read_limited(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+            let files = self.0.borrow();
+            let bytes = files
                 .get(path)
-                .cloned()
-                .ok_or_else(|| "missing workbook".to_owned())
+                .ok_or_else(|| "missing workbook".to_owned())?;
+            if bytes.len() as u64 > max_bytes {
+                return Err("XLSX exceeds compressed size limit".to_owned());
+            }
+            Ok(bytes.clone())
         }
 
         fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
             self.0.borrow_mut().insert(path.to_owned(), bytes.to_vec());
             Ok(())
         }
+    }
+
+    #[test]
+    fn checked_path_rejects_oversize_input_before_decoding() {
+        let storage = FakeStorage::default();
+        let path = Path::new("source.xlsx");
+        storage.write_atomic(path, &[0xff; 8]).unwrap();
+        let service = WorkbookService::new(FakeCodec, storage);
+        let limits = WorkbookLoadLimits {
+            max_compressed_bytes: 4,
+            max_uncompressed_bytes: 100,
+            max_compression_ratio: 10,
+            max_xml_depth: 16,
+        };
+
+        let error = service.open_checked_path(path, limits).err().unwrap();
+
+        assert_eq!(error.to_string(), "XLSX exceeds compressed size limit");
     }
 
     #[test]
@@ -350,7 +375,7 @@ mod batch_tests {
     struct FakeStorage;
 
     impl WorkbookStorage for FakeStorage {
-        fn read(&self, path: &Path) -> Result<Vec<u8>, String> {
+        fn read_limited(&self, path: &Path, _max_bytes: u64) -> Result<Vec<u8>, String> {
             (path == Path::new("source.xlsx"))
                 .then(|| b"from-path".to_vec())
                 .ok_or_else(|| "missing workbook".to_owned())
@@ -428,10 +453,9 @@ impl<C: WorkbookCodec, S: WorkbookStorage> WorkbookService<C, S> {
         &self,
         bytes: &[u8],
         limits: WorkbookLoadLimits,
-        operation: &str,
     ) -> Result<CheckedOpenedWorkbook<C::Metadata>, ApplicationError> {
         self.codec
-            .validate_load_limits(bytes, limits, operation)
+            .validate_load_limits(bytes, limits)
             .map_err(ApplicationError::External)?;
         let has_unsupported_artifacts = self
             .codec
@@ -448,10 +472,12 @@ impl<C: WorkbookCodec, S: WorkbookStorage> WorkbookService<C, S> {
         &self,
         path: &Path,
         limits: WorkbookLoadLimits,
-        operation: &str,
     ) -> Result<CheckedOpenedWorkbook<C::Metadata>, ApplicationError> {
-        let bytes = self.read_path(path)?;
-        self.open_checked_bytes(&bytes, limits, operation)
+        let bytes = self
+            .storage
+            .read_limited(path, limits.max_compressed_bytes)
+            .map_err(ApplicationError::External)?;
+        self.open_checked_bytes(&bytes, limits)
     }
 
     pub fn hydrate_formula_groups(
@@ -469,10 +495,9 @@ impl<C: WorkbookCodec, S> WorkbookService<C, S> {
         &self,
         bytes: &[u8],
         limits: WorkbookLoadLimits,
-        operation: &str,
     ) -> Result<(), ApplicationError> {
         self.codec
-            .validate_load_limits(bytes, limits, operation)
+            .validate_load_limits(bytes, limits)
             .map_err(ApplicationError::External)
     }
 

@@ -12,7 +12,9 @@ pub(crate) use tables::{table_column_sources, TableXml};
 pub(crate) use text::inline_text;
 use text::{decode_xstring, encode_xstring, invalid_xml_character};
 
-use crate::patcher::{patch_xlsx, patch_xlsx_styles, tag_with_attributes};
+use crate::patcher::{
+    patch_xlsx, patch_xlsx_styles, relationship_xml_for_check, tag_with_attributes,
+};
 
 use calamine::{DataRef, Reader, Xlsx};
 use quick_xml::events::{BytesStart, Event};
@@ -79,19 +81,13 @@ impl WorkbookCodec for OoxmlCodec {
         )
         .map_err(ApplicationError::External)
     }
-    fn validate_load_limits(
-        &self,
-        bytes: &[u8],
-        limits: WorkbookLoadLimits,
-        operation: &str,
-    ) -> Result<(), String> {
+    fn validate_load_limits(&self, bytes: &[u8], limits: WorkbookLoadLimits) -> Result<(), String> {
         validate_load_limits(
             bytes,
             limits.max_compressed_bytes,
             limits.max_uncompressed_bytes,
             limits.max_compression_ratio,
             limits.max_xml_depth,
-            operation,
         )
     }
 
@@ -1731,86 +1727,191 @@ pub fn validate_load_limits(
     max_uncompressed_bytes: u64,
     max_compression_ratio: u64,
     max_xml_depth: usize,
-    operation: &str,
 ) -> Result<(), String> {
     if bytes.len() as u64 > max_compressed_bytes {
-        return Err(format!("{operation}: XLSX exceeds compressed size limit"));
+        return Err("XLSX exceeds compressed size limit".to_owned());
     }
-    let mut archive = ZipArchive::new(Cursor::new(bytes))
-        .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
+    let mut archive =
+        ZipArchive::new(Cursor::new(bytes)).map_err(|error| format!("invalid XLSX: {error}"))?;
     let mut uncompressed = 0_u64;
     for index in 0..archive.len() {
         let mut file = archive
             .by_index(index)
-            .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
-        if file.size() > file.compressed_size().saturating_mul(max_compression_ratio) {
-            return Err(format!("{operation}: XLSX exceeds compression ratio limit"));
+            .map_err(|error| format!("invalid XLSX: {error}"))?;
+        let part_limit = file.compressed_size().saturating_mul(max_compression_ratio);
+        if file.size() > part_limit {
+            return Err("XLSX exceeds compression ratio limit".to_owned());
         }
+        let previous_parts = uncompressed;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
             let read = file
                 .read(&mut buffer)
-                .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
+                .map_err(|error| format!("invalid XLSX: {error}"))?;
             if read == 0 {
                 break;
             }
             uncompressed = uncompressed
                 .checked_add(read as u64)
-                .ok_or_else(|| format!("{operation}: XLSX exceeds uncompressed size limit"))?;
+                .ok_or_else(|| "XLSX exceeds uncompressed size limit".to_owned())?;
             if uncompressed > max_uncompressed_bytes {
-                return Err(format!("{operation}: XLSX exceeds uncompressed size limit"));
+                return Err("XLSX exceeds uncompressed size limit".to_owned());
+            }
+            if uncompressed - previous_parts > part_limit {
+                return Err("XLSX exceeds compression ratio limit".to_owned());
             }
         }
     }
-    let mut archive = ZipArchive::new(Cursor::new(bytes))
-        .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
-    let xml_part = |name: &str| name.ends_with(".xml") || name.ends_with(".rels");
-    let mut has_other_parts = false;
+    let mut archive =
+        ZipArchive::new(Cursor::new(bytes)).map_err(|error| format!("invalid XLSX: {error}"))?;
+    let xml_part = |name: &str| {
+        name.rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.eq_ignore_ascii_case("xml") || ext.eq_ignore_ascii_case("rels")
+        })
+    };
+    let mut other_parts = Vec::new();
     for index in 0..archive.len() {
         let file = archive
             .by_index(index)
-            .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
-        if xml_part(file.name()) {
-            validate_xml_depth(file, max_xml_depth, operation)?;
+            .map_err(|error| format!("invalid XLSX: {error}"))?;
+        if file.name().eq_ignore_ascii_case("_rels/.rels") {
+            validate_package_relationship_depth(file, max_xml_depth)?;
+        } else if xml_part(file.name()) {
+            validate_xml_depth(file, max_xml_depth)?;
         } else if !file.is_dir() {
-            has_other_parts = true;
+            other_parts.push(file.name().to_owned());
         }
     }
     // Resolve unusual names only after checking the workbook and its relationships.
-    if has_other_parts {
-        let invalid = |error: String| format!("{operation}: invalid XLSX: {error}");
+    if !other_parts.is_empty() {
+        let invalid = |error: String| format!("invalid XLSX: {error}");
         let workbook = zip_text(&mut archive, "xl/workbook.xml").map_err(invalid)?;
         let sheets = workbook_sheets(&mut archive, &workbook).map_err(invalid)?;
-        for part in sheets
-            .parts
-            .iter()
-            .chain(&sheets.styles_part)
-            .filter(|part| !xml_part(part))
-        {
+        let types = zip_text(&mut archive, "[Content_Types].xml").map_err(invalid)?;
+        let related = related_xml_parts(&mut archive, sheets).map_err(invalid)?;
+        for part in additional_xml_parts(&types, other_parts, &related).map_err(invalid)? {
             let file = archive
-                .by_name(part)
+                .by_name(&part)
                 .map_err(|error| invalid(error.to_string()))?;
-            validate_xml_depth(file, max_xml_depth, operation)?;
+            validate_xml_depth(file, max_xml_depth)?;
         }
     }
     Ok(())
 }
 
-fn validate_xml_depth<R: Read>(source: R, limit: usize, operation: &str) -> Result<(), String> {
+// The reader follows these relationships even if the package mislabels the part.
+fn related_xml_parts<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    sheets: WorkbookSheets,
+) -> Result<HashSet<String>, String> {
+    let mut parts = HashSet::new();
+    for sheet in &sheets.parts {
+        let Ok(xml) = zip_text(archive, &part_relationship_part(sheet)?) else {
+            continue;
+        };
+        let mut reader = NsReader::from_str(&xml);
+        loop {
+            match next_relationship_tag(&mut reader)?.1 {
+                Event::Start(tag) | Event::Empty(tag)
+                    if tag.local_name().as_ref() == b"Relationship" =>
+                {
+                    if let Some(target) = table_relationship_target(&tag) {
+                        parts.insert(normalize_part(part_directory(sheet), &target));
+                    }
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+    }
+    parts.extend(sheets.parts);
+    parts.extend(sheets.styles_part);
+    Ok(parts)
+}
+
+fn additional_xml_parts(
+    xml: &str,
+    mut parts: Vec<String>,
+    related: &HashSet<String>,
+) -> Result<Vec<String>, String> {
+    let mut defaults = HashSet::new();
+    let mut overrides = HashMap::new();
+    let mut reader = NsReader::from_str(xml);
+    loop {
+        let tag = match next_content_type_tag(&mut reader)?.1 {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::Eof => break,
+            _ => continue,
+        };
+        let is_xml = event_attribute(&tag, b"ContentType").is_some_and(|mime| {
+            let mime = mime
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            mime.ends_with("+xml") || matches!(mime.as_str(), "application/xml" | "text/xml")
+        });
+        match tag.local_name().as_ref() {
+            b"Default" if is_xml => {
+                if let Some(ext) = event_attribute(&tag, b"Extension") {
+                    defaults.insert(ext.to_ascii_lowercase());
+                }
+            }
+            b"Override" => {
+                if let Some(name) = event_attribute(&tag, b"PartName") {
+                    overrides.insert(normalize_part("", &name).to_ascii_lowercase(), is_xml);
+                }
+            }
+            _ => {}
+        }
+    }
+    parts.retain(|name| {
+        if related.contains(name) {
+            return true;
+        }
+        let name = name.to_ascii_lowercase();
+        overrides.get(&name).copied().unwrap_or_else(|| {
+            name.rsplit('/')
+                .next()
+                .and_then(|base| base.rsplit_once('.'))
+                .is_some_and(|(_, ext)| defaults.contains(ext))
+        })
+    });
+    Ok(parts)
+}
+
+fn validate_package_relationship_depth(mut source: impl Read, limit: usize) -> Result<(), String> {
+    let invalid = |error| format!("invalid XLSX: {error}");
+    let mut bytes = Vec::new();
+    source
+        .by_ref()
+        .take(2)
+        .read_to_end(&mut bytes)
+        .map_err(invalid)?;
+    if !matches!(bytes.as_slice(), [0xff, 0xfe] | [0xfe, 0xff]) {
+        return validate_xml_depth(bytes.as_slice().chain(source), limit);
+    }
+    // Only the unchanged package relationships support UTF-16. Keep their original bytes.
+    source.read_to_end(&mut bytes).map_err(invalid)?;
+    let xml =
+        relationship_xml_for_check(&bytes).map_err(|error| format!("invalid XML: {error}"))?;
+    validate_xml_depth(xml.as_bytes(), limit)
+}
+
+fn validate_xml_depth<R: Read>(source: R, limit: usize) -> Result<(), String> {
     let mut reader = XmlReader::from_reader(BufReader::new(source));
     let mut depth = 0_usize;
     let mut buffer = Vec::new();
     loop {
         match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(_)) => {
-                depth += 1;
-                if depth > limit {
-                    return Err(format!("{operation}: XML exceeds nesting depth limit"));
-                }
+            Ok(Event::Start(_) | Event::Empty(_)) if depth >= limit => {
+                return Err("XML exceeds nesting depth limit".to_owned());
             }
+            Ok(Event::Start(_)) => depth += 1,
             Ok(Event::End(_)) => depth = depth.saturating_sub(1),
             Ok(Event::Eof) => return Ok(()),
-            Err(error) => return Err(format!("{operation}: invalid XML: {error}")),
+            Err(error) => return Err(format!("invalid XML: {error}")),
             _ => {}
         }
         buffer.clear();

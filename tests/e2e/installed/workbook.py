@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import warnings
+import zlib
 from array import array
 from collections.abc import Callable, Hashable
 from datetime import UTC, date, datetime, time
@@ -14,7 +15,7 @@ from types import MappingProxyType
 from typing import Any, Literal, NamedTuple
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy
 import pytest
@@ -1882,10 +1883,29 @@ def _with_utf16_package_relationships(encoding: str, relationship: str = "") -> 
             contents = before.read(name)
             if name == "_rels/.rels":
                 xml = contents.decode().replace("UTF-8", "UTF-16")
-                xml = xml.replace("</Relationships>", relationship + "</Relationships>")
+                xml = xml.replace("</Relationships>", f"<!--Т-->{relationship}</Relationships>")
                 contents = ("\ufeff" + xml).encode(encoding)
             after.writestr(name, contents)
     return output.getvalue()
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_utf16_relationship_depth_limit(encoding: str) -> None:
+    # Arrange
+    extension = '<a xmlns="urn:test">' + "<b>" * 14 + "<c/>" + "</b>" * 14 + "</a>"
+    data = _with_utf16_package_relationships(encoding, extension)
+    exact = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=17))
+    lower = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=16))
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(data, exact)
+
+    # Assert
+    assert opened.worksheet("Source").cell("A1").value == "Original"
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
+        ruxcel.Workbook.open_read_bytes(data, lower)
 
 
 @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
@@ -11559,6 +11579,179 @@ def test_open_sparse_worksheet_rejects_invalid_cell(cell: str) -> None:
         ruxcel.Workbook.open_template_bytes(data)
 
 
+def _depth_17_extension(leaf: str = "<c/>") -> str:
+    return (
+        '<extLst><ext uri="urn:custom"><a xmlns="urn:custom">'
+        + "<d>" * 12
+        + leaf
+        + "</d>" * 12
+        + "</a></ext></extLst>"
+    )
+
+
+def _load_limit_package(
+    *, extension: str = "xml", leaf: str = "<c/>", extra_byte: bool = False
+) -> bytes:
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Sales").write("B2", text="Original")
+    strings_part = f"sharedStrings.{extension}"
+    output = BytesIO()
+    with ZipFile(BytesIO(source.to_bytes())) as before, ZipFile(output, "w") as after:
+        for name in before.namelist():
+            contents = before.read(name)
+            if name == "xl/sharedStrings.xml":
+                name = f"xl/{strings_part}"
+                extension_xml = _depth_17_extension(leaf).encode()
+                contents = contents.replace(b"</sst>", extension_xml + b"</sst>")
+            if name in ("[Content_Types].xml", "xl/_rels/workbook.xml.rels"):
+                contents = contents.replace(b"sharedStrings.xml", strings_part.encode())
+            if name == "[Content_Types].xml":
+                contents = contents.replace(
+                    b"</Types>",
+                    b'<Default Extension="bin" ContentType="application/octet-stream"/></Types>',
+                )
+            after.writestr(name, contents)
+        # Other parts are stored. Choose an exact 10:1 ratio for the local DEFLATE encoder.
+        for size in range(40, 161, 10):
+            payload = b"<" * (size + extra_byte)
+            if len(zlib.compress(payload, wbits=-15)) * 10 == size:
+                break
+        else:
+            raise AssertionError("Could not construct a 10:1 ZIP entry")
+        after.writestr("payload.bin", payload, compress_type=ZIP_DEFLATED)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("operation", ["open_read", "open_edit", "open_template"])
+@pytest.mark.parametrize("as_path", [False, True], ids=["bytes", "path"])
+@pytest.mark.parametrize(("extension", "leaf"), [("xml", "<c/>"), ("XML", "<c></c>")])
+def test_open_load_limits(
+    operation: str, as_path: bool, extension: str, leaf: str, tmp_path: Path
+) -> None:
+    # Arrange
+    data = _load_limit_package(extension=extension, leaf=leaf)
+    with ZipFile(BytesIO(data)) as archive:
+        total = sum(len(archive.read(name)) for name in archive.namelist())
+        payload = archive.getinfo("payload.bin")
+        assert payload.file_size == 10 * payload.compress_size
+    limits = {
+        "max_compressed_bytes": len(data),
+        "max_uncompressed_bytes": total,
+        "max_compression_ratio": 10,
+        "max_xml_depth": 17,
+    }
+    source: bytes | Path = data
+    if as_path:
+        source = tmp_path / "source.xlsx"
+        source.write_bytes(data)
+    open_workbook = getattr(ruxcel.Workbook, operation if as_path else f"{operation}_bytes")
+
+    # Act
+    opened = open_workbook(source, ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(**limits)))
+
+    # Assert
+    workbook = opened.render({}) if operation == "open_template" else opened
+    assert workbook.worksheet("Sales").cell("B2").value == "Original"
+
+    # Act / Assert
+    for parameter, reason in [
+        ("max_compressed_bytes", "XLSX exceeds compressed size limit"),
+        ("max_uncompressed_bytes", "XLSX exceeds uncompressed size limit"),
+        ("max_compression_ratio", "XLSX exceeds compression ratio limit"),
+        ("max_xml_depth", "XML exceeds nesting depth limit"),
+    ]:
+        lower = ruxcel.LoadLimits(**(limits | {parameter: limits[parameter] - 1}))
+        with pytest.raises(OSError, match=rf"^{operation}: {reason}$"):
+            open_workbook(source, ruxcel.OpenOptions(load_limits=lower))
+
+
+def test_open_load_limits_count_actual_part_bytes() -> None:
+    # Arrange
+    data = bytearray(_load_limit_package(extra_byte=True))
+    with ZipFile(BytesIO(data)) as archive:
+        total = sum(len(archive.read(name)) for name in archive.namelist())
+        payload = archive.getinfo("payload.bin")
+        assert payload.file_size == 10 * payload.compress_size + 1
+    # Understate the last part by one byte in both ZIP headers.
+    for offset in (payload.header_offset + 22, data.rindex(b"PK\x01\x02") + 24):
+        data[offset : offset + 4] = (payload.file_size - 1).to_bytes(4, "little")
+    package = bytes(data)
+    size = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_uncompressed_bytes=total - 1))
+    ratio = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_compression_ratio=10))
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^open_read: XLSX exceeds uncompressed size limit$"):
+        ruxcel.Workbook.open_read_bytes(package, size)
+    with pytest.raises(OSError, match="^open_read: XLSX exceeds compression ratio limit$"):
+        ruxcel.Workbook.open_read_bytes(package, ratio)
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        '<Default Extension="DAT" ContentType="application/xml"/>',
+        '<Override PartName="/custom.dat" ContentType="application/x-custom+xml"/>',
+    ],
+    ids=["default", "override"],
+)
+def test_depth_limit_follows_xml_content_type(declaration: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("B2", text="Original")
+    binary = '<Override PartName="/raw.dat" ContentType="application/octet-stream"/>'
+    data = _replace_zip_part(
+        workbook.to_bytes(),
+        "[Content_Types].xml",
+        lambda xml: xml.replace("</Types>", declaration + binary + "</Types>"),
+    )
+    output = BytesIO(data)
+    with ZipFile(output, "a") as archive:
+        archive.writestr("raw.dat", b"\x00\xff<")
+        archive.writestr("custom.dat", "<root>" + _depth_17_extension() + "</root>")
+    exact = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=17))
+    lower = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=16))
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(output.getvalue(), exact)
+
+    # Assert
+    assert opened.worksheet("Sales").cell("B2").value == "Original"
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
+        ruxcel.Workbook.open_read_bytes(output.getvalue(), lower)
+
+
+def test_table_depth_limit_follows_relationship_despite_binary_content_type() -> None:
+    # Arrange
+    output = BytesIO()
+    with ZipFile(BytesIO(_report_with_orders_and_units())) as before, ZipFile(output, "w") as after:
+        for name in before.namelist():
+            contents = before.read(name)
+            if name == "xl/tables/table1.xml":
+                name = "xl/tables/orders.dat"
+                extension = _depth_17_extension().encode()
+                contents = contents.replace(b"</table>", extension + b"</table>")
+            if name in ("[Content_Types].xml", _REPORT_RELS):
+                contents = contents.replace(b"table1.xml", b"orders.dat")
+            if name == "[Content_Types].xml":
+                contents = contents.replace(_TABLE_MIME.encode(), b"application/octet-stream", 1)
+            after.writestr(name, contents)
+    data = output.getvalue()
+    exact = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=17))
+    lower = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=16))
+
+    # Act
+    opened = ruxcel.Workbook.open_edit_bytes(data, exact)
+
+    # Assert
+    assert opened.worksheet("Report").table("Orders").spec.headers == ["Qty"]
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^open_edit: XML exceeds nesting depth limit$"):
+        ruxcel.Workbook.open_edit_bytes(data, lower)
+
+
 def test_open_rejects_load_limit_excesses() -> None:
     # Arrange
     package = BytesIO()
@@ -11571,8 +11764,6 @@ def test_open_rejects_load_limit_excesses() -> None:
     # Act / Assert
     with pytest.raises(OSError, match="open_read: XLSX exceeds uncompressed size limit"):
         ruxcel.Workbook.open_read_bytes(package.getvalue(), options)
-    with pytest.raises(ValueError, match="values must be positive"):
-        ruxcel.LoadLimits(max_xml_depth=0)
 
 
 @pytest.mark.parametrize("part", ["sales.xml", "sales.XML", "sales.dat"])
@@ -13597,6 +13788,37 @@ INVALID_INTEGER_ARGUMENTS = (
     (True, TypeError),
     (None, TypeError),
 )
+
+
+@pytest.mark.parametrize(
+    "parameter",
+    ["max_compressed_bytes", "max_uncompressed_bytes", "max_compression_ratio", "max_xml_depth"],
+)
+@pytest.mark.parametrize(("invalid", "error"), [*INVALID_INTEGER_ARGUMENTS, (0, ValueError)])
+def test_load_limits_reject_invalid_integer(
+    parameter: str, invalid: float | str | None, error: type[ValueError] | type[TypeError]
+) -> None:
+    # Act / Assert
+    with pytest.raises(error, match=rf"^LoadLimits: {parameter} "):
+        ruxcel.LoadLimits(**{parameter: invalid})
+
+
+def test_open_with_maximum_load_limits(tmp_path: Path) -> None:
+    # Arrange
+    path = tmp_path / "source.xlsx"
+    path.write_bytes(_load_limit_package())
+    limits = ruxcel.LoadLimits(
+        max_compressed_bytes=2**64 - 1,
+        max_uncompressed_bytes=2**64 - 1,
+        max_compression_ratio=2**64 - 1,
+        max_xml_depth=sys.maxsize * 2 + 1,
+    )
+
+    # Act
+    opened = ruxcel.Workbook.open_read(path, ruxcel.OpenOptions(load_limits=limits))
+
+    # Assert
+    assert opened.worksheet("Sales").cell("B2").value == "Original"
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])

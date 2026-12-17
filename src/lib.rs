@@ -52,6 +52,11 @@ struct OpenOptions {
     load_limits: LoadLimits,
 }
 
+/// Positive limits for XLSX size, total unpacked bytes, per-part compression ratio and XML depth.
+///
+/// Raises:
+///     TypeError: A limit is not an integer or is a bool.
+///     ValueError: A limit is zero, negative, or exceeds its supported range.
 #[pyclass(skip_from_py_object)]
 #[derive(Clone)]
 struct LoadLimits {
@@ -145,10 +150,9 @@ fn session_from_opened(opened: OpenedWorkbook<OoxmlMetadata>) -> WorkbookSession
 fn session_from_ooxml(
     bytes: &[u8],
     limits: &LoadLimits,
-    operation: &str,
 ) -> Result<(WorkbookSession, bool), String> {
     let opened = WorkbookService::new(OoxmlCodec, FileSystemStorage)
-        .open_checked_bytes(bytes, application_load_limits(limits), operation)
+        .open_checked_bytes(bytes, application_load_limits(limits))
         .map_err(|error| error.to_string())?;
     Ok((
         session_from_opened(opened.workbook),
@@ -159,10 +163,9 @@ fn session_from_ooxml(
 fn session_from_ooxml_path(
     path: &Path,
     limits: &LoadLimits,
-    operation: &str,
 ) -> Result<(WorkbookSession, bool), String> {
     let opened = WorkbookService::new(OoxmlCodec, FileSystemStorage)
-        .open_checked_path(path, application_load_limits(limits), operation)
+        .open_checked_path(path, application_load_limits(limits))
         .map_err(|error| error.to_string())?;
     Ok((
         session_from_opened(opened.workbook),
@@ -565,7 +568,7 @@ impl Workbook {
     ) -> PyResult<ReadWorkbook> {
         let default = LoadLimits::default();
         let limits = options.map_or(&default, |options| &options.load_limits);
-        let (mut state, _) = session_from_ooxml(bytes, limits, "open_read")
+        let (mut state, _) = session_from_ooxml(bytes, limits)
             .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
         state.read_only = true;
         Ok(ReadWorkbook {
@@ -582,7 +585,7 @@ impl Workbook {
     ) -> PyResult<ReadWorkbook> {
         let default = LoadLimits::default();
         let limits = options.map_or(&default, |options| &options.load_limits);
-        let (mut state, _) = session_from_ooxml_path(&path, limits, "open_read")
+        let (mut state, _) = session_from_ooxml_path(&path, limits)
             .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
         state.read_only = true;
         Ok(ReadWorkbook {
@@ -601,7 +604,7 @@ impl Workbook {
     ) -> PyResult<Self> {
         let default = LoadLimits::default();
         let limits = options.map_or(&default, |options| &options.load_limits);
-        let (mut state, has_unsupported_artifacts) = session_from_ooxml(bytes, limits, "open_edit")
+        let (mut state, has_unsupported_artifacts) = session_from_ooxml(bytes, limits)
             .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
         warn_unsupported_artifacts(
             py,
@@ -625,9 +628,8 @@ impl Workbook {
     ) -> PyResult<Self> {
         let default = LoadLimits::default();
         let limits = options.map_or(&default, |options| &options.load_limits);
-        let (mut state, has_unsupported_artifacts) =
-            session_from_ooxml_path(&path, limits, "open_edit")
-                .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
+        let (mut state, has_unsupported_artifacts) = session_from_ooxml_path(&path, limits)
+            .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
         warn_unsupported_artifacts(
             py,
             has_unsupported_artifacts,
@@ -650,7 +652,7 @@ impl Workbook {
     ) -> PyResult<Template> {
         let default = LoadLimits::default();
         let limits = options.map_or(&default, |options| &options.load_limits);
-        let (state, has_unsupported_artifacts) = session_from_ooxml(bytes, limits, "open_template")
+        let (state, has_unsupported_artifacts) = session_from_ooxml(bytes, limits)
             .map_err(|error| PyOSError::new_err(format!("open_template: {error}")))?;
         warn_unsupported_artifacts(
             py,
@@ -674,9 +676,8 @@ impl Workbook {
     ) -> PyResult<Template> {
         let default = LoadLimits::default();
         let limits = options.map_or(&default, |options| &options.load_limits);
-        let (state, has_unsupported_artifacts) =
-            session_from_ooxml_path(&path, limits, "open_template")
-                .map_err(|error| PyOSError::new_err(format!("open_template: {error}")))?;
+        let (state, has_unsupported_artifacts) = session_from_ooxml_path(&path, limits)
+            .map_err(|error| PyOSError::new_err(format!("open_template: {error}")))?;
         warn_unsupported_artifacts(
             py,
             has_unsupported_artifacts,
@@ -819,25 +820,26 @@ impl Default for LoadLimits {
 #[pymethods]
 impl LoadLimits {
     #[new]
-    #[pyo3(signature = (max_compressed_bytes=100 * 1024 * 1024, max_uncompressed_bytes=1024 * 1024 * 1024, max_compression_ratio=100, max_xml_depth=128))]
+    #[pyo3(
+        signature = (
+            max_compressed_bytes=IntegerArgument::Value(LoadLimits::default().max_compressed_bytes),
+            max_uncompressed_bytes=IntegerArgument::Value(LoadLimits::default().max_uncompressed_bytes),
+            max_compression_ratio=IntegerArgument::Value(LoadLimits::default().max_compression_ratio),
+            max_xml_depth=IntegerArgument::Value(LoadLimits::default().max_xml_depth)
+        ),
+        text_signature = "(max_compressed_bytes=104857600, max_uncompressed_bytes=1073741824, max_compression_ratio=100, max_xml_depth=128)"
+    )]
     fn new(
-        max_compressed_bytes: u64,
-        max_uncompressed_bytes: u64,
-        max_compression_ratio: u64,
-        max_xml_depth: usize,
+        max_compressed_bytes: IntegerArgument<u64>,
+        max_uncompressed_bytes: IntegerArgument<u64>,
+        max_compression_ratio: IntegerArgument<u64>,
+        max_xml_depth: IntegerArgument,
     ) -> PyResult<Self> {
-        if max_compressed_bytes == 0
-            || max_uncompressed_bytes == 0
-            || max_compression_ratio == 0
-            || max_xml_depth == 0
-        {
-            return Err(PyValueError::new_err("LoadLimits: values must be positive"));
-        }
         Ok(Self {
-            max_compressed_bytes,
-            max_uncompressed_bytes,
-            max_compression_ratio,
-            max_xml_depth,
+            max_compressed_bytes: max_compressed_bytes.load_limit("max_compressed_bytes")?,
+            max_uncompressed_bytes: max_uncompressed_bytes.load_limit("max_uncompressed_bytes")?,
+            max_compression_ratio: max_compression_ratio.load_limit("max_compression_ratio")?,
+            max_xml_depth: max_xml_depth.load_limit("max_xml_depth")?,
         })
     }
 }
@@ -1660,20 +1662,22 @@ fn column_from_python(
 }
 
 // Defer argument errors until the binding knows the operation and worksheet.
-enum IntegerArgument {
-    Value(usize),
+enum IntegerArgument<T = usize> {
+    Value(T),
     OutOfRange,
     WrongType,
 }
 
-impl<'a, 'py> FromPyObject<'a, 'py> for IntegerArgument {
+impl<'a, 'py, T: FromPyObject<'a, 'py, Error = PyErr>> FromPyObject<'a, 'py>
+    for IntegerArgument<T>
+{
     type Error = PyErr;
 
     fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         if value.is_instance_of::<PyBool>() {
             return Ok(Self::WrongType);
         }
-        match value.extract::<usize>() {
+        match T::extract(value) {
             Ok(number) => Ok(Self::Value(number)),
             Err(error) if error.is_instance_of::<PyOverflowError>(value.py()) => {
                 Ok(Self::OutOfRange)
@@ -1684,8 +1688,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for IntegerArgument {
     }
 }
 
-impl IntegerArgument {
-    fn unsigned(self, operation: &str, parameter: &str, location: Option<&str>) -> PyResult<usize> {
+impl<T> IntegerArgument<T> {
+    fn unsigned(self, operation: &str, parameter: &str, location: Option<&str>) -> PyResult<T> {
         let message = |reason: &str| argument_message(operation, parameter, reason, location);
         match self {
             Self::Value(value) => Ok(value),
@@ -1694,6 +1698,21 @@ impl IntegerArgument {
         }
     }
 
+    fn load_limit(self, parameter: &str) -> PyResult<T>
+    where
+        T: From<u8> + PartialEq,
+    {
+        let value = self.unsigned("LoadLimits", parameter, None)?;
+        if value == T::from(0) {
+            return Err(PyValueError::new_err(format!(
+                "LoadLimits: {parameter} must be positive"
+            )));
+        }
+        Ok(value)
+    }
+}
+
+impl IntegerArgument {
     fn row_number(self, operation: &str, sheet: &str) -> PyResult<usize> {
         let row = self.unsigned(operation, "row", Some(sheet))?;
         if !(1..=domain::limits::MAX_ROWS).contains(&row) {
@@ -5617,7 +5636,7 @@ mod tests {
             .write_string(0, 0, "Hello")
             .unwrap();
         let bytes = workbook.save_to_buffer().unwrap();
-        let (state, _) = session_from_ooxml(&bytes, &LoadLimits::default(), "test").unwrap();
+        let (state, _) = session_from_ooxml(&bytes, &LoadLimits::default()).unwrap();
 
         assert!(matches!(
             state.values.get(&(0, 0, 0)),

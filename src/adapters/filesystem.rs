@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,6 +22,11 @@ impl WorkbookStorage for FileSystemStorage {
         std::fs::read(path).map_err(|error| error.to_string())
     }
 
+    fn read_limited(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+        let file = File::open(path).map_err(|error| error.to_string())?;
+        read_limited(file, max_bytes)
+    }
+
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
         let (temporary_path, mut file) = create_temporary_file(path)?;
         let write_result = file.write_all(bytes);
@@ -35,6 +40,18 @@ impl WorkbookStorage for FileSystemStorage {
             error.to_string()
         })
     }
+}
+
+fn read_limited(source: impl Read, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    source
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > max_bytes {
+        return Err("XLSX exceeds compressed size limit".to_owned());
+    }
+    Ok(bytes)
 }
 
 fn create_temporary_file(path: &Path) -> Result<(PathBuf, File), String> {
@@ -68,10 +85,22 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    use super::{create_temporary_file, FileSystemStorage};
+    use super::{create_temporary_file, read_limited, FileSystemStorage};
 
     fn temporary_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("ruxcel-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn limited_read_stops_after_first_excess_byte() {
+        let mut source = &b"abcdefgh"[..];
+
+        let error = read_limited(&mut source, 4).unwrap_err();
+
+        assert_eq!(error, "XLSX exceeds compressed size limit");
+        assert_eq!(source, b"fgh");
+        assert_eq!(read_limited(source, 3).unwrap(), b"fgh");
+        assert_eq!(read_limited(source, u64::MAX).unwrap(), b"fgh");
     }
 
     #[test]

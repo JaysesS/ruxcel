@@ -1,7 +1,7 @@
 # 73. Проверять LoadLimits до материализации Workbook
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -24,3 +24,33 @@ Blocked by: none
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+На установленной сборке до исправления все шесть открытий дублировали имя
+операции. Они пропускали глубину 17 при пределе 16 у пустого тега и у
+`sharedStrings.XML`. В ZIP с объявленными 60 и фактическими 61 байтом при
+6 сжатых байтах проходил предел 10:1. У обоих вариантов UTF-16 комментарий
+`<!--Т-->` вызывал ложный отказ. У 28 неверных аргументов тип исключения
+либо контекст расходился с контрактом.
+
+Теперь при открытии пути storage читает до первого байта сверх лимита.
+Отдельные проверки Rust подтвердили остановку на пятом байте при лимите 4,
+работу с максимальным лимитом и приоритет отказа над декодированием.
+Адаптер проверяет сумму распакованных байтов и фактический размер каждой
+части относительно её сжатого размера. Глубина учитывает пустые элементы,
+регистр расширения, XML из типов содержимого и цели известных связей.
+Бинарная часть без XML-семантики остаётся непрочитанной XML-парсером.
+Для исходной `_rels/.rels` с BOM декодируется только копия для проверки.
+Проверены LE и BE, неизменность байтов после добавления листа и отказ при
+dangling relationship. Имена операций добавляют bindings. Для `LoadLimits`
+обновлены контекст ошибок и документация в extension и stub. Значения по
+умолчанию и поведение `scan_batches` сохранены.
+
+Проверки после `bash target/ruxcel-rebuild.sh` на CPython 3.14
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'load_limit or depth_limit or utf16 or invalid_integer or batch_config_scans_last_row or table_rejects_invalid_relationship or styles_part_rejects_wrong_content_type'` — 168 passed. Включены точные пределы и снижение каждого из четырёх пределов на единицу для read, edit и template из bytes и path.
+- `cargo test --lib --locked --offline reads_text_cell` — 1 passed.
+- `cargo test --manifest-path src/application/Cargo.toml --locked --offline workbook_service` — 3 passed.
+- `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline filesystem` — 5 passed.
+- Для корневого crate, application и adapters прошли `cargo fmt -- --check` и `cargo clippy --locked --offline --all-targets -- -D warnings`. Прошли `ruff-check` для установленного e2e и stub, `mypy ruxcel.pyi` и `scripts/check_api_docstrings.py`.

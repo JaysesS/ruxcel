@@ -120,10 +120,14 @@ class LoadLimits:
         max_compression_ratio: int = 100,
         max_xml_depth: int = 128,
     ) -> None:
-        """Set positive limits for package size, expansion ratio, and XML depth.
+        """Limit XLSX size, total unpacked bytes, per-part compression ratio, and XML depth.
+
+        Each limit is inclusive. Byte counts and the ratio must fit an unsigned
+        64-bit integer. XML depth must fit an unsigned platform-sized integer.
 
         Raises:
-            ValueError: Any limit is not positive.
+            TypeError: A limit is not an integer or is a bool.
+            ValueError: A limit is zero, negative, or exceeds its supported range.
         """
 
 
