@@ -1,7 +1,7 @@
 # 56. Сохранить функции и имена при раскрытии shared Formula
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 30, 32, 46
 
 ## What to build
