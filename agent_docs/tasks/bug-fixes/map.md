@@ -82,6 +82,10 @@
 
 - [64. Сохранять column_formats отдельно от прямого Style ячейки](issues/64-preserve-table-column-formats.md) — ready-for-agent.
 
+## Общие строки XLSX
+
+- [65. Исключить panic и потерю текста при чтении sharedStrings](issues/65-shared-strings-reader.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
