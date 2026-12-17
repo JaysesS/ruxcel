@@ -22,3 +22,5 @@ Blocked by: none
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+Из ревью [56](56-shared-formula-relative-references.md) на `0505895`. В конец workbook.xml внутри workbook с листом Report добавить `<extLst><ext uri="{12345678-ABCD-EF01-2345-6789ABCD1234}" xmlns:other="urn:other"><other:sheet name="C1" r:id="rId1"/></ext></extLst>`. Оба reader принимают посторонний элемент за настоящий лист. `worksheet("C1")` возвращает дубль Report. В shared A1:A2 оба reader раскрывают `=SUM(C1:Report!D7)` в `=SUM(C1:Report!D8)` вместо `=SUM(C2:Report!D8)`. Для определения SheetId использовать только `workbook/sheets/sheet`. Проверить обычное чтение, scan и сохранение, не допуская ложного разрешения имён через чужие расширения.
