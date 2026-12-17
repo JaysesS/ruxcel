@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::error::DomainError;
 use super::styles::StyleData;
 use super::values::{CachedValue, CellValue};
 
@@ -100,6 +101,24 @@ pub struct TableData {
     pub totals: Option<HashMap<String, String>>,
     pub column_formats: HashMap<String, String>,
     pub sort_by: Vec<SortKeyData>,
+}
+
+impl TableData {
+    pub fn validate_headers(&self) -> Result<(), DomainError> {
+        if self.headers.len() != self.last_column - self.first_column + 1 {
+            return Err(DomainError::new("headers length must match range width"));
+        }
+        let mut names = HashSet::new();
+        for header in &self.headers {
+            if header.is_empty() {
+                return Err(DomainError::new("header row must contain non-empty text"));
+            }
+            if !names.insert(header.to_lowercase()) {
+                return Err(DomainError::new("headers must be unique"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]

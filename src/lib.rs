@@ -1096,14 +1096,6 @@ impl ExcelTable {
             ));
         }
         let current = current.clone();
-        materialize_intersecting_write_blocks(
-            &mut state,
-            current.sheet,
-            current.first_row,
-            current.first_column,
-            current.last_row,
-            current.last_column,
-        );
         let mut updated = current.clone();
         if let Some(range) = &spec.range {
             let (first_row, first_column, last_row, last_column) = cell_range(range)?;
@@ -1113,13 +1105,23 @@ impl ExcelTable {
             updated.last_column = last_column;
         }
         if let Some(headers) = &spec.headers {
-            if headers.len() != updated.last_column - updated.first_column + 1 {
-                return Err(PyValueError::new_err(
-                    "ExcelTable.apply_spec: headers length must match range width",
-                ));
-            }
             updated.headers = headers.clone();
         }
+        updated.validate_headers().map_err(|error| {
+            PyValueError::new_err(format!(
+                "ExcelTable.apply_spec: {}!{}: {error}",
+                state.worksheets[updated.sheet],
+                cell_range_reference(&updated)
+            ))
+        })?;
+        materialize_intersecting_write_blocks(
+            &mut state,
+            current.sheet,
+            current.first_row,
+            current.first_column,
+            current.last_row,
+            current.last_column,
+        );
         if let Some(name) = &spec.name {
             updated.name = name.clone();
         }
@@ -2777,9 +2779,21 @@ impl Worksheet {
         (row, column): (usize, usize),
         rows: Vec<Vec<CellValue>>,
         formula_caches: FormulaCacheRows,
-        headers: Vec<String>,
+        width: usize,
         spec: TableSpec,
     ) -> PyResult<ExcelTable> {
+        let headers = if let Some(headers) = spec.headers {
+            headers
+        } else if spec.header_first_row {
+            rows[0]
+                .iter()
+                .map(|value| table_header(Some(value), context))
+                .collect::<PyResult<Vec<_>>>()?
+        } else {
+            return Err(PyValueError::new_err(format!(
+                "{context}: table requires headers or header_first_row=True"
+            )));
+        };
         let table = prepare_table(
             &mut self.state.borrow_mut(),
             TableData {
@@ -2788,7 +2802,7 @@ impl Worksheet {
                 first_row: row,
                 first_column: column,
                 last_row: row + rows.len() - 1 + usize::from(spec.totals.is_some()),
-                last_column: column + headers.len() - 1,
+                last_column: column + width - 1,
                 headers,
                 name: spec.name.unwrap_or_default(),
                 style: spec.style,
@@ -2935,6 +2949,7 @@ impl Worksheet {
         let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
         let spec = spec.clone();
         let mut state = self.state.borrow_mut();
+        let context = format!("add_table: {}!{range}", state.worksheets[self.index]);
         materialize_intersecting_write_blocks(
             &mut state,
             self.index,
@@ -2944,32 +2959,21 @@ impl Worksheet {
             last_column,
         );
         let (first_row, last_row, headers) = if let Some(headers) = &spec.headers {
-            if headers.len() != last_column - first_column + 1 {
-                return Err(PyValueError::new_err(
-                    "add_table: headers length must match range width",
-                ));
-            }
             (first_row, last_row + 1, headers.clone())
         } else if spec.header_first_row {
             let headers = (first_column..=last_column)
-                .map(
-                    |column| match state.values.get(&(self.index, first_row, column)) {
-                        Some(CellValue::Text(value)) if !value.is_empty() => Ok(value.clone()),
-                        _ => Err(PyValueError::new_err(
-                            "add_table: header row must contain non-empty text",
-                        )),
-                    },
-                )
+                .map(|column| {
+                    table_header(state.values.get(&(self.index, first_row, column)), &context)
+                })
                 .collect::<PyResult<Vec<_>>>()?;
             (first_row, last_row, headers)
         } else {
-            return Err(PyValueError::new_err(
-                "add_table: specify headers or header_first_row=True",
-            ));
+            return Err(PyValueError::new_err(format!(
+                "{context}: specify headers or header_first_row=True"
+            )));
         };
         let last_row = last_row + usize::from(spec.totals.is_some());
         let header_shift = usize::from(spec.headers.is_some());
-        let context = format!("add_table: {}!{range}", state.worksheets[self.index]);
         let table = prepare_table(
             &mut state,
             TableData {
@@ -3512,32 +3516,12 @@ impl Worksheet {
             ));
         }
         let width = rows[0].len();
-        let headers = if let Some(headers) = &spec.headers {
-            if headers.len() != width {
-                return Err(PyValueError::new_err(
-                    "write_matrix: headers length must match data width",
-                ));
-            }
+        if let Some(headers) = &spec.headers {
             rows.insert(0, headers.iter().cloned().map(CellValue::Text).collect());
             formula_caches.insert(0, vec![None; width]);
-            headers.clone()
-        } else if spec.header_first_row {
-            rows[0]
-                .iter()
-                .map(|value| match value {
-                    CellValue::Text(value) if !value.is_empty() => Ok(value.clone()),
-                    _ => Err(PyValueError::new_err(
-                        "write_matrix: header row must contain non-empty text",
-                    )),
-                })
-                .collect::<PyResult<Vec<_>>>()?
-        } else {
-            return Err(PyValueError::new_err(
-                "write_matrix: table requires headers or header_first_row=True",
-            ));
-        };
+        }
         let context = format!("write_matrix: {}!{address}", self.name());
-        self.write_table(&context, (row, column), rows, formula_caches, headers, spec)
+        self.write_table(&context, (row, column), rows, formula_caches, width, spec)
             .map(Some)
     }
 
@@ -3568,17 +3552,31 @@ impl Worksheet {
         let record_batch_type = pyarrow.getattr("RecordBatch")?;
         let dataframe = if module == "pandas" || module.starts_with("pandas.") {
             let pandas = PyModule::import(values.py(), "pandas")?;
-            if values
-                .getattr("index")?
-                .is_instance(&pandas.getattr("MultiIndex")?)?
+            let multi_index = pandas.getattr("MultiIndex")?;
+            let columns = values.getattr("columns")?;
+            if values.getattr("index")?.is_instance(&multi_index)?
+                || columns.is_instance(&multi_index)?
             {
-                return Err(PyValueError::new_err(
-                    "write_dataframe: pandas MultiIndex is not supported",
-                ));
+                return Err(PyValueError::new_err(format!(
+                    "write_dataframe: {}!{address}: pandas MultiIndex is not supported",
+                    self.name()
+                )));
             }
-            let kwargs = PyDict::new(values.py());
-            kwargs.set_item("preserve_index", false)?;
-            table_type.call_method("from_pandas", (values,), Some(&kwargs))?
+            if columns.getattr("is_unique")?.is_truthy()? {
+                let kwargs = PyDict::new(values.py());
+                kwargs.set_item("preserve_index", false)?;
+                table_type.call_method("from_pandas", (values,), Some(&kwargs))?
+            } else {
+                // from_pandas rejects repeated labels before TableSpec can replace them.
+                let mut names = Vec::new();
+                let mut series = Vec::new();
+                for item in values.call_method0("items")?.try_iter()? {
+                    let item = item?;
+                    names.push(item.get_item(0)?.str()?);
+                    series.push(item.get_item(1)?);
+                }
+                table_type.call_method1("from_arrays", (series, names))?
+            }
         } else if module.starts_with("polars.") {
             values.call_method0("to_arrow")?
         } else if values.is_instance(&record_batch_type)? {
@@ -3598,32 +3596,12 @@ impl Worksheet {
         };
         let spec = spec.clone();
         let width = rows[0].len();
-        let headers = if let Some(headers) = &spec.headers {
-            if headers.len() != width {
-                return Err(PyValueError::new_err(
-                    "write_dataframe: headers length must match dataframe width",
-                ));
-            }
+        if let Some(headers) = &spec.headers {
             rows[0] = headers.iter().cloned().map(CellValue::Text).collect();
-            headers.clone()
-        } else if spec.header_first_row {
-            rows[0]
-                .iter()
-                .map(|value| match value {
-                    CellValue::Text(value) if !value.is_empty() => Ok(value.clone()),
-                    _ => Err(PyValueError::new_err(
-                        "write_dataframe: header row must contain non-empty text",
-                    )),
-                })
-                .collect::<PyResult<Vec<_>>>()?
-        } else {
-            return Err(PyValueError::new_err(
-                "write_dataframe: table requires headers or header_first_row=True",
-            ));
-        };
+        }
         let formula_caches = empty_formula_caches(&rows);
         let context = format!("write_dataframe: {}!{address}", self.name());
-        self.write_table(&context, (row, column), rows, formula_caches, headers, spec)
+        self.write_table(&context, (row, column), rows, formula_caches, width, spec)
             .map(Some)
     }
 }
@@ -4009,6 +3987,15 @@ fn insert_rows(
     Ok(())
 }
 
+fn table_header(value: Option<&CellValue>, context: &str) -> PyResult<String> {
+    match value {
+        Some(CellValue::Text(text)) => Ok(text.clone()),
+        _ => Err(PyValueError::new_err(format!(
+            "{context}: header row must contain non-empty text"
+        ))),
+    }
+}
+
 fn prepare_table(
     state: &mut WorkbookSession,
     mut table: TableData,
@@ -4023,9 +4010,9 @@ fn prepare_table(
         table.last_column,
     )
     .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    if table.headers.iter().collect::<HashSet<_>>().len() != table.headers.len() {
-        return Err(PyValueError::new_err("add_table: headers must be unique"));
-    }
+    table
+        .validate_headers()
+        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
     if table.totals.as_ref().is_some_and(|totals| {
         totals.keys().any(|header| !table.headers.contains(header))
             || totals

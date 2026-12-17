@@ -964,6 +964,123 @@ def _table_parts(data: bytes) -> dict[str, bytes]:
         }
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(
+    ("operation", "address", "headers", "reason"),
+    [
+        ("write_matrix", "A1", ["Name", "name"], "unique"),
+        ("write_dataframe", "A1", None, "unique"),
+        ("add_table", "A1:B2", None, "unique"),
+        ("write_matrix", "A1", ["Name", ""], "non-empty"),
+        ("write_dataframe", "A1", ["Name", ""], "non-empty"),
+        ("add_table", "A1:B2", ["Name", ""], "non-empty"),
+        ("write_matrix", "A1", ["Name"], "width"),
+        ("write_dataframe", "A1", ["Name"], "width"),
+        ("add_table", "A1:B2", ["Name"], "width"),
+    ],
+)
+def test_excel_table_rejects_invalid_headers_before_writing(
+    opened: bool,
+    operation: str,
+    address: str,
+    headers: list[str] | None,
+    reason: str,
+) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.write_matrix("A1", [["Имя", "имя"], [11, ruxcel.Formula("=6*7", 42)]])
+    before = _table_parts(workbook.to_bytes())
+    spec = ruxcel.TableSpec(
+        headers=headers,
+        header_first_row=headers is None,
+        totals={"": "sum"} if headers and "" in headers else None,
+    )
+    if operation == "write_dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table([[1], [2]], names=["Name", "name"])
+
+    # Act
+    with pytest.raises(ValueError, match=reason) as error:
+        if operation == "write_matrix":
+            sheet.write_matrix(address, [[1, 2]], table=spec)
+        elif operation == "write_dataframe":
+            sheet.write_dataframe(address, frame, table=spec)
+        else:
+            sheet.add_table(address, spec)
+
+    # Assert
+    assert str(error.value).startswith(f"{operation}: Report!{address}:")
+    assert sheet.cell("A1").value == "Имя"
+    assert sheet.cell("B1").value == "имя"
+    assert sheet.cell("A2").number == 11
+    assert sheet.cell("B2").formula.cached_value == 42
+    assert [table.name for table in sheet.tables()] == ["Stock"]
+    workbook.commit()
+    saved = workbook.to_bytes()
+    assert _table_parts(saved) == before
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.cell("B2").formula.expression == "=6*7"
+    assert restored.table("Stock").spec.headers == ["Item"]
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(
+    ("headers", "address", "reason"),
+    [
+        (["Name", "Name"], "A1:B2", "unique"),
+        (["Имя", "имя"], "A1:B2", "unique"),
+        (["Value", ""], "A1:B2", "non-empty"),
+        (None, "A1:C2", "width"),
+        (None, "A1:A2", "width"),
+        (["Value"], "A1:B2", "width"),
+    ],
+    ids=["duplicate", "case", "empty", "expand", "shrink", "short"],
+)
+def test_excel_table_apply_spec_rejects_invalid_headers(
+    opened: bool,
+    headers: list[str] | None,
+    address: str,
+    reason: str,
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write_matrix(
+        "A1",
+        [[11, ruxcel.Formula("=6*7", 42)]],
+        table=ruxcel.TableSpec(headers=["Value", "Amount"], name="Stock"),
+    )
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Stock")
+    before = _table_parts(workbook.to_bytes())
+    spec = table.spec
+    spec.name = "Changed"
+    spec.headers = headers
+    spec.range = address
+
+    # Act
+    with pytest.raises(ValueError, match=reason) as error:
+        table.apply_spec(spec)
+
+    # Assert
+    assert str(error.value).startswith(f"ExcelTable.apply_spec: Report!{address}:")
+    assert table.name == "Stock"
+    assert table.spec.headers == ["Value", "Amount"]
+    assert table.spec.range == "A1:B2"
+    assert sheet.cell("A1").value == "Value"
+    assert sheet.cell("B1").value == "Amount"
+    assert sheet.cell("A2").number == 11
+    assert sheet.cell("B2").formula.cached_value == 42
+    workbook.commit()
+    saved = workbook.to_bytes()
+    assert _table_parts(saved) == before
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.cell("B2").formula.expression == "=6*7"
+    assert restored.table("Stock").spec.headers == ["Value", "Amount"]
+
+
 @pytest.mark.parametrize(
     ("operation", "style", "address"),
     [
@@ -3022,18 +3139,81 @@ def test_worksheet_reports_missing_dataframe_extra(
         worksheet.write_dataframe("A1", dataframe_type())
 
 
-def test_worksheet_rejects_duplicate_dataframe_table_headers() -> None:
+@pytest.mark.parametrize("axis", ["index", "columns", "duplicate_columns"])
+def test_worksheet_rejects_pandas_multiindex(axis: str) -> None:
+    # Arrange
+    pytest.importorskip("pyarrow")
+    pandas = pytest.importorskip("pandas")
+    workbook = _table_workbook(opened=False)
+    sheet = workbook.worksheet("Report")
+    frame = pandas.DataFrame([[2, 3]], columns=["A", "B"])
+    if axis == "index":
+        frame.index = pandas.MultiIndex.from_tuples([("Sales", 1)])
+    else:
+        second = "A" if axis == "duplicate_columns" else "B"
+        frame.columns = pandas.MultiIndex.from_tuples([("Sales", "A"), ("Sales", second)])
+    before = _table_parts(workbook.to_bytes())
+
+    # Act
+    with pytest.raises(ValueError, match="write_dataframe: Report!A1: pandas MultiIndex"):
+        sheet.write_dataframe("A1", frame)
+
+    # Assert
+    assert _table_parts(workbook.to_bytes()) == before
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize("source", ["pandas", "arrow"])
+def test_worksheet_writes_duplicate_dataframe_columns(opened: bool, source: str) -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    names = ["Name", "Name"]
+    if source == "pandas":
+        pandas = pytest.importorskip("pandas")
+        frame = pandas.DataFrame([["Ada", 42]], columns=names)
+    else:
+        frame = pyarrow.table([["Ada"], [42]], names=names)
+    spec = ruxcel.TableSpec(headers=["Name", "Count"], name="Sales")
+
+    # Act
+    sheet.write_dataframe("A1", frame)
+    sheet.write_dataframe("A4", frame, table=spec)
+    workbook.commit()
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert [restored.cell(cell).value for cell in ("A1", "B1")] == names
+    assert [restored.cell(cell).value for cell in ("A4", "B4")] == ["Name", "Count"]
+    for row in (2, 5):
+        assert restored.cell(f"A{row}").value == "Ada"
+        assert restored.cell(f"B{row}").number == 42
+    assert sorted(table.name for table in restored.tables()) == ["Sales", "Stock"]
+    assert restored.table("Sales").spec.headers == ["Name", "Count"]
+    definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table2.xml"])
+    assert definition.attrib["ref"] == "A4:B5"
+    columns = definition.findall("{*}tableColumns/{*}tableColumn")
+    assert [column.attrib["name"] for column in columns] == ["Name", "Count"]
+
+
+@pytest.mark.parametrize("source", ["explicit", "pandas"])
+def test_worksheet_rejects_duplicate_dataframe_table_headers(source: str) -> None:
     # Arrange
     pyarrow = pytest.importorskip("pyarrow")
     worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+    if source == "pandas":
+        pandas = pytest.importorskip("pandas")
+        frame = pandas.DataFrame([[1, 2]], columns=["value", "value"])
+        spec = ruxcel.TableSpec(header_first_row=True)
+    else:
+        frame = pyarrow.table({"first": [1], "second": [2]})
+        spec = ruxcel.TableSpec(headers=["value", "value"])
 
     # Act / Assert
-    with pytest.raises(ValueError, match="add_table: headers must be unique"):
-        worksheet.write_dataframe(
-            "A1",
-            pyarrow.table({"first": [1], "second": [2]}),
-            table=ruxcel.TableSpec(headers=["value", "value"]),
-        )
+    with pytest.raises(ValueError, match="write_dataframe: Report!A1: headers must be unique"):
+        worksheet.write_dataframe("A1", frame, table=spec)
 
 
 def test_worksheet_rejects_unsupported_arrow_schema() -> None:

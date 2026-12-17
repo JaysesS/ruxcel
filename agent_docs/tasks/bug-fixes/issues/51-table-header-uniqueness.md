@@ -1,7 +1,7 @@
 # 51. Проверять уникальность заголовков Excel Table до записи
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 35
 
 ## What to build
@@ -14,9 +14,9 @@ Blocked by: 35
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить создание через матрицу, DataFrame, существующий диапазон и изменение через `apply_spec`. Проверить неизменность содержимого, формул и Tables после отказа в новой и открытой Workbook.
-- [ ] Разные имена по-прежнему допустимы, вне Table дубликаты headers разрешены. Закрепить положительный и отрицательный контроль с сохранением.
-- [ ] Проверять явные заголовки при создании и изменении по тому же правилу непустого текста, что и `header_first_row=True`. Для пустого имени исключить противоречие между заголовком листа, функцией итогов и `tableColumn`.
+- [x] Проверить создание через матрицу, DataFrame, существующий диапазон и изменение через `apply_spec`. Проверить неизменность содержимого, формул и Tables после отказа в новой и открытой Workbook.
+- [x] Разные имена по-прежнему допустимы, вне Table дубликаты headers разрешены. Закрепить положительный и отрицательный контроль с сохранением.
+- [x] Проверять явные заголовки при создании и изменении по тому же правилу непустого текста, что и `header_first_row=True`. Для пустого имени исключить противоречие между заголовком листа, функцией итогов и `tableColumn`.
 
 ## Контекст
 
@@ -40,3 +40,23 @@ table=TableSpec(headers=[""], name="Sales", totals={"": "sum"}))`
 проверка ширины пропускается. В XLSX появляется Column2, хотя
 `tableColumns count="1"`. Проверять итоговую ширину существующих или
 явно заданных headers до применения как для расширения, так и для сужения.
+
+## Answer
+
+При создании Table сравнивались исходные строки с учётом регистра.
+`apply_spec` проверял только длину явно заданного списка. Теперь
+`TableData::validate_headers` проверяет итоговую ширину, непустые имена
+и их уникальность по Unicode `to_lowercase()` до записи. Исходный регистр
+сохраняется. В `ValueError` указаны метод, лист и адрес или диапазон.
+
+Для pandas с повторяющимися метками столбцов `write_dataframe` передаёт
+в Arrow упорядоченные Series через `Table.from_arrays`. Сохраняются оба
+столбца без Table и при замене заголовков на разные имена. MultiIndex
+в строках или колонках отклоняется до преобразования.
+
+Проверки выполнены через установленный пакет на CPython 3.14 после
+`bash target/ruxcel-rebuild.sh`.
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'rejects_invalid_headers or duplicate_dataframe or pandas_multiindex'` — 39 passed.
+- Тот же запуск с `-k 'table or dataframe or arrow or pandas or matrix or pivot'` — 118 passed, включая целевые. Для новой и открытой Workbook сверены ячейки, Formula и cache, Tables, ZIP/XML до и после отказа, commit и повторного открытия.
+- `cargo test --offline --locked --manifest-path src/domain/Cargo.toml table_sort` — 4 passed. Прошли `cargo fmt -- --check`, `cargo check --offline --locked --lib`, `cargo clippy --offline --locked --all-targets -- -D warnings` и `uv run mypy scripts/*.py` (2 файла).
