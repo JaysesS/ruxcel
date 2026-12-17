@@ -1,7 +1,7 @@
 # 41. Сохранить тип и отсутствие cache Formula при записи
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build

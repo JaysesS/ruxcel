@@ -30,7 +30,7 @@
 
 - [39. Сохранить Style и totals Excel Table в новом XLSX](issues/39-table-spec-serialization.md) — resolved. Все стили и итоги новой книги проверены с учётом исправлений заголовков в 51 (`efc87d8`).
 - [40. Сохранить полный прямой Style и оформление пустых ячеек](issues/40-full-style-serialization.md) — ready-for-agent.
-- [41. Сохранить тип и отсутствие cache Formula при записи](issues/41-formula-cache-writer.md) — ready-for-agent.
+- [41. Сохранить тип и отсутствие cache Formula при записи](issues/41-formula-cache-writer.md) — resolved. В XML новой и редактируемой книги сохранены типы и отсутствие cache, в том числе у SUBTOTAL (`389ad9a`).
 - [42. Отличать пустой текст от Blank после сохранения](issues/42-empty-text-round-trip.md) — ready-for-agent.
 - [43. Сохранить тип DATETIME для полуночи с форматом даты и времени](issues/43-midnight-datetime.md) — ready-for-agent.
 - [44. Записать данные в пустой лист открытой Workbook](issues/44-self-closing-sheet-data.md) — resolved. Проверены первая запись, очистка и перезапись, сохранность соседних ссылок и атрибутов строк и колонок (`832c983`).
