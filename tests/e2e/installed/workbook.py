@@ -2562,6 +2562,28 @@ def _number_and_format(cell: ruxcel.Cell) -> tuple[float, str | None]:
     return cell.number, cell.style.number_format
 
 
+def _xml_values_formats_and_bold(data: bytes) -> dict[str, tuple[str | None, str | None, bool]]:
+    with ZipFile(BytesIO(data)) as archive:
+        styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    codes = {
+        fmt.attrib["numFmtId"]: fmt.attrib["formatCode"] for fmt in styles.findall(".//{*}numFmt")
+    }
+    formats = styles.findall("{*}cellXfs/{*}xf")
+    fonts = styles.findall("{*}fonts/{*}font")
+    cells = {}
+    for cell in xml.findall(".//{*}c"):
+        style = formats[int(cell.get("s", "0"))]
+        font = fonts[int(style.get("fontId", "0"))]
+        bold = font.find("{*}b")
+        cells[cell.attrib["r"]] = (
+            cell.findtext("{*}v"),
+            codes.get(style.get("numFmtId", "0")),
+            bold is not None and bold.get("val", "1") in ("1", "true"),
+        )
+    return cells
+
+
 @pytest.mark.parametrize(
     "order",
     [("C1", "B1", "A1"), ("A1", "B1", "C1"), ("B1", "A1", "C1"), ()],
@@ -2597,19 +2619,36 @@ def test_overlapping_fills_preserve_last_write_and_style(
     if commit:
         assert committed == expected
     assert {address: _number_and_format(restored.cell(address)) for address in expected} == expected
-    with ZipFile(BytesIO(data)) as archive:
-        styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
-        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-    codes = {
-        fmt.attrib["numFmtId"]: fmt.attrib["formatCode"] for fmt in styles.findall(".//{*}numFmt")
+    assert _xml_values_formats_and_bold(data) == {
+        address: (str(value), code, False) for address, (value, code) in expected.items()
     }
-    formats = styles.findall("{*}cellXfs/{*}xf")
-    cells = {cell.attrib["r"]: cell for cell in xml.findall(".//{*}c")}
-    assert cells.keys() == expected.keys()
-    for address, (value, code) in expected.items():
-        cell = cells[address]
-        assert cell.findtext("{*}v") == str(value)
-        assert codes[formats[int(cell.attrib["s"])].attrib["numFmtId"]] == code
+
+
+@pytest.mark.parametrize("read_above", [False, True])
+def test_add_table_inherits_overlapping_styles_across_the_inserted_row(read_above: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.range("A1:B2").fill(7)
+    sheet.range("A1:B2").set_style(ruxcel.Style(number_format="0.0000"))
+    sheet.range("B1:B2").patch_style(ruxcel.Style(number_format="0.00000"))
+    expected = (5, "0.00000")
+
+    # Act
+    if read_above:
+        sheet.cell("B1")
+    sheet.add_table("A2:A2", ruxcel.TableSpec(headers=["Count"], name="Stats"))
+    sheet.range("B2:B2").fill(5)
+    pending = _number_and_format(sheet.cell("B2"))
+    workbook.commit()
+    committed = _number_and_format(sheet.cell("B2"))
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert pending == committed == expected
+    assert _number_and_format(restored.cell("B2")) == expected
+    assert _xml_values_formats_and_bold(data)["B2"] == ("5", "0.00000", False)
 
 
 def test_reading_middle_of_overlapping_ranges_preserves_neighboring_styles() -> None:
@@ -2638,16 +2677,20 @@ def test_reading_middle_of_overlapping_ranges_preserves_neighboring_styles() -> 
     sheet.range("H1:H3").fill(8)
     sheet.range("H1:H3").set_style(ruxcel.Style(number_format="0.0"))
     pending = {col: _number_and_format(sheet.cell(f"{col}2")) for col in "EDCBAFH"}
-    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
 
     # Assert
     assert pending == expected
+    xml_cells = _xml_values_formats_and_bold(data)
     for row in (1, 2, 3):
         for col, value in expected.items():
-            cell = restored.cell(f"{col}{row}")
+            address = f"{col}{row}"
+            cell = restored.cell(address)
             assert _number_and_format(cell) == value
             font = cell.style.font
             assert bool(font and font.bold) == (col in "CD")
+            assert xml_cells[address] == (str(value[0]), value[1], col in "CD")
 
 
 def test_range_style_blocks_preserve_overlapping_order_before_and_after_commit() -> None:

@@ -11,7 +11,7 @@ use arrow_array::{
 };
 use arrow_cast::cast;
 use arrow_schema::{DataType, TimeUnit};
-use domain::operations::WriteBlock;
+use domain::operations::{BlockBounds, WriteBlock};
 use domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData};
 use domain::values::{
     CachedValue, CellValue, DateTimeValue, DateValue, FormulaCache, FormulaCacheRows, LinkData,
@@ -151,11 +151,7 @@ fn session_from_ooxml_path(
 
 #[derive(Clone)]
 struct StyleBlock {
-    sheet: usize,
-    first_row: usize,
-    first_column: usize,
-    last_row: usize,
-    last_column: usize,
+    bounds: BlockBounds,
     operation: StyleBlockOperation,
 }
 
@@ -2911,7 +2907,12 @@ impl Worksheet {
         )?;
         if let Some(headers) = &spec.headers {
             materialize_intersecting_write_blocks(
-                &mut state, self.index, first_row, 0, 1_048_575, 16_383,
+                &mut state,
+                self.index,
+                first_row.saturating_sub(1),
+                0,
+                1_048_575,
+                16_383,
             );
             insert_rows(&mut state, self.index, first_row, 1, "above")?;
             for (column, header) in headers.iter().enumerate() {
@@ -4274,57 +4275,40 @@ fn materialize_intersecting_style_blocks(
     last_row: usize,
     last_column: usize,
 ) {
+    let range = BlockBounds {
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+    };
     let blocks = std::mem::take(&mut state.operation_log.style_blocks);
-    for mut block in blocks {
+    for block in blocks {
         let pending = &mut state.operation_log.style_blocks;
-        if block.sheet != sheet
-            || block.first_row > last_row
-            || first_row > block.last_row
-            || block.first_column > last_column
-            || first_column > block.last_column
-        {
+        let Some((intersection, outside)) = block.bounds.split_intersection(range) else {
             pending.push(block);
             continue;
-        }
+        };
 
-        // Keep the four possible margins in call order. Applying a whole block
-        // here could let an older pending style overwrite it outside the read.
-        if block.first_row < first_row {
-            pending.push(StyleBlock {
-                last_row: first_row - 1,
-                ..block.clone()
-            });
-            block.first_row = first_row;
-        }
-        if block.last_row > last_row {
-            pending.push(StyleBlock {
-                first_row: last_row + 1,
-                ..block.clone()
-            });
-            block.last_row = last_row;
-        }
-        if block.first_column < first_column {
-            pending.push(StyleBlock {
-                last_column: first_column - 1,
-                ..block.clone()
-            });
-            block.first_column = first_column;
-        }
-        if block.last_column > last_column {
-            pending.push(StyleBlock {
-                first_column: last_column + 1,
-                ..block.clone()
-            });
-            block.last_column = last_column;
-        }
-        materialize_style_block(state, block);
+        pending.extend(outside.into_iter().map(|bounds| StyleBlock {
+            bounds,
+            operation: block.operation.clone(),
+        }));
+        materialize_style_block(
+            state,
+            StyleBlock {
+                bounds: intersection,
+                ..block
+            },
+        );
     }
 }
 
 fn materialize_style_block(state: &mut WorkbookSession, block: StyleBlock) {
-    for row in block.first_row..=block.last_row {
-        for column in block.first_column..=block.last_column {
-            let position = (block.sheet, row, column);
+    let bounds = block.bounds;
+    for row in bounds.first_row..=bounds.last_row {
+        for column in bounds.first_column..=bounds.last_column {
+            let position = (bounds.sheet, row, column);
             let style = match &block.operation {
                 StyleBlockOperation::Set(style) => (**style).clone(),
                 StyleBlockOperation::Patch(patch) => patch.apply_to(
@@ -4565,11 +4549,13 @@ fn enqueue_style_block(
         range.last_column,
     );
     state.operation_log.style_blocks.push(StyleBlock {
-        sheet: range.sheet,
-        first_row: range.first_row,
-        first_column: range.first_column,
-        last_row: range.last_row,
-        last_column: range.last_column,
+        bounds: BlockBounds {
+            sheet: range.sheet,
+            first_row: range.first_row,
+            first_column: range.first_column,
+            last_row: range.last_row,
+            last_column: range.last_column,
+        },
         operation,
     });
     state.requires_commit = true;

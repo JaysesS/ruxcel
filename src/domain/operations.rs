@@ -6,6 +6,60 @@ use super::workbook::{FormulaGroup, FormulaGroupKind, Merge, WorkbookState};
 
 pub type Position = (usize, usize, usize);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockBounds {
+    pub sheet: usize,
+    pub first_row: usize,
+    pub first_column: usize,
+    pub last_row: usize,
+    pub last_column: usize,
+}
+
+impl BlockBounds {
+    /// Returns the intersection and the disjoint pieces of this block outside it.
+    pub fn split_intersection(mut self, range: Self) -> Option<(Self, Vec<Self>)> {
+        if self.sheet != range.sheet
+            || self.first_row > range.last_row
+            || range.first_row > self.last_row
+            || self.first_column > range.last_column
+            || range.first_column > self.last_column
+        {
+            return None;
+        }
+
+        let mut outside = Vec::new();
+        if self.first_row < range.first_row {
+            outside.push(Self {
+                last_row: range.first_row - 1,
+                ..self
+            });
+            self.first_row = range.first_row;
+        }
+        if self.last_row > range.last_row {
+            outside.push(Self {
+                first_row: range.last_row + 1,
+                ..self
+            });
+            self.last_row = range.last_row;
+        }
+        if self.first_column < range.first_column {
+            outside.push(Self {
+                last_column: range.first_column - 1,
+                ..self
+            });
+            self.first_column = range.first_column;
+        }
+        if self.last_column > range.last_column {
+            outside.push(Self {
+                first_column: range.last_column + 1,
+                ..self
+            });
+            self.last_column = range.last_column;
+        }
+        Some((self, outside))
+    }
+}
+
 #[derive(Default)]
 pub struct FormulaGroupChange {
     pub materialized_shared: Vec<Position>,
@@ -651,6 +705,53 @@ mod tests {
             value: crate::values::CellValue::Number(7.0),
         });
         assert_eq!(values.len(), 4);
+    }
+
+    #[test]
+    fn splitting_a_block_keeps_each_surrounding_cell_once() {
+        let block = super::BlockBounds {
+            sheet: 0,
+            first_row: 0,
+            first_column: 0,
+            last_row: 2,
+            last_column: 2,
+        };
+        let middle = super::BlockBounds {
+            sheet: 0,
+            first_row: 1,
+            first_column: 1,
+            last_row: 1,
+            last_column: 1,
+        };
+
+        let (intersection, outside) = block.split_intersection(middle).unwrap();
+        let mut cells = Vec::new();
+        for piece in outside {
+            for row in piece.first_row..=piece.last_row {
+                for column in piece.first_column..=piece.last_column {
+                    cells.push((row, column));
+                }
+            }
+        }
+        cells.sort_unstable();
+
+        assert_eq!(intersection, middle);
+        assert_eq!(
+            cells,
+            [
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (1, 0),
+                (1, 2),
+                (2, 0),
+                (2, 1),
+                (2, 2)
+            ]
+        );
+        assert!(block
+            .split_intersection(super::BlockBounds { sheet: 1, ..middle })
+            .is_none());
     }
 
     #[test]
