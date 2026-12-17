@@ -2885,16 +2885,18 @@ impl Worksheet {
     }
 
     fn freeze_panes(&self, rows: usize, columns: usize) -> PyResult<()> {
-        self.state.borrow().ensure_writable()?;
-        if rows > 1_048_576 || columns > 16_384 {
+        let mut state = self.state.borrow_mut();
+        state.ensure_writable()?;
+        if rows >= domain::limits::MAX_ROWS || columns >= domain::limits::MAX_COLUMNS {
             return Err(PyValueError::new_err(
                 "freeze_panes: rows or columns exceed worksheet bounds",
             ));
         }
-        self.state
-            .borrow_mut()
-            .freeze_panes
-            .insert(self.index, (rows, columns));
+        if (rows, columns) == (0, 0) {
+            state.freeze_panes.remove(&self.index);
+        } else {
+            state.freeze_panes.insert(self.index, (rows, columns));
+        }
         Ok(())
     }
 

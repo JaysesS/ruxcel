@@ -707,15 +707,103 @@ pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<
             rows.push((row - 1, height));
         }
     }
-    let panes = xml.split("<pane ").nth(1).and_then(|tag| {
-        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
-        let rows = xml_attribute(tag, "ySplit")?.parse::<f64>().ok()? as usize;
-        let columns = xml_attribute(tag, "xSplit")
+    (columns, rows, read_frozen_panes(xml))
+}
+
+fn read_frozen_panes(xml: &str) -> Option<(usize, usize)> {
+    let mut reader = NsReader::from_str(xml);
+    let view = primary_sheet_view(&mut reader).ok()?;
+    if view.empty || view.tag.local_name().as_ref() != b"sheetView" {
+        return None;
+    }
+    match next_spreadsheet_tag(&mut reader, |name| name == b"pane")
+        .ok()?
+        .1
+    {
+        Event::Start(tag) | Event::Empty(tag) => frozen_pane_counts(&tag),
+        _ => None,
+    }
+}
+
+// For a missing view, keep the parent and insertion point for the patcher.
+pub(crate) struct SheetViewLocation<'a> {
+    pub tag: BytesStart<'a>,
+    pub offset: usize,
+    pub empty: bool,
+}
+
+pub(crate) fn primary_sheet_view<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+) -> Result<SheetViewLocation<'a>, String> {
+    let mut parent = None;
+    loop {
+        let (start, event) = next_spreadsheet_tag(reader, |name| {
+            matches!(
+                name,
+                b"worksheet"
+                    | b"sheetViews"
+                    | b"sheetView"
+                    | b"sheetFormatPr"
+                    | b"cols"
+                    | b"sheetData"
+            )
+        })?;
+        let empty = matches!(event, Event::Empty(_));
+        let tag = match event {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::End(tag) if tag.local_name().as_ref() == b"sheetViews" => break,
+            Event::Eof => break,
+            _ => continue,
+        };
+        let location = SheetViewLocation {
+            tag,
+            offset: reader.buffer_position() as usize,
+            empty,
+        };
+        match location.tag.local_name().as_ref() {
+            b"worksheet" | b"sheetViews" => {
+                parent = Some(location);
+                if empty {
+                    break;
+                }
+            }
+            b"sheetView" => {
+                // Use the primary workbook window even when a secondary one appears first.
+                if event_attribute(&location.tag, b"workbookViewId").as_deref() == Some("0") {
+                    return Ok(location);
+                }
+                if !empty {
+                    reader
+                        .read_to_end(location.tag.name())
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            _ => {
+                // CT_Worksheet puts sheetViews before sheetFormatPr, cols and sheetData.
+                if let Some(parent) = &mut parent {
+                    parent.offset = start;
+                }
+                break;
+            }
+        }
+    }
+    parent.ok_or_else(|| "missing worksheet".to_owned())
+}
+
+pub(crate) fn frozen_pane_counts(tag: &BytesStart<'_>) -> Option<(usize, usize)> {
+    // A split window uses distances, not frozen row and column counts.
+    if !matches!(
+        event_attribute(tag, b"state").as_deref(),
+        Some("frozen" | "frozenSplit")
+    ) {
+        return None;
+    }
+    let split = |name| {
+        event_attribute(tag, name)
             .and_then(|value| value.parse::<f64>().ok())
-            .unwrap_or_default() as usize;
-        Some((rows, columns))
-    });
-    (columns, rows, panes)
+            .unwrap_or_default() as usize
+    };
+    Some((split(b"ySplit"), split(b"xSplit")))
 }
 
 // Skip unrelated subtrees, including extension elements that reuse row or cell names.
@@ -1923,7 +2011,12 @@ mod tests {
 
     #[test]
     fn parses_layout_without_python() {
-        let (columns, rows, panes) = parse_layout("<cols><col min=\"1\" max=\"2\" width=\"12\"/></cols><row r=\"3\" ht=\"20\"/><pane ySplit=\"1\" xSplit=\"2\"/>");
+        let (columns, rows, panes) = parse_layout(
+            r#"<worksheet><sheetViews><sheetView workbookViewId="0">
+            <pane ySplit="1" xSplit="2" state="frozen"/></sheetView></sheetViews>
+            <cols><col min="1" max="2" width="12"/></cols>
+            <sheetData><row r="3" ht="20"/></sheetData></worksheet>"#,
+        );
         assert_eq!(columns, vec![(0, 12.0), (1, 12.0)]);
         assert_eq!(rows, vec![(2, 20.0)]);
         assert_eq!(panes, Some((1, 2)));

@@ -758,10 +758,10 @@ class Worksheet:
             ValueError: The row or height is invalid.
         """
     def freeze_panes(self, rows: int, columns: int) -> None:
-        """Freeze the given number of top rows and left columns.
+        """Freeze top rows and left columns. Use (0, 0) to unfreeze the sheet.
 
         Raises:
-            ValueError: The counts exceed worksheet bounds.
+            ValueError: The counts leave no unfrozen row or column.
         """
     def column_width(self, column: str) -> float | None:
         """Return an explicit column width, or None if unset."""

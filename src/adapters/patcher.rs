@@ -7,7 +7,7 @@ use std::ops::{Deref, Range};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use ruxcel_domain::limits::{cell_position, cell_range_or_cell, MAX_ROWS};
+use ruxcel_domain::limits::{cell_position, cell_range_or_cell, MAX_COLUMNS, MAX_ROWS};
 use ruxcel_domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData};
 use ruxcel_domain::values::{CachedValue, CellValue, LinkData};
 use ruxcel_domain::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
@@ -1745,31 +1745,101 @@ fn patch_layout(
     {
         patch_row(xml, row + 1, RowEdit::Height(*height))?;
     }
-    if let Some(&(rows, columns)) = freeze_panes.get(&worksheet) {
-        let pane = format!("<pane xSplit=\"{columns}\" ySplit=\"{rows}\" state=\"frozen\"/>");
-        if let Some(start) = xml.find("<pane ") {
-            let end = xml[start..]
-                .find('>')
-                .map(|end| start + end + 1)
-                .ok_or_else(|| "invalid pane".to_owned())?;
-            let tag = &xml[start..end];
-            let split = |name| {
-                xml_attribute(tag, name)
-                    .and_then(|value| value.parse::<f64>().ok())
-                    .unwrap_or_default()
-            };
-            if split("xSplit") != columns as f64 || split("ySplit") != rows as f64 {
-                xml.replace_range(start..end, &pane);
-            }
-        } else if let Some(start) = xml.find("<sheetView") {
-            let end = xml[start..]
-                .find('>')
-                .map(|end| start + end + 1)
-                .ok_or_else(|| "invalid sheet view".to_owned())?;
-            xml.insert_str(end, &pane);
+    patch_freeze_panes(xml, freeze_panes.get(&worksheet).copied(), clear)
+}
+
+fn frozen_pane_xml(panes: Option<(usize, usize)>, namespace: &str) -> String {
+    let Some((rows, columns)) = panes else {
+        return String::new();
+    };
+    let active = match (rows, columns) {
+        (0, 0) => return String::new(),
+        (0, _) => "topRight",
+        (_, 0) => "bottomLeft",
+        _ => "bottomRight",
+    };
+    let mut pane = format!("<pane{namespace}");
+    if columns > 0 {
+        pane.push_str(&format!(r#" xSplit="{columns}""#));
+    }
+    if rows > 0 {
+        pane.push_str(&format!(r#" ySplit="{rows}""#));
+    }
+    if rows < MAX_ROWS && columns < MAX_COLUMNS {
+        let top_left = cell_reference(rows, columns);
+        pane.push_str(&format!(r#" topLeftCell="{top_left}""#));
+    }
+    format!(r#"{pane} activePane="{active}" state="frozen"/>"#)
+}
+
+fn patch_freeze_panes(
+    xml: &mut String,
+    panes: Option<(usize, usize)>,
+    clear: bool,
+) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    let view = primary_sheet_view(&mut reader)?;
+    let namespace = namespace_attribute(&reader, &view.tag)?;
+    let existing = view.tag.local_name().as_ref() == b"sheetView";
+    let mut replacement = frozen_pane_xml(panes, if existing { &namespace } else { "" });
+    let mut removed = Vec::new();
+    if !existing {
+        if replacement.is_empty() {
+            return Ok(());
         }
-    } else if clear {
-        remove_xml_element(xml, "<pane ", ">");
+        let pane = replacement;
+        replacement = if view.tag.local_name().as_ref() == b"sheetViews" {
+            format!(r#"<sheetView{namespace} workbookViewId="0">{pane}</sheetView>"#)
+        } else {
+            format!(
+                r#"<sheetViews{namespace}><sheetView workbookViewId="0">{pane}</sheetView></sheetViews>"#
+            )
+        };
+    } else if !view.empty {
+        loop {
+            let (start, child) =
+                next_spreadsheet_tag(&mut reader, |name| matches!(name, b"pane" | b"selection"))?;
+            let tag = match &child {
+                Event::Start(tag) | Event::Empty(tag) => tag,
+                Event::End(tag) if tag.local_name().as_ref() == b"sheetView" => break,
+                Event::Eof => return Err("invalid sheet view".to_owned()),
+                _ => continue,
+            };
+            let remove = if tag.local_name().as_ref() == b"pane" {
+                if !clear && frozen_pane_counts(tag) == panes {
+                    return Ok(());
+                }
+                true
+            } else {
+                !removed.is_empty()
+                    && matches!(
+                        event_attribute(tag, b"pane").as_deref(),
+                        Some("topRight" | "bottomLeft" | "bottomRight")
+                    )
+            };
+            if matches!(child, Event::Start(_)) {
+                reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+            }
+            if remove {
+                removed.push(start..reader.buffer_position() as usize);
+            }
+        }
+    }
+    if view.empty {
+        if !replacement.is_empty() {
+            xml.replace_range(
+                view.offset - 2..view.offset,
+                &expand_empty(&view.tag, &replacement),
+            );
+        }
+    } else {
+        let offset = view.offset;
+        for range in removed.into_iter().rev() {
+            xml.replace_range(range, "");
+        }
+        xml.insert_str(offset, &replacement);
     }
     Ok(())
 }

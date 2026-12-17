@@ -4689,6 +4689,280 @@ def test_worksheet_serializes_layout_and_freeze_panes() -> None:
     assert reopened.frozen_panes() == (1, 1)
 
 
+def _sheet_views(data: bytes, sheet: int = 1) -> ElementTree.Element:
+    with ZipFile(BytesIO(data)) as archive:
+        root = ElementTree.fromstring(archive.read(f"xl/worksheets/sheet{sheet}.xml"))
+    main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    (views,) = root.findall(f"{main}sheetViews")
+    return views
+
+
+def _prefixed_sheet(xml: str) -> str:
+    return ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode")
+
+
+def _with_second_workbook_view(data: bytes) -> bytes:
+    return _replace_zip_part(
+        data,
+        "xl/workbook.xml",
+        lambda xml: xml.replace("</bookViews>", "<workbookView/></bookViews>"),
+    )
+
+
+@pytest.mark.parametrize("paired", [False, True], ids=["self-closing", "paired"])
+def test_open_edit_freezes_split_at_same_coordinates_only_on_request(paired: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").freeze_panes(1, 1)
+    ending = "></pane>" if paired else "/>"
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace(
+            'topLeftCell="B2" activePane="bottomRight" state="frozen"/>',
+            f'state="split"{ending}',
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    unchanged = workbook.to_bytes(), workbook.to_bytes()
+    sheet.freeze_panes(1, 1)
+    first = workbook.to_bytes()
+    workbook.commit()
+    second = workbook.to_bytes()
+
+    # Assert
+    for output in (first, second):
+        assert_package_relationships(output)
+        (pane,) = _sheet_views(output).findall("{*}sheetView/{*}pane")
+        assert pane.attrib == {
+            "xSplit": "1",
+            "ySplit": "1",
+            "topLeftCell": "B2",
+            "activePane": "bottomRight",
+            "state": "frozen",
+        }
+        assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() == (1, 1)
+    original = _sheet_views(data)
+    (split,) = original.findall("{*}sheetView/{*}pane")
+    assert split.get("state") == "split"
+    for output in unchanged:
+        assert_package_relationships(output)
+        assert ElementTree.tostring(_sheet_views(output)) == ElementTree.tostring(original)
+        assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() is None
+
+
+@pytest.mark.parametrize(
+    ("counts", "splits", "top_left", "active"),
+    [
+        ((2, 0), {"ySplit": "2"}, "A3", "bottomLeft"),
+        ((0, 2), {"xSplit": "2"}, "C1", "topRight"),
+        ((2, 2), {"xSplit": "2", "ySplit": "2"}, "C3", "bottomRight"),
+    ],
+    ids=["rows", "columns", "both"],
+)
+@pytest.mark.parametrize("existing", [False, True], ids=["add", "change"])
+@pytest.mark.parametrize("prefixed", [False, True], ids=["default", "prefixed"])
+def test_open_edit_places_freeze_panes_inside_sheet_view(
+    counts: tuple[int, int],
+    splits: dict[str, str],
+    top_left: str,
+    active: str,
+    existing: bool,
+    prefixed: bool,
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    if existing:
+        report.freeze_panes(1, 1)
+    source.add_worksheet("Other").freeze_panes(*counts)
+    data = source.to_bytes()
+    if prefixed:
+        data = _replace_sheet_xml(data, _prefixed_sheet)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    expected = {**splits, "topLeftCell": top_left, "activePane": active, "state": "frozen"}
+    main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+    # Act
+    sheet.freeze_panes(*counts)
+    immediate = sheet.frozen_panes()
+    first = workbook.to_bytes()
+    workbook.commit()
+    second = workbook.to_bytes()
+
+    # Assert
+    assert immediate == counts
+    other = _sheet_views(data, 2)
+    (original_pane,) = other.findall(f"{main}sheetView/{main}pane")
+    assert original_pane.attrib == expected
+    for output in (first, second):
+        assert_package_relationships(output)
+        views = _sheet_views(output)
+        (view,) = views
+        assert view.tag == f"{main}sheetView"
+        assert view.attrib == _sheet_views(data)[0].attrib
+        (pane,) = view.findall(f"{main}pane")
+        assert view[0] is pane
+        assert pane.attrib == expected
+        if active != "bottomRight":
+            assert all(
+                selection.get("pane") in (None, "topLeft", active)
+                for selection in view.findall(f"{main}selection")
+            )
+        assert ElementTree.tostring(_sheet_views(output, 2)) == ElementTree.tostring(other)
+        reopened = ruxcel.Workbook.open_read_bytes(output)
+        assert reopened.worksheet("Report").frozen_panes() == counts
+        assert reopened.worksheet("Other").frozen_panes() == counts
+
+
+@pytest.mark.parametrize("prefixed", [False, True], ids=["default", "prefixed"])
+def test_freeze_panes_preserves_other_workbook_view(prefixed: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").freeze_panes(1, 1)
+    data = _with_second_workbook_view(source.to_bytes())
+    secondary = (
+        '<sheetView workbookViewId="1"><pane state="frozen" ySplit="5" topLeftCell="A6"/>'
+        '<selection pane="bottomLeft" activeCell="B9" sqref="B9"/></sheetView>'
+    )
+    data = _replace_sheet_xml(
+        data,
+        lambda xml: xml.replace("<sheetViews>", f"<sheetViews>{secondary}")
+        .replace('topLeftCell="B2"', 'topLeftCell="D7"')
+        .replace('activePane="bottomRight"', 'activePane="topRight"'),
+    )
+    if prefixed:
+        data = _replace_sheet_xml(data, _prefixed_sheet)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    report = workbook.worksheet("Report")
+    original = _sheet_views(data)
+
+    # Act
+    before = report.frozen_panes()
+    unchanged = workbook.to_bytes(), workbook.to_bytes()
+    report.freeze_panes(0, 2)
+    changed = workbook.to_bytes(), workbook.to_bytes()
+    report.clear()
+    cleared = workbook.to_bytes()
+
+    # Assert
+    assert before == (1, 1)
+    for output in unchanged:
+        assert_package_relationships(output)
+        assert ElementTree.tostring(_sheet_views(output)) == ElementTree.tostring(original)
+    for output, counts in ((changed[0], (0, 2)), (changed[1], (0, 2)), (cleared, None)):
+        assert_package_relationships(output)
+        other, primary = _sheet_views(output)
+        assert ElementTree.tostring(other) == ElementTree.tostring(original[0])
+        assert primary.get("workbookViewId") == "0"
+        assert len(primary.findall("{*}pane")) == (0 if counts is None else 1)
+        assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() == counts
+
+
+@pytest.mark.parametrize("variant", ["no-views", "only-secondary", "selection"])
+def test_freeze_panes_inserts_before_selection_and_sheet_format(variant: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    data = _with_second_workbook_view(source.to_bytes())
+
+    def prepare_views(xml: str) -> str:
+        root = ElementTree.fromstring(xml)
+        (views,) = root.findall("{*}sheetViews")
+        if variant == "no-views":
+            root.remove(views)
+        elif variant == "only-secondary":
+            views[0].set("workbookViewId", "1")
+        else:
+            name = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}selection"
+            ElementTree.SubElement(views[0], name, activeCell="B1", sqref="B1")
+        return ElementTree.tostring(root, encoding="unicode")
+
+    workbook = ruxcel.Workbook.open_edit_bytes(_replace_sheet_xml(data, prepare_views))
+
+    # Act
+    workbook.worksheet("Report").freeze_panes(1, 0)
+    output = workbook.to_bytes()
+
+    # Assert
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    names = [tag.tag.split("}")[-1] for tag in root[:3]]
+    assert names == ["dimension", "sheetViews", "sheetFormatPr"]
+    views = _sheet_views(output)
+    (primary,) = views.findall("{*}sheetView[@workbookViewId='0']")
+    (pane,) = primary.findall("{*}pane")
+    assert pane.get("topLeftCell") == "A2"
+    assert len(views) == (2 if variant == "only-secondary" else 1)
+    if variant == "selection":
+        assert primary[0] is pane
+        assert primary[1].get("activeCell") == "B1"
+    assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() == (1, 0)
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])
+@pytest.mark.parametrize("clear_sheet", [False, True], ids=["unfreeze", "clear"])
+def test_worksheet_removes_freeze_panes(opened: bool, clear_sheet: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("B2", text="Keep")
+    report.freeze_panes(1, 1)
+    workbook.add_worksheet("Other").freeze_panes(3, 0)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = workbook.worksheet("Report")
+
+    # Act
+    if clear_sheet:
+        report.clear()
+    else:
+        report.freeze_panes(0, 0)
+    immediate = report.frozen_panes()
+    first = workbook.to_bytes()
+    workbook.commit()
+    second = workbook.to_bytes()
+
+    # Assert
+    assert immediate is None
+    for output in (first, second):
+        assert_package_relationships(output)
+        views = _sheet_views(output)
+        assert views.find(".//{*}pane") is None
+        assert views.find(".//{*}selection[@pane]") is None
+        reopened = ruxcel.Workbook.open_read_bytes(output)
+        assert reopened.worksheet("Report").frozen_panes() is None
+        assert reopened.worksheet("Report").cell("B2").value == ("" if clear_sheet else "Keep")
+        assert reopened.worksheet("Other").frozen_panes() == (3, 0)
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])
+@pytest.mark.parametrize("invalid", [(1_048_576, 0), (0, 16_384)], ids=["all-rows", "all-columns"])
+def test_freeze_panes_requires_a_visible_cell(opened: bool, invalid: tuple[int, int]) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = workbook.worksheet("Report")
+    last = (1_048_575, 16_383)
+    report.freeze_panes(*last)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="freeze_panes: rows or columns exceed worksheet bounds"):
+        report.freeze_panes(*invalid)
+    assert report.frozen_panes() == last
+    output = workbook.to_bytes()
+    assert_package_relationships(output)
+    (pane,) = _sheet_views(output).findall("{*}sheetView/{*}pane")
+    assert pane.get("topLeftCell") == "XFD1048576"
+    assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() == last
+
+
 def test_open_edit_adds_layout_row_and_rejects_out_of_bounds_panes() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
