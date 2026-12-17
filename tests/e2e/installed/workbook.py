@@ -6077,11 +6077,12 @@ def test_excel_table_apply_spec_adds_and_removes_totals_at_last_row(opened: bool
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize("serialize_first", [False, True], ids=["pending", "serialized"])
 @pytest.mark.parametrize(
     ("sheet", "shifted_address", "sheet_number"), [("Report", "B3", 1), ("Calc", "B2", 2)]
 )
 def test_add_table_requires_commit_before_header_insertion(
-    opened: bool, sheet: str, shifted_address: str, sheet_number: int
+    opened: bool, serialize_first: bool, sheet: str, shifted_address: str, sheet_number: int
 ) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -6092,9 +6093,9 @@ def test_add_table_requires_commit_before_header_insertion(
         workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
     report = workbook.worksheet("Report")
     dependent = workbook.worksheet(sheet)
-    dependent.write_matrix("B2", [[ruxcel.Formula("=Report!A1", 33)]])
-    before = _table_parts(workbook.to_bytes())
     spec = ruxcel.TableSpec(headers=["Name"])
+    dependent.write_matrix("B2", [[ruxcel.Formula("=Report!A1", 33)]])
+    before = _table_parts(workbook.to_bytes()) if serialize_first else None
 
     # Act / Assert
     with pytest.raises(ValueError, match=r"^add_table: Report!A1:A1: .*commit\(\)"):
@@ -6104,7 +6105,8 @@ def test_add_table_requires_commit_before_header_insertion(
     assert report.tables() == []
     assert report.cell("A1").number == 33
     assert dependent.cell("B2").formula.expression == "=Report!A1"
-    assert _table_parts(workbook.to_bytes()) == before
+    if before is not None:
+        assert _table_parts(workbook.to_bytes()) == before
 
     # Act
     workbook.commit()
@@ -6127,8 +6129,11 @@ def test_add_table_requires_commit_before_header_insertion(
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize("serialize_first", [False, True], ids=["pending", "serialized"])
 @pytest.mark.parametrize(("sheet", "higher_rank"), [("Report", 3), ("Calc", 2)])
-def test_add_table_requires_commit_before_sorting(opened: bool, sheet: str, higher_rank: int) -> None:
+def test_add_table_requires_commit_before_sorting(
+    opened: bool, serialize_first: bool, sheet: str, higher_rank: int
+) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write_matrix("A1", [["Rank"], [2], [1]])
@@ -6137,9 +6142,9 @@ def test_add_table_requires_commit_before_sorting(opened: bool, sheet: str, high
     if opened:
         workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
     report = workbook.worksheet("Report")
-    workbook.worksheet(sheet).write_matrix("A2", [[3]])
-    before = _table_parts(workbook.to_bytes())
     spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
+    workbook.worksheet(sheet).write_matrix("A2", [[3]])
+    before = _table_parts(workbook.to_bytes()) if serialize_first else None
 
     # Act / Assert
     with pytest.raises(ValueError, match=r"^add_table: Report!A1:A3: .*commit\(\)"):
@@ -6150,7 +6155,8 @@ def test_add_table_requires_commit_before_sorting(opened: bool, sheet: str, high
     assert report.cell("A2").number == higher_rank
     assert report.cell("A3").number == 1
     assert workbook.worksheet(sheet).cell("A2").number == 3
-    assert _table_parts(workbook.to_bytes()) == before
+    if before is not None:
+        assert _table_parts(workbook.to_bytes()) == before
 
     # Act
     workbook.commit()

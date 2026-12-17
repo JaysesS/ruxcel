@@ -40,6 +40,10 @@ Blocked by: 31, 35
 Tables и частей XLSX при отказе. После `commit()` ссылка в модели, XML
 и повторно открытой книге указывает на A2, сортировка учитывает запись.
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'test_add_table_requires_commit'` — 8 passed.
-- Та же команда с `-k 'table or sort or test_insert_rows_preserves_valid_freeze_panes or test_insert_rows_rejects_freeze_panes_overflow'` — 317 passed.
+После ревью обе операции проверены сразу после `write_matrix` и отдельно
+после `to_bytes()`, который материализует отложенные записи без `commit()`.
+Во втором варианте дополнительно сравниваются части XLSX до и после отказа.
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'test_add_table_requires_commit'` — 16 passed.
+- Та же команда с `-k 'table or sort or test_insert_rows_preserves_valid_freeze_panes or test_insert_rows_rejects_freeze_panes_overflow'` — 337 passed.
 - Прошли `cargo fmt -- --check`, `cargo clippy --locked --offline --all-targets -- -D warnings`, `mypy scripts/*.py ruxcel.pyi` и `ruff-check`.
