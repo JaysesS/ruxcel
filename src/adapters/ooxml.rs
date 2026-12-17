@@ -21,6 +21,7 @@ use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::styles::{
     AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData,
 };
+use ruxcel_domain::template::{repeat_row_entries, TemplateBlock};
 use ruxcel_domain::values::{CachedValue, CellValue, DateTimeValue, DateValue, LinkData};
 use ruxcel_domain::workbook::{
     FormulaGroup, FormulaGroupKind, TableData, WorkbookDefaults, WorkbookState,
@@ -100,6 +101,19 @@ impl WorkbookCodec for OoxmlCodec {
 pub type DirectStyles = HashMap<(usize, usize, usize), StyleData>;
 pub type CellStyleIds = HashMap<(usize, usize, usize), usize>;
 
+pub(crate) const ROW_ATTRIBUTES: &[&str] = &[
+    "ht",
+    "customHeight",
+    "s",
+    "customFormat",
+    "hidden",
+    "outlineLevel",
+    "collapsed",
+    "thickTop",
+    "thickBot",
+    "ph",
+];
+
 #[derive(Clone, Default)]
 pub struct OoxmlMetadata {
     // Added worksheets follow the original sheets in the IR and have no source XML.
@@ -120,6 +134,8 @@ pub struct OoxmlMetadata {
     pub deleted_tables: Vec<DeletedTable>,
     pub template_clears: HashSet<(usize, usize, usize)>,
     pub(crate) repeated_sheets: HashSet<usize>,
+    // Map each logical formatted row to the corresponding source XML row.
+    pub row_attribute_sources: HashMap<(usize, usize), usize>,
 }
 
 impl ruxcel_application::table_sort_service::TableSortMetadata for OoxmlMetadata {
@@ -549,7 +565,7 @@ fn finalize_worksheets(
         {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
             if let Some(state) = state {
-                write_cell_metadata(&mut xml, sheet - 1, state, &style_ids)?;
+                write_worksheet_metadata(&mut xml, sheet - 1, state, &style_ids)?;
             }
             patch_merges(&mut xml, sheet - 1, merges);
             contents = xml.into_bytes();
@@ -645,10 +661,13 @@ pub fn parse_merges(xml: &str, worksheet: usize) -> Vec<ruxcel_domain::workbook:
         .collect()
 }
 
-pub fn read_layout(
-    bytes: &[u8],
-    sheet_part: &str,
-) -> Result<(Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>), String> {
+type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
+
+pub fn read_layout(bytes: &[u8], sheet_part: &str) -> Result<Layout, String> {
+    Ok(parse_layout(&layout_xml(bytes, sheet_part)?))
+}
+
+fn layout_xml(bytes: &[u8], sheet_part: &str) -> Result<String, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut file = archive
         .by_name(sheet_part)
@@ -656,7 +675,7 @@ pub fn read_layout(
     let mut xml = String::new();
     file.read_to_string(&mut xml)
         .map_err(|error| error.to_string())?;
-    Ok(parse_layout(&xml))
+    Ok(xml)
 }
 
 pub fn read_links(bytes: &[u8], sheet_part: &str) -> Result<Vec<(usize, usize, String)>, String> {
@@ -788,7 +807,23 @@ pub(crate) fn worksheet_row_number(tag: &BytesStart<'_>, previous: &mut usize) -
     Some(row)
 }
 
-pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>) {
+pub(crate) fn row_height(tag: &BytesStart<'_>) -> Option<f64> {
+    event_attribute(tag, b"ht")?.trim().parse().ok()
+}
+
+pub fn parse_layout(xml: &str) -> Layout {
+    parse_layout_rows(xml, |_| {})
+}
+
+pub(crate) fn has_row_attributes(tag: &BytesStart<'_>) -> bool {
+    tag.attributes().flatten().any(|attr| {
+        ROW_ATTRIBUTES
+            .iter()
+            .any(|key| key.as_bytes() == attr.key.as_ref())
+    })
+}
+
+fn parse_layout_rows(xml: &str, mut formatted_row: impl FnMut(usize)) -> Layout {
     let columns = parse_column_widths(xml);
     let mut rows = Vec::new();
     let mut previous = 0;
@@ -799,11 +834,14 @@ pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<
             Event::Eof => break,
             _ => continue,
         };
-        if let (Some(row), Some(height)) = (
-            worksheet_row_number(&tag, &mut previous),
-            event_attribute(&tag, b"ht").and_then(|value| value.parse::<f64>().ok()),
-        ) {
-            rows.push((row - 1, height));
+        let Some(row) = worksheet_row_number(&tag, &mut previous) else {
+            continue;
+        };
+        if has_row_attributes(&tag) {
+            formatted_row(row - 1);
+            if let Some(height) = row_height(&tag) {
+                rows.push((row - 1, height));
+            }
         }
     }
     (columns, rows, read_frozen_panes(xml))
@@ -2874,6 +2912,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     let mut values = HashMap::new();
     let mut column_widths = HashMap::new();
     let mut row_heights = HashMap::new();
+    let mut row_attribute_sources = HashMap::new();
     let mut freeze_panes = HashMap::new();
     let mut merges = Vec::new();
 
@@ -2971,7 +3010,10 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
                 CellValue::Link(LinkData { url, display_text }),
             );
         }
-        let (columns, rows, panes) = read_layout(bytes, &parts[worksheet])?;
+        let (columns, rows, panes) =
+            parse_layout_rows(&layout_xml(bytes, &parts[worksheet])?, |row| {
+                row_attribute_sources.insert((worksheet, row), row);
+            });
         column_widths.extend(
             columns
                 .into_iter()
@@ -3018,6 +3060,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             source_sheet_ids: sheets.sheet_ids,
             strict: sheets.strict,
             source_style_ids,
+            row_attribute_sources,
             pivots,
             formula_group_source: Some(bytes.to_vec()),
             origin: Some(bytes.to_vec()),
@@ -3159,7 +3202,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, XlsxError> {
             worksheet.set_freeze_panes(rows as u32, columns as u16)?;
         }
         // The writer omits blanks with Format::new(). Give them an explicit
-        // format so write_cell_metadata can attach the final direct style.
+        // format so write_worksheet_metadata can attach the final direct style.
         let blank_format = Format::new().set_num_format("General");
         for &(sheet, row, column) in state.styles.keys() {
             if sheet == index
@@ -3348,13 +3391,13 @@ fn patches_opened_workbook_without_python() {
 
 // rust_xlsxwriter generates table and array cells after ordinary writes. Apply
 // direct styles to the final cells and preserve formula markup when typing caches.
-fn write_cell_metadata(
+fn write_worksheet_metadata(
     xml: &mut String,
     sheet: usize,
     state: &WorkbookState,
     style_ids: &CellStyleIds,
 ) -> Result<(), String> {
-    if style_ids.is_empty() && !xml.contains("</f>") {
+    if style_ids.is_empty() && state.row_heights.is_empty() && !xml.contains("</f>") {
         return Ok(());
     }
     // Adding a table generates SUBTOTAL after the worksheet cells are written.
@@ -3371,11 +3414,32 @@ fn write_cell_metadata(
     }
     let mut reader = XmlReader::from_str(xml);
     let mut cell = None;
+    let mut previous = 0;
     let mut output = String::with_capacity(xml.len());
     let mut copied = 0;
     loop {
         let event = reader.read_event().map_err(|error| error.to_string())?;
         match event {
+            // rust_xlsxwriter omits ht when it equals the sheet default, but
+            // row_height distinguishes an explicit size from an unset one.
+            Event::Start(ref tag) | Event::Empty(ref tag)
+                if tag.name().as_ref() == b"row" && !state.row_heights.is_empty() =>
+            {
+                let row = worksheet_row_number(tag, &mut previous).ok_or("invalid row number")?;
+                let Some(&height) = state.row_heights.get(&(sheet, row - 1)) else {
+                    continue;
+                };
+                if row_height(tag) != Some(height) {
+                    let empty = matches!(event, Event::Empty(_));
+                    let end = reader.buffer_position() as usize - if empty { 2 } else { 1 };
+                    output.push_str(&xml[copied..end - tag.len()]);
+                    output.push_str(&tag_with_attributes(
+                        tag,
+                        &[("ht", &height.to_string()), ("customHeight", "1")],
+                    )?);
+                    copied = end;
+                }
+            }
             Event::Start(ref tag) | Event::Empty(ref tag) if tag.name().as_ref() == b"c" => {
                 let reference = event_attribute(tag, b"r").ok_or("missing cell address")?;
                 let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
@@ -3487,11 +3551,12 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
         self.clears.retain(|(sheet, ..)| !sheets.contains(sheet));
     }
 
-    fn repeat_block(
-        &mut self,
-        block: &ruxcel_domain::template::TemplateBlock,
-        count: usize,
-    ) -> Result<(), String> {
+    fn repeat_block(&mut self, block: &TemplateBlock, count: usize) -> Result<(), String> {
+        self.row_attribute_sources = repeat_row_entries(
+            std::mem::take(&mut self.row_attribute_sources),
+            block,
+            count,
+        )?;
         self.patches = ruxcel_domain::template::repeat_entries(
             std::mem::take(&mut self.patches),
             block,
@@ -3524,7 +3589,11 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
             || self
                 .clears
                 .iter()
-                .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row)))
+                .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row))
+            || self
+                .row_attribute_sources
+                .keys()
+                .any(|(sheet, row)| *sheet == block.sheet && exceeds(*row)))
     }
 
     fn insert_patch(&mut self, position: (usize, usize, usize), value: CellValue) {

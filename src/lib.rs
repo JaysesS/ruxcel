@@ -3128,6 +3128,10 @@ impl Worksheet {
             .retain(|(sheet, _, _), _| *sheet != self.index);
         state
             .ooxml
+            .row_attribute_sources
+            .retain(|(sheet, _), _| *sheet != self.index);
+        state
+            .ooxml
             .clears
             .retain(|(sheet, _, _)| *sheet != self.index);
         state
@@ -3890,6 +3894,13 @@ fn insert_rows(
             .any(|(clear_sheet, clear_row, _)| {
                 *clear_sheet == sheet && *clear_row >= row && exceeds_bounds(*clear_row)
             })
+        || state
+            .ooxml
+            .row_attribute_sources
+            .keys()
+            .any(|&(index, source_row)| {
+                index == sheet && source_row >= row && exceeds_bounds(source_row)
+            })
         || state.operation_log.style_blocks.iter().any(|style| {
             let bounds = style.bounds;
             bounds.sheet == sheet && bounds.last_row >= row && exceeds_bounds(bounds.last_row)
@@ -3909,12 +3920,15 @@ fn insert_rows(
     }) {
         return Err("insert_rows: range intersects a Pivot source or output".to_owned());
     }
-    let shift = |(index, source_row, column): domain::operations::Position| {
+    let shift_row = |index, source_row| {
         if index == sheet && source_row >= row {
-            (index, source_row + count, column)
+            source_row + count
         } else {
-            (index, source_row, column)
+            source_row
         }
+    };
+    let shift = |(index, source_row, column): domain::operations::Position| {
+        (index, shift_row(index, source_row), column)
     };
     let mut patches = state
         .ooxml
@@ -3965,6 +3979,12 @@ fn insert_rows(
         state.ooxml.tables.entry(key).or_default().dirty = true;
     }
     state.ooxml.patches = patches;
+    state.ooxml.row_attribute_sources = state
+        .ooxml
+        .row_attribute_sources
+        .iter()
+        .map(|(&(index, row), &source)| ((index, shift_row(index, row)), source))
+        .collect();
     state.ooxml.clears = state.ooxml.clears.iter().copied().map(shift).collect();
     state.ooxml.template_clears = state
         .ooxml

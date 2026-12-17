@@ -250,6 +250,12 @@ pub fn patch_xlsx(
         if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
             let mut xml = xml_for_patch(contents)?;
             let mut source_links = worksheet_hyperlink_ids(&xml)?;
+            let repeated = state.ooxml.repeated_sheets.contains(&worksheet);
+            let row_attributes = if repeated && !state.ooxml.clear_sheets.contains(&worksheet) {
+                take_template_row_attributes(&mut xml)?
+            } else {
+                HashMap::new()
+            };
             let insertions = state
                 .ooxml
                 .row_insertions
@@ -266,7 +272,7 @@ pub fn patch_xlsx(
                         return false;
                     }
                     match column {
-                        None => state.ooxml.repeated_sheets.contains(&worksheet),
+                        None => repeated,
                         Some(column) => state.ooxml.template_clears.contains(&(
                             worksheet,
                             old_row + remaining,
@@ -350,6 +356,19 @@ pub fn patch_xlsx(
                         .expect("changed style has an id"),
                     state.date_1904,
                 )?;
+            }
+            for (&(sheet, row), source) in &state.ooxml.row_attribute_sources {
+                if sheet != worksheet || !repeated {
+                    continue;
+                }
+                let attributes = row_attributes
+                    .get(source)
+                    .ok_or("missing source row formatting")?;
+                let values = attributes
+                    .iter()
+                    .map(|(key, value)| (*key, value.as_str()))
+                    .collect::<Vec<_>>();
+                patch_row(&mut xml, row + 1, RowEdit::Attributes(&values))?;
             }
             patch_layout(&mut xml, worksheet, &state)?;
             patch_merges(&mut xml, worksheet, &state.merges);
@@ -1472,13 +1491,16 @@ pub(crate) fn tag_with_attributes(
 fn edit_tag_attributes(
     tag: &BytesStart<'_>,
     changes: &[(&str, &str)],
-    remove: &[&[u8]],
+    remove: &[&str],
 ) -> Result<String, String> {
     let mut updated = tag.clone();
     updated.clear_attributes();
     for attribute in tag.attributes() {
         let attribute = attribute.map_err(|error| error.to_string())?;
-        if remove.contains(&attribute.key.as_ref()) {
+        if remove
+            .iter()
+            .any(|key| key.as_bytes() == attribute.key.as_ref())
+        {
             continue;
         }
         if let Some(&(key, value)) = changes
@@ -1636,6 +1658,7 @@ fn find_cell<'a>(xml: &'a str, reference: &str) -> Result<Option<XmlCell<'a>>, S
 
 enum RowEdit<'a> {
     Cell(usize, &'a str),
+    Attributes(&'a [(&'a str, &'a str)]),
     Height(f64),
 }
 
@@ -1660,6 +1683,10 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
             let namespace = namespace_attribute(&reader, tag)?;
             row_xml = match edit {
                 RowEdit::Cell(_, cell) => format!(r#"<row r="{row}"{namespace}>{cell}</row>"#),
+                RowEdit::Attributes(attributes) => {
+                    let updated = tag_with_attributes(&BytesStart::new("row"), attributes)?;
+                    format!(r#"<{updated} r="{row}"{namespace}/>"#)
+                }
                 RowEdit::Height(height) => {
                     format!(r#"<row r="{row}"{namespace} ht="{height}" customHeight="1"></row>"#)
                 }
@@ -1685,10 +1712,12 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
             return Ok(());
         }
         match edit {
+            RowEdit::Attributes(attributes) => {
+                let updated = tag_with_attributes(tag, attributes)?;
+                xml.replace_range(start + 1..start + 1 + tag.len(), &updated);
+            }
             RowEdit::Height(height) => {
-                if event_attribute(tag, b"ht").and_then(|value| value.parse::<f64>().ok())
-                    == Some(height)
-                {
+                if row_height(tag) == Some(height) {
                     return Ok(());
                 }
                 let updated = tag_with_attributes(
@@ -1986,13 +2015,12 @@ fn inline_text(value: &str) -> String {
     )
 }
 
-// A row can have a height without any cells. Keep the row and its other metadata
-// when the rendered worksheet no longer has a height at the source position.
-fn clear_stale_row_heights(
-    xml: &mut String,
-    worksheet: usize,
-    state: &WorkbookState,
-) -> Result<(), String> {
+type RowAttributes = Vec<(&'static str, String)>;
+
+// Save the source row formatting before any insertion can discard the source
+// row. Coordinates, spans and namespace declarations belong to the XML tags.
+fn take_template_row_attributes(xml: &mut String) -> Result<HashMap<usize, RowAttributes>, String> {
+    let mut source = HashMap::new();
     let mut reader = NsReader::from_str(xml);
     let mut previous = 0;
     let mut replacements = Vec::new();
@@ -2006,17 +2034,21 @@ fn clear_stale_row_heights(
         let Some(row) = worksheet_row_number(&tag, &mut previous) else {
             continue;
         };
-        if !state.row_heights.contains_key(&(worksheet, row - 1))
-            && event_attribute(&tag, b"ht").is_some()
-        {
-            let updated = edit_tag_attributes(&tag, &[], &[b"ht", b"customHeight"])?;
-            replacements.push((start + 1..start + 1 + tag.len(), updated));
+        if !has_row_attributes(&tag) {
+            continue;
         }
+        let attributes = ROW_ATTRIBUTES
+            .iter()
+            .filter_map(|&name| event_attribute(&tag, name.as_bytes()).map(|value| (name, value)))
+            .collect::<RowAttributes>();
+        source.insert(row - 1, attributes);
+        let updated = edit_tag_attributes(&tag, &[], ROW_ATTRIBUTES)?;
+        replacements.push((start + 1..start + 1 + tag.len(), updated));
     }
     for (range, updated) in replacements.into_iter().rev() {
         xml.replace_range(range, &updated);
     }
-    Ok(())
+    Ok(source)
 }
 
 fn patch_layout(xml: &mut String, worksheet: usize, state: &PatchState<'_>) -> Result<(), String> {
@@ -2036,9 +2068,6 @@ fn patch_layout(xml: &mut String, worksheet: usize, state: &PatchState<'_>) -> R
     }
     for (index, width) in columns {
         patch_column(xml, index + 1, width)?;
-    }
-    if state.ooxml.repeated_sheets.contains(&worksheet) {
-        clear_stale_row_heights(xml, worksheet, state)?;
     }
     for ((_, row), height) in state
         .row_heights
