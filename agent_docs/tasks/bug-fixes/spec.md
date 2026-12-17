@@ -90,6 +90,7 @@ A1-адреса, функции и структурированные ссылк
 Сохранность формата столбца Table при изменении прямого Style проверяется в [64](issues/64-preserve-table-column-formats.md).
 Чтение sharedStrings без panic и потери текста проверяется в [65](issues/65-shared-strings-reader.md).
 Граница сдвига панели проверяется в [66](issues/66-insert-rows-pane-bounds.md), открытие разреженного Worksheet без аварийного завершения — в [67](issues/67-sparse-worksheet-open.md).
+Подстановка пропущенных scalar в Template проверяется в [68](issues/68-template-missing-values.md).
 Исследование [57](issues/57-range-style-materialization.md) разделяет
 промежуточное состояние Style и размер итогового XLSX. Поведение при
 выходе за границы классического ZIP требует [решения владельца](issues/57-range-style-materialization.md#q4-поведение-при-выходе-xlsx-за-границы-классического-zip).
