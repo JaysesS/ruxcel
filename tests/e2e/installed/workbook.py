@@ -747,15 +747,30 @@ def test_excel_table_round_trip() -> None:
             header_first_row=True, name="Sales", style="TableStyleMedium4"
         ),
     )
+    result = workbook.to_bytes()
+    repeated = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(repeated).worksheet("Report")
 
     # Assert
     assert table.name == "Sales"
     assert table.top_left.value == "Item"
-    with ZipFile(BytesIO(workbook.to_bytes())) as archive:
+    assert_package_relationships(result)
+    with ZipFile(BytesIO(result)) as archive:
         assert "xl/tables/table1.xml" in archive.namelist()
-        assert b'name="TableStyleMedium4"' in archive.read("xl/tables/table1.xml")
-    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
-    assert restored.table("Sales").spec.headers == ["Item", "Amount"]
+        table_xml = archive.read("xl/tables/table1.xml")
+    assert b'name="TableStyleMedium4"' in table_xml
+    definition = ElementTree.fromstring(table_xml)
+    assert definition.attrib["ref"] == "A1:B2"
+    assert definition.get("totalsRowShown") == "0"
+    assert definition.get("totalsRowCount", "0") == "0"
+    assert b"totalsRowFunction" not in table_xml
+    spec = restored.table("Sales").spec
+    assert spec.headers == ["Item", "Amount"]
+    assert spec.style == "TableStyleMedium4"
+    assert spec.totals is None
+    assert spec.range == "A1:B2"
+    assert restored.cell("A2").value == "Books"
+    assert restored.cell("B2").number == 3
     assert [table.name for table in restored.tables()] == ["Sales"]
 
     # Arrange
@@ -771,6 +786,40 @@ def test_excel_table_round_trip() -> None:
     # Assert
     with pytest.raises(ValueError):
         ruxcel.TableSpec(headers=["Name"], header_first_row=True)
+
+
+def test_excel_table_apply_spec_removes_style_and_totals() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    table = sheet.write_matrix(
+        "B2",
+        [["Units"], [42]],
+        table=ruxcel.TableSpec(
+            header_first_row=True,
+            style="TableStyleLight21",
+            totals={"Units": "max"},
+        ),
+    )
+    spec = table.spec
+    spec.style = None
+    spec.totals = None
+
+    # Act
+    table.apply_spec(spec)
+    workbook.commit()
+    result = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+
+    # Assert
+    assert table.spec.range == "B2:B3"
+    restored_spec = restored.table(table.name).spec
+    assert restored_spec.style is None
+    assert restored_spec.totals is None
+    assert restored_spec.range == "B2:B3"
+    assert restored.cell("B2").value == "Units"
+    assert restored.cell("B3").number == 42
+    assert restored.cell("B4").value == ""
 
 
 def _table_workbook(opened: bool) -> ruxcel.Workbook:
@@ -1179,7 +1228,7 @@ def _assert_stock_table_package(data: bytes, opened: bool) -> None:
     assert table.get("displayName") == "Stock"
     assert table.get("ref") == "C1:C2"
     style = table.find("{*}tableStyleInfo")
-    assert style is not None and style.get("name") == "TableStyleMedium9"
+    assert style is not None and style.get("name") == "TableStyleMedium4"
     (override,) = [item for item in types if item.get("PartName", "").startswith("/xl/tables/")]
     assert override.attrib["PartName"] == f"/{part}"
     assert override.attrib["ContentType"].endswith(".table+xml")
@@ -1212,7 +1261,7 @@ def test_excel_table_delete_preserves_neighbor(opened: bool) -> None:
     second = sheet.write_matrix(
         "C1",
         [["Units"], [42]],
-        table=ruxcel.TableSpec(header_first_row=True, name="Second", style="TableStyleMedium9"),
+        table=ruxcel.TableSpec(header_first_row=True, name="Second", style="TableStyleMedium4"),
     )
     sheet.cell("C2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
     if opened:
@@ -1226,6 +1275,7 @@ def test_excel_table_delete_preserves_neighbor(opened: bool) -> None:
 
     # Assert
     assert second.name == "Second"
+    assert second.spec.style == "TableStyleMedium4"
     assert second.top_left.value == "Units"
     _assert_deleted_table(first)
     assert sheet.cell("C2").number == 42
@@ -1249,6 +1299,11 @@ def test_excel_table_delete_preserves_neighbor(opened: bool) -> None:
     # Act
     alias.apply_spec(updated)
     workbook.commit()
+
+    # Assert
+    assert second.spec.style == "TableStyleMedium4"
+
+    # Act
     result = workbook.to_bytes()
     restored = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
 
@@ -1257,7 +1312,7 @@ def test_excel_table_delete_preserves_neighbor(opened: bool) -> None:
     assert second.top_left.value == "Count"
     assert sheet.table("Stock").spec.headers == ["Count"]
     assert [table.name for table in restored.tables()] == ["Stock"]
-    assert restored.table("Stock").spec.style == "TableStyleMedium9"
+    assert restored.table("Stock").spec.style == "TableStyleMedium4"
     assert restored.cell("C2").number == 42
     font = restored.cell("C2").style.font
     assert font is not None and font.bold is True
@@ -1347,6 +1402,7 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
     worksheet.write("B2", formula="=1", style=ruxcel.Style(font=ruxcel.Font(bold=True)))
     worksheet.write("B3", link="https://example.com")
     spec = table.spec
+    spec.style = "TableStyleDark11"
     spec.totals = {"Rank": "sum"}
     spec.sort_by = [ruxcel.SortKey("Rank")]
 
@@ -1362,10 +1418,34 @@ def test_excel_table_apply_spec_sorts_body_atomically() -> None:
     font = worksheet.cell("B3").style.font
     assert font is not None
     assert font.bold is True
+    assert table.spec.style == "TableStyleDark11"
     assert table.spec.totals == {"Rank": "sum"}
     assert table.spec.range == "A1:B5"
-    with ZipFile(BytesIO(workbook.to_bytes())) as archive:
-        assert b'totalsRowShown="1"' in archive.read("xl/tables/table1.xml")
+
+    # Act
+    result = workbook.to_bytes()
+    workbook.commit()
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert table.spec.totals == {"Rank": "sum"}
+    assert table.spec.style == "TableStyleDark11"
+    assert_package_relationships(result)
+    with ZipFile(BytesIO(result)) as archive:
+        table_xml = archive.read("xl/tables/table1.xml")
+    assert b'totalsRowShown="1"' in table_xml
+    assert b'totalsRowCount="1"' in table_xml
+    assert b'name="TableStyleDark11"' in table_xml
+    saved = restored.table("Sales").spec
+    assert saved.style == "TableStyleDark11"
+    assert saved.totals == {"Rank": "sum"}
+    assert saved.range == "A1:B5"
+    assert saved.headers == ["Rank", "Note"]
+    assert [restored.cell(f"A{row}").number for row in (2, 3, 4)] == [1, 2, 2]
+    assert restored.cell("B2").link.url == "https://example.com"
+    assert restored.cell("B3").formula.expression == "=1"
+    assert restored.cell("B4").value == "third"
+    assert restored.cell("A5").formula.expression == "=SUBTOTAL(109,[Rank])"
 
 
 def test_excel_table_sort_rejects_formula_key_without_mutation() -> None:
@@ -1418,6 +1498,7 @@ def test_opened_table_sort_moves_direct_styles_with_formula_and_link() -> None:
 
 
 def test_excel_table_writes_all_totals_functions() -> None:
+    # Arrange
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
     totals = {
@@ -1427,21 +1508,67 @@ def test_excel_table_writes_all_totals_functions() -> None:
         "Min": "min",
         "Max": "max",
     }
+
+    # Act
     table = worksheet.write_matrix(
         "A1",
         [["Sum", "Average", "Count", "Min", "Max"], [1, 2, 3, 4, 5]],
-        table=ruxcel.TableSpec(header_first_row=True, totals=totals),
+        table=ruxcel.TableSpec(header_first_row=True, totals=totals, style="TableStyleLight21"),
     )
     result = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
 
+    # Assert
+    assert table.spec.totals == totals
     assert table.spec.range == "A1:E3"
-    assert ruxcel.Workbook.open_read_bytes(result).worksheet("Report").table(
-        table.name
-    ).spec.totals == totals
+    spec = restored.table(table.name).spec
+    assert spec.totals == totals
+    assert spec.range == "A1:E3"
+    assert spec.style == "TableStyleLight21"
+    assert spec.headers == ["Sum", "Average", "Count", "Min", "Max"]
+    assert [restored.cell(f"{col}2").number for col in "ABCDE"] == [1, 2, 3, 4, 5]
+    assert_package_relationships(result)
     with ZipFile(BytesIO(result)) as archive:
         table_xml = archive.read("xl/tables/table1.xml")
+        sheet_xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    definition = ElementTree.fromstring(table_xml)
+    assert definition.attrib["ref"] == "A1:E3"
+    assert definition.attrib["totalsRowShown"] == "1"
+    assert definition.attrib["totalsRowCount"] == "1"
+    auto_filter = definition.find("{*}autoFilter")
+    assert auto_filter is not None and auto_filter.get("ref") == "A1:E2"
     for function in totals.values():
         assert f'totalsRowFunction="{function}"'.encode() in table_xml
+    assert [node.text for node in sheet_xml.findall(".//{*}row[@r='3']/{*}c/{*}f")] == [
+        "SUBTOTAL(109,[Sum])",
+        "SUBTOTAL(101,[Average])",
+        "SUBTOTAL(103,[Count])",
+        "SUBTOTAL(105,[Min])",
+        "SUBTOTAL(104,[Max])",
+    ]
+
+
+@pytest.mark.parametrize("omitted", ["totalsRowShown", "totalsRowCount"])
+def test_excel_table_reads_totals_with_one_attribute(omitted: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write_matrix(
+        "A1",
+        [["Units"], [42]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Stock", totals={"Units": "sum"}),
+    )
+    part = "xl/tables/table1.xml"
+    original = workbook.to_bytes()
+    data = _replace_zip_part(original, part, lambda xml: xml.replace(f' {omitted}="1"', ""))
+
+    # Act
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    with ZipFile(BytesIO(original)) as before, ZipFile(BytesIO(data)) as after:
+        assert before.read(part) != after.read(part)
+        assert omitted not in ElementTree.fromstring(after.read(part)).attrib
+    assert restored.table("Stock").spec.totals == {"Units": "sum"}
 
 
 def test_open_edit_marks_pivot_cache_for_refresh() -> None:

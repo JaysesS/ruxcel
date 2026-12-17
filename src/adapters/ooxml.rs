@@ -54,7 +54,11 @@ impl WorkbookCodec for OoxmlCodec {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        write_merges(write_error_cells(bytes, &errors)?, &workbook.state.merges)
+        write_merges_and_table_specs(
+            write_error_cells(bytes, &errors)?,
+            &workbook.state.merges,
+            &workbook.state.tables,
+        )
     }
     fn validate_load_limits(
         &self,
@@ -338,7 +342,7 @@ pub fn table_columns_xml(table: &TableData) -> String {
     )
 }
 
-pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String> {
+fn table_tag_bounds(xml: &str) -> Result<(usize, usize), String> {
     let start = xml
         .find("<table ")
         .ok_or_else(|| "invalid table definition".to_owned())?;
@@ -346,6 +350,11 @@ pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String
         .find('>')
         .map(|end| start + end + 1)
         .ok_or_else(|| "invalid table definition".to_owned())?;
+    Ok((start, end))
+}
+
+pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String> {
+    let (start, end) = table_tag_bounds(xml)?;
     let reference = cell_range_reference(table);
     let mut tag =
         replace_xml_attribute(&xml[start..end], "name", &xml_escape_attribute(&table.name));
@@ -378,7 +387,11 @@ pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String
         .map(|end| columns_start + end + "</tableColumns>".len())
         .ok_or_else(|| "invalid table columns".to_owned())?;
     xml.replace_range(columns_start..columns_end, &table_columns_xml(table));
-    if let Some(style) = &table.style {
+    patch_table_style(xml, table.style.as_deref())
+}
+
+fn patch_table_style(xml: &mut String, style: Option<&str>) -> Result<(), String> {
+    if let Some(style) = style {
         if let Some(style_start) = xml.find("<tableStyleInfo ") {
             let style_end = xml[style_start..]
                 .find('>')
@@ -408,6 +421,14 @@ pub fn write_merges(
     bytes: Vec<u8>,
     merges: &[ruxcel_domain::workbook::Merge],
 ) -> Result<Vec<u8>, String> {
+    write_merges_and_table_specs(bytes, merges, &[])
+}
+
+fn write_merges_and_table_specs(
+    bytes: Vec<u8>,
+    merges: &[ruxcel_domain::workbook::Merge],
+    tables: &[TableData],
+) -> Result<Vec<u8>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -426,6 +447,18 @@ pub fn write_merges(
         {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
             patch_merges(&mut xml, sheet - 1, merges);
+            contents = xml.into_bytes();
+        } else if !tables.is_empty() && name.starts_with("xl/tables/") && name.ends_with(".xml") {
+            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            let (start, end) = table_tag_bounds(&xml)?;
+            let table = xml_attribute(&xml[start..end], "displayName")
+                .and_then(|name| tables.iter().find(|table| table.name == name))
+                .ok_or_else(|| format!("unknown table in {name}"))?;
+            if table.totals.is_some() {
+                let tag = replace_xml_attribute(&xml[start..end], "totalsRowShown", "1");
+                xml.replace_range(start..end, &tag);
+            }
+            patch_table_style(&mut xml, table.style.as_deref())?;
             contents = xml.into_bytes();
         }
         output
@@ -1532,6 +1565,7 @@ pub fn read_tables(
                 .map(|(header, _)| header.clone())
                 .collect::<Vec<_>>();
             let totals = xml_attribute(table_tag, "totalsRowShown")
+                .or_else(|| xml_attribute(table_tag, "totalsRowCount"))
                 .is_some_and(|shown| shown == "1" || shown.eq_ignore_ascii_case("true"))
                 .then(|| {
                     columns
@@ -1541,11 +1575,12 @@ pub fn read_tables(
                         })
                         .collect()
                 });
+            let body_end = last_row + 1 - usize::from(totals.is_some());
             let column_formats = headers
                 .iter()
                 .enumerate()
                 .filter_map(|(offset, header)| {
-                    let formats = (first_row + 1..=last_row - usize::from(totals.is_some()))
+                    let formats = (first_row + 1..body_end)
                         .filter_map(|row| source_styles.get(&(sheet, row, first_column + offset)))
                         .map(|style| style.number_format.as_str())
                         .collect::<HashSet<_>>();
