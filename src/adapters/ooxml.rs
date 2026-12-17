@@ -3826,6 +3826,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
         // The writer omits blanks with Format::new(). Give them an explicit
         // format so write_worksheet_metadata can attach the final direct style.
         let blank_format = Format::new().set_num_format("General");
+        let link_format = Format::new().set_hyperlink();
         for &(sheet, row, column) in state.styles.keys() {
             if sheet == index
                 && matches!(
@@ -3844,13 +3845,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                 let invalid_cell = |error| cell_error(row, column, error);
                 let (row, column) = (row as u32, column as u16);
                 match value {
-                    CellValue::Text(value) => {
-                        if styled && value.is_empty() {
-                            worksheet.write_string_with_format(row, column, value, &blank_format)
-                        } else {
-                            worksheet.write_string(row, column, value)
-                        }
-                    }
+                    CellValue::Text(value) => worksheet.write_string(row, column, value),
                     CellValue::Number(value) => worksheet.write_number(row, column, *value),
                     CellValue::Boolean(value) => worksheet.write_boolean(row, column, *value),
                     CellValue::Blank => continue,
@@ -3891,6 +3886,18 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                     CellValue::Error(value) => worksheet.write_string(row, column, *value),
                 }
                 .map_err(invalid_cell)?;
+                // rust_xlsxwriter drops empty text and replaces an empty label
+                // with the URL. Reserve the cell, keeping the link relationship.
+                if is_empty_text(value) {
+                    let format = if matches!(value, CellValue::Link(_)) {
+                        &link_format
+                    } else {
+                        &blank_format
+                    };
+                    worksheet
+                        .write_blank(row, column, format)
+                        .map_err(invalid_cell)?;
+                }
             }
         }
         for table_data in state.tables.iter().filter(|table| table.sheet == index) {
@@ -4011,6 +4018,14 @@ fn patches_opened_workbook_without_python() {
     ));
 }
 
+fn is_empty_text(value: &CellValue) -> bool {
+    match value {
+        CellValue::Text(text) => text.is_empty(),
+        CellValue::Link(link) => link.display_text.as_deref() == Some(""),
+        _ => false,
+    }
+}
+
 // rust_xlsxwriter generates table and array cells after ordinary writes. Apply
 // direct styles to the final cells and preserve formula markup when typing caches.
 fn write_worksheet_metadata(
@@ -4019,7 +4034,11 @@ fn write_worksheet_metadata(
     state: &WorkbookState,
     style_ids: &CellStyleIds,
 ) -> Result<(), String> {
-    if style_ids.is_empty() && state.row_heights.is_empty() && !xml.contains("</f>") {
+    if style_ids.is_empty()
+        && state.row_heights.is_empty()
+        && !xml.contains("</f>")
+        && !state.values.values().any(is_empty_text)
+    {
         return Ok(());
     }
     // Adding a table generates SUBTOTAL after the worksheet cells are written.
@@ -4067,10 +4086,27 @@ fn write_worksheet_metadata(
                 let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
                 let empty = matches!(event, Event::Empty(_));
                 let tag_end = reader.buffer_position() as usize - if empty { 2 } else { 1 };
-                if let Some(id) = style_ids.get(&(sheet, row, column)) {
+                let position = (sheet, row, column);
+                let empty_text = if empty {
+                    state.values.get(&position).filter(|v| is_empty_text(v))
+                } else {
+                    None
+                };
+                if let Some(id) = style_ids.get(&position) {
                     output.push_str(&xml[copied..tag_end - tag.len()]);
                     output.push_str(&tag_with_attributes(tag, &[("s", &id.to_string())])?);
                     copied = tag_end;
+                } else if matches!(empty_text, Some(CellValue::Text(_))) {
+                    // The placeholder's General format would add a direct font color.
+                    output.push_str(&xml[copied..tag_end - tag.len()]);
+                    output.push_str(&format!("c r=\"{reference}\""));
+                    copied = tag_end;
+                }
+                if empty_text.is_some() {
+                    output.push_str(&xml[copied..tag_end]);
+                    output.push_str(" t=\"inlineStr\"><is><t></t></is></c>");
+                    copied = reader.buffer_position() as usize;
+                    continue;
                 }
                 cell = Some((row, column, tag_end));
             }

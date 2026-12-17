@@ -245,6 +245,65 @@ def test_worksheet_distinguishes_blank_from_empty_text() -> None:
     assert worksheet.cell("A3").type is ruxcel.CellType.EMPTY
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_worksheet_round_trips_empty_text_and_blanks(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_row("A1", ["old", "old", "old"])
+    style = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
+    sheet.range("A1:C2").set_style(style)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    text = (ruxcel.CellType.TEXT, "")
+    blank = (ruxcel.CellType.EMPTY, "")
+    expected = [
+        [text, blank, blank],
+        [text, blank, (ruxcel.CellType.TEXT, "keep")],
+        [text, blank, (ruxcel.CellType.NUMBER, "7")],
+    ]
+
+    def values(report: ruxcel.Worksheet) -> list[list[tuple[ruxcel.CellType, str]]]:
+        rows = [[report.cell(f"{column}{row}") for column in "ABC"] for row in (1, 2, 3)]
+        return [[(cell.type, cell.value) for cell in row] for row in rows]
+
+    # Act
+    sheet.write("A1", text="")
+    sheet.write("B1", blank=True)
+    sheet.write("C1", text=None)
+    sheet.write("D1", formula=ruxcel.Formula('=""', ""))
+    sheet.write_matrix("A2", [["", None, "keep"]])
+    sheet.write_row("A3", ["", None, 7])
+    pending = values(sheet)
+    workbook.commit()
+    saved = workbook.to_bytes()
+    repeated = workbook.to_bytes()
+    resaved = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    assert pending == values(sheet) == expected
+    for data in saved, repeated, resaved:
+        assert_package_relationships(data)
+        assert _xml_report_text(data) == {"A1": "", "A2": "", "C2": "keep", "A3": ""}
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        assert values(restored) == expected
+        plain_font = restored.cell("A3").style.font
+        assert plain_font is not None and plain_font.color is None
+        assert restored.cell("D1").formula.cached_value == ""
+        formats = _xml_values_formats_and_bold(data)
+        for address in "A1", "B1", "C1", "A2", "B2":
+            assert formats[address][1:] == ("0.000", True)
+            direct = restored.cell(address).style
+            assert direct.number_format == "0.000"
+            assert direct.font is not None and direct.font.bold
+        with ruxcel.scan_batches(
+            data, sheet="Report", config=ruxcel.BatchConfig(end_column="C")
+        ) as batches:
+            rows = [row for batch in batches for row in batch.rows]
+        assert [[(cell.type, cell.value) for cell in row] for row in rows] == expected
+
+
 def test_worksheet_writes_dates_and_datetimes() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -5394,6 +5453,26 @@ def test_template_renders_only_original_formula_placeholders(opened: bool) -> No
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_template_adjacent_missing_values_render_empty_text(opened: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("A1", text="{{ root.x }}{{ root.y }}")
+    sheet.write("B1", text="keep")
+    template = _report_template(source, opened)
+
+    # Act
+    rendered = template.render({"x": None, "y": None})
+    data, stages = _report_round_trip(rendered, "A1")
+
+    # Assert
+    for cells in stages:
+        assert cells["A1"] == _TemplateCell(ruxcel.CellType.TEXT, "")
+    assert_package_relationships(data)
+    assert _xml_report_text(data) == {"A1": "", "B1": "keep"}
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 def test_template_missing_scalar_preserves_blank_and_formula_style(
     opened: bool,
     missing_scalar: Hashable | None,
@@ -6458,6 +6537,49 @@ def test_link_round_trip(tmp_path: Path, edited: bool, url: str, label: str | No
     )
     for output in (data, repeated):
         assert _link_xml(output) == {"A1": expected}
+
+
+@pytest.mark.parametrize("metadata", [False, True])
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_link_distinguishes_empty_and_missing_labels(opened: bool, metadata: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text="old")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = workbook.worksheet("Report")
+    url = "https://example.com/doc#section"
+    labels = {"A1": "", "B1": "Details", "C1": None}
+    config = ruxcel.BatchConfig(end_column="C", metadata=metadata)
+
+    # Act
+    for address, label in labels.items():
+        report.write(address, link=ruxcel.Link(url, label))
+    data = workbook.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(data).to_bytes()
+
+    # Assert
+    for output in data, repeated:
+        target = (url, None) if opened else ("https://example.com/doc", "section")
+        assert _link_xml(output) == dict.fromkeys(labels, target)
+        assert _xml_report_text(output) == {"A1": "", "B1": "Details", "C1": url}
+        restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+        default_font = restored.cell("C1").style.font
+        assert default_font is not None
+        with ruxcel.scan_batches(output, sheet="Report", config=config) as batches:
+            row = next(batches).rows[0]
+        for (address, label), streamed in zip(labels.items(), row, strict=True):
+            cell = restored.cell(address)
+            assert cell.type is ruxcel.CellType.LINK
+            assert cell.value == url and cell.link.display_text == label
+            font = cell.style.font
+            assert font is not None and font.underline == default_font.underline
+            if metadata:
+                assert streamed.type is ruxcel.CellType.LINK
+                assert streamed.value == url and streamed.link.display_text == label
+            else:
+                assert streamed.type is ruxcel.CellType.TEXT
+                assert streamed.value == (url if label is None else label)
 
 
 @pytest.mark.parametrize("metadata", [False, True])
