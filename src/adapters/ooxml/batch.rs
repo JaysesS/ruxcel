@@ -106,7 +106,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                         kind: xml_event_attribute(&event, b"t"),
                         style: xml_event_attribute(&event, b"s")
                             .and_then(|value| value.parse().ok()),
-                        value: String::new(),
+                        value: None,
                         formula: None,
                     });
                 }
@@ -118,6 +118,9 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 }
                 b"v" | b"t" => {
                     text_target = Some(event.local_name().as_ref().to_vec());
+                    if let Some(cell) = &mut current_cell {
+                        cell.value.get_or_insert_default();
+                    }
                 }
                 _ => {}
             },
@@ -136,6 +139,11 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
             Event::Empty(event) if event.local_name().as_ref() == b"f" => {
                 if let Some(cell) = &mut current_cell {
                     cell.formula = Some(formula_xml(&event));
+                }
+            }
+            Event::Empty(event) if event.local_name().as_ref() == b"v" => {
+                if let Some(cell) = &mut current_cell {
+                    cell.value = Some(String::new());
                 }
             }
             Event::End(event) => match event.local_name().as_ref() {
@@ -231,7 +239,7 @@ struct XmlCell {
     column: usize,
     kind: Option<String>,
     style: Option<usize>,
-    value: String,
+    value: Option<String>,
     formula: Option<FormulaXml>,
 }
 
@@ -241,8 +249,8 @@ impl XmlCell {
             if let Some(formula) = &mut self.formula {
                 formula.expression.push_str(text);
             }
-        } else {
-            self.value.push_str(text);
+        } else if let Some(value) = &mut self.value {
+            value.push_str(text);
         }
     }
 }
@@ -336,10 +344,6 @@ fn xml_batch_cell(
     date_styles: &HashMap<usize, bool>,
     date_1904: bool,
 ) -> Result<(usize, BatchCellData), String> {
-    let cached_value = cell
-        .formula
-        .as_ref()
-        .and_then(|_| (!cell.value.is_empty()).then(|| cell.value.clone()));
     if let Some(formula) = cell.formula {
         if formula.expression.is_empty() {
             return Err("scan_batches: empty formula".to_owned());
@@ -354,7 +358,7 @@ fn xml_batch_cell(
                 date: None,
                 datetime: None,
                 formula: Some(formula),
-                cached_value,
+                cached_value: cell.value,
                 link: None,
                 error: None,
                 kind: "FORMULA",
@@ -362,7 +366,7 @@ fn xml_batch_cell(
         ));
     }
     let kind = cell.kind.as_deref().unwrap_or_default();
-    let value = cell.value;
+    let value = cell.value.unwrap_or_default();
     let result = match kind {
         "s" => BatchCellData {
             value: shared_strings

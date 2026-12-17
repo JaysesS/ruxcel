@@ -7636,6 +7636,71 @@ def test_scan_batches_resolves_shared_anchor_outside_selected_columns() -> None:
     assert complete[0].rows[0][1].formula == "=D1"
 
 
+@pytest.mark.parametrize("from_path", [False, True], ids=["bytes", "path"])
+@pytest.mark.parametrize("metadata", [False, True])
+def test_scan_batches_distinguishes_empty_formula_cache(
+    tmp_path: Path,
+    from_path: bool,
+    metadata: bool,
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    xml = (
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<sheetData><row r="1">'
+        '<c r="A1" t="str"><f>""</f></c>'
+        '<c r="B1" t="str"><f>""</f><v></v></c>'
+        '<c r="C1"><f>1-1</f><v>0</v></c>'
+        '<c r="D1" t="b"><f>FALSE()</f><v>0</v></c>'
+        '<c r="E1" t="str"><f t="shared" ref="E1:G1" si="0">J1</f><v/></c>'
+        '<c r="F1" t="str"><f t="shared" si="0"/></c>'
+        '<c r="G1" t="str"><f t="shared" si="0"/><v/></c>'
+        '<c r="H1"><f>1+2</f><v/></c>'
+        '<c r="I1"><f>1+2</f><v></v></c>'
+        "</row></sheetData></worksheet>"
+    )
+    data = _replace_sheet_xml(workbook.to_bytes(), lambda _: xml)
+    path = tmp_path / "report.xlsx"
+    if from_path:
+        path.write_bytes(data)
+    source = path if from_path else data
+    config = ruxcel.BatchConfig(end_column="I", metadata=metadata)
+
+    # Act
+    original = (
+        ruxcel.Workbook.open_read(path) if from_path else ruxcel.Workbook.open_read_bytes(data)
+    )
+    with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
+        row = next(batches).rows[0]
+
+    # Assert
+    assert_package_relationships(data)
+    sheet = original.worksheet("Report")
+    expected = [
+        ("A1", None, None),
+        ("B1", "", ""),
+        ("C1", 0.0, "0"),
+        ("D1", False, "0"),
+        ("E1", "", ""),
+        ("F1", None, None),
+        ("G1", "", ""),
+        ("H1", "", ""),
+        ("I1", "", ""),
+    ]
+    for cell, (address, value, text) in zip(row, expected, strict=True):
+        formula = sheet.cell(address).formula
+        assert cell.formula == formula.expression
+        assert type(formula.cached_value) is type(value)
+        assert formula.cached_value == value
+        assert cell.has_cached_value is formula.has_cached_value is (text is not None)
+        if text is None:
+            with pytest.raises(TypeError):
+                _ = cell.cached_value
+        else:
+            assert cell.cached_value == text
+
+
 def test_scan_batches_reads_formula_and_closes_early() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
