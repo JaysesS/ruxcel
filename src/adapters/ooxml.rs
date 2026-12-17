@@ -119,6 +119,7 @@ pub struct OoxmlMetadata {
     pub tables: HashMap<(usize, String), TableMetadata>,
     pub deleted_tables: Vec<DeletedTable>,
     pub template_clears: HashSet<(usize, usize, usize)>,
+    pub(crate) repeated_sheets: HashSet<usize>,
 }
 
 impl ruxcel_application::table_sort_service::TableSortMetadata for OoxmlMetadata {
@@ -3472,6 +3473,7 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
     }
 
     fn prepare_template(&mut self, state: &mut WorkbookState, sheets: &HashSet<usize>) {
+        self.repeated_sheets.extend(sheets);
         self.template_clears.extend(
             state
                 .values

@@ -4867,6 +4867,82 @@ def test_template_moves_source_style_only_with_its_value(
     }
 
 
+def _assert_template_row_heights(data: bytes, expected: dict[int, int]) -> None:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    rows = xml.findall("{*}sheetData/{*}row")
+    numbers = [int(row.attrib["r"]) for row in rows]
+    assert numbers == sorted(set(numbers))
+    assert all(1 <= row <= 1_048_576 for row in numbers)
+    assert {
+        int(row.attrib["r"]): (row.get("ht"), row.get("customHeight"))
+        for row in rows
+        if "ht" in row.attrib or "customHeight" in row.attrib
+    } == {row: (str(height), "1") for row, height in expected.items()}
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("count", "heights", "neighbor"),
+    [(0, {5: 27}, 4), (1, {1: 21, 6: 27}, 5), (4, {1: 21, 2: 21, 3: 21, 4: 21, 9: 27}, 8)],
+    ids=["empty", "shrink", "expand"],
+)
+def test_template_moves_row_heights(
+    opened: bool, count: int, heights: dict[int, int], neighbor: int
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.set_row_height(2, 21)
+    sheet.set_row_height(8, 27)
+    sheet.write("B7", number=4, style=ruxcel.Style(number_format="0.000"))
+    source.add_worksheet("Other").set_row_height(8, 33)
+    if opened:
+        data = _replace_sheet_xml(
+            source.to_bytes(),
+            lambda xml: _prefixed_sheet(xml.replace('<row r="8"', '<row outlineLevel="1" r="8"')),
+        )
+        source = ruxcel.Workbook.open_edit_bytes(data)
+        sheet = source.worksheet("Report")
+    sheet.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+
+    # Act
+    rendered = ruxcel.Template.compile(source).render({"items": [{"name": "Ada"}] * count})
+    report = rendered.worksheet("Report")
+    before = [report.row_height(row) for row in range(1, 11)]
+    saved = rendered.to_bytes()
+    report.insert_rows(1)
+    inserted = rendered.to_bytes()
+    rendered.commit()
+    repeated = rendered.to_bytes()
+
+    # Assert
+    shifted = {row + 1: height for row, height in heights.items()}
+    assert before == [heights.get(row) for row in range(1, 11)]
+    assert [report.row_height(row) for row in range(1, 11)] == [
+        shifted.get(row) for row in range(1, 11)
+    ]
+    for data, expected, moved in (
+        (saved, heights, neighbor),
+        (inserted, shifted, neighbor + 1),
+        (repeated, shifted, neighbor + 1),
+    ):
+        _assert_template_row_heights(data, expected)
+        restored = ruxcel.Workbook.open_read_bytes(data)
+        result = restored.worksheet("Report")
+        assert [result.row_height(row) for row in range(1, 11)] == [
+            expected.get(row) for row in range(1, 11)
+        ]
+        assert _number_and_format(result.cell(f"B{moved}")) == (4, "0.000")
+        assert restored.worksheet("Other").row_height(8) == 33
+        if opened:
+            with ZipFile(BytesIO(data)) as archive:
+                xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            (outlined,) = xml.findall("{*}sheetData/{*}row[@outlineLevel='1']")
+            assert "ht" not in outlined.attrib and "customHeight" not in outlined.attrib
+
+
 @pytest.mark.parametrize("address", ["B1", "B2", "B8"], ids=["marker", "body", "below"])
 def test_template_clears_old_cells_before_moving_rows(address: str) -> None:
     # Arrange
@@ -4934,6 +5010,32 @@ def test_template_repeats_style_applied_after_clear(commit: bool) -> None:
     assert_package_relationships(output)
     cells = _xml_values_formats_and_bold(output)
     assert cells["B1"] == cells["B2"] == (None, None, True)
+
+
+@pytest.mark.parametrize("final_row", [1_048_575, 1_048_576])
+def test_template_moves_empty_last_row_height(final_row: int) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").set_row_height(8, 27)
+    sparse = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('<row r="8"', '<row r="1048576"')
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(sparse)
+    sheet = edited.worksheet("Report")
+    sheet.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+
+    # Act
+    rendered = ruxcel.Template.compile(edited).render({"items": [{"name": "Ada"}]})
+    report = rendered.worksheet("Report")
+    report.insert_rows(1)
+    if final_row == 1_048_576:
+        rendered.commit()
+        report.insert_rows(1)
+    outputs = rendered.to_bytes(), rendered.to_bytes()
+
+    # Assert
+    for data in outputs:
+        _assert_template_row_heights(data, {final_row: 27})
 
 
 @pytest.mark.parametrize("final_row", [1_048_575, 1_048_576])

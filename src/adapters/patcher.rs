@@ -256,18 +256,22 @@ pub fn patch_xlsx(
                 .filter(|(sheet, ..)| *sheet == worksheet);
             let mut remaining: usize = insertions.clone().map(|(_, _, count)| count).sum();
             for &(_, row, count) in insertions {
-                // A shortened template can free the last row. Its old XML must
-                // disappear before an out-of-bounds reference becomes unparseable.
-                // All remaining insertions precede such a row.
+                // A shortened template can free the last row, even if it had
+                // only a height and no cell to clear. The rendered rows have
+                // already passed bounds checks. All remaining inserts precede
+                // the discarded source row.
                 insert_xml_rows(&mut xml, row, count, |old_row, column| {
-                    old_row >= MAX_ROWS - count
-                        && state.ooxml.template_clears.iter().any(
-                            |&(sheet, cleared_row, cleared_column)| {
-                                sheet == worksheet
-                                    && cleared_row == old_row + remaining
-                                    && column.is_none_or(|col| col == cleared_column)
-                            },
-                        )
+                    if old_row < MAX_ROWS - count {
+                        return false;
+                    }
+                    match column {
+                        None => state.ooxml.repeated_sheets.contains(&worksheet),
+                        Some(column) => state.ooxml.template_clears.contains(&(
+                            worksheet,
+                            old_row + remaining,
+                            column,
+                        )),
+                    }
                 })?;
                 remaining -= count;
             }
@@ -1440,10 +1444,21 @@ pub(crate) fn tag_with_attributes(
     tag: &BytesStart<'_>,
     changes: &[(&str, &str)],
 ) -> Result<String, String> {
+    edit_tag_attributes(tag, changes, &[])
+}
+
+fn edit_tag_attributes(
+    tag: &BytesStart<'_>,
+    changes: &[(&str, &str)],
+    remove: &[&[u8]],
+) -> Result<String, String> {
     let mut updated = tag.clone();
     updated.clear_attributes();
     for attribute in tag.attributes() {
         let attribute = attribute.map_err(|error| error.to_string())?;
+        if remove.contains(&attribute.key.as_ref()) {
+            continue;
+        }
         if let Some(&(key, value)) = changes
             .iter()
             .find(|(key, _)| attribute.key.as_ref() == key.as_bytes())
@@ -1949,6 +1964,39 @@ fn inline_text(value: &str) -> String {
     )
 }
 
+// A row can have a height without any cells. Keep the row and its other metadata
+// when the rendered worksheet no longer has a height at the source position.
+fn clear_stale_row_heights(
+    xml: &mut String,
+    worksheet: usize,
+    state: &WorkbookState,
+) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    let mut previous = 0;
+    let mut replacements = Vec::new();
+    loop {
+        let (start, event) = next_worksheet_tag(&mut reader)?;
+        let tag = match event {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"row" => tag,
+            Event::Eof => break,
+            _ => continue,
+        };
+        let Some(row) = worksheet_row_number(&tag, &mut previous) else {
+            continue;
+        };
+        if !state.row_heights.contains_key(&(worksheet, row - 1))
+            && event_attribute(&tag, b"ht").is_some()
+        {
+            let updated = edit_tag_attributes(&tag, &[], &[b"ht", b"customHeight"])?;
+            replacements.push((start + 1..start + 1 + tag.len(), updated));
+        }
+    }
+    for (range, updated) in replacements.into_iter().rev() {
+        xml.replace_range(range, &updated);
+    }
+    Ok(())
+}
+
 fn patch_layout(xml: &mut String, worksheet: usize, state: &PatchState<'_>) -> Result<(), String> {
     let clear = state.ooxml.clear_sheets.contains(&worksheet);
     let mut columns = state
@@ -1966,6 +2014,9 @@ fn patch_layout(xml: &mut String, worksheet: usize, state: &PatchState<'_>) -> R
     }
     for (index, width) in columns {
         patch_column(xml, index + 1, width)?;
+    }
+    if state.ooxml.repeated_sheets.contains(&worksheet) {
+        clear_stale_row_heights(xml, worksheet, state)?;
     }
     for ((_, row), height) in state
         .row_heights
