@@ -32,7 +32,7 @@
 - [40. Сохранить полный прямой Style и оформление пустых ячеек](issues/40-full-style-serialization.md) — resolved. Подтверждена сериализация полного Style, включая Blank, форматы и оформление после очистки и merge (`6cb74cc`).
 - [41. Сохранить тип и отсутствие cache Formula при записи](issues/41-formula-cache-writer.md) — resolved. В XML новой и редактируемой книги сохранены типы и отсутствие cache, в том числе у SUBTOTAL (`389ad9a`).
 - [42. Отличать пустой текст от Blank после сохранения](issues/42-empty-text-round-trip.md) — resolved. Проверены пустой текст, Blank, подпись Link, сохранность Style и результаты Template в обоих режимах записи (`183a0dd`).
-- [43. Сохранить тип DATETIME для полуночи с форматом даты и времени](issues/43-midnight-datetime.md) — ready-for-agent.
+- [43. Сохранить тип DATETIME для полуночи с форматом даты и времени](issues/43-midnight-datetime.md) — resolved. Проверены полночь, обе эпохи, выбор секции для нуля и сохранность времени после сортировки (`77eb551`).
 - [44. Записать данные в пустой лист открытой Workbook](issues/44-self-closing-sheet-data.md) — resolved. Проверены первая запись, очистка и перезапись, сохранность соседних ссылок и атрибутов строк и колонок (`832c983`).
 - [45. Защитить источник Pivot после переименования Table](issues/45-pivot-source-after-rename.md) — ready-for-agent.
 - [46. Разрешать абсолютные пути Worksheet в relationships](issues/46-absolute-package-targets.md) — resolved. Оба reader и patch используют проверенные пути листов, проверены идентификаторы, глубина XML и система дат (`dd51496`).

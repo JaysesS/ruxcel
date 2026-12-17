@@ -1,7 +1,7 @@
 # 43. Сохранить тип DATETIME для полуночи с форматом даты и времени
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
