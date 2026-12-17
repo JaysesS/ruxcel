@@ -704,6 +704,7 @@ def test_insert_rows_updates_a1_references() -> None:
         ("Data", "Items", "=SUM(Items[Amount])+Data!A2", "=SUM(Items[Amount])+Data!A3"),
         ("Data", "Items", "=SUM(Items[[#Data],[Q2]])+A2", "=SUM(Items[[#Data],[Q2]])+A3"),
         ("Лист", "Items", "='Лист'!A2", "='Лист'!A3"),
+        ("Лист", "Items", "='лист'!A2", "='лист'!A3"),
         ("Data", "Items", "=Data!$A$2:$B4", "=Data!$A$3:$B5"),
         ("Data", "Items", "=A2+Data!A2+'A2+Data'!A2", "=A3+Data!A3+'A2+Data'!A2"),
         ("Data", "Items", "=SUM('Data'!$A$2:'Data'!$B$4)", "=SUM('Data'!$A$3:'Data'!$B$5)"),
@@ -750,6 +751,44 @@ def test_insert_rows_shifts_only_a1_references(
     with ZipFile(BytesIO(output)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         assert xml.findtext(".//{*}c[@r='B1']/{*}f") == expected[1:]
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("Straße", "='Straße'!A3+'Strasse'!A2+'STRASSE'!A2"),
+        ("Strasse", "='Straße'!A2+'Strasse'!A3+'STRASSE'!A3"),
+    ],
+)
+def test_insert_rows_distinguishes_case_folded_sheets(
+    opened: bool,
+    target: str,
+    expected: str,
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Straße").write("A2", number=10)
+    workbook.add_worksheet("Strasse").write("A2", number=20)
+    other = workbook.add_worksheet("Other")
+    other.write("C1", formula="='Straße'!A2+'Strasse'!A2+'STRASSE'!A2")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    workbook.commit()
+
+    # Act
+    workbook.worksheet(target).insert_rows(2)
+    shifted = workbook.worksheet("Other").cell("C1").formula.expression
+    output = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    assert shifted == expected
+    assert reopened.worksheet("Other").cell("C1").formula.expression == expected
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet3.xml"))
+    assert xml.findtext(".//{*}c[@r='C1']/{*}f") == expected[1:]
 
 
 @pytest.mark.parametrize("name", ["A1048577", "A0"])
@@ -2706,14 +2745,63 @@ def test_template_repeats_rows() -> None:
         ruxcel.Template.compile(formula_source).render({"items": [{"name": "Ada"}]})
 
 
-def _workbook_with_repeating_rows(sheet: str) -> ruxcel.Workbook:
-    source = ruxcel.Workbook.new()
-    data = source.add_worksheet(sheet)
+def _write_repeating_rows(data: ruxcel.Worksheet) -> None:
     data.write("A3", text="{{#items}}")
     data.write("A4", text="{{ item.name }}")
     data.write("A5", text="{{/items}}")
+
+
+def _workbook_with_repeating_rows(sheet: str) -> ruxcel.Workbook:
+    source = ruxcel.Workbook.new()
+    _write_repeating_rows(source.add_worksheet(sheet))
     source.add_worksheet("Other")
     return source
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("block", "unsafe", "safe"),
+    [
+        ("Straße", "Straße", "Strasse"),
+        ("Straße", "Straße", "STRASSE"),
+        ("Strasse", "Strasse", "Straße"),
+        ("Strasse", "STRASSE", "Straße"),
+    ],
+)
+def test_template_distinguishes_case_folded_sheets(
+    opened: bool,
+    block: str,
+    unsafe: str,
+    safe: str,
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Straße").write("A1", number=10)
+    source.add_worksheet("Strasse").write("A1", number=20)
+    _write_repeating_rows(source.worksheet(block))
+    source.add_worksheet("Other").write("C1", text="{{ root.formula }}")
+    if opened:
+        source = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    template = ruxcel.Template.compile(source)
+    items = [{"name": "Ada"}]
+    allowed = f"=SUM('{safe}'!A1:A7)"
+
+    # Act
+    with pytest.raises(ValueError, match=rf"Template\.render.*{block}!3:5"):
+        template.render({"items": items, "formula": ruxcel.Formula(f"=SUM('{unsafe}'!A1:A7)")})
+    rendered = template.render({"items": items, "formula": ruxcel.Formula(allowed)})
+    output = rendered.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    assert rendered.worksheet(block).cell("A3").value == "Ada"
+    assert rendered.worksheet("Other").cell("C1").formula.expression == allowed
+    assert reopened.worksheet(block).cell("A3").value == "Ada"
+    assert reopened.worksheet("Other").cell("C1").formula.expression == allowed
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet3.xml"))
+    assert xml.findtext(".//{*}c[@r='C1']/{*}f") == allowed[1:]
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])

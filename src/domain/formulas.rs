@@ -185,10 +185,10 @@ fn next_reference<'a>(
                 sheet
             });
             if matches!(usage, ReferenceUse::InsertRows)
-                && sheet.is_some_and(|name| name.contains('['))
+                && sheet.is_some_and(|name| !worksheets.iter().any(|local| local == name))
             {
                 return Err(DomainError::new(
-                    "insert_rows: external workbook references are not supported",
+                    "insert_rows: external or ambiguous sheet reference",
                 ));
             }
             let first_sheet = match usage {
@@ -515,10 +515,28 @@ fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&
     } else {
         raw
     };
-    worksheets
+    if let Some(worksheet) = worksheets
         .iter()
-        .find(|worksheet| UniCase::unicode(worksheet.as_str()) == UniCase::unicode(name))
-        .map(|worksheet| (prefix, worksheet.as_str()))
+        .find(|worksheet| *worksheet == name)
+        .or_else(|| {
+            worksheets
+                .iter()
+                .find(|worksheet| worksheet.eq_ignore_ascii_case(name))
+        })
+    {
+        return Some((prefix, worksheet.as_str()));
+    }
+    let mut matches = worksheets
+        .iter()
+        .filter(|worksheet| UniCase::unicode(worksheet.as_str()) == UniCase::unicode(name));
+    let first = matches.next()?;
+    // Keep an ambiguous qualifier so Template cannot mistake it for a local reference.
+    let sheet = if matches.next().is_none() {
+        first.as_str()
+    } else {
+        raw
+    };
+    Some((prefix, sheet))
 }
 
 fn a1_reference(bytes: &[u8], start: usize) -> Option<Range<usize>> {
@@ -564,6 +582,27 @@ fn a1_reference(bytes: &[u8], start: usize) -> Option<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::{references_rows, shift_rows, translate_relative, TemplateBlock};
+
+    #[test]
+    fn resolves_exact_cyrillic_sheet_names_without_guessing_an_ambiguous_match() {
+        let sheets = ["Лист".into(), "лист".into(), "Other".into()];
+        let block = TemplateBlock {
+            sheet: 1,
+            first_row: 2,
+            last_row: 4,
+            name: "items".into(),
+        };
+        let intersects = |formula, sheet| references_rows(formula, sheet, &block, &sheets, &[]);
+        let shift = |formula, target| shift_rows(formula, "Other", target, 1, 1, &sheets, &[]);
+
+        assert!(intersects("=SUM('лист'!A1:A7)", 2));
+        assert!(!intersects("=SUM('Лист'!A1:A7)", 2));
+        assert!(!intersects("=SUM('ЛИСТ'!A1:A7)", 1));
+        assert!(shift("='ЛИСТ'!A2", "Лист").is_err());
+        let formula = "='Лист'!A2+'лист'!A2";
+        assert_eq!(shift(formula, "Лист").unwrap(), "='Лист'!A3+'лист'!A2");
+        assert_eq!(shift(formula, "лист").unwrap(), "='Лист'!A2+'лист'!A3");
+    }
 
     #[test]
     fn template_checks_each_qualified_endpoint_and_only_spans_a_single_sheet() {
