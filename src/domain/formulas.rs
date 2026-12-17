@@ -70,10 +70,7 @@ pub fn shift_rows(
             output.push_str(&formula[copied..digits.start]);
             copied = digits.end;
             let number = &formula[digits];
-            let row = number
-                .parse::<usize>()
-                .ok()
-                .filter(|row| (1..=MAX_ROWS).contains(row))
+            let row = worksheet_row(number)
                 .ok_or_else(|| DomainError::new("insert_rows: invalid A1 reference"))?;
             if sheet.eq_ignore_ascii_case(target_sheet) && row > inserted_row {
                 let shifted = row
@@ -90,6 +87,13 @@ pub fn shift_rows(
     }
     output.push_str(&formula[copied..]);
     Ok(output)
+}
+
+fn worksheet_row(digits: &str) -> Option<usize> {
+    digits
+        .parse()
+        .ok()
+        .filter(|row| (1..=MAX_ROWS).contains(row))
 }
 
 // Byte ranges of the row digits. Both ends of a range share its sheet qualifier.
@@ -148,6 +152,19 @@ fn next_reference<'a>(
             });
             if let Some(first) = a1_reference(bytes, index) {
                 let suffix = formula[first.end..].trim_start();
+                // A bare name outside the grid can refer to an entire Excel Table.
+                let token = &formula[index..first.end];
+                if sheet.is_none()
+                    && !suffix.starts_with(':')
+                    && !token.contains('$')
+                    && worksheet_row(&formula[first.clone()]).is_none()
+                    && tables
+                        .iter()
+                        .any(|table| table.name.eq_ignore_ascii_case(token))
+                {
+                    index = first.end;
+                    continue;
+                }
                 let last = if let Some(after_colon) = suffix.strip_prefix(':') {
                     let endpoint = after_colon.trim_start();
                     let mut start = formula.len() - endpoint.len();
@@ -223,11 +240,7 @@ fn is_r1c1_reference(text: &str, tables: &[TableData]) -> bool {
     let Some((row, col)) = name[1..].split_once(['C', 'c']) else {
         return false;
     };
-    if !row.is_empty()
-        && !row
-            .parse::<usize>()
-            .is_ok_and(|n| (1..=MAX_ROWS).contains(&n))
-    {
+    if !row.is_empty() && worksheet_row(row).is_none() {
         return false;
     }
     if let Some((header, _)) = suffix.strip_prefix('[').and_then(|s| s.split_once(']')) {

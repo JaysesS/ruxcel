@@ -51,6 +51,11 @@ Excel Table и строковые литералы остаются неизме
 `$B$0`, `$B$1048577` в диапазоне, включая другой лист. Не подменять
 проверку текущего адреса проверкой только сдвинутого.
 
+Второе ревью `794fe77`. Имя существующей Table вне сетки Excel
+может быть ссылкой на всю Table, без выделения столбца. На Report
+формула `=SUM(A1048577)+Data!A2` при вставке второй строки Data
+должна стать `=SUM(A1048577)+Data!A3` при наличии Table A1048577.
+
 ## Answer
 
 На установленной сборке воспроизведены четыре ошибки из таблицы. Контрольный
@@ -71,8 +76,14 @@ Workbook. Ошибка прямого `insert_rows` указывает лист 
 разбор сверяет имя Table и заголовок `-1` с Workbook. Без такой колонки
 вставка отклоняется. После отказа проверены связи пакета и XML обеих формул.
 
+После второго ревью на установленной сборке воспроизведён отказ при ссылке
+на всю Table с именем `A1048577` или `A0`. Разбор сохраняет такое имя
+при совпадении с существующей Table и сдвигает соседнюю ссылку `Data!A2`.
+Отдельно проверены отказы для `$B$0` и `$B$1048577` даже при наличии
+Table `B0` и `B1048577`, а также для границ диапазона и неполного совпадения имени.
+
 - `bash target/ruxcel-rebuild.sh`, затем
-  `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or shared_formula or add_table'` — 45 passed.
+  `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or shared_formula or add_table'` — 53 passed.
 - `cargo test --locked --offline --manifest-path src/domain/Cargo.toml formulas::tests` — 5 passed.
 - Форматирование Rust, корневой `cargo clippy --locked --offline --all-targets -- -D warnings`
   и `uv run mypy scripts/*.py` прошли. Отдельный Clippy для domain по-прежнему

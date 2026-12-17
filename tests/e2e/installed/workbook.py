@@ -752,6 +752,39 @@ def test_insert_rows_shifts_only_a1_references(
         assert xml.findtext(".//{*}c[@r='B1']/{*}f") == expected[1:]
 
 
+@pytest.mark.parametrize("name", ["A1048577", "A0"])
+def test_insert_rows_preserves_whole_table_reference_outside_a1_grid(name: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    data = workbook.add_worksheet("Data")
+    report = workbook.add_worksheet("Report")
+    report.write_matrix(
+        "A3",
+        [["Amount"], [10]],
+        table=ruxcel.TableSpec(header_first_row=True, name=name),
+    )
+    report.write("A1", formula=f"=SUM({name})+Data!A2")
+    data.write("A2", number=42)
+    workbook.commit()
+
+    # Act
+    data.insert_rows(2)
+    shifted = report.cell("A1").formula.expression
+    output = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    expected = f"=SUM({name})+Data!A3"
+    assert shifted == expected
+    assert reopened.worksheet("Report").cell("A1").formula.expression == expected
+    assert reopened.worksheet("Report").table(name).top_left.value == "Amount"
+    assert reopened.worksheet("Data").cell("A3").number == 42
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        assert xml.findtext(".//{*}c[@r='A1']/{*}f") == expected[1:]
+
+
 def test_open_edit_insert_rows_updates_ooxml() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
