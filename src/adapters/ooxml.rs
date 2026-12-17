@@ -385,6 +385,10 @@ pub fn xml_escape_attribute(value: &str) -> String {
 }
 
 pub fn table_xml(table: &TableData, id: usize) -> String {
+    table_xml_in_namespace(table, id, MAIN_NS)
+}
+
+pub(crate) fn table_xml_in_namespace(table: &TableData, id: usize, main_ns: &str) -> String {
     let reference = cell_range_reference(table);
     let columns = table_columns_xml(table);
     let totals = if table.totals.is_some() {
@@ -399,7 +403,7 @@ pub fn table_xml(table: &TableData, id: usize) -> String {
         )
     });
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><table xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" id=\"{id}\" name=\"{}\" displayName=\"{}\" ref=\"{reference}\"{totals}><autoFilter ref=\"{reference}\"/>{columns}{style}</table>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><table xmlns=\"{main_ns}\" id=\"{id}\" name=\"{}\" displayName=\"{}\" ref=\"{reference}\"{totals}><autoFilter ref=\"{reference}\"/>{columns}{style}</table>",
         xml_escape_attribute(&table.name),
         xml_escape_attribute(&table.name),
     )
@@ -935,6 +939,16 @@ pub(crate) fn next_relationship_tag<'a>(
     next_xml_tag(reader, RELATIONSHIP_NAMESPACES, |name| {
         matches!(name, b"Relationships" | b"Relationship")
     })
+}
+
+pub(crate) fn next_content_type_tag<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+) -> Result<(usize, Event<'a>), String> {
+    next_xml_tag(
+        reader,
+        &[b"http://schemas.openxmlformats.org/package/2006/content-types"],
+        |name| matches!(name, b"Types" | b"Default" | b"Override"),
+    )
 }
 
 fn matches_namespace<R: std::io::BufRead>(

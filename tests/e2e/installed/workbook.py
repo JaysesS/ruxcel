@@ -730,6 +730,135 @@ def _assert_added_worksheet_parts(archive: ZipFile) -> None:
     assert len(targets) == 4
 
 
+@pytest.mark.parametrize(
+    "part",
+    [
+        "xl/workbook.xml",
+        "xl/_rels/workbook.xml.rels",
+        "[Content_Types].xml",
+        "xl/worksheets/sheet1.xml",
+        "xl/worksheets/_rels/sheet1.xml.rels",
+    ],
+)
+def test_open_edit_add_worksheet_with_utf8_bom(part: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Source")
+    report.write("A1", text="Original")
+    report.write("B1", link="https://example.com/old")
+    original = _replace_zip_part(source.to_bytes(), part, lambda xml: "\ufeff" + xml)
+    edited = ruxcel.Workbook.open_edit_bytes(original)
+
+    # Act
+    edited.add_worksheet("Extra").write("A1", number=2)
+    edited.worksheet("Source").write("C1", link="https://example.com/new")
+    saved = edited.to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(saved)) as archive:
+        xml = archive.read(part)
+        assert xml.startswith(b"\xef\xbb\xbf")
+        ElementTree.fromstring(xml)
+    assert_package_relationships(saved)
+    reopened = ruxcel.Workbook.open_read_bytes(saved)
+    assert reopened.worksheet("Extra").cell("A1").number == 2
+    assert reopened.worksheet("Source").cell("A1").value == "Original"
+    assert reopened.worksheet("Source").cell("B1").link.url == "https://example.com/old"
+    assert reopened.worksheet("Source").cell("C1").link.url == "https://example.com/new"
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["xl/worksheets/sheet2.xml", "xl/worksheets/_rels/sheet2.xml.rels", "xl/tables/table1.xml"],
+)
+@pytest.mark.parametrize(
+    ("part", "closing_tag", "reference"),
+    [
+        (
+            "[Content_Types].xml",
+            "</Types>",
+            '<Override ContentType="application/xml" PartName="/{missing}"/>',
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "</Relationships>",
+            (
+                '<Relationship Id="rId20" Type="http://schemas.openxmlformats.org/officeDocument/'
+                '2006/relationships/worksheet" Target="../xl/./{target}"/>'
+            ),
+        ),
+    ],
+    ids=["dangling-override", "dangling-relationship"],
+)
+def test_open_edit_add_worksheet_rejects_dangling_reference(
+    part: str, closing_tag: str, reference: str, missing: str, tmp_path: Path
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Source").write("A1", text="Keep")
+    reference = reference.format(missing=missing, target=missing.removeprefix("xl/"))
+    data = _replace_zip_part(
+        workbook.to_bytes(), part, lambda xml: xml.replace(closing_tag, reference + closing_tag)
+    )
+    path = tmp_path / "source.xlsx"
+    path.write_bytes(data)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    extra = edited.add_worksheet("Extra")
+    if missing != "xl/worksheets/sheet2.xml":
+        extra.write_matrix(
+            "A1", [["Amount"], [2]], table=ruxcel.TableSpec(header_first_row=True, name="Sales")
+        )
+
+    # Act / Assert
+    with pytest.raises(RuntimeError) as serialization:
+        edited.to_bytes()
+    with pytest.raises(RuntimeError) as save:
+        edited.save(path)
+
+    # Assert
+    assert path.read_bytes() == data
+    for error in (serialization, save):
+        assert part in str(error.value)
+        assert missing in str(error.value)
+        assert "Extra" in str(error.value)
+
+
+def test_open_edit_add_worksheet_registers_relationship_content_type() -> None:
+    # Arrange
+    mime = "application/vnd.openxmlformats-package.relationships+xml"
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Source").write("A1", text="Keep")
+    data = _replace_zip_part(
+        source.to_bytes(),
+        "[Content_Types].xml",
+        lambda xml: xml.replace(
+            f'<Default Extension="rels" ContentType="{mime}"/>',
+            f'<Override PartName="/_rels/.rels" ContentType="{mime}"/>'
+            f'<Override PartName="/xl/_rels/workbook.xml.rels" ContentType="{mime}"/>',
+        ),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edited.add_worksheet("Extra").write("A1", link="https://example.com")
+    saved = edited.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(data)) as original, ZipFile(BytesIO(saved)) as result:
+        added = set(result.namelist()) - set(original.namelist())
+        (part,) = [item for item in added if item.endswith(".rels")]
+        types = ElementTree.fromstring(result.read("[Content_Types].xml"))
+        declared = [
+            item.get("ContentType")
+            for item in types
+            if item.get("Extension") == "rels" or item.get("PartName") == f"/{part}"
+        ]
+        assert declared == [mime]
+    restored = ruxcel.Workbook.open_read_bytes(saved)
+    assert restored.worksheet("Extra").cell("A1").link.url == "https://example.com"
+
+
 def test_open_edit_add_worksheet_to_prefixed_strict_workbook() -> None:
     # Arrange
     main = "http://purl.oclc.org/ooxml/spreadsheetml/main"
@@ -750,12 +879,20 @@ def test_open_edit_add_worksheet_to_prefixed_strict_workbook() -> None:
     edited = ruxcel.Workbook.open_edit_bytes(output.getvalue())
 
     # Act
-    edited.add_worksheet("Extra").write("A1", number=2)
+    extra = edited.add_worksheet("Extra")
+    extra.write("A1", link="https://example.com")
+    extra.write_matrix(
+        "B1",
+        [["Amount"], [2]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
     saved = edited.to_bytes()
     reopened = ruxcel.Workbook.open_read_bytes(saved)
 
     # Assert
-    assert reopened.worksheet("Extra").cell("A1").number == 2
+    assert reopened.worksheet("Extra").cell("A1").link.url == "https://example.com"
+    assert reopened.worksheet("Extra").cell("B2").number == 2
+    assert reopened.worksheet("Extra").table("Sales").name == "Sales"
     assert_package_relationships(saved)
     with ZipFile(BytesIO(saved)) as archive:
         workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
@@ -766,10 +903,22 @@ def test_open_edit_add_worksheet_to_prefixed_strict_workbook() -> None:
         relationship = relationships.find(f"{{*}}Relationship[@Id='{identifier}']")
         assert relationship is not None
         assert relationship.get("Type") == f"{rel}/worksheet"
-        part = normpath(join("xl", relationship.attrib["Target"]))
-        root = ElementTree.fromstring(archive.read(part.lstrip("/")))
+        part = normpath(join("xl", relationship.attrib["Target"])).lstrip("/")
+        root = ElementTree.fromstring(archive.read(part))
         assert root.tag == f"{{{main}}}worksheet"
         assert root.find(f"{{{main}}}sheetData") is not None
+        directory, _, filename = part.rpartition("/")
+        references = ElementTree.fromstring(archive.read(f"{directory}/_rels/{filename}.rels"))
+        by_id = {item.attrib["Id"]: item for item in references}
+        link = root.find(f"{{{main}}}hyperlinks/{{{main}}}hyperlink")
+        table = root.find(f"{{{main}}}tableParts/{{{main}}}tablePart")
+        assert link is not None
+        assert table is not None
+        assert by_id[link.attrib[f"{{{rel}}}id"]].get("Type") == f"{rel}/hyperlink"
+        table_rel = by_id[table.attrib[f"{{{rel}}}id"]]
+        assert table_rel.get("Type") == f"{rel}/table"
+        table_part = normpath(join(directory, table_rel.attrib["Target"])).lstrip("/")
+        assert ElementTree.fromstring(archive.read(table_part)).tag == f"{{{main}}}table"
 
 
 def test_open_edit_resolves_renamed_worksheet_part() -> None:

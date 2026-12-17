@@ -67,3 +67,26 @@ cargo test --manifest-path src/adapters/Cargo.toml --locked --offline -- patches
 Прошли 6 Rust-тестов, rustfmt, ruff-check и `mypy scripts/*.py`. Прямой
 запуск mypy на `workbook.py` показал те же 10 ошибок, что и на `11c3f87`.
 Desktop Excel не проверялся.
+
+### Доработка после ревью `66b3feb`
+
+На `73e73b5` воспроизведены нарушения корректности XML и регистрации частей.
+Патчер вычисляет XML-смещения без UTF-8 BOM и восстанавливает его при записи.
+Проверены пять частей пакета, включая исходный Worksheet и его relationships.
+Новые Link и Table в Strict OOXML получают пространства имён открытой Workbook.
+Для нового файла relationships без общего MIME-типа добавляется `Override`.
+
+Патчер отклоняет конфликт новых путей Worksheet, его relationships и Table
+с исходными `Override` или внутренними targets Workbook. Шесть сценариев
+проверяют сообщение об ошибке и сохранность исходного файла после отказа.
+Для этих ошибок тест `test_open_edit_add_worksheet_rejects_dangling_reference`
+пока проверяет `RuntimeError`. Перевод в `OSError` на границе Python передан в B34.
+
+На пересобранном wheel прошли 116 E2E и 5 Rust-тестов. Прошли rustfmt,
+ruff-check и `mypy scripts/*.py`. Отдельная проверка `workbook.py` показала те же
+10 ошибок mypy, что и на `73e73b5`. Desktop Excel не проверялся.
+
+```bash
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'add_worksheet or worksheet_relationship or worksheet_identity or renamed_worksheet or pivot or empty_sheet or hyperlink or open_edit_adds_excel_table or excel_table_delete or root_worksheet or excel_table_round_trip or direct_style'
+cargo test --manifest-path src/adapters/Cargo.toml --locked --offline -- patches_opened_workbook_without_python writes_and_updates_table_xml reads_xlsx_into_domain_without_python reads_pivot_metadata_without_python edits_relationship_attributes_and_parts
+```
