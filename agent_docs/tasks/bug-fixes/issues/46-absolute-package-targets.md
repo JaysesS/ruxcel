@@ -48,3 +48,23 @@ namespace атрибута связи и URI от корня пакета либ
   При прямом запуске mypy для workbook.py остаются 10 исходных ошибок.
   Отдельный clippy адаптера с `-D warnings` сообщает о шести прежних
   замечаниях type_complexity и useless_conversion вне изменений.
+
+### По ревью e247f31
+
+На `832c983` воспроизведены и исправлены пять расхождений.
+
+- При XML-сущностях в имени part или ID и посторонних Relationship
+  calamine получает проверенную карту Worksheet. Для обычных связей
+  используется исходный буфер. Запись Sales меняет 24 на 48, Other остаётся 91.
+- Чтение и scan отклоняют повторные имена, sheetId и Relationship Id,
+  неподходящий Type и Target с завершающим слешем. Пробелы вокруг sheetId
+  допускаются, значения `1` и ` 01 ` считаются одним числовым ID.
+- Система дат учитывает namespace настоящего workbookPr. После замены
+  префиксов и редактирования сохраняются 2 и 3 января 1904 года.
+- Оба reader отклоняют пустой part и корень Worksheet с чужим namespace.
+- При открытии глубина XML проверяется до calamine и для Worksheet с
+  расширениями `.XML` и `.dat`. Лимиты streaming и типы BatchCell не менялись.
+
+`target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=line -k 'worksheet_relationship or worksheet_identity or worksheet_depth_limit or worksheet_readers or load_limit or root_worksheet or hyperlink or table_relationships or renamed_worksheet_part or shared_formula or shared_anchor or package_relationships or consistent_relationships or date_1904 or prefixed or pivot or scan_batches'` — 116 passed.
+Три Rust-теста и проверка форматирования выше прошли повторно.
+В mypy и отдельном clippy адаптера остаются те же 10 и 6 замечаний.

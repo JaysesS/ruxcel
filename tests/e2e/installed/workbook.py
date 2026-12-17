@@ -10,6 +10,7 @@ from posixpath import dirname, normpath
 from types import MappingProxyType
 from typing import Any, Literal
 from xml.etree import ElementTree
+from xml.sax.saxutils import escape
 from zipfile import ZipFile
 
 import numpy
@@ -38,11 +39,13 @@ def assert_package_relationships(data: bytes) -> None:
             or name.rsplit(".", 1)[-1] in defaults
             for name in names
         )
+        namespace = "{http://schemas.openxmlformats.org/package/2006/relationships}"
         for relationship in (name for name in names if name.endswith(".rels")):
             root = ElementTree.fromstring(archive.read(relationship))
+            assert root.tag == f"{namespace}Relationships"
             base = "" if relationship == "_rels/.rels" else dirname(dirname(relationship))
             ids: set[str] = set()
-            for item in root:
+            for item in root.findall(f"{namespace}Relationship"):
                 identifier = item.attrib["Id"]
                 assert identifier not in ids
                 ids.add(identifier)
@@ -271,6 +274,34 @@ def test_opened_workbook_preserves_date_1904() -> None:
     )
 
 
+def test_prefixed_workbook_preserves_date_1904() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A1", date=date(1904, 1, 2))
+    data = _replace_zip_part(
+        _with_date_1904(source.to_bytes()),
+        "xl/workbook.xml",
+        lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
+    )
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    edited.worksheet("Report").write("A2", date=date(1904, 1, 3))
+    output = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    assert opened.cell("A1").date == restored.cell("A1").date == date(1904, 1, 2)
+    assert restored.cell("A2").date == date(1904, 1, 3)
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert workbook.find("{*}workbookPr[@date1904='1']") is not None
+    assert sheet.findtext(".//{*}c[@r='A2']/{*}v") == "2"
+
+
 def test_workbook_defaults_format_semantic_values() -> None:
     # Arrange
     defaults = ruxcel.WorkbookDefaults(
@@ -437,8 +468,9 @@ def test_open_edit_resolves_renamed_worksheet_part() -> None:
         ("../custom/sales.xml", "custom/sales.xml"),
         ("/custom/sales.xml", "custom/sales.xml"),
         ("/sales.xml", "sales.xml"),
+        ("/xl/worksheets/a&b.xml", "xl/worksheets/a&b.xml"),
     ],
-    ids=["relative", "absolute", "dot", "parent", "custom", "root"],
+    ids=["relative", "absolute", "dot", "parent", "custom", "root", "escaped"],
 )
 def test_worksheet_relationship_targets(target: str, part: str) -> None:
     # Arrange
@@ -487,22 +519,69 @@ def test_worksheet_relationship_targets(target: str, part: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "rewrite",
+    ("part", "rewrite"),
     [
-        lambda xml: xml.replace(" xmlns:r=", " xmlns:ref=").replace(" r:id=", " ref:id="),
-        lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
-        lambda xml: xml.replace(
-            "<sheets>", '<sheets xmlns:other="urn:other"><other:sheet name="Sales" r:id="rId2"/>'
+        (
+            "xl/workbook.xml",
+            lambda xml: xml.replace(" xmlns:r=", " xmlns:ref=").replace(" r:id=", " ref:id="),
+        ),
+        (
+            "xl/workbook.xml",
+            lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
+        ),
+        (
+            "xl/workbook.xml",
+            lambda xml: xml.replace(
+                "<sheets>",
+                '<sheets xmlns:other="urn:other"><other:sheet name="Sales" r:id="rId2"/>',
+            ),
+        ),
+        ("xl/workbook.xml", lambda xml: xml.replace('r:id="rId1"', 'r:id="rId&#49;"')),
+        ("xl/workbook.xml", lambda xml: xml.replace('sheetId="1"', 'sheetId=" 1 "')),
+        (
+            "xl/_rels/workbook.xml.rels",
+            lambda xml: xml.replace("worksheets/sheet1.xml", "/xl/worksheets/sheet&#49;.xml"),
+        ),
+        ("xl/_rels/workbook.xml.rels", lambda xml: xml.replace('Id="rId1"', 'Id="rId&#49;"')),
+        (
+            "xl/_rels/workbook.xml.rels",
+            lambda xml: xml.replace(
+                "</Relationships>",
+                '<o:Relationship xmlns:o="urn:other" Id="rId1" '
+                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+                'Target="worksheets/sheet2.xml"/></Relationships>',
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            lambda xml: xml.replace(
+                "</Relationships>",
+                '<o:ext xmlns:o="urn:other"><o:Relationship Id="rId1" '
+                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+                'Target="worksheets/sheet2.xml"/></o:ext></Relationships>',
+            ),
         ),
     ],
-    ids=["relationship-prefix", "all-prefixes", "foreign-sheet"],
+    ids=[
+        "relationship-prefix",
+        "all-prefixes",
+        "foreign-sheet",
+        "escaped-sheet-id",
+        "padded-sheet-id",
+        "escaped-target",
+        "escaped-relationship-id",
+        "foreign-relationship",
+        "nested-relationship",
+    ],
 )
-def test_worksheet_identity_uses_workbook_namespaces(rewrite: Callable[[str], str]) -> None:
+def test_worksheet_identity_uses_workbook_namespaces(
+    part: str, rewrite: Callable[[str], str]
+) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Sales").write("A1", number=24)
     source.add_worksheet("Other").write("A1", number=91)
-    data = _replace_zip_part(source.to_bytes(), "xl/workbook.xml", rewrite)
+    data = _replace_zip_part(source.to_bytes(), part, rewrite)
     config = ruxcel.BatchConfig(end_column="A")
 
     # Act
@@ -510,34 +589,84 @@ def test_worksheet_identity_uses_workbook_namespaces(rewrite: Callable[[str], st
     with ruxcel.scan_batches(data, sheet="Sales", config=config) as batches:
         streamed = next(batches).rows[0][0].number
     edited = ruxcel.Workbook.open_edit_bytes(data)
+    original = edited.worksheet("Sales").cell("A1").number
     edited.worksheet("Sales").write("A1", number=48)
     output = edited.to_bytes()
     restored = ruxcel.Workbook.open_read_bytes(output)
 
     # Assert
-    assert opened.worksheet("Sales").cell("A1").number == streamed == 24
+    assert opened.worksheet("Sales").cell("A1").number == streamed == original == 24
     assert restored.worksheet("Sales").cell("A1").number == 48
     assert restored.worksheet("Other").cell("A1").number == 91
     assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        sales = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        other = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+    assert sales.findtext(".//{*}c[@r='A1']/{*}v") == "48"
+    assert other.findtext(".//{*}c[@r='A1']/{*}v") == "91"
 
 
 @pytest.mark.parametrize(
-    ("target", "error"),
+    ("part", "before", "after", "error"),
     [
-        ("/xl/styles.xml", "invalid worksheet part"),
-        ("/xl/worksheets/sheet2.xml", "duplicate worksheet part"),
+        ("xl/workbook.xml", 'name="Other"', 'name="Sales"', "duplicate worksheet name"),
+        ("xl/workbook.xml", 'name="Other"', 'name="sales"', "duplicate worksheet name"),
+        ("xl/workbook.xml", 'sheetId="2"', 'sheetId="1"', "duplicate sheetId"),
+        ("xl/workbook.xml", 'sheetId="2"', 'sheetId=" 01 "', "duplicate sheetId"),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "</Relationships>",
+            (
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                'relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>'
+            ),
+            "duplicate relationship Id",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "/relationships/worksheet",
+            "/relationships/styles",
+            "invalid worksheet relationship",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "worksheets/sheet1.xml",
+            "/xl/worksheets/sheet1.xml/",
+            "invalid worksheet target",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "worksheets/sheet1.xml",
+            "/xl/styles.xml",
+            "invalid worksheet part",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "worksheets/sheet1.xml",
+            "/xl/worksheets/sheet2.xml",
+            "duplicate worksheet part",
+        ),
+    ],
+    ids=[
+        "name",
+        "case",
+        "sheet-id",
+        "numeric-sheet-id",
+        "relationship-id",
+        "type",
+        "directory",
+        "styles",
+        "part",
     ],
 )
-def test_worksheet_relationship_rejects_wrong_part(target: str, error: str) -> None:
+def test_worksheet_relationship_rejects_wrong_part(
+    part: str, before: str, after: str, error: str
+) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Sales").write("A1", number=24)
     source.add_worksheet("Other").write("A1", number=91)
-    data = _replace_zip_part(
-        source.to_bytes(),
-        "xl/_rels/workbook.xml.rels",
-        lambda xml: xml.replace('Target="worksheets/sheet1.xml"', f'Target="{target}"'),
-    )
+    data = _replace_zip_part(source.to_bytes(), part, lambda xml: xml.replace(before, after))
     config = ruxcel.BatchConfig(end_column="A")
 
     # Act / Assert
@@ -550,6 +679,35 @@ def test_worksheet_relationship_rejects_wrong_part(target: str, error: str) -> N
         ruxcel.scan_batches(data, sheet="Sales", config=config) as batches,
     ):
         next(batches)
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        lambda xml: xml.replace(
+            'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', 'xmlns="urn:other"'
+        ),
+        lambda xml: "",
+    ],
+    ids=["foreign-namespace", "empty-part"],
+)
+def test_worksheet_readers_reject_missing_root(rewrite: Callable[[str], str]) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Sales").write("A1", number=24)
+    data = _replace_sheet_xml(source.to_bytes(), rewrite)
+    config = ruxcel.BatchConfig(end_column="A")
+
+    # Act / Assert
+    with pytest.raises(OSError, match="invalid worksheet part"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match="invalid worksheet part"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with (
+        pytest.raises(ValueError, match="invalid worksheet part"),
+        ruxcel.scan_batches(data, sheet="Sales", config=config) as batches,
+    ):
+        list(batches)
 
 
 @pytest.mark.parametrize("operation", ["add", "delete", "clear"])
@@ -680,14 +838,14 @@ def _rename_worksheet_part(
             elif name == "xl/_rels/workbook.xml.rels":
                 content = content.replace(
                     b'Target="worksheets/sheet1.xml"', b'Target="worksheets/reports/custom.xml"'
-                ).replace(b'Target="worksheets/sheet2.xml"', f'Target="{target}"'.encode())
+                ).replace(b'Target="worksheets/sheet2.xml"', f'Target="{escape(target)}"'.encode())
             elif name == "[Content_Types].xml":
                 content = content.replace(
                     b'PartName="/xl/worksheets/sheet1.xml"',
                     b'PartName="/xl/worksheets/reports/custom.xml"',
                 ).replace(
                     b'PartName="/xl/worksheets/sheet2.xml"',
-                    f'PartName="/{part}"'.encode(),
+                    f'PartName="/{escape(part)}"'.encode(),
                 )
             result.writestr(name, content)
     return output.getvalue()
@@ -4731,6 +4889,33 @@ def test_open_rejects_load_limit_excesses() -> None:
         ruxcel.Workbook.open_read_bytes(package.getvalue(), options)
     with pytest.raises(ValueError, match="values must be positive"):
         ruxcel.LoadLimits(max_xml_depth=0)
+
+
+@pytest.mark.parametrize("part", ["sales.xml", "sales.XML", "sales.dat"])
+def test_worksheet_depth_limit_follows_relationship(part: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Other")
+    source.add_worksheet("Sales").write("A1", number=24)
+    extension = (
+        '<extLst><ext uri="{12345678-ABCD-EF01-2345-6789ABCD1234}" xmlns:q="urn:other">'
+        + "<q:x>" * 20
+        + "</q:x>" * 20
+        + "</ext></extLst>"
+    )
+    data = _replace_zip_part(
+        _rename_worksheet_part(source.to_bytes(), target=f"/{part}", part=part),
+        part,
+        lambda xml: xml.replace("</worksheet>", extension + "</worksheet>"),
+    )
+    options = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=16))
+
+    # Act / Assert
+    with pytest.raises(OSError, match="open_read: XML exceeds nesting depth limit"):
+        ruxcel.Workbook.open_read_bytes(data, options)
+    with pytest.raises(OSError, match="open_edit: XML exceeds nesting depth limit"):
+        ruxcel.Workbook.open_edit_bytes(data, options)
+    assert ruxcel.Workbook.open_read_bytes(data).worksheet("Sales").cell("A1").number == 24
 
 
 def test_workbook_packages_have_consistent_relationships() -> None:

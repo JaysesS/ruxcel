@@ -910,17 +910,22 @@ pub(crate) fn next_spreadsheet_tag<'a>(
     next_xml_tag(reader, SPREADSHEET_NAMESPACES, include)
 }
 
+const RELATIONSHIP_NAMESPACES: &[&[u8]] =
+    &[b"http://schemas.openxmlformats.org/package/2006/relationships"];
+
 pub(crate) fn next_relationship_tag<'a>(
     reader: &mut NsReader<&'a [u8]>,
 ) -> Result<(usize, Event<'a>), String> {
-    next_xml_tag(
-        reader,
-        &[b"http://schemas.openxmlformats.org/package/2006/relationships"],
-        |name| matches!(name, b"Relationships" | b"Relationship"),
-    )
+    next_xml_tag(reader, RELATIONSHIP_NAMESPACES, |name| {
+        matches!(name, b"Relationships" | b"Relationship")
+    })
 }
 
-fn matches_namespace(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>, namespaces: &[&[u8]]) -> bool {
+fn matches_namespace<R: std::io::BufRead>(
+    reader: &NsReader<R>,
+    tag: &BytesStart<'_>,
+    namespaces: &[&[u8]],
+) -> bool {
     match reader.resolve_element(tag.name()).0 {
         ResolveResult::Bound(uri) => namespaces.contains(&uri.as_ref()),
         ResolveResult::Unbound => true,
@@ -1359,11 +1364,27 @@ pub fn validate_load_limits(
     }
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
+    let xml_part = |name: &str| name.ends_with(".xml") || name.ends_with(".rels");
+    let mut has_other_parts = false;
     for index in 0..archive.len() {
         let file = archive
             .by_index(index)
             .map_err(|error| format!("{operation}: invalid XLSX: {error}"))?;
-        if file.name().ends_with(".xml") || file.name().ends_with(".rels") {
+        if xml_part(file.name()) {
+            validate_xml_depth(file, max_xml_depth, operation)?;
+        } else if !file.is_dir() {
+            has_other_parts = true;
+        }
+    }
+    // Resolve unusual names only after checking the workbook and its relationships.
+    if has_other_parts {
+        let invalid = |error: String| format!("{operation}: invalid XLSX: {error}");
+        let workbook = zip_text(&mut archive, "xl/workbook.xml").map_err(invalid)?;
+        let sheets = workbook_sheets(&mut archive, &workbook).map_err(invalid)?;
+        for part in sheets.parts.iter().filter(|part| !xml_part(part)) {
+            let file = archive
+                .by_name(part)
+                .map_err(|error| invalid(error.to_string()))?;
             validate_xml_depth(file, max_xml_depth, operation)?;
         }
     }
@@ -1404,13 +1425,14 @@ pub fn worksheet_part_paths(bytes: &[u8], worksheets: &[String]) -> Result<Vec<S
 pub fn workbook_date_1904(bytes: &[u8]) -> Result<bool, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let workbook = zip_text(&mut archive, "xl/workbook.xml")?;
-    Ok(workbook_date_1904_xml(&workbook))
+    Ok(workbook_sheets(&mut archive, &workbook)?.date_1904)
 }
 
 #[derive(Default)]
 struct WorkbookSheets {
     names: Vec<String>,
     parts: Vec<String>,
+    date_1904: bool,
     needs_aliases: bool,
 }
 
@@ -1424,38 +1446,71 @@ impl WorkbookSheets {
     }
 }
 
+fn workbook_targets(
+    xml: &str,
+    sheets: &mut WorkbookSheets,
+) -> Result<HashMap<String, Option<String>>, String> {
+    let mut targets = HashMap::new();
+    let mut reader = NsReader::from_str(xml);
+    let mut depth = 0_usize;
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                let namespace = matches_namespace(&reader, tag, RELATIONSHIP_NAMESPACES);
+                match (depth, tag.local_name().as_ref()) {
+                    (0, b"Relationships") if namespace => {}
+                    (0, _) => return Err("invalid workbook relationships".to_owned()),
+                    (1, b"Relationship") if namespace => {
+                        // Calamine compares raw attribute bytes and accepts foreign elements.
+                        sheets.needs_aliases |= tag.as_ref().contains(&b'&');
+                        let id = event_attribute(tag, b"Id").ok_or("missing relationship Id")?;
+                        let worksheet = matches!(
+                            event_attribute(tag, b"Type").as_deref(),
+                            Some("http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+                                | "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet")
+                        ) && matches!(event_attribute(tag, b"TargetMode").as_deref(), None | Some("Internal"));
+                        let target = event_attribute(tag, b"Target").filter(|_| worksheet);
+                        if targets.insert(id, target).is_some() {
+                            return Err("duplicate relationship Id".to_owned());
+                        }
+                    }
+                    _ => sheets.needs_aliases = true,
+                }
+                depth += usize::from(matches!(event, Event::Start(_)));
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Eof => return Ok(targets),
+            _ => {}
+        }
+    }
+}
+
 fn workbook_sheets<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     xml: &str,
 ) -> Result<WorkbookSheets, String> {
-    let relationships = zip_text(archive, "xl/_rels/workbook.xml.rels")?;
-    let mut targets = HashMap::new();
-    let mut reader = NsReader::from_str(&relationships);
-    loop {
-        match next_relationship_tag(&mut reader)?.1 {
-            Event::Start(tag) | Event::Empty(tag)
-                if tag.local_name().as_ref() == b"Relationship"
-                    && event_attribute(&tag, b"TargetMode").as_deref() != Some("External") =>
-            {
-                if let (Some(id), Some(target)) = (
-                    event_attribute(&tag, b"Id"),
-                    event_attribute(&tag, b"Target"),
-                ) {
-                    targets.insert(id, target);
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
     let mut reader = NsReader::from_str(xml);
     let mut sheets = WorkbookSheets::default();
+    let targets = workbook_targets(
+        &zip_text(archive, "xl/_rels/workbook.xml.rels")?,
+        &mut sheets,
+    )?;
+    let mut names = HashSet::new();
+    let mut sheet_ids = HashSet::new();
     let mut parents = Vec::new();
     loop {
         let event = reader.read_event().map_err(|error| error.to_string())?;
         match &event {
             Event::Start(tag) | Event::Empty(tag) => {
                 let local = tag.local_name();
+                if parents.as_slice() == [true]
+                    && local.as_ref() == b"workbookPr"
+                    && matches_namespace(&reader, tag, SPREADSHEET_NAMESPACES)
+                {
+                    sheets.date_1904 = event_attribute(tag, b"date1904")
+                        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+                }
                 let on_path = parents.last().copied().unwrap_or(true)
                     && matches!(
                         (parents.len(), local.as_ref()),
@@ -1466,11 +1521,28 @@ fn workbook_sheets<R: Read + std::io::Seek>(
                     // Calamine sees every local "sheet" and requires a literal r:id.
                     if on_path {
                         let name = event_attribute(tag, b"name").ok_or("missing worksheet name")?;
+                        if !names.insert(name.to_lowercase()) {
+                            return Err("duplicate worksheet name".to_owned());
+                        }
+                        let sheet_id = event_attribute(tag, b"sheetId")
+                            .and_then(|id| id.trim().parse::<u32>().ok())
+                            .filter(|&id| id > 0)
+                            .ok_or("invalid sheetId")?;
+                        if !sheet_ids.insert(sheet_id) {
+                            return Err("duplicate sheetId".to_owned());
+                        }
                         let id = relationship_id(&reader, tag)?
                             .ok_or("missing worksheet relationship")?;
-                        let target = targets.get(&id).ok_or("missing worksheet target")?;
+                        let target = targets
+                            .get(&id)
+                            .and_then(Option::as_deref)
+                            .ok_or("invalid worksheet relationship")?;
+                        if matches!(target.rsplit('/').next(), Some("" | "." | "..")) {
+                            return Err("invalid worksheet target".to_owned());
+                        }
                         let part = normalize_part("xl", target);
-                        sheets.needs_aliases |= event_attribute(tag, b"r:id").as_ref() != Some(&id)
+                        sheets.needs_aliases |= tag.as_ref().contains(&b'&')
+                            || event_attribute(tag, b"r:id").as_ref() != Some(&id)
                             || !part.starts_with("xl/worksheets/")
                             || !(target.strip_prefix('/') == Some(&part)
                                 || part.strip_prefix("xl/") == Some(target));
@@ -1496,15 +1568,6 @@ fn workbook_sheets<R: Read + std::io::Seek>(
         return Err("duplicate worksheet part".to_owned());
     }
     Ok(sheets)
-}
-
-fn workbook_date_1904_xml(workbook: &str) -> bool {
-    workbook
-        .split("<workbookPr")
-        .nth(1)
-        .and_then(|tag| tag.split_once('>').map(|(tag, _)| tag))
-        .and_then(|tag| xml_attribute(tag, "date1904"))
-        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
 fn xml_unescape(value: &str) -> String {
@@ -1576,17 +1639,36 @@ fn xml_start_tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
     tags
 }
 
+fn worksheet_root<R: std::io::BufRead>(
+    reader: &NsReader<R>,
+    event: &Event<'_>,
+    part: &str,
+) -> Result<bool, String> {
+    match event {
+        Event::Start(tag) | Event::Empty(tag)
+            if tag.local_name().as_ref() == b"worksheet"
+                && matches_namespace(reader, tag, SPREADSHEET_NAMESPACES) =>
+        {
+            Ok(true)
+        }
+        Event::Start(_) | Event::Empty(_) | Event::Eof => {
+            Err(format!("invalid worksheet part: {part}"))
+        }
+        _ => Ok(false),
+    }
+}
+
 pub fn read_cell_style_ids(bytes: &[u8], parts: &[String]) -> Result<CellStyleIds, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut ids = HashMap::new();
     for (sheet, part) in parts.iter().enumerate() {
         let xml = zip_text(&mut archive, part)?;
         let mut reader = NsReader::from_str(&xml);
-        if !matches!(
-            next_worksheet_tag(&mut reader)?.1,
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"worksheet"
-        ) {
-            return Err(format!("invalid worksheet part: {part}"));
+        loop {
+            let event = reader.read_event().map_err(|error| error.to_string())?;
+            if worksheet_root(&reader, &event, part)? {
+                break;
+            }
         }
         loop {
             let tag = match next_worksheet_tag(&mut reader)?.1 {
@@ -2652,9 +2734,7 @@ mod error_writer_tests {
 // names only for reading values, keeping the original parts for metadata and edits.
 fn calamine_package(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
-    worksheets: &[String],
-    parts: &[String],
-    date_1904: bool,
+    sheets: &WorkbookSheets,
 ) -> zip::result::ZipResult<Vec<u8>> {
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for part in ["xl/styles.xml", "xl/sharedStrings.xml"] {
@@ -2664,12 +2744,12 @@ fn calamine_package(
     }
     let mut workbook = format!(
         r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="{}"/><sheets>"#,
-        u8::from(date_1904)
+        u8::from(sheets.date_1904)
     );
     let mut relationships = String::from(
         r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
     );
-    for (index, (name, part)) in worksheets.iter().zip(parts).enumerate() {
+    for (index, (name, part)) in sheets.names.iter().zip(&sheets.parts).enumerate() {
         let id = index + 1;
         output.raw_copy_file_rename(
             archive.by_name(part)?,
@@ -2695,18 +2775,17 @@ fn calamine_package(
 fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
-    let date_1904 = workbook_date_1904_xml(&workbook_xml);
     let sheets = workbook_sheets(&mut archive, &workbook_xml)?;
-    let worksheets = sheets.names;
-    let parts = sheets.parts;
+    let date_1904 = sheets.date_1904;
     let aliases;
     let source = if sheets.needs_aliases {
-        aliases = calamine_package(&mut archive, &worksheets, &parts, date_1904)
-            .map_err(|error| error.to_string())?;
+        aliases = calamine_package(&mut archive, &sheets).map_err(|error| error.to_string())?;
         aliases.as_slice()
     } else {
         bytes
     };
+    let worksheets = sheets.names;
+    let parts = sheets.parts;
     let mut workbook = Xlsx::new(Cursor::new(source)).map_err(|error| error.to_string())?;
     let mut values = HashMap::new();
     let mut column_widths = HashMap::new();

@@ -42,8 +42,8 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
 ) -> Result<(), String> {
     let mut archive = ZipArchive::new(source).map_err(|error| error.to_string())?;
     let workbook = zip_text(&mut archive, "xl/workbook.xml")?;
-    let date_1904 = workbook_date_1904_xml(&workbook);
     let sheets = workbook_sheets(&mut archive, &workbook)?;
+    let date_1904 = sheets.date_1904;
     let sheet_part = sheets.part(sheet)?;
     let worksheets = sheets.names;
     let shared_strings = read_shared_strings(&mut archive)?;
@@ -60,7 +60,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let sheet_file = archive
         .by_name(&sheet_part)
         .map_err(|error| error.to_string())?;
-    let mut reader = XmlReader::from_reader(BufReader::new(sheet_file));
+    let mut reader = NsReader::from_reader(BufReader::new(sheet_file));
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
     let mut row_number: usize = 0;
@@ -72,6 +72,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let mut next_row = start_row;
     let mut first_row = start_row;
     let mut path = SheetDataPath::default();
+    let mut root_seen = false;
     loop {
         if closed.load(Ordering::Relaxed) {
             return Ok(());
@@ -79,10 +80,8 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
         let event = reader
             .read_event_into(&mut buffer)
             .map_err(|error| error.to_string())?;
-        if path.depth == 0
-            && matches!(&event, Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() != b"worksheet")
-        {
-            return Err(format!("invalid worksheet part: {sheet_part}"));
+        if !root_seen {
+            root_seen = worksheet_root(&reader, &event, &sheet_part)?;
         }
         if !path.includes(&event) {
             buffer.clear();
