@@ -359,36 +359,86 @@ def test_worksheet_writes_formula() -> None:
     assert reopened.worksheet("Report").cell("A1").formula.expression == "=SUM(1, 2)"
 
 
+@pytest.mark.parametrize(
+    ("cache", "kind", "value"),
+    [
+        (None, "n", None),
+        ("", "str", ""),
+        ("001", "str", "001"),
+        (" <отчёт> & 2\r3 ", "str", " <отчёт> & 2\r3 "),
+        (2.5, "n", "2.5"),
+        (False, "b", "0"),
+        (True, "b", "1"),
+        (ruxcel.ExcelError.NA, "e", "#N/A"),
+    ],
+    ids=["absent", "empty", "numeric-text", "text", "number", "false", "true", "error"],
+)
+def test_write_preserves_formula_cache(
+    cache: str | float | bool | ruxcel.ExcelError | None, kind: str, value: str | None
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    formula = ruxcel.Formula("=1", cache)
+
+    # Act
+    sheet.write("A1", formula=formula)
+    sheet.write("B1", formula="=2")
+    created = workbook.to_bytes()
+    edited = ruxcel.Workbook.open_edit_bytes(created)
+    report = edited.worksheet("Report")
+    report.write("A1", formula="=2")
+    report.write("B1", formula=formula)
+    edited.commit()
+    changed = edited.to_bytes()
+    repeated = edited.to_bytes()
+    saved = ruxcel.Workbook.open_edit_bytes(changed).to_bytes()
+
+    # Assert
+    for data, typed, plain in (
+        (created, "A1", "B1"),
+        (changed, "B1", "A1"),
+        (repeated, "B1", "A1"),
+        (saved, "B1", "A1"),
+    ):
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        cell = xml.find(f".//{{*}}c[@r='{typed}']")
+        assert cell is not None
+        assert cell.findtext("{*}f") == "1"
+        assert cell.get("t", "n") == kind
+        assert cell.findtext("{*}v") == value
+        assert xml.findtext(f".//{{*}}c[@r='{plain}']/{{*}}f") == "2"
+        assert xml.find(f".//{{*}}c[@r='{plain}']/{{*}}v") is None
+
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        result = restored.cell(typed).formula
+        assert result.expression == "=1"
+        assert result.has_cached_value is (cache is not None)
+        assert type(result.cached_value) is type(cache)
+        assert result.cached_value == cache
+        assert restored.cell(plain).formula.has_cached_value is False
+
+
 def test_formula_preserves_cached_value_states() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
-    worksheet = workbook.add_worksheet("Report")
-    worksheet.write("A1", formula="=1+1")
-    worksheet.write("A2", formula='=""')
-    worksheet.write("A3", formula="=1+2")
-    worksheet.write("A4", formula='="text"')
-    worksheet.write("A5", formula="=TRUE")
-    worksheet.write("A6", formula="=NA()")
-    source = workbook.to_bytes()
-    cached = _replace_sheet_xml(
-        source,
-        lambda xml: xml.replace('<f>1+1</f><v>0</v>', '<f>1+1</f><v>2</v>')
-        .replace('<f>""</f><v>0</v>', '<f>""</f><v></v>\n')
-        .replace('<f>1+2</f><v>0</v>', '<f>1+2</f>'),
+    workbook.add_worksheet("Report")
+    sheet_data = (
+        "<sheetData>"
+        '<row r="1"><c r="A1"><f>1+1</f><v>2</v></c></row>'
+        '<row r="2"><c r="A2"><f>""</f><v></v>\n</c></row>'
+        '<row r="3"><c r="A3"><f>1+2</f></c></row>'
+        '<row r="4"><c r="A4" t="str"><f>"text"</f><v>cached text</v>\n</c></row>'
+        '<row r="5"><c r="A5" t="b"><f>TRUE</f><v>1</v></c></row>'
+        '<row r="6"><c r="A6" t="e"><f>NA()</f><v>#N/A</v></c></row>'
+        "</sheetData>"
     )
     cached = _replace_sheet_xml(
-        cached,
-        lambda xml: xml.replace(
-            '<c r="A4"><f>"text"</f><v>0</v></c>',
-            '<c r="A4" t="str"><f>"text"</f><v>cached text</v>\n</c>',
-        )
-        .replace(
-            '<c r="A5"><f>TRUE</f><v>0</v></c>',
-            '<c r="A5" t="b"><f>TRUE</f><v>1</v></c>',
-        )
-        .replace(
-            '<c r="A6"><f>NA()</f><v>0</v></c>',
-            '<c r="A6" t="e"><f>NA()</f><v>#N/A</v></c>',
+        workbook.to_bytes(),
+        lambda xml: xml.replace('<dimension ref="A1"/>', '<dimension ref="A1:A6"/>').replace(
+            "<sheetData/>", sheet_data
         ),
     )
 
@@ -1216,8 +1266,8 @@ def test_scan_batches_ignores_extension_text_in_shared_formula_and_number() -> N
     data = _replace_sheet_xml(
         shared,
         lambda xml: xml.replace(
-            "<v>0</v></c>",
-            f'<v>0</v>{extension}</c><c r="B1"><v>7</v>{extension}</c>',
+            "</f></c>",
+            f'</f><v>0</v>{extension}</c><c r="B1"><v>7</v>{extension}</c>',
             1,
         ),
     )
@@ -6083,7 +6133,7 @@ def test_scan_batches_reads_formula_and_closes_early() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
-    worksheet.write("A1", formula="=1+1")
+    worksheet.write("A1", formula=ruxcel.Formula("=1+1", 2))
     worksheet.write("A3", text="last")
     config = ruxcel.BatchConfig(end_column="A", batch_size=1)
 
@@ -6095,6 +6145,7 @@ def test_scan_batches_reads_formula_and_closes_early() -> None:
     assert formula.type is ruxcel.CellType.FORMULA
     assert formula.formula == "=1+1"
     assert formula.has_cached_value
+    assert formula.cached_value == "2"
     with pytest.raises(TypeError):
         formula.value = "changed"  # type: ignore[misc]  # BatchCell is immutable
 

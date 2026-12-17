@@ -86,7 +86,6 @@ pub fn patch_xlsx(
                 Some(style_id),
                 date_1904,
                 None,
-                false,
             )?;
         }
         Ok(())
@@ -250,9 +249,6 @@ pub fn patch_xlsx(
                     style_ids.get(&(worksheet, row, column)).copied(),
                     state.date_1904,
                     state.formula_caches.get(&(worksheet, row, column)),
-                    state
-                        .formula_cache_absent
-                        .contains(&(worksheet, row, column)),
                 )?;
                 match value {
                     CellValue::Link(target) => {
@@ -1276,7 +1272,6 @@ fn patch_cell(
     style_id: Option<usize>,
     date_1904: bool,
     formula_cache: Option<&CachedValue>,
-    formula_cache_absent: bool,
 ) -> Result<(), String> {
     let existing = find_cell(xml, reference)?;
     let style = style_id.map(|id| id.to_string()).or_else(|| {
@@ -1310,18 +1305,7 @@ fn patch_cell(
             datetime_to_serial(value, date_1904)
         ),
         CellValue::Formula(value) => {
-            let (kind, cache) = match formula_cache {
-                Some(CachedValue::Text(value)) => {
-                    (" t=\"str\"", format!("<v>{}</v>", xml_escape(value)))
-                }
-                Some(CachedValue::Number(value)) => ("", format!("<v>{value}</v>")),
-                Some(CachedValue::Boolean(value)) => {
-                    (" t=\"b\"", format!("<v>{}</v>", usize::from(*value)))
-                }
-                Some(CachedValue::Error(value)) => (" t=\"e\"", format!("<v>{value}</v>")),
-                None if formula_cache_absent => ("", String::new()),
-                None => ("", "<v>0</v>".to_owned()),
-            };
+            let (kind, cache) = formula_cache_xml(formula_cache);
             format!(
                 "<c {attributes}{kind}><f>{}</f>{cache}</c>",
                 xml_escape(value.trim_start_matches('='))

@@ -55,10 +55,10 @@ impl WorkbookCodec for OoxmlCodec {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        write_merges_and_table_specs(
+        finalize_worksheets(
             write_error_cells(bytes, &errors)?,
             &workbook.state.merges,
-            &workbook.state.tables,
+            Some(&workbook.state),
         )
     }
     fn validate_load_limits(
@@ -508,14 +508,15 @@ pub fn write_merges(
     bytes: Vec<u8>,
     merges: &[ruxcel_domain::workbook::Merge],
 ) -> Result<Vec<u8>, String> {
-    write_merges_and_table_specs(bytes, merges, &[])
+    finalize_worksheets(bytes, merges, None)
 }
 
-fn write_merges_and_table_specs(
+fn finalize_worksheets(
     bytes: Vec<u8>,
     merges: &[ruxcel_domain::workbook::Merge],
-    tables: &[TableData],
+    state: Option<&WorkbookState>,
 ) -> Result<Vec<u8>, String> {
+    let tables = state.map_or(&[][..], |state| state.tables.as_slice());
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -533,6 +534,9 @@ fn write_merges_and_table_specs(
             .and_then(|name| name.parse::<usize>().ok())
         {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            if let Some(state) = state {
+                write_formula_caches(&mut xml, sheet - 1, state)?;
+            }
             patch_merges(&mut xml, sheet - 1, merges);
             contents = xml.into_bytes();
         } else if !tables.is_empty() && name.starts_with("xl/tables/") && name.ends_with(".xml") {
@@ -3144,13 +3148,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, XlsxError> {
                         )?;
                     }
                     CellValue::Formula(value) => {
-                        let formula = formula_with_cache(
-                            value,
-                            state.formula_caches.get(&(worksheet_index, row, column)),
-                            state
-                                .formula_cache_absent
-                                .contains(&(worksheet_index, row, column)),
-                        );
+                        let formula = Formula::new(value);
                         if let Some(style) = style {
                             worksheet.write_formula_with_format(
                                 row as u32,
@@ -3314,16 +3312,64 @@ fn patches_opened_workbook_without_python() {
     ));
 }
 
-fn formula_with_cache(expression: &str, cache: Option<&CachedValue>, absent: bool) -> Formula {
-    match cache {
-        Some(CachedValue::Text(value)) => Formula::new(expression).set_result(value),
-        Some(CachedValue::Number(value)) => Formula::new(expression).set_result(value.to_string()),
-        Some(CachedValue::Boolean(value)) => {
-            Formula::new(expression).set_result(if *value { "1" } else { "0" })
+// rust_xlsxwriter infers the cache type from text and defaults to zero. Keep its
+// formula markup (including array metadata), replacing only the result and type.
+fn write_formula_caches(
+    xml: &mut String,
+    sheet: usize,
+    state: &WorkbookState,
+) -> Result<(), String> {
+    if !xml.contains("</f>") {
+        return Ok(());
+    }
+    let mut reader = XmlReader::from_str(xml);
+    let mut cell = None;
+    let mut output = String::with_capacity(xml.len());
+    let mut copied = 0;
+    loop {
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(tag) if tag.name().as_ref() == b"c" => {
+                cell = Some((tag, reader.buffer_position() as usize - 1));
+            }
+            Event::End(tag) if tag.name().as_ref() == b"f" => {
+                let (tag, cell_tag_end) = cell.take().ok_or("formula outside cell")?;
+                let reference = event_attribute(&tag, b"r").ok_or("missing formula address")?;
+                let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
+                let position = (sheet, row, column);
+                if !matches!(state.values.get(&position), Some(CellValue::Formula(_))) {
+                    continue;
+                }
+                let (kind, cache) = formula_cache_xml(state.formula_caches.get(&position));
+                let result = reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+                output.push_str(&xml[copied..cell_tag_end]);
+                output.push_str(kind);
+                output.push_str(&xml[cell_tag_end..result.start as usize]);
+                output.push_str(&cache);
+                copied = result.end as usize;
+            }
+            Event::Eof => break,
+            _ => {}
         }
-        Some(CachedValue::Error(value)) => Formula::new(expression).set_result(*value),
-        None if absent => Formula::new(expression).set_result(""),
-        None => Formula::new(expression),
+    }
+    output.push_str(&xml[copied..]);
+    *xml = output;
+    Ok(())
+}
+
+pub(crate) fn formula_cache_xml(cache: Option<&CachedValue>) -> (&'static str, String) {
+    match cache {
+        Some(CachedValue::Text(value)) => (
+            " t=\"str\"",
+            format!("<v>{}</v>", xml_escape_attribute(value)),
+        ),
+        Some(CachedValue::Number(value)) => ("", format!("<v>{value}</v>")),
+        Some(CachedValue::Boolean(value)) => {
+            (" t=\"b\"", format!("<v>{}</v>", usize::from(*value)))
+        }
+        Some(CachedValue::Error(value)) => (" t=\"e\"", format!("<v>{value}</v>")),
+        None => ("", String::new()),
     }
 }
 
