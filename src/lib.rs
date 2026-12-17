@@ -1429,7 +1429,6 @@ fn render_template_text_with_item(
     };
     let mut output = String::new();
     let mut remaining = text.as_str();
-    let mut only = None;
     while let Some(start) = remaining.find("{{") {
         output.push_str(&remaining[..start]);
         let after = &remaining[start + 2..];
@@ -1446,26 +1445,25 @@ fn render_template_text_with_item(
         } else {
             return Err(PyValueError::new_err("Template: malformed placeholder"));
         };
-        if start == 0 && end + 2 == after.len() && output.is_empty() && only.is_none() {
-            only = Some(value);
-        } else {
-            output.push_str(&template_interpolation(&value)?);
+        if remaining.len() == text.len() && start == 0 && end + 2 == after.len() {
+            return template_cell_value(&value);
         }
+        output.push_str(&template_interpolation(&value)?);
         remaining = &after[end + 2..];
     }
     if remaining.contains("}}") {
         return Err(PyValueError::new_err("Template: malformed placeholder"));
     }
     output.push_str(remaining);
-    match only {
-        Some(value) if output.is_empty() => template_cell_value(&value),
-        _ => Ok(CellValue::Text(
-            output.replace('\u{1}', "{{").replace('\u{2}', "}}"),
-        )),
-    }
+    Ok(CellValue::Text(
+        output.replace('\u{1}', "{{").replace('\u{2}', "}}"),
+    ))
 }
 
 fn template_cell_value(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
+    if is_missing_scalar(value)? {
+        return Ok(CellValue::Blank);
+    }
     if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
         return Ok(CellValue::Formula(value.expression.clone()));
     }
@@ -1600,7 +1598,7 @@ fn template_object_path<'py>(value: &Bound<'py, PyAny>, path: &str) -> PyResult<
 }
 
 fn template_interpolation(value: &Bound<'_, PyAny>) -> PyResult<String> {
-    if value.is_none() {
+    if is_missing_scalar(value)? {
         return Ok(String::new());
     }
     if value.is_instance_of::<PyBool>() {

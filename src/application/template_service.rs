@@ -58,8 +58,10 @@ impl TemplateService {
                 continue;
             };
             let rendered = context.render_text(text, None)?;
-            if let Some(cache) = context.formula_cache(text)? {
-                workbook.state.formula_caches.insert(*position, cache);
+            if matches!(rendered, CellValue::Formula(_)) {
+                if let Some(cache) = context.formula_cache(text)? {
+                    workbook.state.formula_caches.insert(*position, cache);
+                }
             }
             if workbook.metadata.has_origin() && text.contains("{{") {
                 workbook.metadata.insert_patch(*position, rendered.clone());
