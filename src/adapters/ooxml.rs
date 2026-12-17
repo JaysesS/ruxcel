@@ -3214,8 +3214,7 @@ pub fn read_pivots(
     worksheets: &[String],
     sheet_parts: &[String],
 ) -> Result<Vec<PivotData>, String> {
-    let mut archive =
-        ZipArchive::new(Cursor::new(bytes)).map_err(|error| String::from(error.to_string()))?;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let content_types = zip_text(&mut archive, "[Content_Types].xml")?;
     let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
     let workbook_relationships = zip_text(&mut archive, "xl/_rels/workbook.xml.rels")?;
@@ -3269,11 +3268,8 @@ pub fn read_pivots(
         if source_table.is_none() && source_range.is_none() {
             return Err(String::from("invalid Pivot package: worksheet source"));
         }
-        let cache_relationships = zip_text(
-            &mut archive,
-            &part_relationship_part(cache_part).map_err(String::from)?,
-        )
-        .unwrap_or_default();
+        let cache_relationships =
+            zip_text(&mut archive, &part_relationship_part(cache_part)?).unwrap_or_default();
         let cache_records = cache_relationships
             .split("<Relationship ")
             .filter(|relationship| {

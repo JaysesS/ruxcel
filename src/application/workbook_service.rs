@@ -289,17 +289,17 @@ impl<T> Drop for BatchScan<T> {
     }
 }
 
-fn send_batch_error<T>(
-    sender: &SyncSender<Result<T, String>>,
-    closed: &AtomicBool,
-    error: String,
-) {
+fn send_batch_error<T>(sender: &SyncSender<Result<T, String>>, closed: &AtomicBool, error: String) {
     let mut value = Some(Err(error));
     loop {
         if closed.load(Ordering::Relaxed) {
             return;
         }
-        match sender.try_send(value.take().expect("batch error is retained after a full channel")) {
+        match sender.try_send(
+            value
+                .take()
+                .expect("batch error is retained after a full channel"),
+        ) {
             Ok(()) | Err(TrySendError::Disconnected(_)) => return,
             Err(TrySendError::Full(item)) => {
                 value = Some(item);
@@ -345,9 +345,7 @@ mod batch_tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::SyncSender;
 
-    use super::{
-        BatchReader, BatchScanConfig, BatchScanSource, WorkbookService, WorkbookStorage,
-    };
+    use super::{BatchReader, BatchScanConfig, BatchScanSource, WorkbookService, WorkbookStorage};
 
     struct FakeStorage;
 
@@ -377,7 +375,7 @@ mod batch_tests {
             sender: &SyncSender<Result<Self::Batch, String>>,
         ) -> Result<(), String> {
             sender
-                .send(String::from_utf8(bytes).map_err(|error| error.to_string()).map_err(Into::into))
+                .send(String::from_utf8(bytes).map_err(|error| error.to_string()))
                 .map_err(|error| error.to_string())
         }
     }
