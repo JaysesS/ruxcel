@@ -7192,6 +7192,151 @@ def test_open_edit_warns_for_unsupported_ooxml_artifacts() -> None:
     assert not captured
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux address space limits")
+@pytest.mark.parametrize(
+    ("formulas", "expected"),
+    [(False, b"first last\n"), (True, b"=1 =B2+1\n")],
+    ids=["text", "uncached-formulas"],
+)
+def test_open_sparse_worksheet_under_address_space_limit(
+    tmp_path: Path,
+    formulas: bool,
+    expected: bytes,
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    if formulas:
+        sheet.write("B2", formula="=1")
+        sheet.write("C3", formula="=B2+1")
+    else:
+        sheet.write("B2", text="first")
+        sheet.write("C3", text="last")
+
+    data = _replace_sheet_xml(
+        workbook.to_bytes(),
+        lambda xml: xml.replace("C3", "XFD2049").replace('<row r="3"', '<row r="2049"'),
+    )
+    # A dense rectangle would exceed the child's hard limit before any gaps are filled.
+    script = """
+import resource
+import sys
+import ruxcel
+
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+limit = 256 * 1024 * 1024
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+sheet = ruxcel.Workbook.open_read_bytes(sys.stdin.buffer.read()).worksheet("Report")
+print(sheet.cell("B2").value, sheet.cell("XFD2049").value)
+"""
+
+    # Act
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script],
+        cwd=tmp_path,
+        env={},
+        input=data,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+
+    # Assert
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == expected
+
+
+@pytest.mark.parametrize("from_path", [False, True], ids=["bytes", "path"])
+def test_open_sparse_worksheet_round_trip(tmp_path: Path, from_path: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("D5", text="{{ root.name }}")
+    sheet.write("K7", formula=ruxcel.Formula("=3+4", 7))
+    sheet.write("E12", blank=True, style=ruxcel.Style(number_format="0.000"))
+    sheet.write("J19", date=date(2026, 9, 7))
+    sheet.write("F23", link=ruxcel.Link("https://example.com", "Details"))
+    sheet.write("AX64", formula="=K7*2")
+    data = workbook.to_bytes()
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(data)
+
+    # Act
+    if from_path:
+        reader = ruxcel.Workbook.open_read(path)
+        edited = ruxcel.Workbook.open_edit(path)
+        template = ruxcel.Workbook.open_template(path)
+    else:
+        reader = ruxcel.Workbook.open_read_bytes(data)
+        edited = ruxcel.Workbook.open_edit_bytes(data)
+        template = ruxcel.Workbook.open_template_bytes(data)
+
+    edited.worksheet("Report").write("D5", text="Edited")
+    rendered = template.render({"name": "Rendered"})
+    saved = [(data, "{{ root.name }}")]
+    for book, name in ((edited, "Edited"), (rendered, "Rendered")):
+        saved.append((book.to_bytes(), name))
+        book.commit()
+        saved.append((book.to_bytes(), name))
+
+    # Assert
+    readings = [
+        (reader.worksheet("Report"), "{{ root.name }}"),
+        (edited.worksheet("Report"), "Edited"),
+        (rendered.worksheet("Report"), "Rendered"),
+    ]
+    for package, name in saved:
+        assert_package_relationships(package)
+        with ZipFile(BytesIO(package)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        cells = {cell.attrib["r"]: cell for cell in xml.findall(".//{*}c")}
+        assert set(cells) == {"D5", "K7", "E12", "J19", "F23", "AX64"}
+        assert cells["K7"].findtext("{*}f") == "3+4"
+        assert cells["K7"].findtext("{*}v") == "7"
+        assert cells["AX64"].findtext("{*}f") == "K7*2"
+        assert cells["AX64"].find("{*}v") is None
+
+        readings.append((ruxcel.Workbook.open_read_bytes(package).worksheet("Report"), name))
+
+    for restored, name in readings:
+        assert restored.cell("D5").value == name
+        assert restored.cell("E12").type is ruxcel.CellType.EMPTY
+        assert restored.cell("E12").style.number_format == "0.000"
+        assert restored.cell("J19").date == date(2026, 9, 7)
+        assert restored.cell("F23").link.url == "https://example.com"
+        assert restored.cell("F23").link.display_text == "Details"
+        assert restored.cell("K7").formula.expression == "=3+4"
+        assert restored.cell("K7").formula.cached_value == 7
+        assert restored.cell("AX64").formula.expression == "=K7*2"
+        assert not restored.cell("AX64").formula.has_cached_value
+        for address in ("A1", "K8", "AW64"):
+            assert restored.cell(address).type is ruxcel.CellType.EMPTY
+
+
+@pytest.mark.parametrize(
+    "cell",
+    ['<c r="X31" t="unsupported"><v>1</v></c>', '<c r="X31"><f>4&invalid;3</f></c>'],
+    ids=["invalid-value-type", "invalid-formula-entity"],
+)
+def test_open_sparse_worksheet_rejects_invalid_cell(cell: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    rows = (
+        '<sheetData><row r="2"><c r="B2"><v>1</v></c></row>'
+        f'<row r="31">{cell}</row></sheetData>'
+    )
+    data = _replace_sheet_xml(workbook.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^open_read:"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match="^open_edit:"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with pytest.raises(OSError, match="^open_template:"):
+        ruxcel.Workbook.open_template_bytes(data)
+
+
 def test_open_rejects_load_limit_excesses() -> None:
     # Arrange
     package = BytesIO()

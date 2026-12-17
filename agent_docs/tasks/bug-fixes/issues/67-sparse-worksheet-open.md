@@ -1,7 +1,7 @@
 # 67. Исключить аварийное завершение при чтении разреженного Worksheet
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 56, 65
 
 ## What to build
@@ -23,3 +23,16 @@ Blocked by: 56, 65
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+В calamine 0.26.1 и `worksheet_range`, и `worksheet_formula` вызывают `Range::from_sparse`, где создаётся вектор на весь прямоугольник. В установленном пакете на `4fad46b` тест с двумя текстами в B2 и XFD2049 завершил дочерний процесс с `memory allocation ... failed`. После замены чтения значений этот тест прошёл, а две Formula без cache на тех же позициях отдельно воспроизвели отказ. Оба случая запускались только на Linux с жёстким `RLIMIT_AS` 256 МиБ и `RLIMIT_CORE=0`. Предельный вход из исходного отчёта не запускался.
+
+В `src/adapters/ooxml.rs` оба прохода используют `worksheet_cells_reader` и абсолютные координаты `next_cell` и `next_formula`. На листах с shared Formula выражения по-прежнему читает OOXML, он же проверяет sharedStrings, читает cache и метаданные. Workbook IR, API и LoadLimits не менялись.
+
+После каждого изменения Rust выполнен `bash target/ruxcel-rebuild.sh`. Все 6 новых случаев прошли, включая переносимые проверки пути и bytes для чтения, редактирования и Template, повторного сохранения, ZIP/XML, пропусков, Style, cache, даты, Link и ошибок значений и Formula.
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'open_sparse_worksheet or shared_formula or shared_string or date_1904 or formula_cache or open_rejects_load_limit or worksheet_readers_reject_missing_root or open_edit_writes_first_cell_in_empty_sheet or out_of_range_date_serial or reader_rounds_datetime or open_edit_adds_missing_cells_for_all_value_types'` — 129 passed.
+- `cargo test --offline --locked --manifest-path src/adapters/Cargo.toml --lib ooxml::` — 16 passed.
+- Пройдены `cargo fmt` и `cargo check` для adapters, корневой `cargo clippy --locked --offline --all-targets -- -D warnings` и `ruff-check`.
+- Отдельный `cargo clippy --manifest-path src/adapters/Cargo.toml --offline --locked --lib -- -D warnings` указал на три неизменённые строки `ooxml.rs` (2523, 2857, 2913). При явном запуске mypy для исключённого из общей проверки `tests/e2e/installed/workbook.py` до и после изменений одинаковые 29 диагностик.

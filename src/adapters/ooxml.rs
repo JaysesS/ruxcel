@@ -6,7 +6,7 @@ pub use batch::{BatchCellData, BatchRowsData};
 
 use crate::patcher::{patch_xlsx, patch_xlsx_styles, tag_with_attributes};
 
-use calamine::{Data, Reader, Xlsx};
+use calamine::{DataRef, Reader, Xlsx};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader as XmlReader};
@@ -3445,6 +3445,33 @@ fn calamine_package(
     Ok(output.finish()?.into_inner())
 }
 
+fn calamine_cell_value(cell: &DataRef<'_>, date_1904: bool) -> Option<CellValue> {
+    match cell {
+        DataRef::String(value) => Some(CellValue::Text(value.clone())),
+        DataRef::SharedString(value) => Some(CellValue::Text((*value).to_owned())),
+        DataRef::Int(value) => Some(CellValue::Number(*value as f64)),
+        DataRef::Float(value) => Some(CellValue::Number(*value)),
+        DataRef::Bool(value) => Some(CellValue::Boolean(*value)),
+        DataRef::Error(value) => excel_error_from_code(&value.to_string()).map(CellValue::Error),
+        DataRef::DateTime(value) => {
+            let serial = value.as_f64();
+            match serial_to_datetime(serial, date_1904) {
+                Some(datetime)
+                    if datetime.hour == 0
+                        && datetime.minute == 0
+                        && datetime.second == 0
+                        && datetime.microsecond == 0 =>
+                {
+                    Some(CellValue::Date(datetime.date))
+                }
+                Some(datetime) => Some(CellValue::DateTime(datetime)),
+                None => Some(CellValue::Number(serial)),
+            }
+        }
+        DataRef::Empty | DataRef::DateTimeIso(_) | DataRef::DurationIso(_) => None,
+    }
+}
+
 fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
@@ -3491,50 +3518,20 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     let mut unmapped_cells = HashMap::new();
     let mut grouped_links = HashMap::new();
     for (worksheet, name) in worksheets.iter().enumerate() {
-        let range = workbook
-            .worksheet_range(name)
-            .map_err(|error| String::from(error.to_string()))?;
-        if let Some((start_row, start_column)) = range.start() {
-            for (row, cells) in range.rows().enumerate() {
-                for (column, cell) in cells.iter().enumerate() {
-                    let value = match cell {
-                        Data::String(value) => Some(CellValue::Text(value.clone())),
-                        Data::Int(value) => Some(CellValue::Number(*value as f64)),
-                        Data::Float(value) => Some(CellValue::Number(*value)),
-                        Data::Bool(value) => Some(CellValue::Boolean(*value)),
-                        Data::Error(value) => {
-                            excel_error_from_code(&value.to_string()).map(CellValue::Error)
-                        }
-                        Data::DateTime(value) => {
-                            let serial = value.as_f64();
-                            match serial_to_datetime(serial, date_1904) {
-                                Some(datetime)
-                                    if datetime.hour == 0
-                                        && datetime.minute == 0
-                                        && datetime.second == 0
-                                        && datetime.microsecond == 0 =>
-                                {
-                                    Some(CellValue::Date(datetime.date))
-                                }
-                                Some(datetime) => Some(CellValue::DateTime(datetime)),
-                                None => Some(CellValue::Number(serial)),
-                            }
-                        }
-                        _ => None,
-                    };
-                    if let Some(value) = value {
-                        values.insert(
-                            (
-                                worksheet,
-                                start_row as usize + row,
-                                start_column as usize + column,
-                            ),
-                            value,
-                        );
+        // Calamine's range APIs allocate the whole rectangle between occupied cells.
+        let has_sheet_data = match workbook.worksheet_cells_reader(name) {
+            Ok(mut cells) => {
+                while let Some(cell) = cells.next_cell().map_err(|error| error.to_string())? {
+                    if let Some(value) = calamine_cell_value(cell.get_value(), date_1904) {
+                        let (row, column) = cell.get_position();
+                        values.insert((worksheet, row as usize, column as usize), value);
                     }
                 }
+                true
             }
-        }
+            Err(calamine::XlsxError::NotAWorksheet(_)) => false,
+            Err(error) => return Err(error.to_string()),
+        };
 
         let xml = match normalized_sheets.remove(&worksheet) {
             Some(xml) => xml,
@@ -3554,24 +3551,18 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
                 &worksheets,
                 FormulaTarget::Expressions(&mut values),
             )?;
-        } else {
-            let formulas = workbook
-                .worksheet_formula(name)
+        } else if has_sheet_data {
+            let mut cells = workbook
+                .worksheet_cells_reader(name)
                 .map_err(|error| error.to_string())?;
-            if let Some((start_row, start_column)) = formulas.start() {
-                for (row, cells) in formulas.rows().enumerate() {
-                    for (column, formula) in cells.iter().enumerate() {
-                        if !formula.is_empty() {
-                            values.insert(
-                                (
-                                    worksheet,
-                                    start_row as usize + row,
-                                    start_column as usize + column,
-                                ),
-                                CellValue::Formula(formula_expression(formula.clone())),
-                            );
-                        }
-                    }
+            while let Some(cell) = cells.next_formula().map_err(|error| error.to_string())? {
+                let formula = cell.get_value();
+                if !formula.is_empty() {
+                    let (row, column) = cell.get_position();
+                    values.insert(
+                        (worksheet, row as usize, column as usize),
+                        CellValue::Formula(formula_expression(formula.clone())),
+                    );
                 }
             }
         }
