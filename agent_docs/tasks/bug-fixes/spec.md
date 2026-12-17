@@ -99,6 +99,7 @@ A1-адреса, функции и структурированные ссылк
 заполнения Formula и контекста ошибок ([75](issues/75-fill-formula-cache.md), [76](issues/76-worksheet-address-error-context.md)),
 пересчёта и предупреждений ([77](issues/77-edited-formula-recalculation.md), [78](issues/78-workbook-open-warnings.md)),
 длины выражения и имени Table ([79](issues/79-formula-length-before-mutation.md), [80](issues/80-table-name-validation.md)).
+Сохранение фигурной скобки в конце Formula проверяется в [81](issues/81-formula-trailing-brace.md).
 Исследование [57](issues/57-range-style-materialization.md) разделяет
 промежуточное состояние Style и размер итогового XLSX. Поведение при
 выходе за границы классического ZIP требует [решения владельца](issues/57-range-style-materialization.md#q4-поведение-при-выходе-xlsx-за-границы-классического-zip).
