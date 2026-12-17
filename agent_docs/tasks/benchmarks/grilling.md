@@ -262,7 +262,7 @@ python-calamine и fastexcel. Если основной риск — сохра�
 | 12 | [bug-fixes/38 · Наследование Style](../bug-fixes/issues/38-insert-source-style.md) | — | Сдвиг и оба варианта форматирования выдерживают повторное открытие |
 | 13 | [excel-engine/48 · Лимиты потока](../excel-engine/issues/48-streaming-load-contract.md) | — | Согласованы интерфейс, область проверки и момент отказа |
 | 14 | [excel-engine/49 · Контроль LoadLimits](../excel-engine/issues/49-enforce-streaming-limits.md) | 13 | Превышения проверены через path и bytes, включая поток |
-| 15 | [excel-engine/50 · Автоматическая приёмка](../excel-engine/issues/50-code-acceptance.md) | 1–12, 14 | Для одной ревизии известен результат по каждому обещанному сценарию |
+| 15 | [excel-engine/50 · Автоматическая приёмка](../excel-engine/issues/50-code-acceptance.md) | 1, 3–8, 10–12, 14, 43, 44 | Для одной ревизии известен результат по каждому обещанному сценарию |
 | 16 | [excel-engine/46 · Desktop Excel](../excel-engine/issues/46-desktop-excel-acceptance.md) | 15 | Есть результат проверки книг на Windows 11 и эталон вставки |
 | 17 | [excel-engine/34 · Приёмка вставки](../excel-engine/issues/34-insert-rows-with-formula-updates.md) | 4, 5, 16 | Вставка сверена с эталоном Excel и сохранённым XLSX |
 | 18 | [excel-engine/51 · Внутренние измерения](../excel-engine/issues/51-release-baselines.md) | 17 | Есть исходные серии materialization и streaming, I3 отдельно |
@@ -290,6 +290,8 @@ python-calamine и fastexcel. Если основной риск — сохра�
 | 40 | [tech-debt/10 · Руководства](../tech-debt/issues/10-write-user-docs-and-examples.md) | — | Пользовательские примеры выполняются при сборке сайта |
 | 41 | [excel-engine/41 · Подготовка выпуска](../excel-engine/issues/41-prepare-pypi-release.md) | 19 | Установка wheel и sdist проверена на согласованной матрице |
 | 42 | [excel-engine/42 · Публикация владельцем](../excel-engine/issues/42-publish-first-release-to-pypi.md) | 41 | Подтверждена чистая установка опубликованного релиза |
+| 43 | [bug-fixes/39–52, 54 · Дополнительные регрессии](../bug-fixes/map.md) | 5 для 52 | Сохранение и повторное открытие проверены через Python API и XML, изменение Table сохраняет соседние данные |
+| 44 | [bug-fixes/53 · Excel Table без строк данных](../bug-fixes/issues/53-table-without-body.md) | Решение L3 | Создание и изменение Table с нулём строк данных следует единому правилу |
 
 У задач экспериментов допустим отрицательный результат с доказательствами.
 Наличие исходной сводки не означает, что оптимизация выполнена. Строки 40–42
