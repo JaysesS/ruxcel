@@ -413,13 +413,10 @@ pub fn patch_xlsx(
                 || !new_parts.is_empty())
         {
             let mut xml = xml_for_patch(contents)?;
-            for table in &cleared_table_parts {
-                remove_xml_element(&mut xml, &format!("<Override PartName=\"/{table}\""), "/>");
-            }
             for part in &cleared_pivot_parts {
                 remove_xml_element(&mut xml, &format!("<Override PartName=\"/{part}\""), "/>");
             }
-            add_content_types(&mut xml, &new_parts)?;
+            patch_content_types(&mut xml, &new_parts, &cleared_table_parts)?;
             contents = xml.into_bytes();
         } else if name == "xl/styles.xml" {
             if let Some(styles_xml) = &styles_xml {
@@ -738,25 +735,19 @@ fn deleted_table_relationships(
     let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let mut deleted = HashMap::<usize, HashSet<String>>::new();
     for table in &state.ooxml.deleted_tables {
-        let part = &table.part;
         let sheet_part = &sheet_parts[table.sheet];
-        let relationships = zip_text(
-            &mut archive,
-            &worksheet_relationship_part(sheet_part).map_err(|error| error.to_string())?,
-        )
-        .unwrap_or_default();
+        let relationships = zip_text(&mut archive, &worksheet_relationship_part(sheet_part)?)?;
         let directory = part_directory(sheet_part);
-        let ids = relationships
-            .split("<Relationship ")
-            .filter_map(|relationship| {
-                let target = xml_attribute(relationship, "Target")?;
-                (normalize_part(directory, &target) == *part)
-                    .then(|| xml_attribute(relationship, "Id"))
-                    .flatten()
-            })
-            .collect::<HashSet<_>>();
-        if !ids.is_empty() {
-            deleted.entry(table.sheet).or_default().extend(ids);
+        let mut reader = NsReader::from_str(&relationships);
+        while let Some(tag) = next_internal_relationship(&mut reader)? {
+            if event_attribute(&tag, b"Target")
+                .is_some_and(|target| normalize_part(directory, &target) == table.part)
+            {
+                deleted
+                    .entry(table.sheet)
+                    .or_default()
+                    .extend(event_attribute(&tag, b"Id"));
+            }
         }
     }
     Ok(deleted)
@@ -976,8 +967,12 @@ fn patch_table_parts<'a>(
     Ok(())
 }
 
-fn add_content_types(xml: &mut String, parts: &[NewPart<'_>]) -> Result<(), String> {
-    if parts.is_empty() {
+fn patch_content_types(
+    xml: &mut String,
+    parts: &[NewPart<'_>],
+    deleted_tables: &HashSet<String>,
+) -> Result<(), String> {
+    if parts.is_empty() && deleted_tables.is_empty() {
         return Ok(());
     }
     let mut reader = NsReader::from_str(xml);
@@ -987,17 +982,28 @@ fn add_content_types(xml: &mut String, parts: &[NewPart<'_>]) -> Result<(), Stri
     };
     let namespace = namespace_attribute(&reader, &root)?;
     let mut rels_default = false;
+    let mut removed = Vec::new();
     let end = loop {
         let (start, event) = next_content_type_tag(&mut reader)?;
-        match event {
+        match &event {
             Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"Default" => {
-                rels_default |= event_attribute(&tag, b"Extension")
+                rels_default |= event_attribute(tag, b"Extension")
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rels"))
-                    && event_attribute(&tag, b"ContentType").as_deref() == Some(RELS_MIME);
+                    && event_attribute(tag, b"ContentType").as_deref() == Some(RELS_MIME);
             }
             Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"Override" => {
-                if let Some(part) = event_attribute(&tag, b"PartName") {
-                    let part = normalize_part("", &part);
+                let Some(part) = event_attribute(tag, b"PartName") else {
+                    continue;
+                };
+                let part = normalize_part("", &part);
+                if deleted_tables.contains(&part) {
+                    if matches!(event, Event::Start(_)) {
+                        reader
+                            .read_to_end(tag.name())
+                            .map_err(|error| error.to_string())?;
+                    }
+                    removed.push(start..reader.buffer_position() as usize);
+                } else {
                     check_part_reference(parts, "[Content_Types].xml", &part)?;
                 }
             }
@@ -1018,6 +1024,9 @@ fn add_content_types(xml: &mut String, parts: &[NewPart<'_>]) -> Result<(), Stri
         ));
     }
     xml.insert_str(end, &overrides);
+    for range in removed.into_iter().rev() {
+        xml.replace_range(range, "");
+    }
     Ok(())
 }
 

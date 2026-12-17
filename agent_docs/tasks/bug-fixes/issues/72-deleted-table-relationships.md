@@ -1,7 +1,7 @@
 # 72. Удалять связи Table независимо от записи XML-атрибутов
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 71
 
 ## What to build
@@ -14,8 +14,8 @@ Blocked by: 71
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Воспроизвести на обычной книге с двумя таблицами. Проверить одинарные кавычки, изменение порядка атрибутов, XML-префикс и перевод строки. Сохранить удаление последней таблицы.
-- [ ] Проверить `tableParts`, число элементов, `.rels`, content types, наличие частей и данные соседней таблицы. Проверить повторное сохранение и открытие, в том числе при XML-подобном тексте в ячейке. Не удалять несвязанные targets.
+- [x] Воспроизвести на обычной книге с двумя таблицами. Проверить одинарные кавычки, изменение порядка атрибутов, XML-префикс и перевод строки. Сохранить удаление последней таблицы.
+- [x] Проверить `tableParts`, число элементов, `.rels`, content types, наличие частей и данные соседней таблицы. Проверить повторное сохранение и открытие, в том числе при XML-подобном тексте в ячейке. Не удалять несвязанные targets.
 
 ## Контекст
 
@@ -28,3 +28,29 @@ Blocked by: 71
 лишь порядка атрибутов прошло. При совпадении Target с внешним отношением
 удалялась и внешняя связь. Одинарные кавычки в Override оставляли запись
 об удалённой части в `[Content_Types].xml`. Проверить эти случаи отдельно.
+
+## Answer
+
+На `5ee64ab` в установленном пакете 4 варианта записи relationship дали
+`OSError` при повторном открытии, перестановка атрибутов прошла. Ещё один
+тест подтвердил потерю внешней ссылки с тем же Target. Патчер разбивал
+XML по строке `<Relationship ` и искал атрибуты в двойных кавычках.
+Теперь он читает внутренние связи через `next_internal_relationship` и
+сопоставляет путь относительно листа с частью удалённой Table.
+
+После исправления связей прошли 6 тестов. Два дополнительных теста выявили
+лишний Override при одинарных кавычках и потерю Override соседней Table
+при явном `</Override>`. Патчер теперь удаляет в content types только XML-элемент
+с соответствующим PartName, учитывая обе формы закрытия тега.
+
+После пересборки wheel на CPython 3.14 прошли все 8 новых E2E и 65 смежных.
+Проверены ZIP/XML, данные соседней Table, удаление последней Table, CDATA,
+внешний Link и повторное сохранение. Отдельная проверка в памяти с удалением
+обеих Table и добавлением новой сохранила `table3.xml` и `rId3` при повторных
+сохранениях. Прошли Ruff, `cargo fmt -- --check`, `cargo check --locked --offline --lib`,
+`cargo clippy --locked --offline -p ruxcel-adapters --all-targets -- -D warnings`
+и `mypy scripts/*.py`.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'excel_table_delete or worksheet_cdata or root_worksheet_resolves_table_relationships or open_edit_add_worksheet or open_edit_adds_excel_table or excel_table_name_reuse or worksheet_clear or clear_worksheet or open_edit_clear'
+```

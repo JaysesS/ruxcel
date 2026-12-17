@@ -5176,6 +5176,126 @@ def test_excel_table_delete_removes_opened_table_and_data() -> None:
     assert_package_relationships(result)
 
 
+_REPORT_RELS = "xl/worksheets/_rels/sheet1.xml.rels"
+_TABLE_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
+_TABLE_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"
+
+
+@pytest.mark.parametrize(
+    ("deleted", "part", "original", "replacement"),
+    [
+        ("Orders", _REPORT_RELS, 'Id="rId1"', "Id='rId1'"),
+        ("Orders", _REPORT_RELS, 'Target="../tables/table1.xml"', "Target='/xl/tables/table1.xml'"),
+        (
+            "Orders",
+            _REPORT_RELS,
+            f'Id="rId1" Type="{_TABLE_REL_TYPE}"',
+            f'Type="{_TABLE_REL_TYPE}" Id="rId1"',
+        ),
+        ("Units", _REPORT_RELS, '<Relationship Id="rId2"', '<Relationship\nId="rId2"'),
+        (
+            "Units",
+            _REPORT_RELS,
+            '<Relationship Id="rId2"',
+            (
+                '<p:Relationship xmlns:p="http://schemas.openxmlformats.org/package/2006/relationships"'
+                ' Id="rId2"'
+            ),
+        ),
+        (
+            "Orders",
+            "[Content_Types].xml",
+            'PartName="/xl/tables/table1.xml"',
+            "PartName='/xl/tables/table1.xml'",
+        ),
+        (
+            "Orders",
+            "[Content_Types].xml",
+            f'PartName="/xl/tables/table1.xml" ContentType="{_TABLE_MIME}"/>',
+            f'PartName="/xl/tables/table1.xml" ContentType="{_TABLE_MIME}"></Override>',
+        ),
+    ],
+    ids=["quoted-id", "absolute-target", "reordered", "newline", "prefix", "override", "end-tag"],
+)
+def test_excel_table_delete_cleans_package(
+    deleted: str, part: str, original: str, replacement: str
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    for column, name, value in (("G", "Orders", 12), ("I", "Units", 34)):
+        report.write_matrix(
+            f"{column}1",
+            [["Qty"], [value]],
+            table=ruxcel.TableSpec(header_first_row=True, name=name),
+        )
+    data = _replace_zip_part(
+        source.to_bytes(), part, lambda xml: xml.replace(original, replacement)
+    )
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+    kept, index, address, number = (
+        ("Units", 2, "I2", 34) if deleted == "Orders" else ("Orders", 1, "G2", 12)
+    )
+    table_path = f"xl/tables/table{index}.xml"
+    relationship = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+    # Act
+    edit.worksheet("Report").table(deleted).delete()
+    saved = edit.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(data)) as archive:
+        assert replacement.encode() in archive.read(part)
+    for output in (saved, repeated):
+        assert_package_relationships(output)
+        sheet = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+        assert [table.name for table in sheet.tables()] == [kept]
+        assert sheet.cell(address).number == number
+        with ZipFile(BytesIO(output)) as archive:
+            assert [n for n in archive.namelist() if n.startswith("xl/tables/")] == [table_path]
+            root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            (parts,) = root.findall("{*}tableParts")
+            assert parts.get("count") == "1"
+            (reference,) = parts.findall("{*}tablePart")
+            assert reference.get(relationship) == f"rId{index}"
+            (link,) = ElementTree.fromstring(archive.read(_REPORT_RELS)).findall("{*}Relationship")
+            assert link.get("Id") == f"rId{index}"
+            assert link.get("Target") == f"../tables/table{index}.xml"
+            types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+            assert [
+                (item.get("PartName"), item.get("ContentType"))
+                for item in types.findall("{*}Override")
+                if item.get("PartName", "").startswith("/xl/tables/")
+            ] == [(f"/{table_path}", _TABLE_MIME)]
+
+
+def test_excel_table_delete_keeps_external_link_with_same_target() -> None:
+    # Arrange
+    text = '<tablePart r:id="rId1"/>'
+    source = ruxcel.Workbook.open_edit_bytes(_orders_table_with_cdata(text))
+    source.worksheet("Report").write("K1", link="../tables/table1.xml")
+    edit = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+
+    # Act
+    edit.worksheet("Report").table("Orders").delete()
+    saved = edit.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for output in (saved, repeated):
+        root, sheet = _assert_cdata_formula(output, text)
+        assert root.find("{*}tableParts") is None
+        assert sheet.tables() == []
+        with ZipFile(BytesIO(output)) as archive:
+            assert "xl/tables/table1.xml" not in archive.namelist()
+            rels = ElementTree.fromstring(archive.read(_REPORT_RELS))
+            (link,) = rels.findall("{*}Relationship")
+            assert link.get("TargetMode") == "External"
+            assert link.get("Target") == "../tables/table1.xml"
+        assert sheet.cell("K1").link.url == "../tables/table1.xml"
+
+
 def _assert_deleted_table(table: ruxcel.ExcelTable) -> None:
     with pytest.raises(ValueError, match="ExcelTable.delete"):
         table.delete()
