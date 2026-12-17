@@ -86,6 +86,11 @@
 
 - [65. Исключить panic и потерю текста при чтении sharedStrings](issues/65-shared-strings-reader.md) — resolved. Проверены общие строки, индексы, совпадение проверяемых частей ZIP и сохранность оригинала при редактировании (`3da5eda`).
 
+## Границы листа при вставке и чтении
+
+- [66. Проверять границу закрепления до вставки строк](issues/66-insert-rows-pane-bounds.md) — ready-for-agent.
+- [67. Исключить аварийное завершение при чтении разреженного Worksheet](issues/67-sparse-worksheet-open.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
