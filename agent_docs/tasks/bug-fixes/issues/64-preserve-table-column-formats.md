@@ -1,7 +1,7 @@
 # 64. Сохранять column_formats отдельно от прямого Style ячейки
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 37, 39, 40, 61
 
 ## What to build

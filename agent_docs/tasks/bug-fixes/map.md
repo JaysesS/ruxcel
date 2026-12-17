@@ -80,7 +80,7 @@
 
 ## Форматы столбцов Table
 
-- [64. Сохранять column_formats отдельно от прямого Style ячейки](issues/64-preserve-table-column-formats.md) — ready-for-agent.
+- [64. Сохранять column_formats отдельно от прямого Style ячейки](issues/64-preserve-table-column-formats.md) — resolved. Оформление столбцов Table и прямой Style проверены раздельно, сохранены общие DXF, стили при сортировке и свойства соседних столбцов (`39f0868`).
 
 ## Общие строки XLSX
 
