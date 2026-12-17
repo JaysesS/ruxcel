@@ -39,7 +39,8 @@ pub trait WorkbookCodec {
     type Metadata;
 
     fn read(&self, bytes: &[u8]) -> Result<OpenedWorkbook<Self::Metadata>, String>;
-    fn write(&self, workbook: &OpenedWorkbook<Self::Metadata>) -> Result<Vec<u8>, String>;
+    fn write(&self, workbook: &OpenedWorkbook<Self::Metadata>)
+        -> Result<Vec<u8>, ApplicationError>;
 
     fn validate_load_limits(
         &self,
@@ -127,9 +128,7 @@ impl<C: WorkbookCodec, S: WorkbookStorage> WorkbookService<C, S> {
         &self,
         workbook: &OpenedWorkbook<C::Metadata>,
     ) -> Result<Vec<u8>, ApplicationError> {
-        self.codec
-            .write(workbook)
-            .map_err(ApplicationError::External)
+        self.codec.write(workbook)
     }
 
     pub fn save_path(
@@ -150,7 +149,9 @@ mod tests {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
-    use super::{OpenedWorkbook, WorkbookCodec, WorkbookService, WorkbookStorage};
+    use super::{
+        ApplicationError, OpenedWorkbook, WorkbookCodec, WorkbookService, WorkbookStorage,
+    };
     use ruxcel_domain::workbook::{WorkbookDefaults, WorkbookState};
 
     struct FakeCodec;
@@ -171,7 +172,10 @@ mod tests {
             })
         }
 
-        fn write(&self, workbook: &OpenedWorkbook<Self::Metadata>) -> Result<Vec<u8>, String> {
+        fn write(
+            &self,
+            workbook: &OpenedWorkbook<Self::Metadata>,
+        ) -> Result<Vec<u8>, ApplicationError> {
             Ok(workbook.state.worksheets.join(",").into_bytes())
         }
     }

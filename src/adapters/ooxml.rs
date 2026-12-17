@@ -14,8 +14,10 @@ use rust_xlsxwriter::{
     Format, Formula, Table, TableColumn, TableFunction, Url, Workbook as XlsxWorkbook, XlsxError,
 };
 use ruxcel_application::workbook_service::{
-    BatchReader, BatchScanConfig, OpenedWorkbook, WorkbookCodec, WorkbookLoadLimits,
+    ApplicationError, BatchReader, BatchScanConfig, OpenedWorkbook, WorkbookCodec,
+    WorkbookLoadLimits,
 };
+use ruxcel_domain::error::DomainError;
 use ruxcel_domain::formulas::translate_relative;
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::styles::{
@@ -39,13 +41,17 @@ impl WorkbookCodec for OoxmlCodec {
         read_workbook(bytes)
     }
 
-    fn write(&self, workbook: &OpenedWorkbook<Self::Metadata>) -> Result<Vec<u8>, String> {
+    fn write(
+        &self,
+        workbook: &OpenedWorkbook<Self::Metadata>,
+    ) -> Result<Vec<u8>, ApplicationError> {
         if let Some(origin) = &workbook.metadata.origin {
-            return patch_xlsx(origin, &workbook.state, &workbook.metadata);
+            return patch_xlsx(origin, &workbook.state, &workbook.metadata)
+                .map_err(ApplicationError::External);
         }
-        let bytes = build_xlsx(&workbook.state)
-            .and_then(|mut workbook| workbook.save_to_buffer())
-            .map_err(|error| error.to_string())?;
+        let bytes = build_xlsx(&workbook.state)?
+            .save_to_buffer()
+            .map_err(|error| ApplicationError::External(error.to_string()))?;
         let errors = workbook
             .state
             .values
@@ -56,10 +62,11 @@ impl WorkbookCodec for OoxmlCodec {
             })
             .collect::<Vec<_>>();
         finalize_worksheets(
-            write_error_cells(bytes, &errors)?,
+            write_error_cells(bytes, &errors).map_err(ApplicationError::External)?,
             &workbook.state.merges,
             Some(&workbook.state),
         )
+        .map_err(ApplicationError::External)
     }
     fn validate_load_limits(
         &self,
@@ -3182,24 +3189,34 @@ mod codec_tests {
     }
 }
 
-fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, XlsxError> {
+fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
     let mut workbook = XlsxWorkbook::new();
 
     for (index, name) in state.worksheets.iter().enumerate() {
         let worksheet = workbook.add_worksheet();
-        worksheet.set_name(name)?;
+        let sheet_error = |error: XlsxError| DomainError::new(format!("{name}: {error}"));
+        let cell_error = |row, column, error: XlsxError| {
+            DomainError::new(format!("{name}!{}: {error}", cell_reference(row, column)))
+        };
+        worksheet.set_name(name).map_err(sheet_error)?;
         for (&(sheet, column), &width) in &state.column_widths {
             if sheet == index {
-                worksheet.set_column_width(column as u16, width)?;
+                worksheet
+                    .set_column_width(column as u16, width)
+                    .map_err(sheet_error)?;
             }
         }
         for (&(sheet, row), &height) in &state.row_heights {
             if sheet == index {
-                worksheet.set_row_height(row as u32, height)?;
+                worksheet
+                    .set_row_height(row as u32, height)
+                    .map_err(sheet_error)?;
             }
         }
         if let Some(&(rows, columns)) = state.freeze_panes.get(&index) {
-            worksheet.set_freeze_panes(rows as u32, columns as u16)?;
+            worksheet
+                .set_freeze_panes(rows as u32, columns as u16)
+                .map_err(sheet_error)?;
         }
         // The writer omits blanks with Format::new(). Give them an explicit
         // format so write_worksheet_metadata can attach the final direct style.
@@ -3211,71 +3228,64 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, XlsxError> {
                     None | Some(CellValue::Blank)
                 )
             {
-                worksheet.write_blank(row as u32, column as u16, &blank_format)?;
+                worksheet
+                    .write_blank(row as u32, column as u16, &blank_format)
+                    .map_err(|error| cell_error(row, column, error))?;
             }
         }
         for (&(worksheet_index, row, column), value) in &state.values {
             if worksheet_index == index {
                 let styled = state.styles.contains_key(&(index, row, column));
+                let invalid_cell = |error| cell_error(row, column, error);
                 let (row, column) = (row as u32, column as u16);
                 match value {
                     CellValue::Text(value) => {
                         if styled && value.is_empty() {
-                            worksheet.write_string_with_format(
-                                row,
-                                column,
-                                value,
-                                &blank_format,
-                            )?;
+                            worksheet.write_string_with_format(row, column, value, &blank_format)
                         } else {
-                            worksheet.write_string(row, column, value)?;
+                            worksheet.write_string(row, column, value)
                         }
                     }
-                    CellValue::Number(value) => {
-                        worksheet.write_number(row, column, *value)?;
-                    }
-                    CellValue::Boolean(value) => {
-                        worksheet.write_boolean(row, column, *value)?;
-                    }
-                    CellValue::Blank => {}
+                    CellValue::Number(value) => worksheet.write_number(row, column, *value),
+                    CellValue::Boolean(value) => worksheet.write_boolean(row, column, *value),
+                    CellValue::Blank => continue,
                     CellValue::Date(value) => {
                         let serial = date_to_serial(value, state.date_1904);
                         if styled {
-                            worksheet.write_number(row, column, serial)?;
+                            worksheet.write_number(row, column, serial)
                         } else {
                             worksheet.write_with_format(
                                 row,
                                 column,
                                 serial,
                                 &Format::new().set_num_format("yyyy-mm-dd"),
-                            )?;
+                            )
                         }
                     }
                     CellValue::DateTime(value) => {
                         let serial = datetime_to_serial(value, state.date_1904);
                         if styled {
-                            worksheet.write_number(row, column, serial)?;
+                            worksheet.write_number(row, column, serial)
                         } else {
                             worksheet.write_with_format(
                                 row,
                                 column,
                                 serial,
                                 &Format::new().set_num_format("yyyy-mm-dd hh:mm:ss"),
-                            )?;
+                            )
                         }
                     }
                     CellValue::Formula(value) => {
-                        worksheet.write_formula(row, column, Formula::new(value))?;
+                        worksheet.write_formula(row, column, Formula::new(value))
                     }
                     CellValue::Link(value) => {
                         let url = Url::new(value.url.as_str())
                             .set_text(value.display_text.as_deref().unwrap_or(&value.url));
-                        worksheet.write_url(row, column, url)?;
+                        worksheet.write_url(row, column, url)
                     }
-                    CellValue::Error(value) => {
-                        worksheet.write_string(row, column, *value)?;
-                    }
+                    CellValue::Error(value) => worksheet.write_string(row, column, *value),
                 }
+                .map_err(invalid_cell)?;
             }
         }
         for table_data in state.tables.iter().filter(|table| table.sheet == index) {
@@ -3305,13 +3315,20 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, XlsxError> {
                 .set_name(&table_data.name)
                 .set_total_row(table_data.totals.is_some())
                 .set_columns(&columns);
-            worksheet.add_table(
-                table_data.first_row as u32,
-                table_data.first_column as u16,
-                table_data.last_row as u32,
-                table_data.last_column as u16,
-                &table,
-            )?;
+            worksheet
+                .add_table(
+                    table_data.first_row as u32,
+                    table_data.first_column as u16,
+                    table_data.last_row as u32,
+                    table_data.last_column as u16,
+                    &table,
+                )
+                .map_err(|error| {
+                    DomainError::new(format!(
+                        "{name}!{}: {error}",
+                        cell_range_reference(table_data)
+                    ))
+                })?;
         }
     }
 

@@ -22,8 +22,7 @@ use domain::workbook::{
     WorkbookState,
 };
 use pyo3::exceptions::{
-    PyAttributeError, PyImportError, PyOSError, PyRuntimeError, PyTypeError, PyUserWarning,
-    PyValueError,
+    PyAttributeError, PyImportError, PyOSError, PyTypeError, PyUserWarning, PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
@@ -34,8 +33,8 @@ use ruxcel_adapters::ooxml::{self, DeletedTable, OoxmlBatchReader, OoxmlCodec, O
 use ruxcel_application::table_sort_service::TableSortService;
 use ruxcel_application::template_service::{TemplateContext, TemplateService};
 use ruxcel_application::workbook_service::{
-    BatchScan, BatchScanConfig, BatchScanSource, OpenedWorkbook, WorkbookLoadLimits,
-    WorkbookService,
+    ApplicationError, BatchScan, BatchScanConfig, BatchScanSource, OpenedWorkbook,
+    WorkbookLoadLimits, WorkbookService,
 };
 use ruxcel_domain as domain;
 
@@ -705,20 +704,69 @@ impl Workbook {
         })
     }
 
+    /// Serialize the current workbook to XLSX bytes.
+    ///
+    /// Raises:
+    ///     ValueError: Workbook data is invalid.
+    ///     OSError: The XLSX package cannot be read or written.
     fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         materialize_write_blocks(&mut self.state.borrow_mut());
-        let bytes = self.to_xlsx_bytes().map_err(PyRuntimeError::new_err)?;
+        let bytes = self
+            .to_xlsx_bytes()
+            .map_err(|error| serialization_error("to_bytes", error))?;
         Ok(PyBytes::new(py, &bytes))
     }
 
-    fn save(&self, path: PathBuf) -> PyResult<()> {
+    /// Save the current workbook to an XLSX path, replacing the target only on success.
+    ///
+    /// Raises:
+    ///     TypeError: The path is not a string or a string-valued path-like object.
+    ///     ValueError: The path or workbook data is invalid.
+    ///     OSError: XLSX processing, file writing, or replacement fails.
+    fn save(&self, #[pyo3(from_py_with = save_path_from_python)] path: PathBuf) -> PyResult<()> {
         materialize_write_blocks(&mut self.state.borrow_mut());
-        self.save_to_path(&path).map_err(PyRuntimeError::new_err)
+        self.save_to_path(&path)
+            .map_err(|error| serialization_error(&format!("save: {}", path.display()), error))
     }
 
     fn commit(&self) {
         self.state.borrow_mut().commit();
     }
+}
+
+fn serialization_error(context: &str, error: ApplicationError) -> PyErr {
+    let message = format!("{context}: {error}");
+    match error {
+        ApplicationError::Domain(_) => PyValueError::new_err(message),
+        ApplicationError::External(_) => PyOSError::new_err(message),
+    }
+}
+
+fn save_path_from_python(path: &Bound<'_, PyAny>) -> PyResult<PathBuf> {
+    let path = path.extract::<PathBuf>().map_err(|error| {
+        let invalid = if error.is_instance_of::<PyTypeError>(path.py()) {
+            PyTypeError::new_err("save: path must be str or os.PathLike[str]")
+        } else if error.is_instance_of::<PyValueError>(path.py()) {
+            PyValueError::new_err(format!("save: invalid path: {error}"))
+        } else if error.is_instance_of::<PyOSError>(path.py()) {
+            PyOSError::new_err(format!("save: cannot resolve path: {error}"))
+        } else {
+            return error;
+        };
+        invalid.set_cause(path.py(), Some(error));
+        invalid
+    })?;
+    if path.file_name().is_none() {
+        return Err(PyValueError::new_err(format!(
+            "save: path has no file name: {path:?}"
+        )));
+    }
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(PyValueError::new_err(format!(
+            "save: path contains NUL: {path:?}"
+        )));
+    }
+    Ok(path)
 }
 
 fn named_styles_from_python(
@@ -2667,26 +2715,22 @@ fn apply_alignment_patch(alignment: &mut AlignmentData, patch: &AlignmentPatch) 
 }
 
 impl Workbook {
-    fn to_xlsx_bytes(&self) -> Result<Vec<u8>, String> {
+    fn to_xlsx_bytes(&self) -> Result<Vec<u8>, ApplicationError> {
         let state = self.state.borrow();
         let opened = OpenedWorkbook {
             state: state.state.clone(),
             metadata: state.ooxml.clone(),
         };
-        WorkbookService::new(OoxmlCodec, FileSystemStorage)
-            .to_bytes(&opened)
-            .map_err(|error| error.to_string())
+        WorkbookService::new(OoxmlCodec, FileSystemStorage).to_bytes(&opened)
     }
 
-    fn save_to_path(&self, path: &Path) -> Result<(), String> {
+    fn save_to_path(&self, path: &Path) -> Result<(), ApplicationError> {
         let state = self.state.borrow();
         let opened = OpenedWorkbook {
             state: state.state.clone(),
             metadata: state.ooxml.clone(),
         };
-        WorkbookService::new(OoxmlCodec, FileSystemStorage)
-            .save_path(path, &opened)
-            .map_err(|error| error.to_string())
+        WorkbookService::new(OoxmlCodec, FileSystemStorage).save_path(path, &opened)
     }
 }
 

@@ -691,13 +691,16 @@ class Workbook:
         """Serialize the current workbook to XLSX bytes.
 
         Raises:
-            RuntimeError: Serialization fails.
+            ValueError: Workbook data is invalid.
+            OSError: The XLSX package cannot be read or written.
         """
     def save(self, path: _Path) -> None:
-        """Save the current workbook to an XLSX path.
+        """Save the current workbook to an XLSX path, replacing the target only on success.
 
         Raises:
-            RuntimeError: Serialization or file writing fails.
+            TypeError: The path is not a string or a string-valued path-like object.
+            ValueError: The path or workbook data is invalid.
+            OSError: XLSX processing, file writing, or replacement fails.
         """
     def commit(self) -> None:
         """Materialize pending writes before structural edits such as row insertion."""

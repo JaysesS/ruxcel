@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import warnings
 from array import array
@@ -843,7 +844,7 @@ def test_open_edit_add_worksheet_rejects_dangling_utf16_relationship(encoding: s
     edited.add_worksheet("Extra")
 
     # Act / Assert
-    with pytest.raises(RuntimeError) as error:
+    with pytest.raises(OSError, match="^to_bytes:") as error:
         edited.to_bytes()
 
     # Assert
@@ -965,13 +966,15 @@ def test_open_edit_add_worksheet_rejects_dangling_reference(
         )
 
     # Act / Assert
-    with pytest.raises(RuntimeError) as serialization:
+    with pytest.raises(OSError, match="^to_bytes:") as serialization:
         edited.to_bytes()
-    with pytest.raises(RuntimeError) as save:
+    with pytest.raises(OSError, match="^save:") as save:
         edited.save(path)
 
     # Assert
+    assert str(path) in str(save.value)
     assert path.read_bytes() == data
+    assert list(tmp_path.iterdir()) == [path]
     for error in (serialization, save):
         assert part in str(error.value)
         assert missing in str(error.value)
@@ -8016,17 +8019,164 @@ def test_workbook_opens_read_only_from_path(tmp_path: Path) -> None:
     assert type(read_workbook) is ruxcel.ReadWorkbook
 
 
-def test_workbook_saves_to_path(tmp_path: Path) -> None:
+def test_workbook_save_rejects_wrong_path_type() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(TypeError, match="save.*path"):
+        workbook.save(42)  # type: ignore[arg-type]  # intentional invalid path
+
+
+@pytest.mark.parametrize("path", ["", "report\x00.xlsx"], ids=["empty", "nul"])
+def test_workbook_save_rejects_invalid_path(path: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="save.*path"):
+        workbook.save(path)
+
+
+@pytest.mark.parametrize("error", [ValueError, OSError])
+def test_workbook_save_reports_path_conversion_errors(
+    error: type[ValueError] | type[OSError],
+) -> None:
+    # Arrange
+    class UnavailablePath:
+        def __fspath__(self) -> str:
+            raise error("unavailable")
+
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(error, match="^save:.*path.*unavailable") as failure:
+        workbook.save(UnavailablePath())
+
+    # Assert
+    assert isinstance(failure.value.__cause__, error)
+
+
+def test_workbook_save_invalid_cell_preserves_target(tmp_path: Path) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("B2", text="original")
+    path = tmp_path / "report.xlsx"
+    original = workbook.to_bytes()
+    path.write_bytes(original)
+    sheet.write("B2", text="x" * 32_768)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="^to_bytes:.*Report!B2"):
+        workbook.to_bytes()
+    with pytest.raises(ValueError, match="^save:.*Report!B2") as error:
+        workbook.save(path)
+
+    # Assert
+    assert str(path) in str(error.value)
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+    assert sheet.cell("B2").value == "x" * 32_768
+
+
+def test_workbook_save_missing_parent(tmp_path: Path) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    path = tmp_path / "missing" / "report.xlsx"
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^save:") as error:
+        workbook.save(path)
+
+    # Assert
+    assert str(path) in str(error.value)
+    assert not path.parent.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="RLIMIT_FSIZE requires Unix")
+def test_workbook_save_preserves_target_on_write_failure(tmp_path: Path) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text="original")
+    original = workbook.to_bytes()
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(original)
+    # Restrict only the child so the temporary file fails after one byte.
+    script = """
+import resource
+import signal
+import sys
+import ruxcel
+
+workbook = ruxcel.Workbook.open_edit(sys.argv[1])
+workbook.worksheet("Report").write("A1", text="updated")
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (1, 1))
+try:
+    workbook.save(sys.argv[1])
+except OSError as error:
+    print(error)
+"""
+
+    # Act
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(path)],
+        cwd=tmp_path,
+        env={},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    # Assert
+    assert result.stdout.startswith("save:")
+    assert str(path) in result.stdout
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_workbook_save_cleans_up_after_failed_replacement(tmp_path: Path) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    target = tmp_path / "report.xlsx"
+    target.mkdir()
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^save:") as error:
+        workbook.save(target)
+
+    # Assert
+    assert str(target) in str(error.value)
+    assert target.is_dir()
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_workbook_saves_to_path(tmp_path: Path) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("C3", number=42)
     path = tmp_path / "report.xlsx"
 
     # Act
+    data = workbook.to_bytes()
+    workbook.save(str(path))
+    first = path.read_bytes()
     workbook.save(path)
+    reopened = ruxcel.Workbook.open_read(path)
 
     # Assert
-    assert path.is_file()
-    with ZipFile(path) as archive:
-        assert archive.testzip() is None
-        assert "xl/worksheets/sheet1.xml" in archive.namelist()
+    assert reopened.worksheet("Report").cell("C3").number == 42
+    assert list(tmp_path.iterdir()) == [path]
+    for package in (data, first, path.read_bytes()):
+        assert ruxcel.Workbook.open_read_bytes(package).worksheet("Report").cell("C3").number == 42
+        assert_package_relationships(package)
+        with ZipFile(BytesIO(package)) as archive:
+            assert archive.testzip() is None
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert sheet.findtext(".//{*}c[@r='C3']/{*}v") == "42"
