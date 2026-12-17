@@ -1,7 +1,7 @@
 # 69. Согласовать ошибки числовых scalar и контекст отказа
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 62
 
 ## What to build
