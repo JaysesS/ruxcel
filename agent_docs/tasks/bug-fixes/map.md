@@ -76,7 +76,7 @@
 
 ## Внешние ссылки
 
-- [63. Читать полный URL с фрагментом и подпись Link](issues/63-hyperlink-fragment-and-label.md) — ready-for-agent.
+- [63. Читать полный URL с фрагментом и подпись Link](issues/63-hyperlink-fragment-and-label.md) — resolved. Проверены URL и подписи, разреженные ссылки и префиксы, оставшиеся ошибки обычного чтения sharedStrings выделены отдельно (`2ebccdb`).
 
 ## Форматы столбцов Table
 

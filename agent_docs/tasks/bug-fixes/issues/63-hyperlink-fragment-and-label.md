@@ -1,7 +1,7 @@
 # 63. Читать полный URL с фрагментом и подпись Link
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 44
 
 ## What to build
