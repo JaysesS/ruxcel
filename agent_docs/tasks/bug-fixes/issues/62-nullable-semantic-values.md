@@ -1,7 +1,7 @@
 # 62. Записывать пропущенные скалярные значения как Blank
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 40
 
 ## What to build

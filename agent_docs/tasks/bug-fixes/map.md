@@ -72,7 +72,7 @@
 
 ## Пропущенные скалярные значения
 
-- [62. Записывать пропущенные скалярные значения как Blank](issues/62-nullable-semantic-values.md) — ready-for-agent.
+- [62. Записывать пропущенные скалярные значения как Blank](issues/62-nullable-semantic-values.md) — resolved. Проверены все aliases, сохранность оформления, явный Blank, отсутствие pandas и контекст числовых ошибок в batch (`dc554e1`).
 
 ## Внешние ссылки
 
