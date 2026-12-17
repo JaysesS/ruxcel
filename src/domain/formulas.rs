@@ -1,4 +1,7 @@
+use std::ops::Range;
+
 use super::error::DomainError;
+use super::limits::{MAX_COLUMNS, MAX_ROWS};
 use super::template::TemplateBlock;
 
 pub fn references_rows(
@@ -33,15 +36,15 @@ pub fn references_rows(
                 )
             })
             .unwrap_or((0, Some(formula_sheet)));
-        if let Some((end, start, finish)) = a1_reference(bytes, index + prefix) {
+        if let Some(digits) = a1_reference(bytes, index + prefix) {
             if sheet == Some(block.sheet)
-                && formula[start..finish]
+                && formula[digits.clone()]
                     .parse::<usize>()
                     .is_ok_and(|row| (block.first_row + 1..=block.last_row + 1).contains(&row))
             {
                 return true;
             }
-            index = end;
+            index = digits.end;
         } else {
             index += 1;
         }
@@ -57,105 +60,165 @@ pub fn shift_rows(
     count: usize,
     worksheets: &[String],
 ) -> Result<String, DomainError> {
-    if !formula.is_ascii() {
-        return Err(DomainError::new(
-            "insert_rows: non-ASCII formulas are not supported",
-        ));
-    }
-    if formula.to_ascii_uppercase().contains("INDIRECT(") || formula.contains('#') {
-        return Err(DomainError::new(
-            "insert_rows: unsupported formula construct",
-        ));
-    }
-    if formula.contains('[') && formula.contains(']') && formula.contains('!') {
-        return Err(DomainError::new(
-            "insert_rows: external workbook references are not supported",
-        ));
-    }
-    for worksheet in worksheets {
-        let quoted = format!("'{}':", worksheet.replace('\'', "''"));
-        if formula.contains(&format!("{worksheet}:")) || formula.contains(&quoted) {
-            return Err(DomainError::new(
-                "insert_rows: 3D references are not supported",
-            ));
-        }
-    }
-
-    let bytes = formula.as_bytes();
     let mut output = String::with_capacity(formula.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'"' {
-            let start = index;
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == b'"' {
-                    index += 1;
-                    if index == bytes.len() || bytes[index] != b'"' {
-                        break;
-                    }
-                }
-                index += 1;
+    let mut copied = 0;
+    while let Some(reference) = next_reference(formula, copied, worksheets)? {
+        let sheet = reference.sheet.unwrap_or(formula_sheet);
+        for digits in std::iter::once(reference.first).chain(reference.last) {
+            output.push_str(&formula[copied..digits.start]);
+            copied = digits.end;
+            let number = &formula[digits];
+            let row = number
+                .parse::<usize>()
+                .map_err(|_| DomainError::new("insert_rows: invalid A1 reference"))?;
+            if sheet.eq_ignore_ascii_case(target_sheet) && row > inserted_row {
+                let shifted = row
+                    .checked_add(count)
+                    .filter(|&value| value <= MAX_ROWS)
+                    .ok_or_else(|| {
+                        DomainError::new("insert_rows: formula reference exceeds worksheet bounds")
+                    })?;
+                output.push_str(&shifted.to_string());
+            } else {
+                output.push_str(number);
             }
-            output.push_str(&formula[start..index]);
-            continue;
         }
-        if let Some((prefix, qualified_sheet)) = worksheet_prefix(&formula[index..], worksheets) {
-            let start = index;
-            index += prefix.len();
-            if let Some((end, row_start, row_end)) = a1_reference(bytes, index) {
-                output.push_str(&formula[start..row_start]);
-                append_shifted_row(
-                    &mut output,
-                    &formula[row_start..row_end],
-                    target_sheet,
-                    qualified_sheet,
-                    inserted_row,
-                    count,
-                )?;
-                index = end;
-                if bytes.get(index) == Some(&b':') {
-                    output.push(':');
-                    index += 1;
-                    let (end, row_start, row_end) = a1_reference(bytes, index)
-                        .ok_or_else(|| DomainError::new("insert_rows: invalid A1 range"))?;
-                    output.push_str(&formula[index..row_start]);
-                    append_shifted_row(
-                        &mut output,
-                        &formula[row_start..row_end],
-                        target_sheet,
-                        qualified_sheet,
-                        inserted_row,
-                        count,
-                    )?;
-                    index = end;
-                }
+    }
+    output.push_str(&formula[copied..]);
+    Ok(output)
+}
+
+// Byte ranges of the row digits. Both ends of a range share its sheet qualifier.
+struct A1Reference<'a> {
+    sheet: Option<&'a str>,
+    first: Range<usize>,
+    last: Option<Range<usize>>,
+}
+
+fn next_reference<'a>(
+    formula: &'a str,
+    mut index: usize,
+    worksheets: &'a [String],
+) -> Result<Option<A1Reference<'a>>, DomainError> {
+    let bytes = formula.as_bytes();
+    while index < bytes.len() {
+        let rest = &formula[index..];
+        match bytes[index] {
+            b'"' => {
+                // Doubled quotes close one literal segment and immediately open the next.
+                let end = rest[1..]
+                    .find('"')
+                    .ok_or_else(|| DomainError::new("insert_rows: unterminated string"))?;
+                index += end + 2;
                 continue;
             }
+            b'[' => {
+                index = structured_reference_end(bytes, index)?;
+                continue;
+            }
+            b'#' | b'!' | b':' | b']' => {
+                return Err(DomainError::new(
+                    "insert_rows: unsupported formula construct",
+                ));
+            }
+            _ => {}
+        }
+
+        let name_start = index == 0 || !is_name_byte(bytes[index - 1]);
+        if (name_start || bytes[index - 1] == b'.')
+            && rest
+                .split_at_checked("INDIRECT".len())
+                .is_some_and(|(name, args)| {
+                    name.eq_ignore_ascii_case("INDIRECT") && args.trim_start().starts_with('(')
+                })
+        {
             return Err(DomainError::new(
-                "insert_rows: unsupported qualified reference",
+                "insert_rows: unsupported formula construct",
             ));
         }
-        if bytes[index] == b'!' {
+        if name_start {
+            let sheet = worksheet_prefix(rest, worksheets).map(|(prefix, sheet)| {
+                index += prefix.len();
+                sheet
+            });
+            if let Some(first) = a1_reference(bytes, index) {
+                let suffix = formula[first.end..].trim_start();
+                let last = if let Some(after_colon) = suffix.strip_prefix(':') {
+                    let start = formula.len() - after_colon.trim_start().len();
+                    Some(
+                        a1_reference(bytes, start)
+                            .ok_or_else(|| DomainError::new("insert_rows: invalid A1 range"))?,
+                    )
+                } else {
+                    None
+                };
+                return Ok(Some(A1Reference { sheet, first, last }));
+            }
+            if sheet.is_some() {
+                return Err(DomainError::new(
+                    "insert_rows: unsupported qualified reference",
+                ));
+            }
+            if is_r1c1_reference(rest) {
+                return Err(DomainError::new("insert_rows: unsupported R1C1 reference"));
+            }
+        }
+        if bytes[index] == b'\'' {
             return Err(DomainError::new("insert_rows: unsupported sheet reference"));
         }
-        if let Some((end, row_start, row_end)) = a1_reference(bytes, index) {
-            output.push_str(&formula[index..row_start]);
-            append_shifted_row(
-                &mut output,
-                &formula[row_start..row_end],
-                target_sheet,
-                formula_sheet,
-                inserted_row,
-                count,
-            )?;
-            index = end;
-            continue;
+        index += rest.chars().next().unwrap().len_utf8();
+    }
+    Ok(None)
+}
+
+fn structured_reference_end(bytes: &[u8], start: usize) -> Result<usize, DomainError> {
+    let mut depth = 1;
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\'' => index += 1, // Escape a special character in a column name.
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    if bytes.get(index + 1).is_some_and(|&byte| is_name_byte(byte)) {
+                        return Err(DomainError::new(
+                            "insert_rows: external workbook references are not supported",
+                        ));
+                    }
+                    return Ok(index + 1);
+                }
+            }
+            _ => {}
         }
-        output.push(bytes[index] as char);
         index += 1;
     }
-    Ok(output)
+    Err(DomainError::new(
+        "insert_rows: unterminated structured reference",
+    ))
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.') || !byte.is_ascii()
+}
+
+fn is_r1c1_reference(text: &str) -> bool {
+    let Some(address) = text.strip_prefix(['R', 'r']) else {
+        return false;
+    };
+    let end = address
+        .bytes()
+        .take_while(|&byte| is_name_byte(byte))
+        .count();
+    address[..end]
+        .split_once(['C', 'c'])
+        .is_some_and(|(row, col)| {
+            row.parse::<usize>()
+                .is_ok_and(|n| (1..=MAX_ROWS).contains(&n))
+                && col
+                    .parse::<usize>()
+                    .is_ok_and(|n| (1..=MAX_COLUMNS).contains(&n))
+        })
 }
 
 pub fn translate_relative(
@@ -278,28 +341,6 @@ fn cell_reference(row: usize, column: usize) -> String {
     format!("{letters}{}", row + 1)
 }
 
-fn append_shifted_row(
-    output: &mut String,
-    row: &str,
-    target_sheet: &str,
-    reference_sheet: &str,
-    inserted_row: usize,
-    count: usize,
-) -> Result<(), DomainError> {
-    let row = row
-        .parse::<usize>()
-        .map_err(|_| DomainError::new("insert_rows: invalid A1 reference"))?;
-    output.push_str(
-        &(if target_sheet.eq_ignore_ascii_case(reference_sheet) && row > inserted_row {
-            row + count
-        } else {
-            row
-        })
-        .to_string(),
-    );
-    Ok(())
-}
-
 fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&'a str, &'a str)> {
     worksheets.iter().find_map(|worksheet| {
         let quoted = format!("'{}'!", worksheet.replace('\'', "''"));
@@ -317,8 +358,8 @@ fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&
     })
 }
 
-fn a1_reference(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
-    if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+fn a1_reference(bytes: &[u8], start: usize) -> Option<Range<usize>> {
+    if start > 0 && is_name_byte(bytes[start - 1]) {
         return None;
     }
     let mut index = start;
@@ -338,7 +379,7 @@ fn a1_reference(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
         .fold(0usize, |column, byte| {
             column * 26 + usize::from(byte.to_ascii_uppercase() - b'A' + 1)
         });
-    if column > 16_384 {
+    if column > MAX_COLUMNS {
         return None;
     }
     if bytes.get(index) == Some(&b'$') {
@@ -350,13 +391,11 @@ fn a1_reference(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
     }
     if row_start == index
         || bytes.get(index) == Some(&b'(')
-        || bytes
-            .get(index)
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        || bytes.get(index).is_some_and(|&byte| is_name_byte(byte))
     {
         return None;
     }
-    Some((index, row_start, index))
+    Some(row_start..index)
 }
 
 #[cfg(test)]
@@ -385,6 +424,32 @@ mod tests {
             )
             .unwrap(),
             "=$A1+A$4+'Other Sheet'!A2"
+        );
+    }
+
+    #[test]
+    fn shifts_a_quoted_range_without_touching_table_columns_or_other_sheets() {
+        let sheets = ["Лист 'Q2'".into(), "Report".into()];
+        let formula = "=SUM('Лист ''Q2'''!$A2 : B$4)+SUM(Items[[#Data],[Q2]])+A2";
+
+        let shifted = shift_rows(formula, "Report", "Лист 'Q2'", 1, 1, &sheets).unwrap();
+
+        assert_eq!(
+            shifted,
+            "=SUM('Лист ''Q2'''!$A3 : B$5)+SUM(Items[[#Data],[Q2]])+A2"
+        );
+    }
+
+    #[test]
+    fn checks_both_ends_against_the_last_row_on_the_inserted_sheet() {
+        let sheets = ["Data".into(), "Report".into()];
+        let shift = |formula| shift_rows(formula, "Report", "Data", 1, 2, &sheets);
+
+        assert!(shift("=Data!A1048576").is_err());
+        assert!(shift("=SUM(Data!$A2:B$1048575)").is_err());
+        assert_eq!(
+            shift("=SUM(Data!$A2:B$1048574)+A1048576").unwrap(),
+            "=SUM(Data!$A4:B$1048576)+A1048576"
         );
     }
 

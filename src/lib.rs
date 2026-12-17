@@ -2908,24 +2908,24 @@ impl Worksheet {
 
     #[pyo3(signature = (row, count=1, format_from="above".to_owned()))]
     fn insert_rows(&self, row: usize, count: usize, format_from: String) -> PyResult<()> {
-        self.state.borrow().ensure_writable()?;
+        let mut state = self.state.borrow_mut();
+        state.ensure_writable()?;
+        let location = format!("{}!{row}", state.worksheets[self.index]);
+        let error = |message: &str| PyValueError::new_err(format!("{message} ({location})"));
         if row == 0 || count == 0 || row > 1_048_576 || count > 1_048_576 - row + 1 {
-            return Err(PyValueError::new_err("insert_rows: invalid row or count"));
+            return Err(error("insert_rows: invalid row or count"));
         }
         if format_from != "above" && format_from != "below" {
-            return Err(PyValueError::new_err(
-                "insert_rows: format_from must be above or below",
-            ));
+            return Err(error("insert_rows: format_from must be above or below"));
         }
-        let mut state = self.state.borrow_mut();
         state.ensure_formula_groups()?;
         if state.requires_commit {
-            return Err(PyValueError::new_err(
+            return Err(error(
                 "insert_rows: call workbook.commit() before a structural edit",
             ));
         }
         insert_rows(&mut state, self.index, row - 1, count, &format_from)
-            .map_err(PyValueError::new_err)
+            .map_err(|message| error(&message))
     }
 
     fn add_table(&self, range: String, spec: PyRef<'_, TableSpec>) -> PyResult<ExcelTable> {

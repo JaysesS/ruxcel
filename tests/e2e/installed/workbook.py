@@ -693,6 +693,52 @@ def test_insert_rows_updates_a1_references() -> None:
     assert reopened.worksheet("Report").cell("A4").formula.expression == "=$A1+A$4+$A$4"
 
 
+@pytest.mark.parametrize(
+    ("sheet", "formula", "expected"),
+    [
+        ("Data", "=SUM(Items[Q2])", "=SUM(Items[Q2])"),
+        ("Data", "=SUM(Items[Amount])+Data!A2", "=SUM(Items[Amount])+Data!A3"),
+        ("Data", "=SUM(Items[[#Data],[Q2]])+A2", "=SUM(Items[[#Data],[Q2]])+A3"),
+        ("Лист", "='Лист'!A2", "='Лист'!A3"),
+        ("Data", "=Data!$A$2:$B4", "=Data!$A$3:$B5"),
+        ("Data", '=R2C1_total+A2&"R2C1"', '=R2C1_total+A3&"R2C1"'),
+        (
+            "Data",
+            '="текст ""[book]Data!A2# INDIRECT("" "&A2',
+            '="текст ""[book]Data!A2# INDIRECT("" "&A3',
+        ),
+    ],
+)
+def test_insert_rows_shifts_only_a1_references(sheet: str, formula: str, expected: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    data = workbook.add_worksheet(sheet)
+    catalog = workbook.add_worksheet("Catalog")
+    catalog.write_matrix(
+        "A1",
+        [["Q2", "Amount"], [10, 20]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Items"),
+    )
+    data.write("A2", number=42)
+    data.write("B1", formula=formula)
+    workbook.commit()
+
+    # Act
+    data.insert_rows(2)
+    shifted = data.cell("B1").formula.expression
+    output = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output).worksheet(sheet)
+
+    # Assert
+    assert shifted == expected
+    assert reopened.cell("B1").formula.expression == expected
+    assert reopened.cell("A3").number == 42
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert xml.findtext(".//{*}c[@r='B1']/{*}f") == expected[1:]
+
+
 def test_open_edit_insert_rows_updates_ooxml() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -723,15 +769,55 @@ def test_open_edit_insert_rows_updates_ooxml() -> None:
     assert reopened.table("Items").top_left.value == "Item"
 
 
-def test_insert_rows_rejects_unsupported_formula_without_changes() -> None:
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "=Data!A1048576",
+        "=SUM(Data!A1:$B$1048576)",
+        "=[source.xlsx]Data!A2",
+        "='[source.xlsx]Data'!A2",
+        "=Data:Report!A2",
+        "='Data:Report'!A2",
+        "=R2C1+A2",
+        '=INDIRECT("Data!A2")',
+        '=indirect ("Data!A2")',
+        '=_xlfn.INDIRECT("Data!A2")',
+        "=Data!A2#",
+        "=SUM(A2:)",
+        "=SUM(Items[Q2)",
+    ],
+)
+def test_insert_rows_rejects_unsafe_formula_without_changes(formula: str) -> None:
+    # Arrange
     workbook = ruxcel.Workbook.new()
-    worksheet = workbook.add_worksheet("Report")
-    worksheet.write("A1", formula="=[source.xlsx]Sheet1!A1")
+    data = workbook.add_worksheet("Data")
+    report = workbook.add_worksheet("Report")
+    data.write("A2", number=42)
+    data.write("B2", formula="=A2")
+    report.write("A1", formula=formula)
     workbook.commit()
 
-    with pytest.raises(ValueError):
-        worksheet.insert_rows(1)
-    assert worksheet.cell("A1").formula.expression == "=[source.xlsx]Sheet1!A1"
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"insert_rows.*Data!2"):
+        data.insert_rows(2)
+
+    assert data.cell("A2").number == 42
+    assert data.cell("B2").formula.expression == "=A2"
+    assert report.cell("A1").formula.expression == formula
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+    assert reopened.worksheet("Data").cell("A2").number == 42
+    assert reopened.worksheet("Data").cell("B2").formula.expression == "=A2"
+    assert reopened.worksheet("Report").cell("A1").formula.expression == formula
+
+
+def test_insert_rows_reports_invalid_position() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    data = workbook.add_worksheet("Data")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"insert_rows.*Data!1048577"):
+        data.insert_rows(1_048_577)
 
 
 def test_excel_table_round_trip() -> None:

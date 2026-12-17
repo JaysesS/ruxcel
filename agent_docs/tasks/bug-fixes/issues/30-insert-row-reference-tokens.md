@@ -1,7 +1,7 @@
 # 30. insert_rows меняет имена столбцов и отвергает внутренние ссылки
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -26,14 +26,35 @@ Excel Table и строковые литералы остаются неизме
 
 ## Acceptance criteria
 
-- [ ] Различать A1, quoted sheet names, строки и structured references по
+- [x] Различать A1, quoted sheet names, строки и structured references по
   [контракту](../../excel-engine/spec.md#implementation-decisions). Сохранить
   атомарный отказ для внешних книг, 3D и неподдержанного синтаксиса по
   [ADR-0004](../../../adr/0004-formula-aware-row-insertion.md).
-- [ ] Проверить границу 1 048 576 при пустой последней строке, исключить
+- [x] Проверить границу 1 048 576 при пустой последней строке, исключить
   некорректный адрес до изменения Workbook. Предпочтителен `ValueError`
   согласно общему правилу проверки границ.
-- [ ] Добавить регрессии domain и Python через создание, вставку и повторное
+- [x] Добавить регрессии domain и Python через создание, вставку и повторное
   открытие. Сохранность исходной формулы в другом part проверяет задача 31.
 
 ## Comments
+
+## Answer
+
+На установленной сборке воспроизведены четыре ошибки из таблицы. Контрольный
+диапазон с mixed references сдвигался правильно. Причины — поиск A1 внутри
+скобок, проверки всей строки формулы и отсутствие проверки границы после сдвига.
+
+`src/domain/formulas.rs` разбирает квалификатор листа и обе границы A1,
+пропускает строки и structured references. Выход за последнюю строку, внешние
+и 3D-ссылки, INDIRECT, spill и абсолютный R1C1 вызывают отказ до изменения
+Workbook. Ошибка прямого `insert_rows` указывает лист и строку вставки.
+В Python проверены состояние после отказа, bytes round-trip и XML формул.
+Сохранение исходной формулы в другом part открытой книги остаётся в задаче 31.
+
+- `bash target/ruxcel-rebuild.sh`, затем
+  `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or shared_formula or add_table'` — 32 passed.
+- `cargo test --locked --offline --manifest-path src/domain/Cargo.toml formulas::tests` — 5 passed.
+- Форматирование Rust, корневой `cargo clippy --locked --offline --all-targets -- -D warnings`
+  и `uv run mypy scripts/*.py` прошли. Отдельный Clippy для domain по-прежнему
+  отмечает `type_complexity` в `operations.rs:131`. Прямой запуск mypy для
+  исключённого из конфигурации `workbook.py` показал те же 10 ошибок, что и до правок.
