@@ -674,6 +674,148 @@ def test_shared_formula_with_utf8_sheet_name_reads_and_materializes() -> None:
         assert reopened.cell("B1").number == 5
 
 
+def test_shared_formula_translates_only_relative_a1_coordinates() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A2", number=10)
+    other = source.add_worksheet("Other")
+    source.add_worksheet("Лист 'Q2' отчёт").write_matrix(
+        "A1",
+        [["A2"], [7]],
+        table=ruxcel.TableSpec(header_first_row=True, name="A1048577"),
+    )
+    suffix = '+SUM(A1048577[A2])+SUM(A1048577)+$F$5+LEN("A2 ""B3""")'
+    anchor = "=LOG10(Report!a2)+SUM('Лист ''Q2'' отчёт'!$C3:D$4)" + suffix
+    other.write("A1", formula=anchor)
+    for address in ("B1", "A2", "B2"):
+        other.write(address, formula="=0")
+    other.write("C1", formula=ruxcel.Formula("=IF(1<2,10,20)", 10))
+    other.write("D1", link="https://example.com")
+    data = _replace_zip_part(
+        source.to_bytes(),
+        "xl/worksheets/sheet2.xml",
+        lambda xml: xml.replace("<f>", '<f t="shared" ref="A1:B2" si="0">', 1).replace(
+            "<f>0</f>", '<f t="shared" si="0"/>'
+        ),
+    )
+    config = ruxcel.BatchConfig(end_column="B", batch_size=1)
+
+    # Act
+    original = ruxcel.Workbook.open_read_bytes(data).worksheet("Other")
+    addresses = ("A1", "B1", "A2", "B2")
+    values = [original.cell(address).value for address in addresses]
+    with ruxcel.scan_batches(data, sheet="Other", config=config) as batches:
+        streamed = [cell.formula for batch in batches for row in batch.rows for cell in row]
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    edited.worksheet("Report").insert_rows(2)
+    updated = edited.worksheet("Other")
+    immediate = [updated.cell(address).formula.expression for address in addresses]
+    outputs = edited.to_bytes(), edited.to_bytes()
+
+    # Assert
+    expected = [
+        anchor,
+        "=LOG10(Report!b2)+SUM('Лист ''Q2'' отчёт'!$C3:E$4)" + suffix,
+        "=LOG10(Report!a3)+SUM('Лист ''Q2'' отчёт'!$C4:D$4)" + suffix,
+        "=LOG10(Report!b3)+SUM('Лист ''Q2'' отчёт'!$C4:E$4)" + suffix,
+    ]
+    assert values == expected
+    assert [original.cell(address).formula.expression for address in addresses] == expected
+    assert streamed == expected
+    assert original.cell("C1").formula.expression == "=IF(1<2,10,20)"
+    assert original.cell("C1").formula.cached_value == 10
+    assert original.cell("D1").link.url == "https://example.com"
+    shifted = [
+        "=LOG10(Report!a3)+SUM('Лист ''Q2'' отчёт'!$C3:D$4)" + suffix,
+        "=LOG10(Report!b3)+SUM('Лист ''Q2'' отчёт'!$C3:E$4)" + suffix,
+        "=LOG10(Report!a4)+SUM('Лист ''Q2'' отчёт'!$C4:D$4)" + suffix,
+        "=LOG10(Report!b4)+SUM('Лист ''Q2'' отчёт'!$C4:E$4)" + suffix,
+    ]
+    assert immediate == shifted
+    for output in outputs:
+        restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Other")
+        assert [restored.cell(address).formula.expression for address in addresses] == shifted
+        assert restored.cell("C1").formula.cached_value == 10
+        assert restored.cell("D1").link.url == "https://example.com"
+        assert_package_relationships(output)
+        with ZipFile(BytesIO(output)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        assert xml.find(".//{*}f[@t='shared']") is None
+        for address, expression in zip(addresses, shifted, strict=True):
+            assert xml.findtext(f".//{{*}}c[@r='{address}']/{{*}}f") == expression[1:]
+
+
+def _shared_formula_pair(anchor: str, follower: str) -> bytes:
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("A1", formula=anchor)
+    sheet.write(follower, formula="=0")
+    return _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace("<f>", f'<f t="shared" ref="A1:{follower}" si="0">', 1).replace(
+            "<f>0</f>", '<f t="shared" si="0"/>'
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("anchor", "address", "expected"),
+    [
+        ("=A999999999999999999999999+B1", "A2", "=A999999999999999999999999+B2"),
+        ("=SUM(3:$5)+SUM($D:F)", "A2", "=SUM(4:$5)+SUM($D:F)"),
+        ("=SUM($3:5)+SUM(d:$F)", "B1", "=SUM($3:5)+SUM(e:$F)"),
+        ("=XFC1048575+$XFD$1048576", "B2", "=XFD1048576+$XFD$1048576"),
+    ],
+)
+def test_shared_formula_materializes_relative_references(
+    anchor: str, address: str, expected: str
+) -> None:
+    # Arrange
+    data = _shared_formula_pair(anchor, address)
+    config = ruxcel.BatchConfig(start_column=address[0], end_column=address[0])
+
+    # Act
+    follower = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell(address)
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        streamed = next(batches).rows[-1][0].formula
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    edited.worksheet("Report").write("A1", number=10)
+    output = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    assert follower.value == follower.formula.expression == streamed == expected
+    assert restored.cell(address).formula.expression == expected
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert xml.findtext(f".//{{*}}c[@r='{address}']/{{*}}f") == expected[1:]
+
+
+@pytest.mark.parametrize(
+    ("anchor", "address"),
+    [
+        ("=A1048576", "A2"),
+        ("=SUM(A1:XFD2)", "B1"),
+        ("=SUM(2:1048576)", "A2"),
+        ("=SUM(XFD:XFD)", "B1"),
+    ],
+)
+def test_shared_formula_rejects_shift_outside_worksheet(anchor: str, address: str) -> None:
+    # Arrange
+    data = _shared_formula_pair(anchor, address)
+    config = ruxcel.BatchConfig(end_column="B")
+
+    # Act / Assert
+    with pytest.raises(OSError, match="shared formula reference moved outside worksheet"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with (
+        ruxcel.scan_batches(data, sheet="Report", config=config) as batches,
+        pytest.raises(ValueError, match="shared formula reference moved outside worksheet"),
+    ):
+        list(batches)
+
+
 def test_insert_rows_updates_a1_references() -> None:
     workbook = ruxcel.Workbook.new()
     report = workbook.add_worksheet("Report")

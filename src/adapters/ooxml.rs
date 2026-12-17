@@ -88,9 +88,7 @@ impl WorkbookCodec for OoxmlCodec {
             return Ok(());
         };
         let parts = worksheet_part_paths(&bytes, &workbook.state.worksheets)?;
-        let mut values = workbook.state.values.clone();
-        workbook.state.formula_groups = read_formula_groups(&bytes, &parts, &mut values)?;
-        workbook.state.values = values;
+        workbook.state.formula_groups = read_formula_groups(&bytes, &parts)?;
         workbook.metadata.formula_group_source = None;
         Ok(())
     }
@@ -638,208 +636,218 @@ pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<
     (columns, rows, panes)
 }
 
-pub fn read_formula_groups(
-    bytes: &[u8],
-    parts: &[String],
-    values: &mut HashMap<(usize, usize, usize), CellValue>,
-) -> Result<Vec<FormulaGroup>, String> {
+fn read_formula_groups(bytes: &[u8], parts: &[String]) -> Result<Vec<FormulaGroup>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut groups = Vec::new();
     for (sheet, part) in parts.iter().enumerate() {
         let xml = zip_text(&mut archive, part)?;
-        let mut shared = HashMap::new();
-        let mut reader = XmlReader::from_str(&xml);
-        reader.config_mut().trim_text(false);
-        let mut buffer = Vec::new();
-        let mut cell = None;
-        let mut formula = None;
-        loop {
-            match reader
-                .read_event_into(&mut buffer)
-                .map_err(|error| error.to_string())?
-            {
-                Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
-                    let reference = event_attribute(&event, b"r")
-                        .ok_or_else(|| "formula group: cell has no reference".to_owned())?;
-                    let (row, column) =
-                        cell_position(&reference).map_err(|error| error.to_string())?;
-                    cell = Some(FormulaXmlCell {
-                        row,
-                        column,
-                        dynamic: event_attribute(&event, b"cm").as_deref() == Some("1"),
-                    });
-                }
-                Event::Start(event) if xml_name(event.name().as_ref(), b"f") => {
-                    if cell.is_none() {
-                        return Err("formula group: formula is outside a cell".to_owned());
-                    }
-                    formula = Some(formula_xml(&event)?);
-                }
-                Event::Empty(event) if xml_name(event.name().as_ref(), b"f") => {
-                    let cell = cell
-                        .as_ref()
-                        .ok_or_else(|| "formula group: formula is outside a cell".to_owned())?;
-                    append_formula_group(
-                        sheet,
-                        cell,
-                        formula_xml(&event)?,
-                        &mut groups,
-                        &mut shared,
-                    )?;
-                }
-                Event::Text(event) if formula.is_some() => {
-                    formula
-                        .as_mut()
-                        .expect("formula is checked")
-                        .expression
-                        .push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())));
-                }
-                Event::CData(event) if formula.is_some() => {
-                    formula
-                        .as_mut()
-                        .expect("formula is checked")
-                        .expression
-                        .push_str(&String::from_utf8_lossy(event.as_ref()));
-                }
-                Event::End(event) if xml_name(event.name().as_ref(), b"f") => {
-                    let formula = formula
-                        .take()
-                        .ok_or_else(|| "formula group: formula end without start".to_owned())?;
-                    let cell = cell
-                        .as_ref()
-                        .ok_or_else(|| "formula group: formula is outside a cell".to_owned())?;
-                    append_formula_group(sheet, cell, formula, &mut groups, &mut shared)?;
-                }
-                Event::End(event) if xml_name(event.name().as_ref(), b"c") => cell = None,
-                Event::Eof => {
-                    if cell.is_some() || formula.is_some() {
-                        return Err("formula group: unterminated cell".to_owned());
-                    }
-                    break;
-                }
-                _ => {}
-            }
-            buffer.clear();
-        }
-        for mut group in shared.into_values() {
-            let Some((anchor_row, anchor_column)) = group.anchor else {
-                continue;
-            };
-            let (first_row, first_column, last_row, last_column) =
-                cell_range_or_cell(&group.range).map_err(|error| error.to_string())?;
-            let expression = group.expression;
-            let expression = if expression.starts_with('=') {
-                expression
-            } else {
-                format!("={expression}")
-            };
-            group.members.retain(|&(row, column)| {
-                (first_row..=last_row).contains(&row)
-                    && (first_column..=last_column).contains(&column)
-            });
-            for &(row, column) in &group.members {
-                values.insert(
-                    (sheet, row, column),
-                    CellValue::Formula(
-                        translate_relative(
-                            &expression,
-                            row as isize - anchor_row as isize,
-                            column as isize - anchor_column as isize,
-                        )
-                        .map_err(|error| error.to_string())?,
-                    ),
-                );
-            }
-            groups.push(FormulaGroup {
-                sheet,
-                first_row,
-                first_column,
-                last_row,
-                last_column,
-                anchor: (anchor_row, anchor_column),
-                kind: FormulaGroupKind::Shared(group.members),
-            });
-        }
+        read_sheet_formulas(&xml, sheet, FormulaTarget::Groups(&mut groups))?;
     }
     Ok(groups)
 }
 
-pub fn read_formula_caches(
-    bytes: &[u8],
-    parts: &[String],
-) -> Result<HashMap<(usize, usize, usize), CachedValue>, String> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    let mut caches = HashMap::new();
-    for (sheet, part) in parts.iter().enumerate() {
-        let xml = zip_text(&mut archive, part)?;
-        let mut reader = XmlReader::from_str(&xml);
-        reader.config_mut().trim_text(false);
-        let mut buffer = Vec::new();
-        let mut cell = None;
-        let mut formula = false;
-        let mut has_value = false;
-        let mut in_value = false;
-        let mut text = String::new();
-        loop {
-            match reader
-                .read_event_into(&mut buffer)
-                .map_err(|error| error.to_string())?
-            {
-                Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
-                    let reference = event_attribute(&event, b"r")
-                        .ok_or_else(|| "formula cache: cell has no reference".to_owned())?;
-                    cell = Some((
-                        cell_position(&reference).map_err(|error| error.to_string())?,
-                        event_attribute(&event, b"t"),
-                    ));
-                    formula = false;
-                    has_value = false;
-                    in_value = false;
-                    text.clear();
-                }
-                Event::Start(event) if xml_name(event.name().as_ref(), b"f") => formula = true,
-                Event::Empty(event) if xml_name(event.name().as_ref(), b"f") => formula = true,
-                Event::Start(event) if formula && xml_name(event.name().as_ref(), b"v") => {
-                    has_value = true;
-                    in_value = true;
-                }
-                Event::Empty(event) if formula && xml_name(event.name().as_ref(), b"v") => {
-                    has_value = true;
-                }
-                Event::Text(event) if in_value => {
-                    text.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())));
-                }
-                Event::CData(event) if in_value => {
-                    text.push_str(&String::from_utf8_lossy(event.as_ref()));
-                }
-                Event::End(event) if xml_name(event.name().as_ref(), b"v") => in_value = false,
-                Event::End(event) if xml_name(event.name().as_ref(), b"c") => {
-                    if formula && has_value {
-                        let ((row, column), kind) = cell.as_ref().expect("cell is set");
-                        let value = match kind.as_deref() {
-                            Some("str") | Some("inlineStr") => CachedValue::Text(text.clone()),
-                            Some("b") => CachedValue::Boolean(text != "0"),
-                            Some("e") => CachedValue::Error(
-                                excel_error_from_code(&text)
-                                    .ok_or_else(|| "formula cache: invalid error".to_owned())?,
-                            ),
-                            _ if text.is_empty() => CachedValue::Text(text.clone()),
-                            _ => CachedValue::Number(
-                                text.parse::<f64>()
-                                    .map_err(|_| "formula cache: invalid number".to_owned())?,
-                            ),
-                        };
-                        caches.insert((sheet, *row, *column), value);
-                    }
-                    cell = None;
-                }
-                Event::Eof => break,
-                _ => {}
+enum FormulaTarget<'a> {
+    Expressions(&'a mut HashMap<(usize, usize, usize), CellValue>),
+    Groups(&'a mut Vec<FormulaGroup>),
+}
+
+fn read_sheet_formulas(
+    xml: &str,
+    sheet: usize,
+    mut target: FormulaTarget<'_>,
+) -> Result<(), String> {
+    let mut shared = HashMap::new();
+    let mut reader = XmlReader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    let mut buffer = Vec::new();
+    let mut cell = None;
+    let mut formula = None;
+    loop {
+        match reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| error.to_string())?
+        {
+            Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
+                let reference = event_attribute(&event, b"r")
+                    .ok_or_else(|| "formula group: cell has no reference".to_owned())?;
+                let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
+                cell = Some(FormulaXmlCell {
+                    row,
+                    column,
+                    dynamic: event_attribute(&event, b"cm").as_deref() == Some("1"),
+                });
             }
-            buffer.clear();
+            Event::Start(event) if xml_name(event.name().as_ref(), b"f") => {
+                if cell.is_none() {
+                    return Err("formula group: formula is outside a cell".to_owned());
+                }
+                formula = Some(formula_xml(&event)?);
+            }
+            Event::Empty(event) if xml_name(event.name().as_ref(), b"f") => {
+                let cell = cell
+                    .as_ref()
+                    .ok_or_else(|| "formula group: formula is outside a cell".to_owned())?;
+                record_formula(sheet, cell, formula_xml(&event)?, &mut target, &mut shared)?;
+            }
+            Event::Text(event) if formula.is_some() => {
+                formula
+                    .as_mut()
+                    .expect("formula is checked")
+                    .expression
+                    .push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())));
+            }
+            Event::CData(event) if formula.is_some() => {
+                formula
+                    .as_mut()
+                    .expect("formula is checked")
+                    .expression
+                    .push_str(&String::from_utf8_lossy(event.as_ref()));
+            }
+            Event::End(event) if xml_name(event.name().as_ref(), b"f") => {
+                let formula = formula
+                    .take()
+                    .ok_or_else(|| "formula group: formula end without start".to_owned())?;
+                let cell = cell
+                    .as_ref()
+                    .ok_or_else(|| "formula group: formula is outside a cell".to_owned())?;
+                record_formula(sheet, cell, formula, &mut target, &mut shared)?;
+            }
+            Event::End(event) if xml_name(event.name().as_ref(), b"c") => cell = None,
+            Event::Eof => {
+                if cell.is_some() || formula.is_some() {
+                    return Err("formula group: unterminated cell".to_owned());
+                }
+                break;
+            }
+            _ => {}
+        }
+        buffer.clear();
+    }
+    for mut group in shared.into_values() {
+        let Some((anchor_row, anchor_column)) = group.anchor else {
+            continue;
+        };
+        let (first_row, first_column, last_row, last_column) =
+            cell_range_or_cell(&group.range).map_err(|error| error.to_string())?;
+        group.members.retain(|&(row, column)| {
+            (first_row..=last_row).contains(&row) && (first_column..=last_column).contains(&column)
+        });
+
+        match &mut target {
+            FormulaTarget::Expressions(values) => {
+                let expression = formula_expression(group.expression);
+                for &(row, column) in &group.members {
+                    values.insert(
+                        (sheet, row, column),
+                        CellValue::Formula(
+                            translate_relative(
+                                &expression,
+                                row as isize - anchor_row as isize,
+                                column as isize - anchor_column as isize,
+                            )
+                            .map_err(|error| error.to_string())?,
+                        ),
+                    );
+                }
+            }
+            FormulaTarget::Groups(groups) => {
+                groups.push(FormulaGroup {
+                    sheet,
+                    first_row,
+                    first_column,
+                    last_row,
+                    last_column,
+                    anchor: (anchor_row, anchor_column),
+                    kind: FormulaGroupKind::Shared(group.members),
+                });
+            }
         }
     }
-    Ok(caches)
+    Ok(())
+}
+
+fn formula_expression(mut expression: String) -> String {
+    if !expression.starts_with('=') {
+        expression.insert(0, '=');
+    }
+    expression
+}
+
+fn read_formula_caches(
+    xml: &str,
+    sheet: usize,
+    caches: &mut HashMap<(usize, usize, usize), CachedValue>,
+) -> Result<bool, String> {
+    let mut has_shared = false;
+    let mut reader = XmlReader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    let mut buffer = Vec::new();
+    let mut cell = None;
+    let mut formula = false;
+    let mut has_value = false;
+    let mut in_value = false;
+    let mut text = String::new();
+    loop {
+        match reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| error.to_string())?
+        {
+            Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
+                let reference = event_attribute(&event, b"r")
+                    .ok_or_else(|| "formula cache: cell has no reference".to_owned())?;
+                cell = Some((
+                    cell_position(&reference).map_err(|error| error.to_string())?,
+                    event_attribute(&event, b"t"),
+                ));
+                formula = false;
+                has_value = false;
+                in_value = false;
+                text.clear();
+            }
+            Event::Start(event) | Event::Empty(event) if xml_name(event.name().as_ref(), b"f") => {
+                formula = true;
+                has_shared |= event_attribute(&event, b"t").as_deref() == Some("shared");
+            }
+            Event::Start(event) if formula && xml_name(event.name().as_ref(), b"v") => {
+                has_value = true;
+                in_value = true;
+            }
+            Event::Empty(event) if formula && xml_name(event.name().as_ref(), b"v") => {
+                has_value = true;
+            }
+            Event::Text(event) if in_value => {
+                text.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())));
+            }
+            Event::CData(event) if in_value => {
+                text.push_str(&String::from_utf8_lossy(event.as_ref()));
+            }
+            Event::End(event) if xml_name(event.name().as_ref(), b"v") => in_value = false,
+            Event::End(event) if xml_name(event.name().as_ref(), b"c") => {
+                if formula && has_value {
+                    let ((row, column), kind) = cell.as_ref().expect("cell is set");
+                    let value = match kind.as_deref() {
+                        Some("str") | Some("inlineStr") => CachedValue::Text(text.clone()),
+                        Some("b") => CachedValue::Boolean(text != "0"),
+                        Some("e") => CachedValue::Error(
+                            excel_error_from_code(&text)
+                                .ok_or_else(|| "formula cache: invalid error".to_owned())?,
+                        ),
+                        _ if text.is_empty() => CachedValue::Text(text.clone()),
+                        _ => CachedValue::Number(
+                            text.parse::<f64>()
+                                .map_err(|_| "formula cache: invalid number".to_owned())?,
+                        ),
+                    };
+                    caches.insert((sheet, *row, *column), value);
+                }
+                cell = None;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    Ok(has_shared)
 }
 
 fn excel_error_from_code(code: &str) -> Option<&'static str> {
@@ -878,11 +886,11 @@ fn formula_xml(event: &BytesStart<'_>) -> Result<FormulaXml, String> {
     })
 }
 
-fn append_formula_group(
+fn record_formula(
     sheet: usize,
     cell: &FormulaXmlCell,
     formula: FormulaXml,
-    groups: &mut Vec<FormulaGroup>,
+    target: &mut FormulaTarget<'_>,
     shared: &mut HashMap<usize, SharedFormulaXml>,
 ) -> Result<(), String> {
     if formula.kind == "shared" {
@@ -901,6 +909,18 @@ fn append_formula_group(
         }
         return Ok(());
     }
+    let groups = match target {
+        FormulaTarget::Expressions(values) => {
+            if !formula.expression.is_empty() {
+                values.insert(
+                    (sheet, cell.row, cell.column),
+                    CellValue::Formula(formula_expression(formula.expression)),
+                );
+            }
+            return Ok(());
+        }
+        FormulaTarget::Groups(groups) => groups,
+    };
     if formula.kind != "array" {
         return Ok(());
     }
@@ -1753,12 +1773,12 @@ mod tests {
         archive.write_all(br#"<worksheet><sheetData><row r="1"><c r="A1"><f t="shared" ref="A1:A2" si="0">B1</f></c></row><row r="2"><c r="A2"><f t="shared" si="0"/></c></row></sheetData></worksheet>"#).unwrap();
         let bytes = archive.finish().unwrap().into_inner();
         let mut values = Default::default();
-        let groups = super::read_formula_groups(
-            &bytes,
-            &["xl/worksheets/sheet1.xml".to_owned()],
-            &mut values,
-        )
-        .unwrap();
+        let parts = ["xl/worksheets/sheet1.xml".to_owned()];
+        let groups = super::read_formula_groups(&bytes, &parts).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let xml = super::zip_text(&mut archive, &parts[0]).unwrap();
+        super::read_sheet_formulas(&xml, 0, super::FormulaTarget::Expressions(&mut values))
+            .unwrap();
         assert_eq!(groups.len(), 1);
         assert!(
             matches!(values.get(&(0, 0, 0)), Some(ruxcel_domain::values::CellValue::Formula(value)) if value == "=B1")
@@ -1770,14 +1790,9 @@ mod tests {
 
     #[test]
     fn reads_formula_caches_without_python() {
-        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
-        archive
-            .start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
-            .unwrap();
-        archive.write_all(br#"<worksheet><sheetData><row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="b"><f>TRUE</f><v>1</v></c></row></sheetData></worksheet>"#).unwrap();
-        let bytes = archive.finish().unwrap().into_inner();
-        let caches =
-            super::read_formula_caches(&bytes, &["xl/worksheets/sheet1.xml".to_owned()]).unwrap();
+        let xml = r#"<worksheet><sheetData><row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="b"><f>TRUE</f><v>1</v></c></row></sheetData></worksheet>"#;
+        let mut caches = Default::default();
+        assert!(!super::read_formula_caches(xml, 0, &mut caches).unwrap());
         assert!(
             matches!(caches.get(&(0, 0, 0)), Some(ruxcel_domain::values::CachedValue::Number(value)) if *value == 2.0)
         );
@@ -2196,6 +2211,8 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
 
     let parts = worksheet_part_paths(bytes, &worksheets)?;
     let (source_styles, source_style_ids) = read_direct_styles(bytes, &parts)?;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut formula_caches = HashMap::new();
     for (worksheet, name) in worksheets.iter().enumerate() {
         let range = workbook
             .worksheet_range(name)
@@ -2242,26 +2259,29 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             }
         }
 
-        let formulas = workbook
-            .worksheet_formula(name)
-            .map_err(|error| String::from(error.to_string()))?;
-        if let Some((start_row, start_column)) = formulas.start() {
-            for (row, cells) in formulas.rows().enumerate() {
-                for (column, formula) in cells.iter().enumerate() {
-                    if !formula.is_empty() {
-                        let formula = if formula.starts_with('=') {
-                            formula.clone()
-                        } else {
-                            format!("={formula}")
-                        };
-                        values.insert(
-                            (
-                                worksheet,
-                                start_row as usize + row,
-                                start_column as usize + column,
-                            ),
-                            CellValue::Formula(formula),
-                        );
+        let xml = zip_text(&mut archive, &parts[worksheet])?;
+        let has_shared = read_formula_caches(&xml, worksheet, &mut formula_caches)?;
+        if has_shared {
+            // calamine expands shared references before we can validate their bounds.
+            // Read all expressions on this sheet together, leaving group metadata lazy.
+            read_sheet_formulas(&xml, worksheet, FormulaTarget::Expressions(&mut values))?;
+        } else {
+            let formulas = workbook
+                .worksheet_formula(name)
+                .map_err(|error| error.to_string())?;
+            if let Some((start_row, start_column)) = formulas.start() {
+                for (row, cells) in formulas.rows().enumerate() {
+                    for (column, formula) in cells.iter().enumerate() {
+                        if !formula.is_empty() {
+                            values.insert(
+                                (
+                                    worksheet,
+                                    start_row as usize + row,
+                                    start_column as usize + column,
+                                ),
+                                CellValue::Formula(formula_expression(formula.clone())),
+                            );
+                        }
                     }
                 }
             }
@@ -2295,8 +2315,6 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         }
         merges.extend(read_merges(bytes, worksheet, &parts[worksheet])?);
     }
-
-    let formula_caches = read_formula_caches(bytes, &parts)?;
 
     let (tables, table_metadata) = read_tables(bytes, &parts, &source_styles)?;
     let pivots = read_pivots(bytes, &worksheets, &parts)?;

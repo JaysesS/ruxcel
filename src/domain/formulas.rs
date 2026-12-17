@@ -16,7 +16,7 @@ pub fn references_rows(
 ) -> bool {
     let mut index = 0;
     let local_sheet = &worksheets[formula_sheet];
-    let row_index = |digits: Range<usize>| worksheet_row(&formula[digits]).map(|row| row - 1);
+    let row_index = |cell: CellReference| worksheet_row(&formula[cell.digits]).map(|row| row - 1);
     while index < formula.len() {
         // Template only inspects A1 references. A token unsafe to shift (e.g. INDIRECT)
         // does not prevent a later reference from intersecting the block.
@@ -39,7 +39,8 @@ pub fn references_rows(
                 };
                 (first, last.and_then(row_index).unwrap_or(first))
             }
-            ReferenceRows::Whole { first, last } => (first, last),
+            ReferenceRows::WholeRows(first, last) => (first.value - 1, last.value - 1),
+            ReferenceRows::WholeColumns(..) => (0, MAX_ROWS - 1),
         };
         if first.min(last) <= block.last_row && first.max(last) >= block.first_row {
             return true;
@@ -73,7 +74,8 @@ pub fn shift_rows(
                 "insert_rows: unsupported whole row or column range",
             ));
         };
-        for digits in std::iter::once(first).chain(last) {
+        for cell in std::iter::once(first).chain(last) {
+            let digits = cell.digits;
             output.push_str(&formula[copied..digits.start]);
             copied = digits.end;
             let number = &formula[digits];
@@ -109,21 +111,28 @@ struct A1Reference<'a> {
 }
 
 enum ReferenceRows {
-    // Byte ranges of the row numbers, needed when rewriting cell references.
     Cells {
-        first: Range<usize>,
-        last: Option<Range<usize>>,
+        first: CellReference,
+        last: Option<CellReference>,
     },
-    // Whole rows and columns are inspected by Template but cannot be shifted.
-    Whole {
-        first: usize,
-        last: usize,
-    },
+    WholeRows(Coordinate, Coordinate),
+    WholeColumns(Coordinate, Coordinate),
+}
+
+struct CellReference {
+    column: Coordinate,
+    digits: Range<usize>,
+}
+
+struct Coordinate {
+    text: Range<usize>,
+    value: usize,
 }
 
 enum ReferenceUse<'a> {
     Template(&'a str),
     InsertRows,
+    Shared,
 }
 
 fn next_reference<'a>(
@@ -193,21 +202,21 @@ fn next_reference<'a>(
             }
             let first_sheet = match usage {
                 ReferenceUse::Template(local) => sheet.or(Some(local)),
-                ReferenceUse::InsertRows => sheet,
+                ReferenceUse::InsertRows | ReferenceUse::Shared => sheet,
             };
             if let Some(first) = a1_reference(bytes, index) {
-                let suffix = formula[first.end..].trim_start();
+                let suffix = formula[first.digits.end..].trim_start();
                 // A bare name outside the grid can refer to an entire Excel Table.
-                let token = &formula[index..first.end];
+                let token = &formula[index..first.digits.end];
                 if sheet.is_none()
                     && !suffix.starts_with(':')
                     && !token.contains('$')
-                    && worksheet_row(&formula[first.clone()]).is_none()
+                    && worksheet_row(&formula[first.digits.clone()]).is_none()
                     && tables
                         .iter()
                         .any(|table| table.name.eq_ignore_ascii_case(token))
                 {
-                    *cursor = first.end;
+                    *cursor = first.digits.end;
                     continue;
                 }
                 let last = if let Some(after_colon) = suffix.strip_prefix(':') {
@@ -219,12 +228,12 @@ fn next_reference<'a>(
                     match usage {
                         ReferenceUse::InsertRows => Some(last?),
                         // Inspect endpoints independently when they do not form one A1 range.
-                        ReferenceUse::Template(_) => last.ok(),
+                        ReferenceUse::Template(_) | ReferenceUse::Shared => last.ok(),
                     }
                 } else {
                     None
                 };
-                *cursor = last.as_ref().unwrap_or(&first).end;
+                *cursor = last.as_ref().unwrap_or(&first).digits.end;
                 return Ok(Some(A1Reference {
                     sheet,
                     rows: ReferenceRows::Cells { first, last },
@@ -274,17 +283,25 @@ fn whole_range(
     {
         return None;
     }
-    let (first, last) = if let Some(row) = worksheet_row(first) {
-        (row - 1, worksheet_row(last)? - 1)
-    } else {
-        letters_to_column(&first.to_ascii_uppercase()).ok()?;
-        letters_to_column(&last.to_ascii_uppercase()).ok()?;
-        (0, MAX_ROWS - 1)
+    let first_end = formula.len() - suffix.len();
+    let last_end = formula.len() - tail.len();
+    let start = |value| Coordinate {
+        text: first_end - first.len()..first_end,
+        value,
     };
-    Some((
-        ReferenceRows::Whole { first, last },
-        formula.len() - tail.len(),
-    ))
+    let end = |value| Coordinate {
+        text: last_end - last.len()..last_end,
+        value,
+    };
+    let rows = if let Some(row) = worksheet_row(first) {
+        ReferenceRows::WholeRows(start(row), end(worksheet_row(last)?))
+    } else {
+        ReferenceRows::WholeColumns(
+            start(letters_to_column(first.as_bytes())?),
+            end(letters_to_column(last.as_bytes())?),
+        )
+    };
+    Some((rows, last_end))
 }
 
 fn range_endpoint<'a>(
@@ -364,119 +381,86 @@ pub fn translate_relative(
     row_delta: isize,
     column_delta: isize,
 ) -> Result<String, DomainError> {
-    let bytes = formula.as_bytes();
     let mut output = String::with_capacity(formula.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if !bytes[index].is_ascii() {
-            let character = formula[index..]
-                .chars()
-                .next()
-                .expect("valid UTF-8 boundary");
-            output.push(character);
-            index += character.len_utf8();
-            continue;
+    let mut copied = 0;
+    let mut translate = |Coordinate { text, value }: Coordinate| -> Result<(), DomainError> {
+        if text.start > 0 && formula.as_bytes()[text.start - 1] == b'$' {
+            return Ok(());
         }
-        if bytes[index] == b'"' {
-            let start = index;
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == b'"' {
-                    index += 1;
-                    if index == bytes.len() || bytes[index] != b'"' {
-                        break;
-                    }
-                    index += 1;
-                } else {
-                    index += 1;
+        let is_row = formula.as_bytes()[text.start].is_ascii_digit();
+        let (delta, limit) = if is_row {
+            (row_delta, MAX_ROWS)
+        } else {
+            (column_delta, MAX_COLUMNS)
+        };
+        if delta == 0 {
+            return Ok(());
+        }
+        let shifted = value
+            .checked_add_signed(delta)
+            .filter(|value| (1..=limit).contains(value))
+            .ok_or_else(|| DomainError::new("shared formula reference moved outside worksheet"))?;
+        output.push_str(&formula[copied..text.start]);
+        copied = text.end;
+        if is_row {
+            output.push_str(&shifted.to_string());
+        } else {
+            let lowercase = formula[text].bytes().all(|byte| byte.is_ascii_lowercase());
+            output.push_str(&column_letters(shifted, lowercase));
+        }
+        Ok(())
+    };
+    let mut index = 0;
+    while index < formula.len() {
+        // Reading shared formulas does not require the stricter insert_rows validation.
+        let Ok(Some(reference)) =
+            next_reference(formula, &mut index, &[], &[], ReferenceUse::Shared)
+        else {
+            continue;
+        };
+        match reference.rows {
+            ReferenceRows::Cells { first, last } => {
+                for cell in std::iter::once(first).chain(last) {
+                    let Some(row) = worksheet_row(&formula[cell.digits.clone()]) else {
+                        // Out-of-grid names such as A1048577 can refer to an Excel Table.
+                        continue;
+                    };
+                    translate(cell.column)?;
+                    translate(Coordinate {
+                        text: cell.digits,
+                        value: row,
+                    })?;
                 }
             }
-            output.push_str(&formula[start..index]);
-            continue;
+            ReferenceRows::WholeRows(first, last) | ReferenceRows::WholeColumns(first, last) => {
+                translate(first)?;
+                translate(last)?;
+            }
         }
-        let start = index;
-        let absolute_column = bytes[index] == b'$';
-        if absolute_column {
-            index += 1;
-        }
-        let letters_start = index;
-        while index < bytes.len() && bytes[index].is_ascii_uppercase() {
-            index += 1;
-        }
-        let letters_end = index;
-        let absolute_row = index < bytes.len() && bytes[index] == b'$';
-        if absolute_row {
-            index += 1;
-        }
-        let digits_start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-        }
-        if letters_start == letters_end
-            || digits_start == index
-            || (start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_'))
-            || (index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_'))
-        {
-            output.push_str(&formula[start..index.max(start + 1)]);
-            index = index.max(start + 1);
-            continue;
-        }
-        let column = letters_to_column(&formula[letters_start..letters_end])?;
-        let row = formula[digits_start..index]
-            .parse::<isize>()
-            .map_err(|_| DomainError::new("scan_batches: invalid shared formula reference"))?
-            - 1;
-        let column = if absolute_column {
-            column
-        } else {
-            column + column_delta
-        };
-        let row = if absolute_row { row } else { row + row_delta };
-        if row < 0 || column < 0 {
-            return Err(DomainError::new(
-                "scan_batches: shared formula reference moved outside worksheet",
-            ));
-        }
-        let reference = cell_reference(row as usize, column as usize);
-        if absolute_column {
-            output.push('$');
-        }
-        let split = reference
-            .find(|character: char| character.is_ascii_digit())
-            .unwrap_or(reference.len());
-        output.push_str(&reference[..split]);
-        if absolute_row {
-            output.push('$');
-        }
-        output.push_str(&reference[split..]);
     }
+    output.push_str(&formula[copied..]);
     Ok(output)
 }
 
-fn letters_to_column(letters: &str) -> Result<isize, DomainError> {
-    if letters.len() > 3 || !letters.bytes().all(|letter| letter.is_ascii_uppercase()) {
-        return Err(DomainError::new(
-            "scan_batches: invalid shared formula reference",
-        ));
+fn letters_to_column(letters: &[u8]) -> Option<usize> {
+    if letters.is_empty() || letters.len() > 3 || !letters.iter().all(u8::is_ascii_alphabetic) {
+        return None;
     }
-    let column = letters.bytes().fold(0usize, |column, letter| {
-        column * 26 + usize::from(letter - b'A' + 1)
+    let column = letters.iter().fold(0usize, |column, letter| {
+        column * 26 + usize::from(letter.to_ascii_uppercase() - b'A' + 1)
     });
-    (column <= 16_384)
-        .then_some(column as isize - 1)
-        .ok_or_else(|| DomainError::new("scan_batches: invalid shared formula reference"))
+    (column <= MAX_COLUMNS).then_some(column)
 }
 
-fn cell_reference(row: usize, column: usize) -> String {
-    let mut column = column + 1;
+fn column_letters(mut column: usize, lowercase: bool) -> String {
+    let base = if lowercase { b'a' } else { b'A' };
     let mut letters = String::new();
     while column > 0 {
         column -= 1;
-        letters.insert(0, char::from(b'A' + (column % 26) as u8));
+        letters.insert(0, char::from(base + (column % 26) as u8));
         column /= 26;
     }
-    format!("{letters}{}", row + 1)
+    letters
 }
 
 fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&'a str, &'a str)> {
@@ -504,8 +488,9 @@ fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&
     let end = formula.len() - tail.len();
     let prefix = &formula[..=end];
     let raw = &formula[..end];
-    // Keep an external qualifier intact so its range cannot match a local Worksheet.
-    if raw.contains('[') && raw.contains(']') {
+    // Shared formulas only need the qualifier's extent, even in a streaming reader
+    // with no sheet registry. External qualifiers cannot match a local Worksheet.
+    if worksheets.is_empty() || (raw.contains('[') && raw.contains(']')) {
         return Some((prefix, raw));
     }
     let unquoted;
@@ -539,7 +524,7 @@ fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&
     Some((prefix, sheet))
 }
 
-fn a1_reference(bytes: &[u8], start: usize) -> Option<Range<usize>> {
+fn a1_reference(bytes: &[u8], start: usize) -> Option<CellReference> {
     if start > 0 && is_name_byte(bytes[start - 1]) {
         return None;
     }
@@ -551,18 +536,8 @@ fn a1_reference(bytes: &[u8], start: usize) -> Option<Range<usize>> {
     while bytes.get(index).is_some_and(u8::is_ascii_alphabetic) {
         index += 1;
     }
-    let column_end = index;
-    if column_end == column_start || column_end - column_start > 3 {
-        return None;
-    }
-    let column = bytes[column_start..column_end]
-        .iter()
-        .fold(0usize, |column, byte| {
-            column * 26 + usize::from(byte.to_ascii_uppercase() - b'A' + 1)
-        });
-    if column > MAX_COLUMNS {
-        return None;
-    }
+    let letters = column_start..index;
+    let column = letters_to_column(&bytes[letters.clone()])?;
     if bytes.get(index) == Some(&b'$') {
         index += 1;
     }
@@ -576,7 +551,13 @@ fn a1_reference(bytes: &[u8], start: usize) -> Option<Range<usize>> {
     {
         return None;
     }
-    Some(row_start..index)
+    Some(CellReference {
+        column: Coordinate {
+            text: letters,
+            value: column,
+        },
+        digits: row_start..index,
+    })
 }
 
 #[cfg(test)]
@@ -632,6 +613,18 @@ mod tests {
             r#"='Лист'!C1+"текст A1"+$C$2"#
         );
         assert_eq!(translate_relative("=A1+$B2", 1, 1).unwrap(), "=B2+$B3");
+    }
+
+    #[test]
+    fn shared_references_check_signed_offsets_before_rewriting() {
+        assert_eq!(
+            translate_relative("=B2+$A$1+SUM(2:$4)+SUM(b:$D)", -1, -1).unwrap(),
+            "=A1+$A$1+SUM(1:$4)+SUM(a:$D)"
+        );
+        assert!(translate_relative("=A1", -1, 0).is_err());
+        assert!(translate_relative("=A1", 0, -1).is_err());
+        assert!(translate_relative("=A2", isize::MAX, 0).is_err());
+        assert!(translate_relative("=B2", 0, isize::MIN).is_err());
     }
 
     #[test]
