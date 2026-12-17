@@ -1,7 +1,7 @@
 # 38. Сохранить прямой Style при вставке строк в открытой книге
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 44, 50
 
 ## What to build
