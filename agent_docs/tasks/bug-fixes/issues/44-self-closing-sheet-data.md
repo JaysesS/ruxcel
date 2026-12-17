@@ -2,7 +2,7 @@
 
 Type: task
 Status: claimed
-Blocked by: none
+Blocked by: 48
 
 ## What to build
 
@@ -24,6 +24,11 @@ Blocked by: none
 ## Comments
 
 Из ревью [38](38-insert-source-style.md) на `2b8bf17`. В Report с A1 и A2 в разных стилях при префиксе пространства имён SpreadsheetML только у `sheetData` после `insert_rows(2, format_from="above")` недостающую ячейку A2 нельзя сохранить. При префиксе только у `row` порядок строк в XML становится 1, 3, 2. Проверить создание отсутствующих строк и ячеек в пустом и непустом листе при разных префиксах, порядке атрибутов, сортировке адресов и полном QName. При высотах 21 и 32 достаточно переместить атрибут `r` в конец обоих открывающих тегов row, чтобы после вставки `patch_layout` породил строки 1, 1, 2, 3, 3. Проверить обе высоты, дубли строк и ячеек.
+
+Из ревью `4843fbe`. Проверить Link и clear с последующей записью при
+префиксе у Worksheet, сохранение атрибутов cols и row, неявный номер
+строки и положение ячеек перед extLst. Приёмка зависит от [48](48-edited-freeze-panes.md),
+где проверяется изменение pane при совпадающих координатах split.
 
 ## Answer
 
@@ -48,3 +53,21 @@ Reader и патчер теперь распознают элементы Worksh
 проверки Arial в `test_worksheet_round_trips_full_direct_style_and_formula_cache`,
 подтверждённый также на `9195508`. Прямой запуск mypy для всего workbook.py
 показал те же 10 ошибок, что в `648aa3b`, вне новых тестов.
+
+### Доработка после ревью 4843fbe
+
+На `dec6325` воспроизведены замечания по первой записи Link, очистке
+при префиксе Worksheet, потере style, hidden и customHeight, неявным
+номерам строк и порядку extLst. Новый Link получает объявление пространства
+имён для r:id. Контейнер hyperlinks вставляется до pageMargins и последующих
+элементов. Очистка оставляет исходный QName sheetData. Неизменённые ширины
+колонок и высоты строк сохраняют исходные атрибуты. При отсутствии r
+чтение, вставка и сдвиг определяют номер по предыдущей строке. Новая
+ячейка вставляется до расширений строки.
+
+После пересборки `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'open_edit or layout or prefixed or freeze_panes or shared_formula or hyperlink'`
+дал 129 passed, включая 11 дополнительных вариантов.
+`cargo test --manifest-path src/adapters/Cargo.toml --locked --offline --lib -- layout zero_row reads_style_parts hyperlinks`
+дал 4 passed. Проверки cargo fmt и cargo clippy прошли. Прямой запуск mypy
+для workbook.py до и после доработки показал по 10 прежних ошибок.
+Приёмка изменения pane остаётся в [48](48-edited-freeze-panes.md).

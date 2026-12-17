@@ -660,7 +660,7 @@ pub fn read_links(bytes: &[u8], sheet_part: &str) -> Result<Vec<(usize, usize, S
     Ok(links)
 }
 
-pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>) {
+pub(crate) fn parse_column_widths(xml: &str) -> Vec<(usize, f64)> {
     let mut columns = Vec::new();
     for tag in xml.split("<col ").skip(1) {
         let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
@@ -673,7 +673,26 @@ pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<
         };
         columns.extend((min..=max).map(|column| (column - 1, width)));
     }
+    columns
+}
+
+// A missing r follows the preceding row, starting at 1 even when no cells exist.
+pub(crate) fn worksheet_row_number(tag: &BytesStart<'_>, previous: &mut usize) -> Option<usize> {
+    let row = match event_attribute(tag, b"r") {
+        Some(value) => value.parse::<usize>().ok()?,
+        None => previous.checked_add(1)?,
+    };
+    if !(1..=ruxcel_domain::limits::MAX_ROWS).contains(&row) {
+        return None;
+    }
+    *previous = row;
+    Some(row)
+}
+
+pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>) {
+    let columns = parse_column_widths(xml);
     let mut rows = Vec::new();
+    let mut previous = 0;
     let mut reader = NsReader::from_str(xml);
     while let Ok((_, event)) = next_worksheet_tag(&mut reader) {
         let tag = match event {
@@ -682,11 +701,10 @@ pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<
             _ => continue,
         };
         if let (Some(row), Some(height)) = (
-            event_attribute(&tag, b"r")
-                .and_then(|value| value.parse::<usize>().ok()?.checked_sub(1)),
+            worksheet_row_number(&tag, &mut previous),
             event_attribute(&tag, b"ht").and_then(|value| value.parse::<f64>().ok()),
         ) {
-            rows.push((row, height));
+            rows.push((row - 1, height));
         }
     }
     let panes = xml.split("<pane ").nth(1).and_then(|tag| {
@@ -704,6 +722,18 @@ pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<
 pub(crate) fn next_worksheet_tag<'a>(
     reader: &mut NsReader<&'a [u8]>,
 ) -> Result<(usize, Event<'a>), String> {
+    next_spreadsheet_tag(reader, |name| {
+        matches!(
+            name,
+            b"worksheet" | b"sheetData" | b"row" | b"c" | b"hyperlinks" | b"hyperlink"
+        )
+    })
+}
+
+pub(crate) fn next_spreadsheet_tag<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+    include: impl Fn(&[u8]) -> bool,
+) -> Result<(usize, Event<'a>), String> {
     loop {
         let start = reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|error| error.to_string())?;
@@ -718,12 +748,7 @@ pub(crate) fn next_worksheet_tag<'a>(
                     ResolveResult::Unbound => true,
                     ResolveResult::Unknown(_) => false,
                 };
-                if spreadsheet
-                    && matches!(
-                        tag.local_name().as_ref(),
-                        b"worksheet" | b"sheetData" | b"row" | b"c" | b"hyperlinks" | b"hyperlink"
-                    )
-                {
+                if spreadsheet && include(tag.local_name().as_ref()) {
                     return Ok((start, event));
                 }
                 if matches!(event, Event::Start(_)) {

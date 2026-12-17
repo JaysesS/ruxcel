@@ -250,7 +250,9 @@ pub fn patch_xlsx(
                             let id = link_ids
                                 .get(&(worksheet, row, column))
                                 .ok_or_else(|| "missing hyperlink relationship".to_owned())?;
-                            format!("r:id=\"{id}\"")
+                            format!(
+                                r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="{id}""#
+                            )
                         };
                         patch_hyperlink(&mut xml, &cell_reference(row, column), &link)?;
                     }
@@ -1371,6 +1373,7 @@ enum RowEdit<'a> {
 fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
     let mut row_xml = String::new();
+    let mut previous = 0;
     loop {
         let (start, event) = next_worksheet_tag(&mut reader)?;
         let tag = match &event {
@@ -1402,9 +1405,7 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
         if tag.local_name().as_ref() != b"row" {
             continue;
         }
-        let Some(existing) =
-            event_attribute(tag, b"r").and_then(|value| value.parse::<usize>().ok())
-        else {
+        let Some(existing) = worksheet_row_number(tag, &mut previous) else {
             continue;
         };
         if existing < row {
@@ -1416,6 +1417,11 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
         }
         match edit {
             RowEdit::Height(height) => {
+                if event_attribute(tag, b"ht").and_then(|value| value.parse::<f64>().ok())
+                    == Some(height)
+                {
+                    return Ok(());
+                }
                 let updated = tag_with_attributes(
                     tag,
                     &[("ht", &height.to_string()), ("customHeight", "1")],
@@ -1440,15 +1446,21 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
 
 fn cell_insert_position(reader: &mut NsReader<&[u8]>, column: usize) -> Result<usize, String> {
     loop {
-        let (start, event) = next_worksheet_tag(reader)?;
-        match event {
+        let (start, event) = next_spreadsheet_tag(reader, |name| matches!(name, b"c" | b"extLst"))?;
+        match &event {
             Event::End(tag) if tag.local_name().as_ref() == b"row" => return Ok(start),
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"c" => {
-                if event_attribute(&tag, b"r")
-                    .and_then(|value| cell_position(&value).ok())
-                    .is_some_and(|(_, existing)| existing > column)
+            Event::Start(tag) | Event::Empty(tag) => {
+                if tag.local_name().as_ref() == b"extLst"
+                    || event_attribute(tag, b"r")
+                        .and_then(|value| cell_position(&value).ok())
+                        .is_some_and(|(_, existing)| existing > column)
                 {
                     return Ok(start);
+                }
+                if matches!(event, Event::Start(_)) {
+                    reader
+                        .read_to_end(tag.name())
+                        .map_err(|error| error.to_string())?;
                 }
             }
             Event::Eof => return Err("invalid row".to_owned()),
@@ -1483,6 +1495,7 @@ fn insert_xml_rows(
 ) -> Result<(), String> {
     let mut replacements = Vec::new();
     let mut reader = NsReader::from_str(xml);
+    let mut previous = 0;
     let shift = |value| if value >= row { value + count } else { value };
     loop {
         let (start, event) = next_worksheet_tag(&mut reader)?;
@@ -1494,9 +1507,8 @@ fn insert_xml_rows(
         };
         let update = match tag.local_name().as_ref() {
             b"row" => {
-                let Some(value) = event_attribute(&tag, b"r")
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .filter(|value| *value > row)
+                let Some(value) =
+                    worksheet_row_number(&tag, &mut previous).filter(|value| *value > row)
                 else {
                     continue;
                 };
@@ -1552,22 +1564,83 @@ fn insert_xml_rows(
     Ok(())
 }
 
+// CT_Worksheet places hyperlinks before print settings and the remaining optional parts.
+fn follows_hyperlinks(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"printOptions"
+            | b"pageMargins"
+            | b"pageSetup"
+            | b"headerFooter"
+            | b"rowBreaks"
+            | b"colBreaks"
+            | b"customProperties"
+            | b"cellWatches"
+            | b"ignoredErrors"
+            | b"smartTags"
+            | b"drawing"
+            | b"legacyDrawing"
+            | b"legacyDrawingHF"
+            | b"picture"
+            | b"oleObjects"
+            | b"controls"
+            | b"webPublishItems"
+            | b"tableParts"
+            | b"extLst"
+    )
+}
+
 fn patch_hyperlink(xml: &mut String, reference: &str, link: &str) -> Result<(), String> {
-    let marker = format!("<hyperlink ref=\"{reference}\"");
-    let replacement = format!("<hyperlink ref=\"{reference}\" {link}/>");
-    if let Some(start) = xml.find(&marker) {
-        let end = xml[start..]
-            .find('>')
-            .map(|end| start + end + 1)
-            .ok_or_else(|| "invalid hyperlink".to_owned())?;
-        xml.replace_range(start..end, &replacement);
-    } else if let Some(end) = xml.find("</hyperlinks>") {
-        xml.insert_str(end, &replacement);
-    } else if let Some(end) = xml.find("</worksheet>") {
-        xml.insert_str(end, &format!("<hyperlinks>{replacement}</hyperlinks>"));
-    } else {
-        return Err("invalid worksheet".to_owned());
-    }
+    let mut reader = NsReader::from_str(xml);
+    let mut namespace = String::new();
+    let hyperlink =
+        |namespace: &str| format!(r#"<hyperlink ref="{reference}"{namespace} {link}/>"#);
+    let insert_at = loop {
+        let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
+            matches!(name, b"worksheet" | b"hyperlinks" | b"hyperlink") || follows_hyperlinks(name)
+        })?;
+        let empty = matches!(event, Event::Empty(_));
+        match event {
+            Event::Start(tag)
+                if matches!(tag.local_name().as_ref(), b"worksheet" | b"hyperlinks") =>
+            {
+                namespace = namespace_attribute(&reader, &tag)?;
+            }
+            Event::Empty(tag) if tag.local_name().as_ref() == b"hyperlinks" => {
+                let child = hyperlink(&namespace_attribute(&reader, &tag)?);
+                let end = reader.buffer_position() as usize;
+                xml.replace_range(end - 2..end, &expand_empty(&tag, &child));
+                return Ok(());
+            }
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"hyperlink"
+                    && event_attribute(&tag, b"ref").as_deref() == Some(reference) =>
+            {
+                if !empty {
+                    reader
+                        .read_to_end(tag.name())
+                        .map_err(|error| error.to_string())?;
+                }
+                let end = reader.buffer_position() as usize;
+                xml.replace_range(start..end, &hyperlink(&namespace));
+                return Ok(());
+            }
+            Event::End(tag) if tag.local_name().as_ref() == b"hyperlinks" => {
+                xml.insert_str(start, &hyperlink(&namespace));
+                return Ok(());
+            }
+            Event::End(tag) if tag.local_name().as_ref() == b"worksheet" => break start,
+            Event::Start(tag) | Event::Empty(tag)
+                if follows_hyperlinks(tag.local_name().as_ref()) =>
+            {
+                break start
+            }
+            Event::Eof => return Err("invalid worksheet".to_owned()),
+            _ => {}
+        }
+    };
+    let links = format!("<hyperlinks{namespace}>{}</hyperlinks>", hyperlink(""));
+    xml.insert_str(insert_at, &links);
     Ok(())
 }
 
@@ -1641,8 +1714,8 @@ fn patch_layout(
         .iter()
         .filter(|((sheet, _), _)| *sheet == worksheet)
         .map(|((_, column), width)| (*column, *width))
-        .collect::<Vec<_>>();
-    if !columns.is_empty() {
+        .collect::<HashMap<_, _>>();
+    if !columns.is_empty() && (clear || columns != parse_column_widths(xml).into_iter().collect()) {
         let columns = columns
             .into_iter()
             .fold(String::new(), |mut columns, (column, width)| {
@@ -1702,23 +1775,21 @@ fn patch_layout(
 }
 
 fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
-    let start = xml
-        .find("<sheetData")
-        .ok_or_else(|| "missing sheet data".to_owned())?;
-    let tag_end = xml[start..]
-        .find('>')
-        .map(|end| start + end)
-        .ok_or_else(|| "invalid sheet data".to_owned())?;
-    let end = if xml[start..=tag_end].ends_with("/>") {
-        tag_end + 1
-    } else {
-        xml[tag_end..]
-            .find("</sheetData>")
-            .map(|end| tag_end + end + 12)
-            .ok_or_else(|| "invalid sheet data".to_owned())?
-    };
-    xml.replace_range(start..end, "<sheetData></sheetData>");
-    Ok(())
+    let mut reader = NsReader::from_str(xml);
+    loop {
+        match next_worksheet_tag(&mut reader)?.1 {
+            Event::Empty(tag) if tag.local_name().as_ref() == b"sheetData" => return Ok(()),
+            Event::Start(tag) if tag.local_name().as_ref() == b"sheetData" => {
+                let contents = reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+                xml.replace_range(contents.start as usize..contents.end as usize, "");
+                return Ok(());
+            }
+            Event::Eof => return Err("missing sheet data".to_owned()),
+            _ => {}
+        }
+    }
 }
 
 fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
