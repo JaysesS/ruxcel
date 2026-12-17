@@ -23,3 +23,5 @@ Blocked by: 40
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+При проверке [40](40-full-style-serialization.md) на `6cb74cc` выявлено, что для xl/styles.xml, переписанного через `ElementTree.tostring(ElementTree.fromstring(xml),encoding='unicode')`, reader пропускает именованные через префикс исходные `cellXfs/xf`. В A1 с `Style(number_format='0.00',font=Font(italic=True))` видны General и italic=False. Для сохранения атрибутов исходных xf проверять чтение Style также при префиксе SpreadsheetML. Использовать пространство имён, включая разбор полей цветов и их запись при patch. Корректная запись новых numFmt и xf в namespace листа стилей проверяется в 40.
