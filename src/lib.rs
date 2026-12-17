@@ -97,6 +97,11 @@ impl WorkbookSession {
             operation_log: OperationLog::default(),
         }
     }
+
+    fn commit(&mut self) {
+        materialize_write_blocks(self);
+        self.requires_commit = false;
+    }
 }
 
 fn application_load_limits(limits: &LoadLimits) -> WorkbookLoadLimits {
@@ -696,9 +701,7 @@ impl Workbook {
     }
 
     fn commit(&self) {
-        let mut state = self.state.borrow_mut();
-        materialize_write_blocks(&mut state);
-        state.requires_commit = false;
+        self.state.borrow_mut().commit();
     }
 }
 
@@ -1295,8 +1298,10 @@ impl Template {
         workbook: PyRef<'_, Workbook>,
         render_formulas: bool,
     ) -> Self {
+        let mut state = workbook.state.borrow().clone();
+        state.commit();
         Self {
-            state: workbook.state.borrow().clone(),
+            state,
             render_formulas,
         }
     }

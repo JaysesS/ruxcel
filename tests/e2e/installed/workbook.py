@@ -1310,6 +1310,92 @@ def test_template_render_preserves_opened_package_origin() -> None:
     assert_package_relationships(rendered)
 
 
+def _assert_rendered_batch(report: ruxcel.Worksheet, name: str, total: int) -> None:
+    assert report.cell("A1").value == name
+    font = report.cell("A1").style.font
+    assert font is not None and font.bold is True
+    assert report.cell("A2").value == name
+    assert report.cell("B1").number == total
+    assert report.cell("B2").number == 5
+    assert report.cell("C1").number == report.cell("C2").number == 7
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("commit", [False, True], ids=["pending", "committed"])
+def test_template_snapshots_batch_writes_and_styles(opened: bool, commit: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    if opened:
+        sheet.write("A1", text="old")
+        source.add_worksheet("Pivot")
+        package = _with_pivot_package(
+            source.to_bytes(), source='sheet="Data" ref="A1:A1"', output_sheet=2
+        )
+        source = ruxcel.Workbook.open_edit_bytes(package)
+        sheet = source.worksheet("Data")
+
+    sheet.write_row("A1", ["{{ root.name }}"])
+    sheet.range("A1:A1").set_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    sheet.write_row("A2", ["{{ root.name }}"])
+    sheet.write_matrix("B1", [["{{ root.total }}"], [5]])
+    sheet.range("C1:C2").fill(7)
+    if commit:
+        source.commit()
+
+    # Act
+    template = ruxcel.Template.compile(source)
+    first = template.render({"name": "Ada", "total": 42})
+    sheet.write("A1", text="changed", style=ruxcel.Style.default())
+    sheet.range("B1:C2").fill(0)
+    second = template.render({"name": "Bob", "total": 43})
+
+    # Assert
+    for result, name, total in ((first, "Ada", 42), (second, "Bob", 43)):
+        _assert_rendered_batch(result.worksheet("Data"), name, total)
+        data = result.to_bytes()
+        reopened = ruxcel.Workbook.open_read_bytes(data)
+        _assert_rendered_batch(reopened.worksheet("Data"), name, total)
+
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            if opened:
+                assert "xl/pivotTables/pivotTable1.xml" in archive.namelist()
+                assert "xl/pivotCache/pivotCacheDefinition1.xml" in archive.namelist()
+                assert "xl/pivotCache/pivotCacheRecords1.xml" in archive.namelist()
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
+        cells = {cell.attrib["r"]: cell for cell in xml.findall(".//{*}c")}
+        assert cells["B1"].findtext("{*}v") == str(total)
+        cell_format = styles.findall("{*}cellXfs/{*}xf")[int(cells["A1"].attrib["s"])]
+        xml_font = styles.findall("{*}fonts/{*}font")[int(cell_format.attrib["fontId"])]
+        assert xml_font.find("{*}b") is not None
+
+
+def test_template_commits_only_the_snapshot() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    sheet.write_row("A1", ["{{ root.name }}"])
+
+    # Act
+    template = ruxcel.Template.compile(source)
+    report = template.render({"name": "Ada"}).worksheet("Data")
+    report.insert_rows(1)
+
+    # Assert
+    assert report.cell("A2").value == "Ada"
+    assert sheet.cell("A1").value == "{{ root.name }}"
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="commit"):
+        sheet.insert_rows(1)
+
+    report.write_row("A1", ["Name"])
+    with pytest.raises(ValueError, match="commit"):
+        report.insert_rows(1)
+
+
 def test_template_renders_scalar_placeholders() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
