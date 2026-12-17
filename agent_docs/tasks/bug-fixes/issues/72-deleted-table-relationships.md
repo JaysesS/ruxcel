@@ -1,7 +1,7 @@
 # 72. Удалять связи Table независимо от записи XML-атрибутов
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 71
 
 ## What to build
