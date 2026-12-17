@@ -1,7 +1,7 @@
 # 30. insert_rows меняет имена столбцов и отвергает внутренние ссылки
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
