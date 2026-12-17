@@ -1,7 +1,7 @@
 # 51. Проверять уникальность заголовков Excel Table до записи
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 35
 
 ## What to build
