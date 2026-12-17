@@ -3699,6 +3699,75 @@ def test_template_moves_source_style_only_with_its_value(
     }
 
 
+@pytest.mark.parametrize("address", ["B1", "B2", "B8"], ids=["marker", "body", "below"])
+def test_template_clears_old_cells_before_moving_rows(address: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    old = ruxcel.Style(number_format="0.00")
+    sheet.write(address, number=7, style=old)
+    sheet.write("C2", number=8, style=old)
+    sheet.write("C4", number=9, style=ruxcel.Style(number_format="0.000"))
+    source.add_worksheet("Other").write(address, number=10, style=old)
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    report = edited.worksheet("Report")
+    report.cell(address).clear()
+    report.cell("C2").clear()
+    edited.worksheet("Other").cell(address).clear()
+    report.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+
+    # Act
+    rendered = ruxcel.Template.compile(edited).render({"items": [{"name": "Ada"}]})
+    output = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    for book in rendered, restored:
+        for name in ("Report", "Other"):
+            cell = book.worksheet(name).cell(address)
+            assert cell.type is ruxcel.CellType.EMPTY
+            assert cell.style.number_format == "General"
+        assert _number_and_format(book.worksheet("Report").cell("C2")) == (9, "0.000")
+    assert_package_relationships(output)
+    cells = _xml_values_formats_and_bold(output)
+    assert set(cells) == {"A1", "C2"}
+    assert cells["C2"] == ("9", "0.000", False)
+    assert _xml_values_formats_and_bold(output, sheet=2) == {}
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["pending", "committed"])
+def test_template_repeats_style_applied_after_clear(commit: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("B2", number=7, style=ruxcel.Style(number_format="0.00"))
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    report = edited.worksheet("Report")
+    report.cell("B2").clear()
+    report.range("B2:B2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    report.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    if commit:
+        edited.commit()
+
+    # Act
+    template = ruxcel.Template.compile(edited)
+    rendered = template.render({"items": [{"name": "Ada"}, {"name": "Lin"}]})
+    output = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    for book in rendered, restored:
+        for address in ("B1", "B2"):
+            cell = book.worksheet("Report").cell(address)
+            assert cell.type is ruxcel.CellType.EMPTY
+            assert cell.style.number_format == "General"
+            font = cell.style.font
+            assert font is not None and font.bold is True
+    assert_package_relationships(output)
+    cells = _xml_values_formats_and_bold(output)
+    assert cells["B1"] == cells["B2"] == (None, None, True)
+
+
 @pytest.mark.parametrize("final_row", [1_048_575, 1_048_576])
 def test_template_shrinking_rows_frees_space_at_last_row(final_row: int) -> None:
     # Arrange
@@ -3732,8 +3801,15 @@ def test_template_shrinking_rows_frees_space_at_last_row(final_row: int) -> None
     assert len(cells) == 3
     with ZipFile(BytesIO(output)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        relationships = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
     assert all(int(row.attrib["r"]) <= 1_048_576 for row in xml.findall(".//{*}row"))
-    assert [link.get("ref") for link in xml.findall(".//{*}hyperlink")] == [f"C{final_row}"]
+    (link,) = xml.findall(".//{*}hyperlink")
+    assert link.get("ref") == f"C{final_row}"
+    id_attribute = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    (relationship,) = [item for item in relationships if item.get("Id") == link.attrib[id_attribute]]
+    assert relationship.attrib["Type"].endswith("/hyperlink")
+    assert relationship.get("TargetMode") == "External"
+    assert relationship.get("Target") == "https://example.com"
 
 
 def test_opened_template_repeats_rows_in_package() -> None:

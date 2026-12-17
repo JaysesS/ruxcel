@@ -2969,9 +2969,12 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
                 .values
                 .keys()
                 .chain(state.source_styles.keys())
+                .chain(self.clears.iter())
                 .filter(|(sheet, ..)| sheets.contains(sheet))
                 .copied(),
         );
+        // Clear original cells before writing repeated values and styles.
+        self.clears.retain(|(sheet, ..)| !sheets.contains(sheet));
     }
 
     fn repeat_block(
