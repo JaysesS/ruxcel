@@ -5769,35 +5769,234 @@ def test_link_with_prefixed_shared_strings(metadata: bool) -> None:
         assert streamed.value == " A & B "
 
 
-def test_scan_batches_reads_rich_link_label_and_empty_shared_strings() -> None:
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        ("<si/>", ""),
+        ("<si></si>", ""),
+        ("<si><t/></si>", ""),
+        ("<si><t></t></si>", ""),
+        ("<si><t><![CDATA[A & B]]></t></si>", "A & B"),
+        ("<si><t>&#x41; &#38; B</t></si>", "A & B"),
+    ],
+)
+def test_shared_string_preserves_next_link_index(item: str, expected: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     report = workbook.add_worksheet("Report")
-    report.write("A1", link=ruxcel.Link("https://example.com/doc#abc", "label"))
-    report.write("B1", text="blank")
-    report.write("C1", text="last")
+    report.write("A1", text="before")
+    report.write("B1", link=ruxcel.Link("https://example.com/doc#section", "label"))
     data = _replace_zip_part(
         workbook.to_bytes(),
         "xl/sharedStrings.xml",
-        lambda xml: xml.replace(
-            "<t>label</t>",
-            '\n  <r><t xml:space="preserve"> First </t></r>\n'
-            "  <r><t><![CDATA[& Second]]></t></r>\n"
-            '  <rPh sb="0" eb="1"><t>phonetic</t></rPh>'
-            '  <other:t xmlns:other="urn:other">extension</other:t>\n',
-        ).replace("<si><t>blank</t></si>", "<si/>"),
+        lambda xml: xml.replace("<si><t>before</t></si>", item),
     )
-    config = ruxcel.BatchConfig(end_column="C", metadata=True)
 
     # Act
-    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
-        linked, empty, last = next(batches).rows[0]
+    sheet = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
 
     # Assert
-    assert linked.link.display_text == " First & Second"
-    assert empty.type is ruxcel.CellType.TEXT
-    assert empty.value == ""
-    assert last.value == "last"
+    assert sheet.cell("A1").type is ruxcel.CellType.TEXT
+    assert sheet.cell("A1").value == expected
+    assert sheet.cell("B1").link.display_text == "label"
+
+
+def _rich_shared_strings(prefixed: bool) -> bytes:
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", text="blank")
+    report.write("B1", text="empty")
+    report.write("C1", text="paired")
+    report.write("D1", text="empty text")
+    report.write("F1", text="content")
+    report.write("G1", link=ruxcel.Link("https://example.com/doc#abc", "label"))
+    report.write("H1", text="last")
+
+    def rich_text(xml: str) -> str:
+        xml = (
+            xml.replace("<si><t>blank</t></si>", "<si/>")
+            .replace("<t>empty</t>", "<t/>")
+            .replace("<si><t>paired</t></si>", "<si></si>")
+            .replace("<t>empty text</t>", "<t></t>")
+            .replace(
+                "<t>label</t>",
+                '\n  <r><rPr><b/></rPr><t xml:space="preserve"> First </t></r>\n'
+                "  <r><t>second</t></r>\n"
+                '  <rPh sb="0" eb="1"><t>phonetic</t></rPh>'
+                '  <other:t xmlns:other="urn:other">extension</other:t>\n',
+            )
+            .replace(
+                "<si><t>last</t></si>",
+                '<other:si xmlns:other="urn:other"><t>ignored</t></other:si><si><t>last</t></si>',
+            )
+        )
+        if prefixed:
+            xml = _prefixed_sheet(xml)
+        return xml.replace("second", "<![CDATA[& Second]]>").replace(
+            "content", "&#x41;<![CDATA[ & <B>]]>&#32;"
+        )
+
+    data = _replace_zip_part(workbook.to_bytes(), "xl/sharedStrings.xml", rich_text)
+    if prefixed:
+        data = _replace_sheet_xml(data, _prefixed_sheet)
+    return data
+
+
+@pytest.mark.parametrize("prefixed", [False, True])
+def test_read_rich_link_label_and_empty_shared_strings(tmp_path: Path, prefixed: bool) -> None:
+    # Arrange
+    data = _rich_shared_strings(prefixed)
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(data)
+    config = ruxcel.BatchConfig(end_column="H", metadata=True)
+    plain_config = ruxcel.BatchConfig(end_column="H")
+
+    # Act
+    opened = (
+        ruxcel.Workbook.open_read(path),
+        ruxcel.Workbook.open_read_bytes(data),
+        ruxcel.Workbook.open_edit(path),
+        ruxcel.Workbook.open_edit_bytes(data),
+    )
+    linked = []
+    plain = []
+    for source in (path, data):
+        with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
+            linked.append(next(batches).rows[0])
+        with ruxcel.scan_batches(source, sheet="Report", config=plain_config) as batches:
+            plain.append(next(batches).rows[0])
+
+    # Assert
+    sheets = [book.worksheet("Report") for book in opened]
+    rows = [tuple(sheet.cell(f"{col}1") for col in "ABCDEFGH") for sheet in sheets]
+    for row in (*rows, *linked, *plain):
+        for cell in row[:4]:
+            assert cell.type is ruxcel.CellType.TEXT
+            assert cell.value == ""
+        assert row[4].type is ruxcel.CellType.EMPTY
+        assert row[5].value == "A & <B> "
+        assert row[7].value == "last"
+    for row in (*rows, *linked):
+        assert row[6].type is ruxcel.CellType.LINK
+        assert row[6].value == row[6].link.url == "https://example.com/doc#abc"
+        assert row[6].link.display_text == " First & Second"
+    for row in plain:
+        assert row[6].type is ruxcel.CellType.TEXT
+        assert row[6].value == " First & Second"
+
+
+def test_edit_preserves_source_shared_strings() -> None:
+    # Arrange
+    data = _rich_shared_strings(prefixed=True)
+    with ZipFile(BytesIO(data)) as archive:
+        original = archive.read("xl/sharedStrings.xml")
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    unchanged = edit.to_bytes()
+    edit.worksheet("Report").write("I1", number=42)
+    saved = edit.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for output in (unchanged, saved, repeated):
+        assert _link_xml(output) == {"G1": ("https://example.com/doc", "abc")}
+        with ZipFile(BytesIO(output)) as archive:
+            strings = archive.read("xl/sharedStrings.xml")
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert strings == original
+        assert sheet.findtext(".//{*}c[@r='G1']/{*}v") == "5"
+        reopened = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+        assert reopened.cell("F1").value == "A & <B> "
+        assert reopened.cell("G1").link.display_text == " First & Second"
+    assert ruxcel.Workbook.open_read_bytes(repeated).worksheet("Report").cell("I1").number == 42
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        '<c r="C2" t="s"/>',
+        '<c r="C2" t="s"></c>',
+        '<c r="C2" t="s"><v/></c>',
+        '<c r="C2" t="s"><v>1</v></c>',
+        '<c r="C2" t="s"><v>-1</v></c>',
+        '<c r="C2" t="s"><f>A1</f><v>9</v></c>',
+    ],
+    ids=["self-closing", "missing", "empty", "out-of-range", "negative", "formula"],
+)
+def test_invalid_shared_string_index_rejects_open_and_scan(tmp_path: Path, cell: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("C2", text="only")
+    data = _replace_sheet_xml(
+        workbook.to_bytes(), lambda xml: xml.replace('<c r="C2" t="s"><v>0</v></c>', cell)
+    )
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(data)
+    config = ruxcel.BatchConfig(end_column="C")
+
+    # Act / Assert
+    with pytest.raises(OSError, match=r"^open_read: .*Report!C2.*shared string index"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match=r"^open_read: .*Report!C2.*shared string index"):
+        ruxcel.Workbook.open_read(path)
+    with pytest.raises(OSError, match=r"^open_edit: .*Report!C2.*shared string index"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with pytest.raises(OSError, match=r"^open_edit: .*Report!C2.*shared string index"):
+        ruxcel.Workbook.open_edit(path)
+    for source in (path, data):
+        with (
+            ruxcel.scan_batches(source, sheet="Report", config=config) as batches,
+            pytest.raises(ValueError, match=r"^scan_batches: .*Report!C2.*shared string index"),
+        ):
+            next(batches)
+    assert path.read_bytes() == data
+
+
+def test_missing_shared_strings_part_rejects_referenced_index() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("C2", number=1)
+    data = _replace_sheet_xml(
+        workbook.to_bytes(),
+        lambda xml: _prefixed_sheet(xml.replace('<c r="C2"', '<c r="C2" t="s"')),
+    )
+    config = ruxcel.BatchConfig(end_column="C")
+
+    # Act / Assert
+    with pytest.raises(OSError, match=r"^open_read: .*Report!C2.*shared string index"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match=r"^open_edit: .*Report!C2.*shared string index"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with (
+        ruxcel.scan_batches(data, sheet="Report", config=config) as batches,
+        pytest.raises(ValueError, match=r"^scan_batches: .*Report!C2.*shared string index"),
+    ):
+        next(batches)
+
+
+def test_shared_strings_ignore_unrelated_worksheet_extension() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("C2", text="actual")
+    extension = (
+        '<extLst><ext uri="urn:example" xmlns:x="urn:other">'
+        '<x:sheetData><x:row><x:c r="C2" t="s"><x:v>22</x:v></x:c></x:row></x:sheetData>'
+        "</ext></extLst>"
+    )
+    data = _replace_sheet_xml(
+        workbook.to_bytes(), lambda xml: xml.replace("</worksheet>", extension + "</worksheet>")
+    )
+
+    # Act
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+    saved = edit.to_bytes()
+
+    # Assert
+    assert edit.worksheet("Report").cell("C2").value == "actual"
+    with ZipFile(BytesIO(saved)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert xml.findtext(".//{urn:other}c/{urn:other}v") == "22"
 
 
 def test_scan_batches_resolves_sparse_link_range_inside_selected_columns() -> None:

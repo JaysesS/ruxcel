@@ -45,7 +45,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let date_1904 = sheets.date_1904;
     let sheet_part = sheets.part(sheet)?;
     let worksheets = sheets.names;
-    let shared_strings = read_shared_strings(&mut archive)?;
+    let shared_strings = read_shared_strings(&mut archive)?.values;
     let date_styles = read_date_styles(&mut archive)?;
     let links = if metadata {
         read_links_part(
@@ -171,6 +171,19 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                     cell.push_text(target, &text);
                 }
             }
+            Event::Empty(event)
+                if event.local_name().as_ref() == b"c"
+                    && xml_event_attribute(&event, b"t").as_deref() == Some("s") =>
+            {
+                let reference = xml_event_attribute(&event, b"r")
+                    .ok_or_else(|| "scan_batches: cell without reference".to_owned())?;
+                let (_, column) = cell_position(&reference).map_err(|error| error.to_string())?;
+                if (start_column..=end_column).contains(&column) {
+                    return Err(format!(
+                        "scan_batches: {sheet}!{reference}: missing shared string index"
+                    ));
+                }
+            }
             Event::Empty(event) if event.local_name().as_ref() == b"f" => {
                 if let Some(cell) = &mut current_cell {
                     cell.formula = Some(formula_xml(&event));
@@ -204,8 +217,13 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                             }
                         }
                         if selected {
-                            let value =
-                                xml_batch_cell(cell, &shared_strings, &date_styles, date_1904)?;
+                            let value = xml_batch_cell(
+                                cell,
+                                sheet,
+                                &shared_strings,
+                                &date_styles,
+                                date_1904,
+                            )?;
                             if let Some(row) = &mut current_row {
                                 row.insert(value.0, value.1);
                             }
@@ -342,10 +360,29 @@ fn link_batch_cell(link: &str, cell: Option<&BatchCellData>) -> BatchCellData {
 
 fn xml_batch_cell(
     cell: XmlCell,
+    sheet: &str,
     shared_strings: &[String],
     date_styles: &HashMap<usize, bool>,
     date_1904: bool,
 ) -> Result<(usize, BatchCellData), String> {
+    let kind = cell.kind.as_deref().unwrap_or_default();
+    if kind == "s" {
+        let value = cell.value.as_deref().unwrap_or_default();
+        let index = shared_string_index(value, shared_strings.len()).map_err(|error| {
+            let address = cell_reference(cell.row, cell.column);
+            format!("scan_batches: {sheet}!{address}: {error}")
+        })?;
+        if cell.formula.is_none() {
+            return Ok((
+                cell.column,
+                BatchCellData {
+                    value: shared_strings[index].clone(),
+                    kind: "TEXT",
+                    ..blank_batch_cell()
+                },
+            ));
+        }
+    }
     if let Some(formula) = cell.formula {
         if formula.expression.is_empty() {
             return Err("scan_batches: empty formula".to_owned());
@@ -367,28 +404,8 @@ fn xml_batch_cell(
             },
         ));
     }
-    let kind = cell.kind.as_deref().unwrap_or_default();
     let value = cell.value.unwrap_or_default();
     let result = match kind {
-        "s" => BatchCellData {
-            value: shared_strings
-                .get(
-                    value
-                        .parse::<usize>()
-                        .map_err(|_| "scan_batches: invalid shared string index")?,
-                )
-                .cloned()
-                .ok_or_else(|| "scan_batches: shared string index out of range".to_owned())?,
-            number: None,
-            boolean: None,
-            date: None,
-            datetime: None,
-            formula: None,
-            cached_value: None,
-            link: None,
-            error: None,
-            kind: "TEXT",
-        },
         "b" => BatchCellData {
             value: if value == "0" { "FALSE" } else { "TRUE" }.to_owned(),
             number: None,
@@ -574,63 +591,6 @@ fn read_links_part<R: Read + std::io::Seek>(
                     .map_err(|error| error.to_string())?;
             }
             Event::Eof => return Ok(links),
-            _ => {}
-        }
-    }
-}
-
-fn read_shared_strings<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-) -> Result<Vec<String>, String> {
-    let xml = match zip_text(archive, "xl/sharedStrings.xml") {
-        Ok(xml) => xml,
-        Err(_) => return Ok(Vec::new()),
-    };
-    let mut reader = NsReader::from_str(&xml);
-    let mut values = Vec::new();
-    let mut value = String::new();
-    let mut depth = 0;
-    let mut in_text = false;
-    loop {
-        match reader.read_event().map_err(|error| error.to_string())? {
-            Event::Start(tag) => {
-                // Only si/t and si/r/t contribute text. Skip phonetic hints and extensions.
-                let name = tag.local_name();
-                if matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES)
-                    && matches!(
-                        (depth, name.as_ref()),
-                        (0, b"sst") | (1, b"si") | (2, b"r") | (2 | 3, b"t")
-                    )
-                {
-                    depth += 1;
-                    in_text = name.as_ref() == b"t";
-                } else {
-                    reader
-                        .read_to_end(tag.name())
-                        .map_err(|error| error.to_string())?;
-                }
-            }
-            Event::Empty(tag)
-                if depth == 1
-                    && tag.local_name().as_ref() == b"si"
-                    && matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES) =>
-            {
-                values.push(String::new());
-            }
-            Event::Text(event) if in_text => {
-                value.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())))
-            }
-            Event::CData(event) if in_text => {
-                value.push_str(&String::from_utf8_lossy(event.as_ref()))
-            }
-            Event::End(event) => {
-                depth -= 1;
-                in_text = false;
-                if event.local_name().as_ref() == b"si" {
-                    values.push(std::mem::take(&mut value));
-                }
-            }
-            Event::Eof => return Ok(values),
             _ => {}
         }
     }
