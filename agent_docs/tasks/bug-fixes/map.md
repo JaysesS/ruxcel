@@ -66,6 +66,10 @@
 
 - [60. Исключить потерю значения при записи поверх заголовков и итогов Table](issues/60-protect-table-headers-totals.md) — ready-for-agent.
 
+## Сохранение атрибутов исходного оформления
+
+- [61. Сохранять не редактируемые через Style атрибуты исходного xf](issues/61-preserve-source-xf-attributes.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
