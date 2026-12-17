@@ -4,7 +4,7 @@ use super::error::DomainError;
 use super::formulas::shift_rows;
 use super::limits::{validate_range, MAX_COLUMNS, MAX_ROWS};
 use super::styles::StyleData;
-use super::values::{CellValue, FormulaCacheRows};
+use super::values::{CellValue, FormulaCache, FormulaCacheRows};
 use super::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
 
 pub type Position = (usize, usize, usize);
@@ -129,13 +129,7 @@ pub fn write_block_bounds(block: &WriteBlock) -> (usize, usize, usize, usize, us
     }
 }
 
-pub fn materialize_write_block(
-    block: WriteBlock,
-) -> Vec<(
-    (usize, usize, usize),
-    CellValue,
-    Option<Option<super::values::CachedValue>>,
-)> {
+pub fn materialize_write_block(block: WriteBlock) -> Vec<(Position, CellValue, FormulaCache)> {
     match block {
         WriteBlock::Cells {
             sheet,
@@ -302,7 +296,6 @@ pub fn clear_range(
             let position = (sheet, row, column);
             state.values.remove(&position);
             state.formula_caches.remove(&position);
-            state.formula_cache_absent.remove(&position);
             state.styles.remove(&position);
             state.source_styles.remove(&position);
         }
@@ -355,9 +348,6 @@ pub fn clear_worksheet(
         .formula_caches
         .retain(|(value_sheet, _, _), _| *value_sheet != sheet);
     state
-        .formula_cache_absent
-        .retain(|(value_sheet, _, _)| *value_sheet != sheet);
-    state
         .styles
         .retain(|(style_sheet, _, _), _| *style_sheet != sheet);
     state
@@ -407,7 +397,6 @@ pub fn merge(state: &mut WorkbookState, merge: Merge) -> Result<Vec<Position>, D
             let position = (merge.sheet, row, column);
             state.values.remove(&position);
             state.formula_caches.remove(&position);
-            state.formula_cache_absent.remove(&position);
             state.styles.remove(&position);
             state.source_styles.remove(&position);
             removed.push(position);
@@ -590,12 +579,6 @@ pub fn insert_rows(
     for (&position, cache) in &state.formula_caches {
         formula_caches.insert(shift_position(position), cache.clone());
     }
-    let formula_cache_absent = state
-        .formula_cache_absent
-        .iter()
-        .copied()
-        .map(shift_position)
-        .collect();
     let source_row = format_source_row(row, format_from);
     let mut row_heights = std::collections::HashMap::new();
     for (&(height_sheet, height_row), &height) in &state.row_heights {
@@ -670,7 +653,6 @@ pub fn insert_rows(
     }
     state.values = values;
     state.formula_caches = formula_caches;
-    state.formula_cache_absent = formula_cache_absent;
     state.row_heights = row_heights;
     Ok(RowInsertion {
         moved_tables,
@@ -728,7 +710,6 @@ fn apply_formula_group_change(
                             let position = (sheet, row, column);
                             state.values.remove(&position);
                             state.formula_caches.remove(&position);
-                            state.formula_cache_absent.remove(&position);
                             change.cleared_spills.push(position);
                         }
                     }

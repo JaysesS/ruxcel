@@ -390,12 +390,17 @@ def test_write_preserves_formula_cache(
     # Act
     sheet.write("A1", formula=formula)
     sheet.write("B1", formula="=2")
+    readings = [(sheet.cell("A1").formula, sheet.cell("B1").formula)]
+    workbook.commit()
+    readings.append((sheet.cell("A1").formula, sheet.cell("B1").formula))
     created = workbook.to_bytes()
     edited = ruxcel.Workbook.open_edit_bytes(created)
     report = edited.worksheet("Report")
     report.write("A1", formula="=2")
     report.write("B1", formula=formula)
+    readings.append((report.cell("B1").formula, report.cell("A1").formula))
     edited.commit()
+    readings.append((report.cell("B1").formula, report.cell("A1").formula))
     changed = edited.to_bytes()
     repeated = edited.to_bytes()
     saved = ruxcel.Workbook.open_edit_bytes(changed).to_bytes()
@@ -419,12 +424,16 @@ def test_write_preserves_formula_cache(
         assert xml.find(f".//{{*}}c[@r='{plain}']/{{*}}v") is None
 
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
-        result = restored.cell(typed).formula
+        readings.append((restored.cell(typed).formula, restored.cell(plain).formula))
+
+    for result, uncached in readings:
         assert result.expression == "=1"
         assert result.has_cached_value is (cache is not None)
         assert type(result.cached_value) is type(cache)
         assert result.cached_value == cache
-        assert restored.cell(plain).formula.has_cached_value is False
+        assert uncached.expression == "=2"
+        assert uncached.has_cached_value is False
+        assert uncached.cached_value is None
 
 
 def test_formula_preserves_cached_value_states() -> None:
@@ -3414,6 +3423,11 @@ def test_excel_table_writes_all_totals_functions() -> None:
         "SUBTOTAL(105,[Min])",
         "SUBTOTAL(104,[Max])",
     ]
+    assert not sheet_xml.findall(".//{*}row[@r='3']/{*}c/{*}v")
+    for column in "ABCDE":
+        formula = restored.cell(f"{column}3").formula
+        assert formula.has_cached_value is False
+        assert formula.cached_value is None
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])

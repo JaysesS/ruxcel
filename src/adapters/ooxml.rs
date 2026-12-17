@@ -2953,7 +2953,6 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             pivot_sources,
             formula_groups: Vec::new(),
             formula_caches,
-            formula_cache_absent: HashSet::new(),
             read_only: false,
             requires_commit: false,
             defaults: WorkbookDefaults::default(),
@@ -3346,6 +3345,18 @@ fn write_formula_caches(
     if !xml.contains("</f>") {
         return Ok(());
     }
+    // Adding a table generates SUBTOTAL after the worksheet cells are written.
+    // A previous formula at the same address does not supply its result.
+    let mut generated_totals = HashSet::new();
+    for table in state.tables.iter().filter(|table| table.sheet == sheet) {
+        if let Some(totals) = &table.totals {
+            for (offset, header) in table.headers.iter().enumerate() {
+                if totals.contains_key(header) {
+                    generated_totals.insert((table.last_row, table.first_column + offset));
+                }
+            }
+        }
+    }
     let mut reader = XmlReader::from_str(xml);
     let mut cell = None;
     let mut output = String::with_capacity(xml.len());
@@ -3359,11 +3370,11 @@ fn write_formula_caches(
                 let (tag, cell_tag_end) = cell.take().ok_or("formula outside cell")?;
                 let reference = event_attribute(&tag, b"r").ok_or("missing formula address")?;
                 let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
-                let position = (sheet, row, column);
-                if !matches!(state.values.get(&position), Some(CellValue::Formula(_))) {
-                    continue;
-                }
-                let (kind, cache) = formula_cache_xml(state.formula_caches.get(&position));
+                let cache = state
+                    .formula_caches
+                    .get(&(sheet, row, column))
+                    .filter(|_| !generated_totals.contains(&(row, column)));
+                let (kind, cache) = formula_cache_xml(cache);
                 let result = reader
                     .read_to_end(tag.name())
                     .map_err(|error| error.to_string())?;

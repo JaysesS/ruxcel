@@ -2,8 +2,7 @@ use std::collections::HashSet;
 
 use ruxcel_domain::formulas::references_rows;
 use ruxcel_domain::template::{
-    find_blocks, repeat_entries, repeat_row_entries, repeat_set, shifted_row, target_rows,
-    TemplateBlock,
+    find_blocks, repeat_entries, repeat_row_entries, shifted_row, target_rows, TemplateBlock,
 };
 use ruxcel_domain::values::{CellValue, FormulaCache};
 use ruxcel_domain::workbook::WorkbookState;
@@ -54,29 +53,18 @@ impl TemplateService {
         for block in &blocks {
             Self::render_block(workbook, context, block, &mut repeat_styles)?;
         }
-        let mut caches = Vec::new();
         for (position, value) in &mut workbook.state.values {
             let CellValue::Text(text) = value else {
                 continue;
             };
             let rendered = context.render_text(text, None)?;
             if let Some(cache) = context.formula_cache(text)? {
-                caches.push((*position, cache));
+                workbook.state.formula_caches.insert(*position, cache);
             }
             if workbook.metadata.has_origin() && text.contains("{{") {
                 workbook.metadata.insert_patch(*position, rendered.clone());
             }
             *value = rendered;
-        }
-        for (position, cache) in caches {
-            match cache {
-                Some(value) => {
-                    workbook.state.formula_caches.insert(position, value);
-                }
-                None => {
-                    workbook.state.formula_cache_absent.insert(position);
-                }
-            }
         }
         if render_formulas {
             let formulas = workbook
@@ -209,12 +197,6 @@ impl TemplateService {
         .map_err(|error| context.error(error))?;
         workbook.state.formula_caches = repeat_entries(
             std::mem::take(&mut workbook.state.formula_caches),
-            block,
-            items.len(),
-        )
-        .map_err(|error| context.error(error))?;
-        workbook.state.formula_cache_absent = repeat_set(
-            std::mem::take(&mut workbook.state.formula_cache_absent),
             block,
             items.len(),
         )

@@ -19,7 +19,7 @@ pub enum CachedValue {
     Error(&'static str),
 }
 
-pub type FormulaCache = Option<Option<CachedValue>>;
+pub type FormulaCache = Option<CachedValue>;
 pub type FormulaCacheRows = Vec<Vec<FormulaCache>>;
 
 #[derive(Clone)]

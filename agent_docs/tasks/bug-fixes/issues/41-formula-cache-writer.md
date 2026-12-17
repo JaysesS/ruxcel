@@ -46,3 +46,21 @@ Blocked by: none
 Отдельный `test_worksheet_round_trips_full_direct_style_and_formula_cache`
 падает до проверки cache на шрифте Calibri вместо Arial (задача 40).
 Чтение пустого cache в потоке относится к задаче 36.
+
+### После ревью `4847073`
+
+Для пяти функций итогов Excel Table тест обнаружил фиктивный `<v>0</v>`.
+Теперь автоматически созданный `SUBTOTAL` записывается без результата.
+В отдельной проверке записали `Formula('="foo"', 'foo')` поверх итога A3.
+При повторном сохранении `SUBTOTAL(109,[Sum])` больше не получает чужой
+строковый cache. Соседний пользовательский `SUBTOTAL` с числовым cache
+и метаданные динамической формулы сохранились. Правила записи в строку
+итогов не менялись.
+
+Восемь вариантов cache дополнительно проверены на живой новой и открытой
+Workbook до и после `commit()`. Удалён неиспользуемый `formula_cache_absent`.
+Отсутствие результата определяется отсутствием записи в `formula_caches`.
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k '(formula or cache or shared_anchor or batch_writes or totals or template or table_sort or insert_rows or merge_and_clear) and not full_direct_style'` — 232 passed.
+- `cargo test --manifest-path src/domain/Cargo.toml --lib --locked --offline -- operations:: table_sort:: template::` — 16 passed. Повторный запуск Rust-тестов `ooxml::` — 15 passed.
+- Rustfmt изменённых файлов, `ruff-check` и `mypy scripts/*.py` прошли. Проверка форматирования всей application crate сообщает о прежнем расхождении в `src/application/workbook_service.rs`.

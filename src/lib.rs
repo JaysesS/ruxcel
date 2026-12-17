@@ -1299,7 +1299,6 @@ impl ExcelTable {
                 state.source_styles.remove(&position);
                 state.ooxml.source_style_ids.remove(&position);
                 state.formula_caches.remove(&position);
-                state.formula_cache_absent.remove(&position);
                 state.ooxml.clears.insert(position);
             }
         }
@@ -1438,7 +1437,7 @@ fn template_formula_cache(text: &str, context: &Bound<'_, PyDict>) -> PyResult<F
     Ok(template_path(context, path)?
         .extract::<PyRef<'_, FormulaValue>>()
         .ok()
-        .map(|value| value.cached_value.clone()))
+        .and_then(|value| value.cached_value.clone()))
 }
 
 fn render_template_formula(expression: &str, context: &Bound<'_, PyDict>) -> PyResult<String> {
@@ -3431,15 +3430,8 @@ impl Worksheet {
             state.styles.insert(position, style);
         }
         write_cell_value(&mut state, position, value);
-        if let Some(formula) = formula {
-            match formula.cached_value {
-                Some(cache) => {
-                    state.formula_caches.insert(position, cache);
-                }
-                None => {
-                    state.formula_cache_absent.insert(position);
-                }
-            }
+        if let Some(cache) = formula.and_then(|formula| formula.cached_value) {
+            state.formula_caches.insert(position, cache);
         }
         state.requires_commit = true;
         Ok(())
@@ -3849,7 +3841,7 @@ fn batch_cell_value_from_python(
     if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
         return Ok((
             CellValue::Formula(value.expression.clone()),
-            Some(value.cached_value.clone()),
+            value.cached_value.clone(),
         ));
     }
     Ok((cell_value_from_python(value, timezone)?, None))
@@ -3955,12 +3947,6 @@ fn insert_rows(
         let Some(value) = state.values.get(&position).cloned() else {
             continue;
         };
-        if state.ooxml.origin.is_some()
-            && !patches.contains_key(&position)
-            && !state.formula_caches.contains_key(&position)
-        {
-            state.formula_cache_absent.insert(position);
-        }
         patches.insert(position, value);
     }
     for style in &mut state.operation_log.style_blocks {
@@ -4282,14 +4268,8 @@ fn write_block_bounds(block: &WriteBlock) -> (usize, usize, usize, usize, usize)
 fn materialize_write_block(state: &mut WorkbookSession, block: WriteBlock) {
     for (position, value, cache) in domain::operations::materialize_write_block(block) {
         write_cell_value(state, position, value);
-        match cache {
-            Some(Some(cache)) => {
-                state.formula_caches.insert(position, cache);
-            }
-            Some(None) => {
-                state.formula_cache_absent.insert(position);
-            }
-            None => {}
+        if let Some(cache) = cache {
+            state.formula_caches.insert(position, cache);
         }
     }
 }
@@ -4396,9 +4376,6 @@ fn record_formula_group_change(
 ) {
     for position in change.materialized_shared {
         if let Some(CellValue::Formula(formula)) = state.values.get(&position).cloned() {
-            if !state.formula_caches.contains_key(&position) {
-                state.formula_cache_absent.insert(position);
-            }
             state
                 .ooxml
                 .patches
@@ -4417,7 +4394,6 @@ fn write_cell_value(
     value: CellValue,
 ) {
     state.formula_caches.remove(&position);
-    state.formula_cache_absent.remove(&position);
     state.values.insert(position, value.clone());
     state.ooxml.patches.insert(position, value);
     state.ooxml.clears.remove(&position);

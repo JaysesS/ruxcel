@@ -163,14 +163,6 @@ pub fn apply_table_sort(state: &mut WorkbookState, sort: &TableSort<'_>) {
             .iter()
             .map(|row| state.formula_caches.remove(&(table.sheet, *row, column)))
             .collect::<Vec<_>>();
-        let formula_cache_absent = rows
-            .iter()
-            .map(|row| {
-                state
-                    .formula_cache_absent
-                    .remove(&(table.sheet, *row, column))
-            })
-            .collect::<Vec<_>>();
         for (index, _) in rows.iter().enumerate() {
             let position = (table.sheet, table.first_row + 1 + index, column);
             if let Some(value) = values[index].clone() {
@@ -181,9 +173,6 @@ pub fn apply_table_sort(state: &mut WorkbookState, sort: &TableSort<'_>) {
             }
             if let Some(value) = formula_caches[index].clone() {
                 state.formula_caches.insert(position, value);
-            }
-            if formula_cache_absent[index] {
-                state.formula_cache_absent.insert(position);
             }
         }
     }
