@@ -87,6 +87,7 @@ A1-адреса, функции и структурированные ссылк
 Нередактируемые поля исходного оформления затронуты в [61](issues/61-preserve-source-xf-attributes.md).
 Запись пропущенных значений через semantic aliases проверяется в [62](issues/62-nullable-semantic-values.md).
 Внешние ссылки с фрагментом URL и подпись в потоке проверяются в [63](issues/63-hyperlink-fragment-and-label.md).
+Сохранность формата столбца Table при изменении прямого Style проверяется в [64](issues/64-preserve-table-column-formats.md).
 Исследование [57](issues/57-range-style-materialization.md) разделяет
 промежуточное состояние Style и размер итогового XLSX. Поведение при
 выходе за границы классического ZIP требует [решения владельца](issues/57-range-style-materialization.md#q4-поведение-при-выходе-xlsx-за-границы-классического-zip).

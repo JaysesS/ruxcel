@@ -78,6 +78,10 @@
 
 - [63. Читать полный URL с фрагментом и подпись Link](issues/63-hyperlink-fragment-and-label.md) — ready-for-agent.
 
+## Форматы столбцов Table
+
+- [64. Сохранять column_formats отдельно от прямого Style ячейки](issues/64-preserve-table-column-formats.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
