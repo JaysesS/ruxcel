@@ -49,3 +49,16 @@ target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k '
 все 21 ошибочное выражение в `invalid.py`. Дополнительно mypy с
 `--no-site-packages --ignore-missing-imports` отклонил все восемь некорректных
 вызовов `write`.
+
+После ревью `1432bbf` воспроизведены три падения проверки сообщения для NaN
+и ±infinity. Числовая ошибка batch содержала только `write`. Теперь
+`write_row`, `write_column`, `write_matrix` (включая buffer), `fill_range`
+и `Range.fill` передают в проверку числа операцию, Worksheet и начальный адрес
+или диапазон. Например, `write_row: Report!C8: number must be finite with at most 15 significant digits`.
+Проверены ValueError, сохранность данных и Style после отказа и повторного
+открытия. Отдельно проверен отказ для 16 значащих цифр. Прошли Ruff,
+`cargo fmt -- --check`, Clippy и 49 проверок установленного wheel:
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'nonfinite_numbers or nullable_alias or missing_value or batch_writes or range_fill or numpy_matrix or numpy_buffers or dimensional_memoryview or writes_number or formula_cache or template_renders_scalar_placeholders'
+```

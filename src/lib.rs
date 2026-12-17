@@ -1476,7 +1476,7 @@ fn template_cell_value(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
     if value.is_instance(&datetime.getattr("date")?)? {
         return Ok(CellValue::Date(date_from_python(value)?));
     }
-    cell_value_from_python(value, "UTC")
+    cell_value_from_python(value, "UTC", "write")
 }
 
 fn template_formula_cache(text: &str, context: &Bound<'_, PyDict>) -> PyResult<FormulaCache> {
@@ -3377,7 +3377,8 @@ impl Worksheet {
 
     fn fill_range(&self, address: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
-        self.range(address)?.fill(value)
+        let context = format!("fill_range: {}!{address}", self.name());
+        self.range(address)?.fill_with_context(value, &context)
     }
 
     fn cell(&self, address: String) -> PyResult<Cell> {
@@ -3578,7 +3579,9 @@ impl Worksheet {
                 CellValue::Blank
             }
             "text" => CellValue::Text(value.extract::<String>()?),
-            "number" | "money" | "percent" => CellValue::Number(number_from_python(&value)?),
+            "number" | "money" | "percent" => {
+                CellValue::Number(number_from_python(&value, "write")?)
+            }
             "boolean" => CellValue::Boolean(value.extract::<bool>()?),
             "blank" if value.is(PyBool::new(value.py(), true)) => CellValue::Blank,
             "blank" => return Err(PyTypeError::new_err("write: blank must be True")),
@@ -3641,7 +3644,8 @@ impl Worksheet {
         self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         let timezone = self.state.borrow().defaults.timezone.clone();
-        let (values, formula_caches) = batch_cell_values(values, &timezone)?;
+        let context = format!("write_row: {}!{address}", self.name());
+        let (values, formula_caches) = batch_cell_values(values, &timezone, &context)?;
         write_batch(
             self.index,
             &self.state,
@@ -3656,7 +3660,8 @@ impl Worksheet {
         self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         let timezone = self.state.borrow().defaults.timezone.clone();
-        let (values, formula_caches) = batch_cell_values(values, &timezone)?;
+        let context = format!("write_column: {}!{address}", self.name());
+        let (values, formula_caches) = batch_cell_values(values, &timezone, &context)?;
         write_batch(
             self.index,
             &self.state,
@@ -3680,13 +3685,14 @@ impl Worksheet {
         self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         let timezone = self.state.borrow().defaults.timezone.clone();
-        let (mut rows, mut formula_caches) = if let Some(rows) = buffer_matrix(values)? {
+        let context = format!("write_matrix: {}!{address}", self.name());
+        let (mut rows, mut formula_caches) = if let Some(rows) = buffer_matrix(values, &context)? {
             let formula_caches = empty_formula_caches(&rows);
             (rows, formula_caches)
         } else {
             values
                 .try_iter()?
-                .map(|value| batch_cell_values(&value?, &timezone))
+                .map(|value| batch_cell_values(&value?, &timezone, &context))
                 .collect::<PyResult<Vec<_>>>()?
                 .into_iter()
                 .unzip()
@@ -3711,7 +3717,6 @@ impl Worksheet {
             rows.insert(0, headers.iter().cloned().map(CellValue::Text).collect());
             formula_caches.insert(0, vec![None; width]);
         }
-        let context = format!("write_matrix: {}!{address}", self.name());
         self.write_table(&context, (row, column), rows, formula_caches, width, spec)
             .map(Some)
     }
@@ -3960,7 +3965,10 @@ fn datetime_from_arrow_timestamp(
     }))
 }
 
-fn buffer_matrix(values: &Bound<'_, PyAny>) -> PyResult<Option<Vec<Vec<CellValue>>>> {
+fn buffer_matrix(
+    values: &Bound<'_, PyAny>,
+    context: &str,
+) -> PyResult<Option<Vec<Vec<CellValue>>>> {
     let memoryview = PyModule::import(values.py(), "builtins")?.getattr("memoryview")?;
     let view = match memoryview.call1((values,)) {
         Ok(view) => view,
@@ -3984,7 +3992,7 @@ fn buffer_matrix(values: &Bound<'_, PyAny>) -> PyResult<Option<Vec<Vec<CellValue
     view.call_method0("tolist")
         .and_then(|rows| {
             rows.try_iter()?
-                .map(|row| batch_cell_values(&row?, "UTC").map(|(values, _)| values))
+                .map(|row| batch_cell_values(&row?, "UTC", context).map(|(values, _)| values))
                 .collect()
         })
         .map(Some)
@@ -4025,10 +4033,11 @@ fn supported_buffer_format(format: &str) -> bool {
 fn batch_cell_values(
     values: &Bound<'_, PyAny>,
     timezone: &str,
+    context: &str,
 ) -> PyResult<(Vec<CellValue>, Vec<FormulaCache>)> {
     Ok(values
         .try_iter()?
-        .map(|value| batch_cell_value_from_python(&value?, timezone))
+        .map(|value| batch_cell_value_from_python(&value?, timezone, context))
         .collect::<PyResult<Vec<_>>>()?
         .into_iter()
         .unzip())
@@ -4037,6 +4046,7 @@ fn batch_cell_values(
 fn batch_cell_value_from_python(
     value: &Bound<'_, PyAny>,
     timezone: &str,
+    context: &str,
 ) -> PyResult<(CellValue, FormulaCache)> {
     if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
         return Ok((
@@ -4044,7 +4054,7 @@ fn batch_cell_value_from_python(
             value.cached_value.clone(),
         ));
     }
-    Ok((cell_value_from_python(value, timezone)?, None))
+    Ok((cell_value_from_python(value, timezone, context)?, None))
 }
 
 fn is_missing_scalar(value: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -4064,7 +4074,11 @@ fn is_missing_scalar(value: &Bound<'_, PyAny>) -> PyResult<bool> {
         || exports.get_item("NaT")?.is_some_and(|nat| value.is(&nat)))
 }
 
-fn cell_value_from_python(value: &Bound<'_, PyAny>, timezone: &str) -> PyResult<CellValue> {
+fn cell_value_from_python(
+    value: &Bound<'_, PyAny>,
+    timezone: &str,
+    context: &str,
+) -> PyResult<CellValue> {
     if is_missing_scalar(value)? {
         return Ok(CellValue::Blank);
     }
@@ -4086,7 +4100,7 @@ fn cell_value_from_python(value: &Bound<'_, PyAny>, timezone: &str) -> PyResult<
     if let Ok(value) = value.extract::<String>() {
         return Ok(CellValue::Text(value));
     }
-    match number_from_python(value) {
+    match number_from_python(value, context) {
         Ok(number) => Ok(CellValue::Number(number)),
         Err(error) if error.is_instance_of::<PyValueError>(value.py()) => Err(error),
         Err(_) => Err(PyTypeError::new_err("write: unsupported batch value")),
@@ -4725,33 +4739,8 @@ fn clear_cell_metadata(metadata: &mut OoxmlMetadata, range: BlockBounds) {
         .retain(|&position, _| !range.contains(position));
 }
 
-#[pymethods]
 impl Range {
-    fn merge(&self) -> PyResult<()> {
-        Worksheet {
-            index: self.sheet,
-            state: Rc::clone(&self.state),
-        }
-        .merge(format!(
-            "{}:{}",
-            cell_reference(self.first_row, self.first_column),
-            cell_reference(self.last_row, self.last_column)
-        ))
-    }
-
-    fn unmerge(&self) -> PyResult<()> {
-        Worksheet {
-            index: self.sheet,
-            state: Rc::clone(&self.state),
-        }
-        .unmerge(format!(
-            "{}:{}",
-            cell_reference(self.first_row, self.first_column),
-            cell_reference(self.last_row, self.last_column)
-        ))
-    }
-
-    fn fill(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn fill_with_context(&self, value: &Bound<'_, PyAny>, context: &str) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let height = self.last_row - self.first_row + 1;
         let width = self.last_column - self.first_column + 1;
@@ -4764,7 +4753,7 @@ impl Range {
             ));
         }
         let timezone = self.state.borrow().defaults.timezone.clone();
-        let value = cell_value_from_python(value, &timezone)?;
+        let value = cell_value_from_python(value, &timezone, context)?;
         let mut state = self.state.borrow_mut();
         materialize_intersecting_values(
             &mut state,
@@ -4792,6 +4781,43 @@ impl Range {
         });
         state.requires_commit = true;
         Ok(())
+    }
+}
+
+#[pymethods]
+impl Range {
+    fn merge(&self) -> PyResult<()> {
+        Worksheet {
+            index: self.sheet,
+            state: Rc::clone(&self.state),
+        }
+        .merge(format!(
+            "{}:{}",
+            cell_reference(self.first_row, self.first_column),
+            cell_reference(self.last_row, self.last_column)
+        ))
+    }
+
+    fn unmerge(&self) -> PyResult<()> {
+        Worksheet {
+            index: self.sheet,
+            state: Rc::clone(&self.state),
+        }
+        .unmerge(format!(
+            "{}:{}",
+            cell_reference(self.first_row, self.first_column),
+            cell_reference(self.last_row, self.last_column)
+        ))
+    }
+
+    fn fill(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let context = format!(
+            "Range.fill: {}!{}:{}",
+            self.state.borrow().worksheets[self.sheet],
+            cell_reference(self.first_row, self.first_column),
+            cell_reference(self.last_row, self.last_column)
+        );
+        self.fill_with_context(value, &context)
     }
 
     fn clear(&self) -> PyResult<()> {
@@ -4880,11 +4906,11 @@ fn enqueue_style_block(
     Ok(())
 }
 
-fn number_from_python(value: &Bound<'_, PyAny>) -> PyResult<f64> {
+fn number_from_python(value: &Bound<'_, PyAny>, context: &str) -> PyResult<f64> {
     if value.is_instance_of::<PyBool>() {
         return Err(PyTypeError::new_err("write: number must not be bool"));
     }
-    number_from_text(value.str()?.to_str()?, "write")
+    number_from_text(value.str()?.to_str()?, context)
 }
 
 fn number_from_text(value: &str, operation: &str) -> PyResult<f64> {
@@ -4927,7 +4953,7 @@ fn cached_value_from_python(value: &Bound<'_, PyAny>) -> PyResult<CachedValue> {
     if let Ok(value) = value.extract::<String>() {
         return Ok(CachedValue::Text(value));
     }
-    Ok(CachedValue::Number(number_from_python(value)?))
+    Ok(CachedValue::Number(number_from_python(value, "write")?))
 }
 
 fn excel_error_from_code(code: &str) -> Option<&'static str> {

@@ -632,23 +632,34 @@ def test_nonfinite_numbers_are_rejected_without_writing_blanks(value: float) -> 
     # Arrange
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
-    sheet.write("A1", number=7, style=ruxcel.Style(number_format="0.000"))
+    sheet.write("C8", number=7, style=ruxcel.Style(number_format="0.000"))
 
     # Act
     with pytest.raises(ValueError):
-        sheet.write("A1", number=value)
+        sheet.write("C8", number=value)
     with pytest.raises(ValueError):
-        sheet.write("A1", money=value)
+        sheet.write("C8", money=value)
     with pytest.raises(ValueError):
-        sheet.write("A1", percent=value)
-    with pytest.raises(ValueError):
-        sheet.write_row("A1", [None, value])
+        sheet.write("C8", percent=value)
+    with pytest.raises(ValueError, match="write_row: Report!C8: .*finite"):
+        sheet.write_row("C8", [None, value])
+    with pytest.raises(ValueError, match="write_column: Report!C8: .*finite"):
+        sheet.write_column("C8", [None, value])
+    with pytest.raises(ValueError, match="write_matrix: Report!C8: .*finite"):
+        sheet.write_matrix("C8", [[None], [value]])
+    with pytest.raises(ValueError, match="write_matrix: Report!C8: .*finite"):
+        sheet.write_matrix("C8", numpy.array([[1.0, value]]))
+    with pytest.raises(ValueError, match="fill_range: Report!C8:D9: .*finite"):
+        sheet.fill_range("C8:D9", value)
+    with pytest.raises(ValueError, match=r"Range\.fill: Report!C8:D9: .*finite"):
+        sheet.range("C8:D9").fill(value)
 
     # Assert
     restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
     for current in sheet, restored:
-        assert _number_and_format(current.cell("A1")) == (7, "0.000")
-        assert current.cell("B1").type is ruxcel.CellType.EMPTY
+        assert _number_and_format(current.cell("C8")) == (7, "0.000")
+        for address in ("D8", "C9", "D9"):
+            assert current.cell(address).type is ruxcel.CellType.EMPTY
 
 
 def test_worksheet_writes_formula() -> None:
