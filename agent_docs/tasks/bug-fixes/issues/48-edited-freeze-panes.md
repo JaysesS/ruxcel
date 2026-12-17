@@ -1,7 +1,7 @@
 # 48. Записывать freeze panes внутри sheetView и сохранять исходную панель
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
