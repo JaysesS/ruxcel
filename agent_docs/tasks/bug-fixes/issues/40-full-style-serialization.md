@@ -24,3 +24,5 @@ Blocked by: none
 ## Comments
 
 Проверка из [57](57-range-style-materialization.md) на `2b8bf17`. В открытой книге A1 = 7 с форматом `0.0000`, выполнить patch bold A1:B2, `cell("A1").clear()` либо `range("A1:A1").clear()`, затем `range("A1:A1").set_style(Style(number_format="0.000"))`. A1 пуста и видит `0.000` до сохранения, после повторного to_bytes и открытия General, узел c A1 отсутствует. Оба варианта с commit и без падают из-за очередности удаления и назначения стиля в патчере. Не восстанавливать удалённые значения и ссылки. Проверить также одиночные операции Style после очистки.
+
+Из ревью [50](50-repeating-style-precedence.md). На новой и открытой книге write_column A1:A3 с markers и {{ item.name }} в A2, cell("A2").set_style(Style(number_format="0.00",font=Font(italic=True,name="Arial",size=13))), range("A2:A2").patch_style(Style(font=Font(bold=True))), render двух элементов. В памяти обеих Arial 13 bold italic, после XML/открытия новой Calibri 11 bold без italic, открытой Arial 13 bold italic. Подтверди исправление и для этого теста.
