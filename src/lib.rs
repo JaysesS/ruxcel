@@ -3955,14 +3955,18 @@ fn insert_rows(
     let mut patches = HashMap::new();
     for (&position, value) in &state.ooxml.patches {
         let value = match value {
-            CellValue::Formula(formula) => CellValue::Formula(shift_formula_rows(
-                formula,
-                &state.worksheets[position.0],
-                &target_sheet,
-                row,
-                count,
-                &state.worksheets,
-            )?),
+            CellValue::Formula(formula) => CellValue::Formula(
+                domain::formulas::shift_rows(
+                    formula,
+                    &state.worksheets[position.0],
+                    &target_sheet,
+                    row,
+                    count,
+                    &state.worksheets,
+                    &state.tables,
+                )
+                .map_err(|error| error.to_string())?,
+            ),
             value => value.clone(),
         };
         let (patch_sheet, patch_row, column) = position;
@@ -4171,25 +4175,6 @@ fn apply_table_column_formats(
 
 fn sort_table_rows(state: &mut WorkbookSession, sort: &TableSort<'_>) {
     TableSortService::sort(&mut state.state, &mut state.ooxml, sort);
-}
-
-fn shift_formula_rows(
-    formula: &str,
-    formula_sheet: &str,
-    target_sheet: &str,
-    inserted_row: usize,
-    count: usize,
-    worksheets: &[String],
-) -> Result<String, String> {
-    domain::formulas::shift_rows(
-        formula,
-        formula_sheet,
-        target_sheet,
-        inserted_row,
-        count,
-        worksheets,
-    )
-    .map_err(|error| error.to_string())
 }
 
 fn write_batch(

@@ -694,30 +694,42 @@ def test_insert_rows_updates_a1_references() -> None:
 
 
 @pytest.mark.parametrize(
-    ("sheet", "formula", "expected"),
+    ("sheet", "table_name", "formula", "expected"),
     [
-        ("Data", "=SUM(Items[Q2])", "=SUM(Items[Q2])"),
-        ("Data", "=SUM(Items[Amount])+Data!A2", "=SUM(Items[Amount])+Data!A3"),
-        ("Data", "=SUM(Items[[#Data],[Q2]])+A2", "=SUM(Items[[#Data],[Q2]])+A3"),
-        ("Лист", "='Лист'!A2", "='Лист'!A3"),
-        ("Data", "=Data!$A$2:$B4", "=Data!$A$3:$B5"),
-        ("Data", '=R2C1_total+A2&"R2C1"', '=R2C1_total+A3&"R2C1"'),
+        ("Data", "Items", "=SUM(Items[Q2])", "=SUM(Items[Q2])"),
+        ("Data", "A1048577", "=SUM(A1048577[Q2])+A2", "=SUM(A1048577[Q2])+A3"),
+        ("Data", "R2C", "=SUM(R2C[-1])+A2", "=SUM(R2C[-1])+A3"),
+        ("Data", "RC", "=SUM(RC[-1])+A2", "=SUM(RC[-1])+A3"),
+        ("Data", "R2C1", "=SUM(R2C1[Q2])+A2", "=SUM(R2C1[Q2])+A3"),
+        ("Data", "Items", "=SUM(Items[Amount])+Data!A2", "=SUM(Items[Amount])+Data!A3"),
+        ("Data", "Items", "=SUM(Items[[#Data],[Q2]])+A2", "=SUM(Items[[#Data],[Q2]])+A3"),
+        ("Лист", "Items", "='Лист'!A2", "='Лист'!A3"),
+        ("Data", "Items", "=Data!$A$2:$B4", "=Data!$A$3:$B5"),
+        ("Data", "Items", "=A2+Data!A2+'A2+Data'!A2", "=A3+Data!A3+'A2+Data'!A2"),
+        ("Data", "Items", "=SUM('Data'!$A$2:'Data'!$B$4)", "=SUM('Data'!$A$3:'Data'!$B$5)"),
+        ("Data", "Items", '=R2C1_total+A2&"R2C1"', '=R2C1_total+A3&"R2C1"'),
         (
             "Data",
+            "Items",
             '="текст ""[book]Data!A2# INDIRECT("" "&A2',
             '="текст ""[book]Data!A2# INDIRECT("" "&A3',
         ),
     ],
 )
-def test_insert_rows_shifts_only_a1_references(sheet: str, formula: str, expected: str) -> None:
+def test_insert_rows_shifts_only_a1_references(
+    sheet: str,
+    table_name: str,
+    formula: str,
+    expected: str,
+) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     data = workbook.add_worksheet(sheet)
-    catalog = workbook.add_worksheet("Catalog")
+    catalog = workbook.add_worksheet("A2+Data")
     catalog.write_matrix(
         "A1",
-        [["Q2", "Amount"], [10, 20]],
-        table=ruxcel.TableSpec(header_first_row=True, name="Items"),
+        [["Q2", "Amount", "-1"], [10, 20, 30]],
+        table=ruxcel.TableSpec(header_first_row=True, name=table_name),
     )
     data.write("A2", number=42)
     data.write("B1", formula=formula)
@@ -727,12 +739,13 @@ def test_insert_rows_shifts_only_a1_references(sheet: str, formula: str, expecte
     data.insert_rows(2)
     shifted = data.cell("B1").formula.expression
     output = workbook.to_bytes()
-    reopened = ruxcel.Workbook.open_read_bytes(output).worksheet(sheet)
+    reopened = ruxcel.Workbook.open_read_bytes(output)
 
     # Assert
     assert shifted == expected
-    assert reopened.cell("B1").formula.expression == expected
-    assert reopened.cell("A3").number == 42
+    assert reopened.worksheet(sheet).cell("B1").formula.expression == expected
+    assert reopened.worksheet(sheet).cell("A3").number == 42
+    assert reopened.worksheet("A2+Data").table(table_name).top_left.value == "Q2"
     assert_package_relationships(output)
     with ZipFile(BytesIO(output)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
@@ -774,11 +787,17 @@ def test_open_edit_insert_rows_updates_ooxml() -> None:
     [
         "=Data!A1048576",
         "=SUM(Data!A1:$B$1048576)",
+        "=SUM(Data!$B$0:B4)",
+        "=SUM(Report!A1:$B$1048577)",
+        "=SUM(A1:$B$0)",
         "=[source.xlsx]Data!A2",
         "='[source.xlsx]Data'!A2",
         "=Data:Report!A2",
         "='Data:Report'!A2",
+        "=SUM('Data'!$A$2:'Report'!$B$4)",
         "=R2C1+A2",
+        "=R2C[-1]+A2",
+        "=RC[-1]+A2",
         '=INDIRECT("Data!A2")',
         '=indirect ("Data!A2")',
         '=_xlfn.INDIRECT("Data!A2")',
@@ -804,7 +823,14 @@ def test_insert_rows_rejects_unsafe_formula_without_changes(formula: str) -> Non
     assert data.cell("A2").number == 42
     assert data.cell("B2").formula.expression == "=A2"
     assert report.cell("A1").formula.expression == formula
-    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+    output = workbook.to_bytes()
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        source = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        dependent = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        assert source.findtext(".//{*}c[@r='B2']/{*}f") == "A2"
+        assert dependent.findtext(".//{*}c[@r='A1']/{*}f") == formula[1:]
+    reopened = ruxcel.Workbook.open_read_bytes(output)
     assert reopened.worksheet("Data").cell("A2").number == 42
     assert reopened.worksheet("Data").cell("B2").formula.expression == "=A2"
     assert reopened.worksheet("Report").cell("A1").formula.expression == formula

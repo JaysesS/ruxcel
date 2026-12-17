@@ -518,6 +518,7 @@ pub fn insert_rows(
                 row,
                 count,
                 &state.worksheets,
+                &state.tables,
             )?),
             value => value.clone(),
         };

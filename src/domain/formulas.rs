@@ -3,6 +3,7 @@ use std::ops::Range;
 use super::error::DomainError;
 use super::limits::{MAX_COLUMNS, MAX_ROWS};
 use super::template::TemplateBlock;
+use super::workbook::TableData;
 
 pub fn references_rows(
     formula: &str,
@@ -59,10 +60,11 @@ pub fn shift_rows(
     inserted_row: usize,
     count: usize,
     worksheets: &[String],
+    tables: &[TableData],
 ) -> Result<String, DomainError> {
     let mut output = String::with_capacity(formula.len());
     let mut copied = 0;
-    while let Some(reference) = next_reference(formula, copied, worksheets)? {
+    while let Some(reference) = next_reference(formula, copied, worksheets, tables)? {
         let sheet = reference.sheet.unwrap_or(formula_sheet);
         for digits in std::iter::once(reference.first).chain(reference.last) {
             output.push_str(&formula[copied..digits.start]);
@@ -70,7 +72,9 @@ pub fn shift_rows(
             let number = &formula[digits];
             let row = number
                 .parse::<usize>()
-                .map_err(|_| DomainError::new("insert_rows: invalid A1 reference"))?;
+                .ok()
+                .filter(|row| (1..=MAX_ROWS).contains(row))
+                .ok_or_else(|| DomainError::new("insert_rows: invalid A1 reference"))?;
             if sheet.eq_ignore_ascii_case(target_sheet) && row > inserted_row {
                 let shifted = row
                     .checked_add(count)
@@ -99,6 +103,7 @@ fn next_reference<'a>(
     formula: &'a str,
     mut index: usize,
     worksheets: &'a [String],
+    tables: &[TableData],
 ) -> Result<Option<A1Reference<'a>>, DomainError> {
     let bytes = formula.as_bytes();
     while index < bytes.len() {
@@ -144,7 +149,14 @@ fn next_reference<'a>(
             if let Some(first) = a1_reference(bytes, index) {
                 let suffix = formula[first.end..].trim_start();
                 let last = if let Some(after_colon) = suffix.strip_prefix(':') {
-                    let start = formula.len() - after_colon.trim_start().len();
+                    let endpoint = after_colon.trim_start();
+                    let mut start = formula.len() - endpoint.len();
+                    if let Some((prefix, last_sheet)) = worksheet_prefix(endpoint, worksheets) {
+                        if sheet != Some(last_sheet) {
+                            return Err(DomainError::new("insert_rows: unsupported 3D range"));
+                        }
+                        start += prefix.len();
+                    }
                     Some(
                         a1_reference(bytes, start)
                             .ok_or_else(|| DomainError::new("insert_rows: invalid A1 range"))?,
@@ -159,7 +171,7 @@ fn next_reference<'a>(
                     "insert_rows: unsupported qualified reference",
                 ));
             }
-            if is_r1c1_reference(rest) {
+            if is_r1c1_reference(rest, tables) {
                 return Err(DomainError::new("insert_rows: unsupported R1C1 reference"));
             }
         }
@@ -202,23 +214,34 @@ fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.') || !byte.is_ascii()
 }
 
-fn is_r1c1_reference(text: &str) -> bool {
-    let Some(address) = text.strip_prefix(['R', 'r']) else {
+fn is_r1c1_reference(text: &str, tables: &[TableData]) -> bool {
+    if !text.starts_with(['R', 'r']) {
+        return false;
+    }
+    let end = text.bytes().take_while(|&byte| is_name_byte(byte)).count();
+    let (name, suffix) = text.split_at(end);
+    let Some((row, col)) = name[1..].split_once(['C', 'c']) else {
         return false;
     };
-    let end = address
-        .bytes()
-        .take_while(|&byte| is_name_byte(byte))
-        .count();
-    address[..end]
-        .split_once(['C', 'c'])
-        .is_some_and(|(row, col)| {
-            row.parse::<usize>()
-                .is_ok_and(|n| (1..=MAX_ROWS).contains(&n))
-                && col
-                    .parse::<usize>()
-                    .is_ok_and(|n| (1..=MAX_COLUMNS).contains(&n))
-        })
+    if !row.is_empty()
+        && !row
+            .parse::<usize>()
+            .is_ok_and(|n| (1..=MAX_ROWS).contains(&n))
+    {
+        return false;
+    }
+    if let Some((header, _)) = suffix.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        // R2C[-1] can also select column "-1" of a real table named R2C.
+        return col.is_empty()
+            && header.parse::<isize>().is_ok()
+            && !tables.iter().any(|table| {
+                table.name.eq_ignore_ascii_case(name) && table.headers.iter().any(|h| h == header)
+            });
+    }
+    !row.is_empty()
+        && col
+            .parse::<usize>()
+            .is_ok_and(|n| (1..=MAX_COLUMNS).contains(&n))
 }
 
 pub fn translate_relative(
@@ -343,18 +366,17 @@ fn cell_reference(row: usize, column: usize) -> String {
 
 fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&'a str, &'a str)> {
     worksheets.iter().find_map(|worksheet| {
-        let quoted = format!("'{}'!", worksheet.replace('\'', "''"));
-        let plain = format!("{worksheet}!");
+        let expected = if formula.starts_with('\'') {
+            format!("'{}'!", worksheet.replace('\'', "''"))
+        } else if worksheet.bytes().all(is_name_byte) {
+            format!("{worksheet}!")
+        } else {
+            return None;
+        };
         formula
-            .get(..quoted.len())
-            .filter(|prefix| prefix.eq_ignore_ascii_case(&quoted))
-            .map(|_| (&formula[..quoted.len()], worksheet.as_str()))
-            .or_else(|| {
-                formula
-                    .get(..plain.len())
-                    .filter(|prefix| prefix.eq_ignore_ascii_case(&plain))
-                    .map(|_| (&formula[..plain.len()], worksheet.as_str()))
-            })
+            .get(..expected.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(&expected))
+            .map(|prefix| (prefix, worksheet.as_str()))
     })
 }
 
@@ -390,7 +412,7 @@ fn a1_reference(bytes: &[u8], start: usize) -> Option<Range<usize>> {
         index += 1;
     }
     if row_start == index
-        || bytes.get(index) == Some(&b'(')
+        || matches!(bytes.get(index), Some(b'(' | b'['))
         || bytes.get(index).is_some_and(|&byte| is_name_byte(byte))
     {
         return None;
@@ -420,7 +442,8 @@ mod tests {
                 "Report",
                 1,
                 2,
-                &["Report".into(), "Other Sheet".into()]
+                &["Report".into(), "Other Sheet".into()],
+                &[],
             )
             .unwrap(),
             "=$A1+A$4+'Other Sheet'!A2"
@@ -432,7 +455,7 @@ mod tests {
         let sheets = ["Лист 'Q2'".into(), "Report".into()];
         let formula = "=SUM('Лист ''Q2'''!$A2 : B$4)+SUM(Items[[#Data],[Q2]])+A2";
 
-        let shifted = shift_rows(formula, "Report", "Лист 'Q2'", 1, 1, &sheets).unwrap();
+        let shifted = shift_rows(formula, "Report", "Лист 'Q2'", 1, 1, &sheets, &[]).unwrap();
 
         assert_eq!(
             shifted,
@@ -443,7 +466,7 @@ mod tests {
     #[test]
     fn checks_both_ends_against_the_last_row_on_the_inserted_sheet() {
         let sheets = ["Data".into(), "Report".into()];
-        let shift = |formula| shift_rows(formula, "Report", "Data", 1, 2, &sheets);
+        let shift = |formula| shift_rows(formula, "Report", "Data", 1, 2, &sheets, &[]);
 
         assert!(shift("=Data!A1048576").is_err());
         assert!(shift("=SUM(Data!$A2:B$1048575)").is_err());
@@ -462,7 +485,8 @@ mod tests {
                 "Report",
                 1,
                 2,
-                &["Report".into()]
+                &["Report".into()],
+                &[],
             )
             .unwrap(),
             "=\"A2 \"\"A3\"\"\"&A4"
