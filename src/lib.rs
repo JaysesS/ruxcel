@@ -1297,10 +1297,11 @@ impl ExcelTable {
         if pivot_source && current.name != updated.name {
             state.pivot_sources.remove(&current.name);
             state.pivot_sources.insert(updated.name.clone());
-            state
-                .ooxml
-                .pivot_renames
-                .push((current.name.clone(), updated.name.clone()));
+            for pivot in &mut state.ooxml.pivots {
+                if pivot.source_table.as_ref() == Some(&current.name) {
+                    pivot.source_table = Some(updated.name.clone());
+                }
+            }
         }
         if current.headers != updated.headers {
             for (column, header) in updated.headers.iter().enumerate() {
@@ -3294,8 +3295,6 @@ impl Worksheet {
     fn clear(&self) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
-        materialize_intersecting_write_blocks(&mut state, self.index, 0, 0, 1_048_575, 16_383);
-        state.ensure_formula_groups()?;
         let cleared_tables = state
             .tables
             .iter()
@@ -3313,6 +3312,8 @@ impl Worksheet {
                 "Worksheet.clear: cannot clear a Pivot source Table on another sheet",
             ));
         }
+        materialize_intersecting_write_blocks(&mut state, self.index, 0, 0, 1_048_575, 16_383);
+        state.ensure_formula_groups()?;
         domain::operations::clear_worksheet(&mut state.state, self.index)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         state

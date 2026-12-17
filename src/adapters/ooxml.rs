@@ -147,7 +147,6 @@ pub struct OoxmlMetadata {
     // Original hyperlink anchor -> surviving rectangles in current worksheet coordinates.
     pub grouped_links: HashMap<Position, GroupedLink>,
     pub pivots: Vec<PivotData>,
-    pub pivot_renames: Vec<(String, String)>,
     pub formula_group_source: Option<Vec<u8>>,
     pub origin: Option<Vec<u8>>,
     pub row_insertions: Vec<(usize, usize, usize)>,
@@ -3022,6 +3021,36 @@ mod tests {
         assert!(xml.contains("<mergeCell ref=\"A1:B2\"/>"));
     }
 }
+
+pub(crate) struct PivotCacheTags<'a> {
+    pub definition: BytesStart<'a>,
+    pub definition_start: usize,
+    pub source: BytesStart<'a>,
+    pub source_start: usize,
+}
+
+pub(crate) fn pivot_cache_tags(xml: &str) -> Result<PivotCacheTags<'_>, String> {
+    let mut reader = NsReader::from_str(xml);
+    let mut next = |expected: &[u8]| next_spreadsheet_tag(&mut reader, |name| name == expected);
+    let invalid = || "invalid Pivot package: worksheet source".to_owned();
+    let (definition_start, Event::Start(definition)) = next(b"pivotCacheDefinition")? else {
+        return Err(invalid());
+    };
+    let (_, Event::Start(_)) = next(b"cacheSource")? else {
+        return Err(invalid());
+    };
+    let (source_start, Event::Start(source) | Event::Empty(source)) = next(b"worksheetSource")?
+    else {
+        return Err(invalid());
+    };
+    Ok(PivotCacheTags {
+        definition,
+        definition_start: definition_start + 1,
+        source,
+        source_start: source_start + 1,
+    })
+}
+
 pub fn read_pivots(
     bytes: &[u8],
     worksheets: &[String],
@@ -3062,12 +3091,12 @@ pub fn read_pivots(
             return Err(String::from("invalid Pivot package: cache content type"));
         }
         let cache_xml = zip_text(&mut archive, cache_part)?;
-        let source = cache_xml
-            .split("<worksheetSource ")
-            .nth(1)
-            .ok_or_else(|| String::from("invalid Pivot package: worksheet source"))?;
-        let source_table = xml_attribute(source, "name");
-        let source_range = match (xml_attribute(source, "sheet"), xml_attribute(source, "ref")) {
+        let source = pivot_cache_tags(&cache_xml)?.source;
+        let source_table = event_attribute(&source, b"name");
+        let source_range = match (
+            event_attribute(&source, b"sheet"),
+            event_attribute(&source, b"ref"),
+        ) {
             (Some(sheet), Some(range)) => {
                 let sheet = worksheets
                     .iter()

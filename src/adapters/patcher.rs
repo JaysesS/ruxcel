@@ -489,23 +489,13 @@ pub fn patch_xlsx(
                 add_workbook_sheets(&mut xml, &added, relationship_ns)?;
             }
             contents = xml.into_bytes();
-        } else if name.starts_with("xl/pivotCache/pivotCacheDefinition") && name.ends_with(".xml") {
-            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
-            let start = xml
-                .find("<pivotCacheDefinition")
-                .ok_or_else(|| "invalid pivot cache definition".to_owned())?;
-            let end = xml[start..]
-                .find('>')
-                .map(|end| start + end + 1)
-                .ok_or_else(|| "invalid pivot cache definition".to_owned())?;
-            let tag = replace_xml_attribute(&xml[start..end], "refreshOnLoad", "1");
-            xml.replace_range(start..end, &tag);
-            for (old, new) in &state.ooxml.pivot_renames {
-                xml = xml.replace(
-                    &format!("name=\"{}\"", xml_escape(old)),
-                    &format!("name=\"{}\"", xml_escape(new)),
-                );
-            }
+        } else if let Some(pivot) = metadata
+            .pivots
+            .iter()
+            .find(|pivot| pivot.cache_part == name)
+        {
+            let mut xml = xml_for_patch(contents)?;
+            patch_pivot_cache(&mut xml, pivot.source_table.as_deref())?;
             contents = xml.into_bytes();
         } else if let Some(table) = state.tables.iter().find(|table| {
             state
@@ -770,6 +760,24 @@ fn deleted_table_relationships(
         }
     }
     Ok(deleted)
+}
+
+fn patch_pivot_cache(xml: &mut String, table: Option<&str>) -> Result<(), String> {
+    let tags = pivot_cache_tags(xml)?;
+    let definition = tag_with_attributes(&tags.definition, &[("refreshOnLoad", "1")])?;
+    let definition_range = tags.definition_start..tags.definition_start + tags.definition.len();
+    // Patch the child first so changing the root tag cannot shift its offset.
+    if let Some(name) = table {
+        if event_attribute(&tags.source, b"name").as_deref() != Some(name) {
+            let source = tag_with_attributes(&tags.source, &[("name", name)])?;
+            xml.replace_range(
+                tags.source_start..tags.source_start + tags.source.len(),
+                &source,
+            );
+        }
+    }
+    xml.replace_range(definition_range, &definition);
+    Ok(())
 }
 
 fn cleared_pivots(
@@ -2147,13 +2155,6 @@ fn edit_hyperlinks(
     Ok(())
 }
 
-fn xml_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 fn xml_escape_attribute(value: &str) -> String {
     crate::ooxml::xml_escape_attribute(value)
 }
@@ -2480,10 +2481,6 @@ fn remove_xml_element(xml: &mut String, start_marker: &str, end_marker: &str) {
             xml.replace_range(start..start + end + end_marker.len(), "");
         }
     }
-}
-
-fn replace_xml_attribute(tag: &str, name: &str, value: &str) -> String {
-    crate::ooxml::replace_xml_attribute(tag, name, value)
 }
 
 fn relationship_target(xml: &str, id: &str) -> Option<String> {
