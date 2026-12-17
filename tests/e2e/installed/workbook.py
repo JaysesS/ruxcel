@@ -3337,6 +3337,113 @@ def test_insert_rows_reports_invalid_position() -> None:
         data.insert_rows(1_048_577)
 
 
+def _workbook_with_frozen_rows(opened: bool, rows: int, columns: int) -> ruxcel.Workbook:
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", text="Keep")
+    report.write("A2", number=7)
+    report.write("B4", text="Tail")
+    report.freeze_panes(rows, columns)
+    other = workbook.add_worksheet("Other")
+    other.write("A1", formula="=Report!A2")
+    other.freeze_panes(1_048_575, 0)
+    workbook.commit()
+    return ruxcel.Workbook.open_edit_bytes(workbook.to_bytes()) if opened else workbook
+
+
+def _assert_rejected_pane_shift(
+    workbook: ruxcel.Workbook | ruxcel.ReadWorkbook, frozen_rows: int
+) -> None:
+    report = workbook.worksheet("Report")
+    assert report.frozen_panes() == (frozen_rows, 0)
+    assert report.cell("A1").value == "Keep"
+    assert report.cell("A2").number == 7
+    assert report.cell("B4").value == "Tail"
+    assert report.tables() == []
+    assert workbook.worksheet("Other").frozen_panes() == (1_048_575, 0)
+    assert workbook.worksheet("Other").cell("A1").formula.expression == "=Report!A2"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])
+@pytest.mark.parametrize(
+    ("frozen_rows", "insertion"),
+    [(1_048_575, 1), (1_048_574, 2), (1_048_575, 2), (1_048_575, "table-header")],
+    ids=["one-row", "two-rows", "past-end", "table-header"],
+)
+def test_insert_rows_rejects_freeze_panes_overflow(
+    opened: bool, frozen_rows: int, insertion: int | Literal["table-header"]
+) -> None:
+    # Arrange
+    workbook = _workbook_with_frozen_rows(opened, frozen_rows, 0)
+    report = workbook.worksheet("Report")
+
+    # Act / Assert
+    if insertion == "table-header":
+        with pytest.raises(ValueError, match=r"^add_table: .*Report!A2:A2.*bounds"):
+            report.add_table("A2:A2", ruxcel.TableSpec(headers=["Count"]))
+    else:
+        with pytest.raises(ValueError, match=r"^insert_rows: .*bounds.*Report!2\b"):
+            report.insert_rows(2, count=insertion)
+
+    # Assert
+    _assert_rejected_pane_shift(workbook, frozen_rows)
+    workbook.commit()
+    _assert_rejected_pane_shift(workbook, frozen_rows)
+    saved = workbook.to_bytes()
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        source = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        dependent = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        (pane,) = source.findall("{*}sheetViews/{*}sheetView/{*}pane")
+        assert pane.get("ySplit") == str(frozen_rows)
+        assert source.findtext(".//{*}c[@r='A2']/{*}v") == "7"
+        assert dependent.findtext(".//{*}c[@r='A1']/{*}f") == "Report!A2"
+    _assert_rejected_pane_shift(ruxcel.Workbook.open_read_bytes(saved), frozen_rows)
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])
+@pytest.mark.parametrize(
+    ("frozen_rows", "row", "insertion", "expected_rows", "tail"),
+    [
+        pytest.param(1_048_573, 2, 2, 1_048_575, "B6", id="last-visible-row"),
+        pytest.param(2, 4, 2, 2, "B6", id="below-pane"),
+        pytest.param(1_048_574, 2, "table-header", 1_048_575, "B5", id="table-header"),
+    ],
+)
+def test_insert_rows_preserves_valid_freeze_panes(
+    opened: bool,
+    frozen_rows: int,
+    row: int,
+    insertion: int | Literal["table-header"],
+    expected_rows: int,
+    tail: str,
+) -> None:
+    # Arrange
+    workbook = _workbook_with_frozen_rows(opened, frozen_rows, 1)
+    report = workbook.worksheet("Report")
+
+    # Act
+    if insertion == "table-header":
+        report.add_table("A2:A2", ruxcel.TableSpec(headers=["Count"]))
+    else:
+        report.insert_rows(row, count=insertion)
+    immediate = report.frozen_panes()
+    workbook.commit()
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(saved)
+
+    # Assert
+    assert immediate == report.frozen_panes() == (expected_rows, 1)
+    assert reopened.worksheet("Report").frozen_panes() == (expected_rows, 1)
+    assert reopened.worksheet("Report").cell(tail).value == "Tail"
+    assert reopened.worksheet("Other").frozen_panes() == (1_048_575, 0)
+    assert_package_relationships(saved)
+    (pane,) = _sheet_views(saved).findall("{*}sheetView/{*}pane")
+    assert pane.get("ySplit") == str(expected_rows)
+    assert pane.get("xSplit") == "1"
+    assert pane.get("topLeftCell") == f"B{expected_rows + 1}"
+
+
 def _workbook_with_table_totals(opened: bool) -> ruxcel.Workbook:
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")

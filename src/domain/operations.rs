@@ -551,6 +551,11 @@ pub fn insert_rows(
     format_from: &str,
 ) -> Result<RowInsertion, DomainError> {
     let exceeds_bounds = |value_row: usize| value_row >= MAX_ROWS - count;
+    let moved_pane = state
+        .freeze_panes
+        .get(&sheet)
+        .copied()
+        .filter(|&(rows, _)| rows >= row);
     let mut styled_cells = state.styles.keys().chain(state.source_styles.keys());
     if state.values.keys().any(|(value_sheet, value_row, _)| {
         *value_sheet == sheet && *value_row >= row && exceeds_bounds(*value_row)
@@ -564,7 +569,8 @@ pub fn insert_rows(
         table.sheet == sheet && table.first_row >= row && exceeds_bounds(table.last_row)
     }) || state.formula_groups.iter().any(|group| {
         group.sheet == sheet && group.last_row >= row && exceeds_bounds(group.last_row)
-    }) {
+    }) || moved_pane.is_some_and(|(rows, _)| exceeds_bounds(rows))
+    {
         return Err(DomainError::new(
             "insert_rows: insertion exceeds worksheet bounds",
         ));
@@ -699,10 +705,8 @@ pub fn insert_rows(
         }
         true
     });
-    if let Some((rows, _)) = state.freeze_panes.get_mut(&sheet) {
-        if *rows >= row {
-            *rows += count;
-        }
+    if let Some((rows, columns)) = moved_pane {
+        state.freeze_panes.insert(sheet, (rows + count, columns));
     }
     state.values = values;
     state.formula_caches = formula_caches;
