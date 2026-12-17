@@ -1,7 +1,7 @@
 # 47. Записать формулы итогов Table в открытой Workbook
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
