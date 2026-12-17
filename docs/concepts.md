@@ -1,0 +1,77 @@
+# Concepts
+
+## Choose a workbook
+
+- To **create** a workbook, call [Workbook.new](api.md#ruxcel.Workbook.new).
+  It starts empty. Add a worksheet and keep the object returned by
+  `add_worksheet`.
+- To **read** an existing XLSX, use `Workbook.open_read` for a path or
+  `Workbook.open_read_bytes` for bytes. The resulting
+  [ReadWorkbook](api.md#ruxcel.ReadWorkbook) only supports reading.
+- To **edit**, use `Workbook.open_edit` or `Workbook.open_edit_bytes`. Both
+  return a mutable [Workbook](api.md#ruxcel.Workbook).
+- To **reuse a layout**, [compile a template](guides/templates.md).
+  Compilation takes a snapshot. Later changes to the source workbook leave
+  the template intact, and each render produces a separate workbook.
+
+Select an existing worksheet by name with `workbook.worksheet("Stock")`.
+Ruxcel has no implicit active sheet. On a worksheet, `cell("B2")` selects
+one cell and `range("B2:C4")` selects a rectangle including both corners.
+
+## Cell values
+
+[Worksheet.write](api.md#ruxcel.Worksheet.write) takes exactly one value
+keyword. For example, use `text="0012"` for a product code and `number=12`
+for a quantity. Keep identifiers with leading zeros or more than 15
+significant digits as text.
+
+When [reading](guides/read.md), `cell.value` always gives you a string.
+Check `cell.type` before using a typed property such as `cell.number`,
+`cell.boolean` or `cell.date`. A mismatched property raises `TypeError`.
+
+- **Blank cells** have type `CellType.EMPTY`. Both a blank and an empty text
+  cell return `""` from `value`. Write `blank=True` to remove a value and
+  keep its formatting. Use `cell.clear()` to remove the direct style too.
+  Clearing a cell in a merged range also unmerges it.
+- **Dates and times** use Excel numbers and number formats. Use `date=` or
+  `datetime=` when writing them. Ruxcel treats naive datetimes as UTC and
+  converts timestamps to the workbook timezone (UTC by default). Excel
+  stores the result without timezone information.
+- **Formulas** expose their expression through `cell.formula.expression`.
+  Ruxcel does not evaluate formulas. A cached result may be absent or out
+  of date, so recalculate in Excel before relying on it.
+
+## Styles and tables
+
+`cell.style` describes formatting applied directly to the cell. It excludes
+visual effects from table styles and conditional formatting. Use
+`patch_style` to change selected fields or `set_style` to replace the whole
+direct style. See the [Create guide](guides/create.md).
+
+Inside an Excel table, edit values in the body. Use
+[ExcelTable.apply_spec](api.md#ruxcel.ExcelTable.apply_spec) to change
+headers or totals. A range you clear must stay within the body if it touches
+the table. The table's `column_formats` settings are separate from an
+individual cell's direct style.
+
+## Save changes
+
+Writes are visible immediately. Call `save(path)` to write the current
+workbook to disk or `to_bytes()` to get an XLSX in memory. Both include
+pending writes.
+
+[Workbook.commit](api.md#ruxcel.Workbook.commit) applies pending changes in
+memory without creating a file. After writing to any sheet, call it before
+inserting rows or using [Worksheet.add_table](api.md#ruxcel.Worksheet.add_table)
+to insert a header row or sort existing rows.
+
+## Best-effort editing
+
+When you [edit an existing XLSX](guides/edit.md), Ruxcel updates supported
+parts of the original workbook. It preserves existing Pivot tables and
+table sort metadata. You cannot create a Pivot table with Ruxcel.
+
+Charts, drawings, slicers, ActiveX controls and external connections may
+stop working after an edit. By default, Ruxcel warns when it detects
+unsupported features on opening a workbook. Keep the original and inspect
+a saved copy in Excel, even if you saw no warning.

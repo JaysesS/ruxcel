@@ -1,7 +1,7 @@
 # 10: Написать пользовательскую документацию и исполнимые примеры
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -52,3 +52,37 @@ Blocked by: none
 - [ ] Страницы не описывают отсутствующий или только запланированный API.
 
 ## Comments
+
+## Answer
+
+В английскую навигацию добавлены Getting Started, четыре Guides и Concepts.
+Home ведёт к первому XLSX. Руководства ссылаются на конкретные методы
+API Reference. Markdown включает пять файлов `examples/*.py` через
+`pymdownx.snippets`. Каждый пример проверяет данные через публичный API.
+
+`make docs` запускает каждый файл отдельным процессом установленного Python
+с `-I` в собственном временном каталоге, затем строго собирает сайт.
+README описывает подготовку через `uv sync --locked --group docs`.
+Справочник по-прежнему генерируется из `ruxcel.pyi`.
+
+Проверки на CPython 3.14 и установленной сборке `39f0868` в `target/ruxcel-check`:
+
+- До изменения `make docs` успешно собирал страницу с примером, который
+  открывал отсутствующий лист. После изменения такой пример останавливает
+  сборку с `ValueError`, а отсутствующий файл — с `SnippetMissingError`.
+  В обоих случаях код возврата `make` равен 2.
+- `UV_CACHE_DIR=target/check-cache UV_PROJECT_ENVIRONMENT=target/ruxcel-check UV_NO_SYNC=1 make docs`
+  прошёл. В HTML проверены 8 страниц, 18 разных ссылок на API и совпадение
+  всех пяти блоков с исходниками. Для пяти созданных XLSX отдельно сверены
+  ZIP/XML, relationships, типы содержимого и значения ячеек. В репозитории
+  не осталось новых XLSX.
+- `uv run mypy scripts/run_docs_examples.py examples/*.py` и Ruff через
+  `pre-commit run ruff-check` прошли на шести файлах. Pyright в sandbox не
+  обнаружил установленный пакет автоматически. При изолированной проверке с
+  `extraPaths` на `sysconfig.get_path("purelib")` установленного Python
+  ошибок и предупреждений нет.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'worksheet_writes_dates_and_datetimes or template_renders_scalar_placeholders or template_snapshots_batch_writes_and_styles or write_uses_semantic_format_only_when_style_format_is_unset or clear_rejects_table_header_totals_and_crossing_body or add_table_requires_commit_before or excel_table_column_formats_round_trip or workbook_saves_to_path'`
+  — 42 passed.
+
+Для проверки использован уже установленный пакет. Установка из PyPI,
+публикация сайта и ручная проверка в desktop Excel не выполнялись.

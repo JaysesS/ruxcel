@@ -119,13 +119,18 @@ make test
 ### Документация
 
 ```bash
-uv sync --group docs --no-install-project
+uv sync --locked --group docs
 make docs
 ```
 
-`make docs` проверяет docstrings публичного API и создаёт автономный статический
-сайт в `site/`. Для локального preview: `uv run mkdocs serve`. Rust-extension
-для сборки документации не нужен.
+`uv sync` устанавливает проект с Rust-extension и зависимости документации.
+После изменения Rust-кода обновите сборку командой
+`uv sync --locked --group docs --reinstall-package ruxcel`.
+
+`make docs` проверяет docstrings публичного API, запускает каждый пример из
+`examples/` с установленным пакетом в отдельном временном каталоге и собирает
+статический сайт в `site/`. Код на страницах берётся из тех же файлов.
+Для локального просмотра используйте `uv run --no-sync mkdocs serve`.
 
 ### Полезные локальные действия
 

@@ -12,4 +12,5 @@ test:
 
 docs:
 	uv run --no-sync python scripts/check_api_docstrings.py
+	uv run --no-sync python scripts/run_docs_examples.py
 	NO_MKDOCS_2_WARNING=1 uv run --no-sync mkdocs build --strict
