@@ -3958,6 +3958,19 @@ fn insert_rows(
     let insertion =
         domain::operations::insert_rows(&mut state.state, sheet, row, count, format_from)
             .map_err(|error| error.to_string())?;
+    domain::operations::insert_style_rows(
+        &mut state.ooxml.source_style_ids,
+        sheet,
+        row,
+        count,
+        format_from,
+    );
+    // XML row shifts move existing cells, but inherited source styles need new blank cells.
+    for &position @ (style_sheet, style_row, _) in state.ooxml.source_style_ids.keys() {
+        if style_sheet == sheet && (row..row + count).contains(&style_row) {
+            patches.insert(position, CellValue::Blank);
+        }
+    }
     for position in insertion.changed_formulas {
         let Some(value) = state.values.get(&position).cloned() else {
             continue;

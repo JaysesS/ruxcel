@@ -824,6 +824,117 @@ def test_insert_rows_preserves_whole_table_reference_outside_a1_grid(name: str) 
         assert xml.findtext(".//{*}c[@r='A1']/{*}f") == expected[1:]
 
 
+@pytest.mark.parametrize(
+    ("format_from", "number_format", "bold", "height"),
+    [("above", "0.000", True, 21), ("below", "0.0000", False, 32)],
+)
+def test_open_edit_insert_rows_inherits_direct_style_and_height(
+    format_from: Literal["above", "below"],
+    number_format: str,
+    bold: bool,
+    height: int,
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    header_style = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
+    sheet.write("A1", number=10, style=header_style)
+    sheet.write("A2", number=20, style=ruxcel.Style(number_format="0.0000"))
+    sheet.set_row_height(1, 21)
+    sheet.set_row_height(2, 32)
+    other = source.add_worksheet("Other")
+    other.write("A2", number=30, style=ruxcel.Style(number_format="0.00000"))
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    report = edited.worksheet("Report")
+
+    # Act
+    report.insert_rows(2, format_from=format_from)
+    immediate = [report.cell(f"A{row}") for row in (1, 2, 3)]
+    heights = [report.row_height(row) for row in (1, 2, 3)]
+    outputs = edited.to_bytes(), edited.to_bytes()
+    reopened = [ruxcel.Workbook.open_read_bytes(output) for output in outputs]
+
+    # Assert
+    assert heights == [21, height, 32]
+    restored = []
+    for book in reopened:
+        result = book.worksheet("Report")
+        restored.append([result.cell(f"A{row}") for row in (1, 2, 3)])
+        assert [result.row_height(row) for row in (1, 2, 3)] == heights
+        assert _number_and_format(book.worksheet("Other").cell("A2")) == (30, "0.00000")
+    for header, inserted, moved in (immediate, *restored):
+        assert _number_and_format(header) == (10, "0.000")
+        assert header.style.font is not None and header.style.font.bold is True
+        assert inserted.type is ruxcel.CellType.EMPTY
+        assert inserted.style.number_format == number_format
+        assert inserted.style.font is not None and inserted.style.font.bold is bold
+        assert _number_and_format(moved) == (20, "0.0000")
+        assert moved.style.font is not None and moved.style.font.bold is False
+    for output in outputs:
+        assert _xml_values_formats_and_bold(output) == {
+            "A1": ("10", "0.000", True),
+            "A2": (None, number_format, bold),
+            "A3": ("20", "0.0000", False),
+        }
+        assert _xml_values_formats_and_bold(output, sheet=2) == {"A2": ("30", "0.00000", False)}
+
+
+def test_open_edit_insert_rows_preserves_source_and_patched_styles_after_commit() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    price = ruxcel.Style(number_format="0.0", font=ruxcel.Font(bold=True))
+    sheet.write("A2", number=7, style=price)
+    sheet.write("B2", formula="=A2", style=ruxcel.Style(number_format="0.0000"))
+    sheet.write("B5", number=9, style=ruxcel.Style(number_format="0.00000"))
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    report = edited.worksheet("Report")
+    report.insert_rows(2, format_from="below")
+    report.cell("A3").patch_style(ruxcel.Style(number_format="0.000"))
+    edited.commit()
+
+    # Act
+    report.insert_rows(3, count=2, format_from="below")
+    output = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    for result in report, restored.worksheet("Report"):
+        assert result.cell("A2").style.number_format == "0.0"
+        for row in (3, 4, 5):
+            style = result.cell(f"A{row}").style
+            assert style.font is not None and style.font.bold is True
+            assert style.number_format == "0.000"
+            assert result.cell(f"B{row}").style.number_format == "0.0000"
+        assert result.cell("A5").number == 7
+        assert result.cell("B5").formula.expression == "=A5"
+        assert _number_and_format(result.cell("B8")) == (9, "0.00000")
+    cells = _xml_values_formats_and_bold(output)
+    assert cells["A2"] == (None, "0.0", True)
+    assert cells["A3"] == cells["A4"] == (None, "0.000", True)
+    assert cells["B3"] == cells["B4"] == (None, "0.0000", False)
+    assert cells["B5"][1] == "0.0000"
+
+
+def test_open_edit_insert_rows_rejects_moving_styled_blank_past_last_row() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("A1048576", number=7, style=ruxcel.Style(number_format="0.000"))
+    blank = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    blank.worksheet("Report").write("A1048576", blank=True)
+    edited = ruxcel.Workbook.open_edit_bytes(blank.to_bytes())
+    report = edited.worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"worksheet bounds.*Report!1"):
+        report.insert_rows(1)
+    restored = ruxcel.Workbook.open_read_bytes(edited.to_bytes())
+    for result in report, restored.worksheet("Report"):
+        assert result.cell("A1048576").type is ruxcel.CellType.EMPTY
+        assert result.cell("A1048576").style.number_format == "0.000"
+
+
 def test_open_edit_insert_rows_preserves_dependent_formula_across_saves() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -2588,6 +2699,37 @@ def test_template_commits_only_the_snapshot() -> None:
     assert fresh.cell("A2").value == "Total"
 
 
+@pytest.mark.parametrize("commit", [False, True])
+def test_template_insert_rows_keeps_patched_source_style(commit: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("A2", text="old", style=ruxcel.Style(font=ruxcel.Font(bold=True)))
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    report = edited.worksheet("Report")
+    report.write_row("A2", ["{{ root.name }}"])
+    report.range("A2:A2").patch_style(ruxcel.Style(number_format="0.000"))
+    if commit:
+        edited.commit()
+
+    # Act
+    rendered = ruxcel.Template.compile(edited).render({"name": "Ada"})
+    result = rendered.worksheet("Report")
+    result.insert_rows(1)
+    moved = result.cell("A3")
+    old_font = result.cell("A2").style.font
+    output = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    assert old_font is not None and old_font.bold is False
+    for cell in moved, restored.cell("A3"):
+        assert cell.value == "Ada"
+        assert cell.style.font is not None and cell.style.font.bold is True
+        assert cell.style.number_format == "0.000"
+    assert _xml_values_formats_and_bold(output)["A3"][1:] == ("0.000", True)
+
+
 @pytest.mark.parametrize("format_from", ["above", "below"])
 def test_template_styles_follow_repeated_and_inserted_rows(
     format_from: Literal["above", "below"],
@@ -4098,10 +4240,12 @@ def _number_and_format(cell: ruxcel.Cell) -> tuple[float, str | None]:
     return cell.number, cell.style.number_format
 
 
-def _xml_values_formats_and_bold(data: bytes) -> dict[str, tuple[str | None, str | None, bool]]:
+def _xml_values_formats_and_bold(
+    data: bytes, sheet: int = 1
+) -> dict[str, tuple[str | None, str | None, bool]]:
     with ZipFile(BytesIO(data)) as archive:
         styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
-        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        xml = ElementTree.fromstring(archive.read(f"xl/worksheets/sheet{sheet}.xml"))
     codes = {
         fmt.attrib["numFmtId"]: fmt.attrib["formatCode"] for fmt in styles.findall(".//{*}numFmt")
     }

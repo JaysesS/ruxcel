@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::error::DomainError;
 use super::formulas::shift_rows;
@@ -429,6 +429,29 @@ fn format_source_row(row: usize, format_from: &str) -> Option<usize> {
     }
 }
 
+pub fn insert_style_rows<T: Clone>(
+    styles: &mut HashMap<Position, T>,
+    sheet: usize,
+    row: usize,
+    count: usize,
+    format_from: &str,
+) {
+    let source_row = format_source_row(row, format_from);
+    for ((style_sheet, mut style_row, column), style) in std::mem::take(styles) {
+        if style_sheet == sheet {
+            if Some(style_row) == source_row {
+                for inserted in row..row + count {
+                    styles.insert((sheet, inserted, column), style.clone());
+                }
+            }
+            if style_row >= row {
+                style_row += count;
+            }
+        }
+        styles.insert((style_sheet, style_row, column), style);
+    }
+}
+
 pub fn table_totals_source_row(table: &TableData, header_shift: usize) -> Option<usize> {
     // An inserted header pushes the row below the original body into the totals row.
     table.totals.as_ref().map(|_| table.last_row - header_shift)
@@ -463,9 +486,10 @@ pub fn insert_rows(
     format_from: &str,
 ) -> Result<RowInsertion, DomainError> {
     let exceeds_bounds = |value_row: usize| value_row >= MAX_ROWS - count;
+    let mut styled_cells = state.styles.keys().chain(state.source_styles.keys());
     if state.values.keys().any(|(value_sheet, value_row, _)| {
         *value_sheet == sheet && *value_row >= row && exceeds_bounds(*value_row)
-    }) || state.styles.keys().any(|(style_sheet, style_row, _)| {
+    }) || styled_cells.any(|(style_sheet, style_row, _)| {
         *style_sheet == sheet && *style_row >= row && exceeds_bounds(*style_row)
     }) || state.row_heights.keys().any(|(height_sheet, height_row)| {
         *height_sheet == sheet && *height_row >= row && exceeds_bounds(*height_row)
@@ -539,10 +563,6 @@ pub fn insert_rows(
         };
         values.insert(destination, value);
     }
-    let mut styles = std::collections::HashMap::new();
-    for (&position, style) in &state.styles {
-        styles.insert(shift_position(position), style.clone());
-    }
     let mut formula_caches = std::collections::HashMap::new();
     for (&position, cache) in &state.formula_caches {
         formula_caches.insert(shift_position(position), cache.clone());
@@ -554,21 +574,6 @@ pub fn insert_rows(
         .map(shift_position)
         .collect();
     let source_row = format_source_row(row, format_from);
-    if let Some(source_row) = source_row {
-        let copied_styles = state
-            .styles
-            .iter()
-            .filter(|((style_sheet, style_row, _), _)| {
-                *style_sheet == sheet && *style_row == source_row
-            })
-            .map(|((_, _, column), style)| (*column, style.clone()))
-            .collect::<Vec<_>>();
-        for inserted_row in row..row + count {
-            for (column, style) in &copied_styles {
-                styles.insert((sheet, inserted_row, *column), style.clone());
-            }
-        }
-    }
     let mut row_heights = std::collections::HashMap::new();
     for (&(height_sheet, height_row), &height) in &state.row_heights {
         row_heights.insert(
@@ -641,7 +646,8 @@ pub fn insert_rows(
         }
     }
     state.values = values;
-    state.styles = styles;
+    insert_style_rows(&mut state.styles, sheet, row, count, format_from);
+    insert_style_rows(&mut state.source_styles, sheet, row, count, format_from);
     state.formula_caches = formula_caches;
     state.formula_cache_absent = formula_cache_absent;
     state.row_heights = row_heights;
