@@ -22,3 +22,5 @@ Blocked by: none
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+Смежное наблюдение из ревью [41](41-formula-cache-writer.md) на `4847073`. После `write_matrix('A1', [['Sum'], [5]], table=TableSpec(header_first_row=True, totals={'Sum':'sum'}))` writer новой книги создаёт A3 с `SUBTOTAL` и `<v>0</v>`. Чтение возвращает `0.0` при отсутствии вычисленного результата. В открытой книге A3 отсутствует. При генерации итогов сверить обе ветки и не подставлять вымышленный результат Formula. Не реализовывать пересчёт формул.
