@@ -1,7 +1,7 @@
 # 54. Проверять строку итогов до применения ExcelTable.apply_spec
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 35
 
 ## What to build
