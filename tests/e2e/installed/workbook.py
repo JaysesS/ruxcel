@@ -246,6 +246,56 @@ def test_worksheet_distinguishes_blank_from_empty_text() -> None:
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_worksheet_round_trips_spreadsheet_text(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    if opened:
+        sheet.write("A1", text="old")
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    samples = [
+        ("a\rb", "a_x000D_b"),
+        ("a\r\nb", "a_x000D_\nb"),
+        ("a\nb\tc", "a\nb\tc"),
+        ("_x000D_", "_x005F_x000D_"),
+        ("_x0041_", "_x005F_x0041_"),
+        ("_x005F_x0041_", "_x005F_x005F_x005F_x0041_"),
+        ("_x0041\r_x0041\x01", "_x005F_x0041_x000D__x005F_x0041_x0001_"),
+        ("A\x01B\x02", "A_x0001_B_x0002_"),
+        ("\ufffe\uffff", "_xFFFE__xFFFF_"),
+        ("_x0😀", "_x0😀"),
+        (" _x00ЖЖ &amp; <_x000D", " _x00ЖЖ &amp; <_x000D"),
+    ]
+    values = [value for value, _ in samples]
+
+    # Act
+    for row, value in enumerate(values, 1):
+        sheet.write(f"A{row}", text=value)
+    sheet.write_matrix("B1", [[value] for value in values])
+    saved = workbook.to_bytes()
+    resaved = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for data in saved, resaved:
+        assert_package_relationships(data)
+        assert _xml_report_text(data) == {
+            f"{column}{row}": encoded
+            for row, (_, encoded) in enumerate(samples, 1)
+            for column in "AB"
+        }
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        with ruxcel.scan_batches(
+            data, sheet="Report", config=ruxcel.BatchConfig(end_column="B")
+        ) as batches:
+            rows = [row for batch in batches for row in batch.rows]
+        assert [[cell.value for cell in row] for row in rows] == [[v, v] for v in values]
+        for column in "AB":
+            cells = [restored.cell(f"{column}{i}") for i in range(1, len(values) + 1)]
+            assert [cell.value for cell in cells] == values
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 def test_worksheet_round_trips_empty_text_and_blanks(opened: bool) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -1011,6 +1061,39 @@ def test_write_preserves_formula_cache(
         assert uncached.cached_value is None
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    expression = '="_x0041_"'
+    cache = "a\x01b\r_x0041_ &amp;"
+
+    # Act
+    workbook.worksheet("Report").write("A1", formula=ruxcel.Formula(expression, cache))
+    saved = workbook.to_bytes()
+    resaved = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for data in saved, resaved:
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert xml.findtext(".//{*}c[@r='A1']/{*}f") == '"_x0041_"'
+        assert xml.findtext(".//{*}c[@r='A1']/{*}v") == "a_x0001_b\r_x005F_x0041_ &amp;"
+        formula = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1").formula
+        assert formula.expression == expression
+        assert formula.cached_value == cache
+        with ruxcel.scan_batches(
+            data, sheet="Report", config=ruxcel.BatchConfig(end_column="A")
+        ) as batches:
+            cell = next(batches).rows[0][0]
+        assert cell.formula == expression
+        assert cell.cached_value == cache
+
+
 def test_formula_preserves_cached_value_states() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -1054,6 +1137,37 @@ def test_formula_preserves_cached_value_states() -> None:
     edited.write("A1", formula="=3+3")
     assert edited.cell("A1").formula.cached_value is None
     assert edited.cell("A1").formula.has_cached_value is False
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_worksheet_names_preserve_xml_whitespace_and_literal_codes(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    names = ["A\tB", "A\rB", "A\nB", "_x0041_", "A&#xD;B"]
+
+    # Act
+    for index, name in enumerate(names, 1):
+        workbook.add_worksheet(name).write("A1", number=index)
+    saved = workbook.to_bytes()
+    resaved = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for data in saved, resaved:
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+        sheets = xml.findall("{*}sheets/{*}sheet")
+        assert [sheet.attrib["name"] for sheet in sheets] == ["Report", *names]
+        restored = ruxcel.Workbook.open_read_bytes(data)
+        for index, name in enumerate(names, 1):
+            assert restored.worksheet(name).cell("A1").number == index
+            with ruxcel.scan_batches(
+                data, sheet=name, config=ruxcel.BatchConfig(end_column="A")
+            ) as batches:
+                assert next(batches).rows[0][0].number == index
 
 
 def test_open_edit_add_worksheets_preserves_source_package(tmp_path: Path) -> None:
@@ -4822,6 +4936,48 @@ def test_excel_table_writes_all_totals_functions() -> None:
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_excel_table_preserves_spreadsheet_text_headers(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    if opened:
+        sheet.write("A1", text="old")
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    headers = ["A\rB", "A\x01B", "A_x0001_B", "_x0041_", "_x0😀"]
+
+    # Act
+    sheet.write_matrix(
+        "A1",
+        [headers, [1, 2, 3, 4, 5]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
+    saved = workbook.to_bytes()
+    resaved = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for data in saved, resaved:
+        assert_package_relationships(data)
+        definition = ElementTree.fromstring(_table_parts(data)["xl/tables/table1.xml"])
+        columns = definition.findall("{*}tableColumns/{*}tableColumn")
+        assert [column.attrib["name"] for column in columns] == [
+            "A\rB",
+            "A_x0001_B",
+            "A_x005F_x0001_B",
+            "_x005F_x0041_",
+            "_x0😀",
+        ]
+        assert _xml_report_text(data)["A1"] == "A_x000D_B"
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        assert restored.table("Sales").spec.headers == headers
+        assert [restored.cell(f"{col}1").value for col in "ABCDE"] == headers
+        with ruxcel.scan_batches(
+            data, sheet="Report", config=ruxcel.BatchConfig(end_column="E")
+        ) as batches:
+            assert [cell.value for cell in next(batches).rows[0]] == headers
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 def test_excel_table_preserves_distinct_xml_headers_and_totals(opened: bool) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -5355,6 +5511,39 @@ def _xml_report_text(data: bytes) -> dict[str, str | None]:
         elif cell.get("t") == "inlineStr":
             text[cell.attrib["r"]] = cell.findtext("{*}is/{*}t")
     return text
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("A\x01B\x02", "A\x01B\x02"),
+        ("item {{ root.s }}", "item A\x01B\x02"),
+        ("{{ root.s }}", "A\x01B\x02"),
+        ("{{{{ root.y }}}}", "{{ root.y }}"),
+        ("{{ root.x }}" + "}}}}" + "{{ root.y }}", "}}7"),
+        ("{{{{" + "{{ root.y }}" + "}}}}", "{{7}}"),
+        ("{{ root.y }}" + "{{{{" + "{{ root.x }}", "7{{"),
+        ("item {{ root.literal }}", "item {{{{ root.y }}}}"),
+    ],
+)
+def test_template_distinguishes_escaped_braces_from_text(
+    opened: bool, text: str, expected: str
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text=text)
+    template = _report_template(workbook, opened)
+    context = {"s": "A\x01B\x02", "x": None, "y": 7, "literal": "{{{{ root.y }}}}"}
+
+    # Act
+    rendered = template.render(context)
+    data, stages = _report_round_trip(rendered, "A1")
+
+    # Assert
+    assert_package_relationships(data)
+    for cells in stages:
+        assert cells["A1"] == _TemplateCell(ruxcel.CellType.TEXT, expected)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -6480,6 +6669,10 @@ def _link_xml(data: bytes) -> dict[str, tuple[str | None, str | None]]:
     [
         ("https://example.com/doc?id=1&x=2#section", None),
         ("https://example.com/doc?id=1&x=2#section", "A & B"),
+        ("https://example.com/doc#section", "A\rB"),
+        ("https://example.com/doc#section", "_x0041_"),
+        ("https://example.com/doc#section", "_x0😀"),
+        ("https://example.com/doc#_x0041_", None),
         ("https://example.com/doc#", None),
         ("https://example.com/doc", "Report"),
         ("https://example.com/doc", None),
@@ -6530,11 +6723,8 @@ def test_link_round_trip(tmp_path: Path, edited: bool, url: str, label: str | No
     for text in plain:
         assert text.type is ruxcel.CellType.TEXT
         assert text.value == (url if label is None else label)
-    expected = (
-        ("https://example.com/doc?id=1&x=2", "section")
-        if not edited and url.endswith("#section")
-        else (url, None)
-    )
+    base, _, fragment = url.partition("#")
+    expected = (base, fragment) if not edited and fragment else (url, None)
     for output in (data, repeated):
         assert _link_xml(output) == {"A1": expected}
 

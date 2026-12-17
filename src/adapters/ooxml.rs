@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod batch;
+mod text;
 use batch::scan_batch_rows;
 pub use batch::{BatchCellData, BatchRowsData};
+pub(crate) use text::inline_text;
+use text::{decode_xstring, encode_xstring};
 
 use crate::patcher::{patch_xlsx, patch_xlsx_styles, tag_with_attributes};
 
@@ -493,7 +496,7 @@ pub fn table_columns_xml(table: &TableData) -> String {
             format!(
                 "<tableColumn id=\"{}\" name=\"{}\"{total}/>",
                 index + 1,
-                xml_escape_attribute(header)
+                xml_escape_attribute(&encode_xstring(header))
             )
         })
         .collect::<String>();
@@ -643,6 +646,9 @@ fn finalize_worksheets(
             let relationships =
                 std::str::from_utf8(&contents).map_err(|error| error.to_string())?;
             contents = restore_empty_fragments(&xml, refs, relationships)?.into_bytes();
+        } else if name == "xl/workbook.xml" && contents.iter().any(|b| matches!(b, b'\t' | b'\r')) {
+            let xml = std::str::from_utf8(&contents).map_err(|error| error.to_string())?;
+            contents = preserve_sheet_name_whitespace(xml)?.into_bytes();
         } else if name == "xl/styles.xml" {
             if let Some(styles) = &styles_xml {
                 contents = styles.as_bytes().to_vec();
@@ -671,6 +677,38 @@ fn finalize_worksheets(
         .finish()
         .map(|cursor| cursor.into_inner())
         .map_err(|error| error.to_string())
+}
+
+// The new workbook writer quotes LF, but XML readers also normalize literal
+// tab and CR in sheet names to spaces. Keep these out of the Xstring codec.
+fn preserve_sheet_name_whitespace(xml: &str) -> Result<String, String> {
+    let mut reader = NsReader::from_str(xml);
+    let mut output = String::new();
+    let mut copied = 0;
+    loop {
+        let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
+            matches!(name, b"workbook" | b"sheets" | b"sheet")
+        })?;
+        match event {
+            Event::Empty(tag) if tag.local_name().as_ref() == b"sheet" => {
+                let name = event_attribute(&tag, b"name").ok_or("missing worksheet name")?;
+                if name.contains(['\t', '\r']) {
+                    let end = reader.buffer_position() as usize;
+                    output.push_str(&xml[copied..start]);
+                    output.push_str(&replace_xml_attribute(
+                        &xml[start..end],
+                        "name",
+                        &xml_escape_attribute(&name),
+                    ));
+                    copied = end;
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    output.push_str(&xml[copied..]);
+    Ok(output)
 }
 
 fn restore_empty_fragments(
@@ -1456,7 +1494,7 @@ fn read_formula_caches(
                 if formula && has_value {
                     let ((row, column), kind) = cell.as_ref().expect("cell is set");
                     let value = match kind.as_deref() {
-                        Some("str") | Some("inlineStr") => CachedValue::Text(text.clone()),
+                        Some("str") | Some("inlineStr") => CachedValue::Text(decode_xstring(&text)),
                         Some("b") => CachedValue::Boolean(text != "0"),
                         Some("e") => CachedValue::Error(
                             excel_error_from_code(&text)
@@ -2553,8 +2591,12 @@ pub fn read_tables(
                 .split("<tableColumn ")
                 .skip(1)
                 .filter_map(|column| {
-                    xml_attribute(column, "name")
-                        .map(|name| (name, xml_attribute(column, "totalsRowFunction")))
+                    xml_attribute(column, "name").map(|name| {
+                        (
+                            decode_xstring(&name),
+                            xml_attribute(column, "totalsRowFunction"),
+                        )
+                    })
                 })
                 .collect::<Vec<_>>();
             let headers = columns
@@ -3447,8 +3489,8 @@ fn calamine_package(
 
 fn calamine_cell_value(cell: &DataRef<'_>, date_1904: bool) -> Option<CellValue> {
     match cell {
-        DataRef::String(value) => Some(CellValue::Text(value.clone())),
-        DataRef::SharedString(value) => Some(CellValue::Text((*value).to_owned())),
+        DataRef::String(value) => Some(CellValue::Text(decode_xstring(value))),
+        DataRef::SharedString(value) => Some(CellValue::Text(decode_xstring(value))),
         DataRef::Int(value) => Some(CellValue::Number(*value as f64)),
         DataRef::Float(value) => Some(CellValue::Number(*value)),
         DataRef::Bool(value) => Some(CellValue::Boolean(*value)),
@@ -3886,9 +3928,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                     CellValue::Error(value) => worksheet.write_string(row, column, *value),
                 }
                 .map_err(invalid_cell)?;
-                // rust_xlsxwriter drops empty text and replaces an empty label
-                // with the URL. Reserve the cell, keeping the link relationship.
-                if is_empty_text(value) {
+                if inline_cell_text(value).is_some() {
                     let format = if matches!(value, CellValue::Link(_)) {
                         &link_format
                     } else {
@@ -3941,6 +3981,12 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                         cell_range_reference(table_data)
                     ))
                 })?;
+        }
+        // add_table writes its own headers after the ordinary cells.
+        for ((row, column), _) in inline_headers(state, index) {
+            worksheet
+                .write_blank(row as u32, column as u16, &blank_format)
+                .map_err(|error| cell_error(row, column, error))?;
         }
     }
 
@@ -4018,12 +4064,45 @@ fn patches_opened_workbook_without_python() {
     ));
 }
 
-fn is_empty_text(value: &CellValue) -> bool {
-    match value {
-        CellValue::Text(text) => text.is_empty(),
-        CellValue::Link(link) => link.display_text.as_deref() == Some(""),
-        _ => false,
-    }
+fn inline_cell_text(value: &CellValue) -> Option<&str> {
+    let text = match value {
+        CellValue::Text(text) => text.as_str(),
+        CellValue::Link(link) => link.display_text.as_deref().unwrap_or(&link.url),
+        _ => return None,
+    };
+    needs_inline_text(text).then_some(text)
+}
+
+fn needs_inline_text(text: &str) -> bool {
+    // rust_xlsxwriter drops empty strings, leaves U+FFFE/U+FFFF in XML,
+    // and slices potential _xHHHH_ codes at byte 6, even inside UTF-8.
+    text.is_empty()
+        || text.contains(['\u{fffe}', '\u{ffff}'])
+        || text
+            .match_indices("_x")
+            .any(|(i, _)| i + 6 < text.len() && !text.is_char_boundary(i + 6))
+}
+
+fn inline_headers(
+    state: &WorkbookState,
+    sheet: usize,
+) -> impl Iterator<Item = ((usize, usize), &str)> {
+    state
+        .tables
+        .iter()
+        .filter(move |table| table.sheet == sheet)
+        .flat_map(|table| {
+            table
+                .headers
+                .iter()
+                .enumerate()
+                .filter_map(move |(offset, header)| {
+                    needs_inline_text(header).then_some((
+                        (table.first_row, table.first_column + offset),
+                        header.as_str(),
+                    ))
+                })
+        })
 }
 
 // rust_xlsxwriter generates table and array cells after ordinary writes. Apply
@@ -4034,10 +4113,12 @@ fn write_worksheet_metadata(
     state: &WorkbookState,
     style_ids: &CellStyleIds,
 ) -> Result<(), String> {
+    let headers: HashMap<_, _> = inline_headers(state, sheet).collect();
     if style_ids.is_empty()
+        && headers.is_empty()
         && state.row_heights.is_empty()
         && !xml.contains("</f>")
-        && !state.values.values().any(is_empty_text)
+        && !state.values.values().any(|v| inline_cell_text(v).is_some())
     {
         return Ok(());
     }
@@ -4087,8 +4168,11 @@ fn write_worksheet_metadata(
                 let empty = matches!(event, Event::Empty(_));
                 let tag_end = reader.buffer_position() as usize - if empty { 2 } else { 1 };
                 let position = (sheet, row, column);
-                let empty_text = if empty {
-                    state.values.get(&position).filter(|v| is_empty_text(v))
+                let inline = if empty {
+                    headers
+                        .get(&(row, column))
+                        .copied()
+                        .or_else(|| state.values.get(&position).and_then(inline_cell_text))
                 } else {
                     None
                 };
@@ -4096,15 +4180,19 @@ fn write_worksheet_metadata(
                     output.push_str(&xml[copied..tag_end - tag.len()]);
                     output.push_str(&tag_with_attributes(tag, &[("s", &id.to_string())])?);
                     copied = tag_end;
-                } else if matches!(empty_text, Some(CellValue::Text(_))) {
+                } else if inline.is_some()
+                    && !matches!(state.values.get(&position), Some(CellValue::Link(_)))
+                {
                     // The placeholder's General format would add a direct font color.
                     output.push_str(&xml[copied..tag_end - tag.len()]);
                     output.push_str(&format!("c r=\"{reference}\""));
                     copied = tag_end;
                 }
-                if empty_text.is_some() {
+                if let Some(text) = inline {
                     output.push_str(&xml[copied..tag_end]);
-                    output.push_str(" t=\"inlineStr\"><is><t></t></is></c>");
+                    output.push_str(" t=\"inlineStr\"><is>");
+                    output.push_str(&inline_text(text));
+                    output.push_str("</is></c>");
                     copied = reader.buffer_position() as usize;
                     continue;
                 }
@@ -4139,7 +4227,7 @@ pub(crate) fn formula_cache_xml(cache: Option<&CachedValue>) -> (&'static str, S
     match cache {
         Some(CachedValue::Text(value)) => (
             " t=\"str\"",
-            format!("<v>{}</v>", xml_escape_attribute(value)),
+            format!("<v>{}</v>", xml_escape_attribute(&encode_xstring(value))),
         ),
         Some(CachedValue::Number(value)) => ("", format!("<v>{value}</v>")),
         Some(CachedValue::Boolean(value)) => {

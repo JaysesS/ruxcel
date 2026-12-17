@@ -1418,23 +1418,24 @@ fn render_template_text_with_item(
     context: &Bound<'_, PyDict>,
     item: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<CellValue> {
-    let text = text.replace("{{{{", "\u{1}").replace("}}}}", "\u{2}");
-    let Some(_) = text.find("{{") else {
-        if text.contains("}}") {
-            return Err(PyValueError::new_err("Template: malformed placeholder"));
-        }
-        return Ok(CellValue::Text(
-            text.replace('\u{1}', "{{").replace('\u{2}', "}}"),
-        ));
-    };
     let mut output = String::new();
-    let mut remaining = text.as_str();
-    while let Some(start) = remaining.find("{{") {
-        if remaining[..start].contains("}}") {
-            return Err(PyValueError::new_err("Template: malformed placeholder"));
-        }
+    let mut remaining = text;
+    while let Some(start) = remaining
+        .as_bytes()
+        .windows(2)
+        .position(|pair| matches!(pair, b"{{" | b"}}"))
+    {
         output.push_str(&remaining[..start]);
-        let after = &remaining[start + 2..];
+        remaining = &remaining[start..];
+        // Consume an escape only outside a placeholder, in the original text.
+        if remaining.starts_with("{{{{") || remaining.starts_with("}}}}") {
+            output.push_str(&remaining[..2]);
+            remaining = &remaining[4..];
+            continue;
+        }
+        let after = remaining
+            .strip_prefix("{{")
+            .ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
         let end = after
             .find("}}")
             .ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
@@ -1448,19 +1449,14 @@ fn render_template_text_with_item(
         } else {
             return Err(PyValueError::new_err("Template: malformed placeholder"));
         };
-        if remaining.len() == text.len() && start == 0 && end + 2 == after.len() {
+        if remaining.len() == text.len() && end + 2 == after.len() {
             return template_cell_value(&value);
         }
         output.push_str(&template_interpolation(&value)?);
         remaining = &after[end + 2..];
     }
-    if remaining.contains("}}") {
-        return Err(PyValueError::new_err("Template: malformed placeholder"));
-    }
     output.push_str(remaining);
-    Ok(CellValue::Text(
-        output.replace('\u{1}', "{{").replace('\u{2}', "}}"),
-    ))
+    Ok(CellValue::Text(output))
 }
 
 fn template_cell_value(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {

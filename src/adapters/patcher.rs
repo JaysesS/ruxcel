@@ -2188,15 +2188,6 @@ fn xml_escape_attribute(value: &str) -> String {
     crate::ooxml::xml_escape_attribute(value)
 }
 
-fn inline_text(value: &str) -> String {
-    let preserve = (value.trim() != value).then_some(" xml:space=\"preserve\"");
-    format!(
-        "<t{}>{}</t>",
-        preserve.unwrap_or_default(),
-        xml_escape(value)
-    )
-}
-
 type RowAttributes = Vec<(&'static str, String)>;
 
 // Save the source row formatting before any insertion can discard the source

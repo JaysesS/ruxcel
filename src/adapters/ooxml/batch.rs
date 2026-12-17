@@ -407,13 +407,17 @@ fn xml_batch_cell(
             return Ok((
                 cell.column,
                 BatchCellData {
-                    value: shared_strings[index].clone(),
+                    value: decode_xstring(&shared_strings[index]),
                     kind: "TEXT",
                     ..blank_batch_cell()
                 },
             ));
         }
     }
+    let value = match kind {
+        "inlineStr" | "str" => cell.value.as_deref().map(decode_xstring),
+        _ => cell.value,
+    };
     if let Some(formula) = cell.formula {
         if formula.expression.is_empty() {
             return Err("scan_batches: empty formula".to_owned());
@@ -428,14 +432,14 @@ fn xml_batch_cell(
                 date: None,
                 datetime: None,
                 formula: Some(formula),
-                cached_value: cell.value,
+                cached_value: value,
                 link: None,
                 error: None,
                 kind: "FORMULA",
             },
         ));
     }
-    let value = cell.value.unwrap_or_default();
+    let value = value.unwrap_or_default();
     let result = match kind {
         "b" => BatchCellData {
             value: if value == "0" { "FALSE" } else { "TRUE" }.to_owned(),

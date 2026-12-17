@@ -1,7 +1,7 @@
 # 55. Сохранить возврат каретки и буквальные коды Excel в тексте
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 39
 
 ## What to build
@@ -14,9 +14,9 @@ Blocked by: 39
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Перед исправлением сравнить scalar и batch, reader и streaming, новую и открытую Workbook. Проверить XML для CR, CRLF, LF, табуляции, буквальных `_x000D_` и `_x0041_`.
-- [ ] Обеспечить однократное преобразование. Закрепить исходные строки после повторного сохранения и чтения без порчи обычного текста. Проверить связь заголовка Table с ячейкой, в которой есть CR.
-- [ ] Не декодировать вслепую произвольные атрибуты пакета и Formula. Проверить отсутствие panic на неполной последовательности.
+- [x] Перед исправлением сравнить scalar и batch, reader и streaming, новую и открытую Workbook. Проверить XML для CR, CRLF, LF, табуляции, буквальных `_x000D_` и `_x0041_`.
+- [x] Обеспечить однократное преобразование. Закрепить исходные строки после повторного сохранения и чтения без порчи обычного текста. Проверить связь заголовка Table с ячейкой, в которой есть CR.
+- [x] Не декодировать вслепую произвольные атрибуты пакета и Formula. Проверить отсутствие panic на неполной последовательности.
 
 ## Контекст
 
@@ -40,3 +40,31 @@ Blocked by: 39
 При проверке текстовых значений и `Template` на `3d9a704` до сохранения строка `A\x01B\x02` превращается в `A{{B}}` после render без placeholder и при интерполяции `item {{ root.s }}` со значением `s='A\x01B\x02'`. Одиночный `{{ root.s }}` возвращает обе исходные кодовые точки. Причина в замене экранированных скобок на U+0001 и U+0002. Проверить точное сохранение этих символов и отдельно обычных `{{{{` и `}}}}` при рендеринге и повторном открытии.
 
 Связанный случай из повторной проверки [68](68-template-missing-values.md) на `62670c3`. Предварительная замена всех `}}}}` пересекается с концом placeholder. В `text='{{ root.x }}' + '}}}}' + '{{ root.y }}'` при `x=None`, `y=7` ожидается `'}}7'`, но в обоих режимах возникает `Template: missing path`. При устранении конфликта маркеров с U+0001 и U+0002 проверить соседство экранированных закрывающих и открывающих скобок с подстановками, в том числе при повторном открытии.
+
+## Answer
+
+На `82020fa` после scalar и batch записи новой Workbook оба reader возвращали
+коды из sharedStrings. В открытой книге патчер сохранял сырой CR в inlineStr,
+который ElementTree нормализовал в LF. U+0001 нарушал XML заголовка Table
+и строкового cache Formula. В новой книге строка `_x0😀` вызывала panic
+rust_xlsxwriter при сохранении текста, заголовка и подписи Link.
+
+В OOXML-адаптере коды SpreadsheetML обрабатываются один раз для текста ячеек,
+подписей Link, заголовков Table и строкового cache Formula. Выражения, URL
+и имена листов не декодируются как текст ячеек. Для имён листов сохранены
+XML-ссылки на TAB, CR и LF. Проблемные для writer строки с неполным кодом
+внутри UTF-8 и U+FFFE/U+FFFF записываются через inlineStr. Template разбирает
+скобки только в исходном тексте без маркеров U+0001 и U+0002.
+
+Проверки на пересобранном wheel CPython 3.14 включали повторное сохранение,
+чтение из bytes, streaming, сверку ZIP/XML и обычные и экранированные скобки
+рядом с подстановками. Отдельно проверены 34 сочетания текста в обоих режимах
+и cache `Formula('=SEQUENCE(2)', 'a\x01b')`.
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'spreadsheet_text or link_round_trip or worksheet_names_preserve_xml or empty_text or empty_and_missing_labels or distinct_xml_headers or direct_styles_on_table_header or formula_cache or dynamic_formula or template_distinguishes_escaped or template_rejects_unescaped or template_repeating_rows_keep_literal or template_renders_only_original or template_adjacent_missing or template_interpolates_multiple or template_missing_scalar or template_renders_scalar or open_edit_add_worksheets_preserves_source or shared_string or reads_inline_text'` — 164 passed.
+- `cargo test --offline --locked --manifest-path src/adapters/Cargo.toml ooxml::` — 16 passed.
+- Форматирование Rust в корне и adapters, корневой Clippy с `-D warnings`,
+  pre-commit ruff-check и mypy для двух scripts прошли.
+- Отдельный Clippy adapters с `-D warnings` не проходит из-за существующих
+  `type_complexity` и двух `useless_conversion` в `ooxml.rs`
+  (на `82020fa` строки 2523, 2857, 2913). Эти строки не менялись.
