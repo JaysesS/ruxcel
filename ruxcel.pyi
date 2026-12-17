@@ -830,8 +830,12 @@ class Worksheet:
     def add_table(self, range: str, spec: TableSpec) -> ExcelTable:
         """Create a table over an A1 range using the supplied specification.
 
+        Call Workbook.commit() after writes on any sheet before inserting a header
+        row with spec.headers or sorting existing rows with spec.sort_by.
+
         Raises:
-            ValueError: The range or table configuration is invalid.
+            ValueError: The range or table configuration is invalid, or pending
+                writes require commit() before header insertion or sorting.
         """
     def tables(self) -> list[ExcelTable]:
         """Return the tables attached to this worksheet."""

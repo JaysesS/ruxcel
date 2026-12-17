@@ -5173,6 +5173,8 @@ def test_excel_table_rejects_invalid_headers_before_writing(
     workbook = _table_workbook(opened)
     sheet = workbook.worksheet("Report")
     sheet.write_matrix("A1", [["Имя", "имя"], [11, ruxcel.Formula("=6*7", 42)]])
+    if operation == "add_table" and headers is not None:
+        workbook.commit()
     before = _table_parts(workbook.to_bytes())
     spec = ruxcel.TableSpec(
         headers=headers,
@@ -5473,13 +5475,14 @@ def test_excel_table_rejects_occupied_totals_row(opened: bool, operation: str) -
     sheet = workbook.worksheet("Report")
     sheet.write_matrix("A1", [["Value"], [11]])
     sheet.range("A3:A3").fill(7)
-    before = _table_parts(workbook.to_bytes())
     spec = ruxcel.TableSpec(header_first_row=True, totals={"Value": "sum"})
     if operation == "dataframe":
         pyarrow = pytest.importorskip("pyarrow")
         frame = pyarrow.table({"Value": [5]})
     elif operation == "add_with_headers":
+        workbook.commit()
         spec = ruxcel.TableSpec(headers=["Value"], totals={"Value": "sum"})
+    before = _table_parts(workbook.to_bytes())
 
     # Act
     with pytest.raises(ValueError, match="totals row") as error:
@@ -6074,6 +6077,98 @@ def test_excel_table_apply_spec_adds_and_removes_totals_at_last_row(opened: bool
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(
+    ("sheet", "shifted_address", "sheet_number"), [("Report", "B3", 1), ("Calc", "B2", 2)]
+)
+def test_add_table_requires_commit_before_header_insertion(
+    opened: bool, sheet: str, shifted_address: str, sheet_number: int
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", number=33)
+    workbook.add_worksheet("Calc")
+    workbook.commit()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = workbook.worksheet("Report")
+    dependent = workbook.worksheet(sheet)
+    dependent.write_matrix("B2", [[ruxcel.Formula("=Report!A1", 33)]])
+    before = _table_parts(workbook.to_bytes())
+    spec = ruxcel.TableSpec(headers=["Name"])
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"^add_table: Report!A1:A1: .*commit\(\)"):
+        report.add_table("A1:A1", spec)
+
+    # Assert
+    assert report.tables() == []
+    assert report.cell("A1").number == 33
+    assert dependent.cell("B2").formula.expression == "=Report!A1"
+    assert _table_parts(workbook.to_bytes()) == before
+
+    # Act
+    workbook.commit()
+    report.add_table("A1:A1", spec)
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved)
+
+    # Assert
+    for book in workbook, restored:
+        current = book.worksheet("Report")
+        assert [table.spec.range for table in current.tables()] == ["A1:A2"]
+        assert current.cell("A1").value == "Name"
+        assert current.cell("A2").number == 33
+        formula = book.worksheet(sheet).cell(shifted_address).formula
+        assert formula.expression == "=Report!A2"
+        assert formula.cached_value == 33
+    parts = _table_parts(saved)
+    xml = ElementTree.fromstring(parts[f"xl/worksheets/sheet{sheet_number}.xml"])
+    assert xml.findtext(f".//{{*}}c[@r='{shifted_address}']/{{*}}f") == "Report!A2"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(("sheet", "higher_rank"), [("Report", 3), ("Calc", 2)])
+def test_add_table_requires_commit_before_sorting(opened: bool, sheet: str, higher_rank: int) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write_matrix("A1", [["Rank"], [2], [1]])
+    workbook.add_worksheet("Calc")
+    workbook.commit()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = workbook.worksheet("Report")
+    workbook.worksheet(sheet).write_matrix("A2", [[3]])
+    before = _table_parts(workbook.to_bytes())
+    spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"^add_table: Report!A1:A3: .*commit\(\)"):
+        report.add_table("A1:A3", spec)
+
+    # Assert
+    assert report.tables() == []
+    assert report.cell("A2").number == higher_rank
+    assert report.cell("A3").number == 1
+    assert workbook.worksheet(sheet).cell("A2").number == 3
+    assert _table_parts(workbook.to_bytes()) == before
+
+    # Act
+    workbook.commit()
+    report.add_table("A1:A3", spec)
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved)
+
+    # Assert
+    for current in report, restored.worksheet("Report"):
+        assert [table.spec.range for table in current.tables()] == ["A1:A3"]
+        assert current.cell("A2").number == 1
+        assert current.cell("A3").number == higher_rank
+    xml = ElementTree.fromstring(_table_parts(saved)["xl/worksheets/sheet1.xml"])
+    assert xml.findtext(".//{*}c[@r='A2']/{*}v") == "1"
+    assert xml.findtext(".//{*}c[@r='A3']/{*}v") == str(higher_rank)
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 def test_add_table_sorts_body_with_totals_on_last_row(opened: bool) -> None:
     # Arrange
     workbook = _table_workbook(opened)
@@ -6482,8 +6577,11 @@ def test_removing_table_column_format_keeps_direct_overrides() -> None:
 
 
 def test_excel_table_column_formats_round_trip() -> None:
+    # Arrange
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
+
+    # Act
     table = worksheet.write_matrix(
         "A1",
         [["Item", "Amount"], ["Books", 3]],
@@ -6494,15 +6592,24 @@ def test_excel_table_column_formats_round_trip() -> None:
         ),
     )
 
-    assert worksheet.cell("B2").style.number_format == "0.00"
     restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert worksheet.cell("B2").style.number_format == "0.00"
     assert restored.table("Sales").spec.column_formats == {"Amount": "0.00"}
 
+    # Act
     spec = table.spec
     spec.column_formats = {}
     table.apply_spec(spec)
+
+    # Assert
     assert worksheet.cell("B2").style.number_format == "General"
 
+    # Arrange
+    workbook.commit()
+
+    # Act / Assert
     with pytest.raises(ValueError, match="column_formats"):
         worksheet.add_table(
             "D1:D1",
@@ -6996,6 +7103,7 @@ def test_add_table_with_headers_shifts_existing_table() -> None:
         table=ruxcel.TableSpec(header_first_row=True, name="Later"),
     )
     worksheet.write_matrix("A1", [["A", 1]])
+    workbook.commit()
 
     # Act
     worksheet.add_table("A1:B1", ruxcel.TableSpec(headers=["Name", "Count"], name="First"))
@@ -7003,6 +7111,7 @@ def test_add_table_with_headers_shifts_existing_table() -> None:
     # Assert
     assert worksheet.table("Later").top_left.value == "Later"
     assert worksheet.table("Later").spec.name == "Later"
+    assert worksheet.table("Later").spec.range == "A6:B7"
 
 
 def test_excel_table_apply_spec_sorts_body_atomically() -> None:
@@ -14713,6 +14822,7 @@ def test_add_table_inherits_overlapping_styles_across_the_inserted_row(read_abov
     # Act
     if read_above:
         sheet.cell("B1")
+    workbook.commit()
     sheet.add_table("A2:A2", ruxcel.TableSpec(headers=["Count"], name="Stats"))
     sheet.range("B2:B2").fill(5)
     pending = _number_and_format(sheet.cell("B2"))

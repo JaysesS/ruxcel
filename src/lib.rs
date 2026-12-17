@@ -3169,12 +3169,25 @@ impl Worksheet {
             .map_err(|message| error(&message))
     }
 
+    /// Create a table over an A1 range using the supplied specification.
+    ///
+    /// Call Workbook.commit() after writes on any sheet before inserting a header
+    /// row with spec.headers or sorting existing rows with spec.sort_by.
+    ///
+    /// Raises:
+    ///     ValueError: The range or table configuration is invalid, or pending
+    ///         writes require commit() before header insertion or sorting.
     fn add_table(&self, range: String, spec: PyRef<'_, TableSpec>) -> PyResult<ExcelTable> {
         self.state.borrow().ensure_writable()?;
         let (first_row, first_column, last_row, last_column) = cell_range(&range)?;
         let spec = spec.clone();
         let mut state = self.state.borrow_mut();
         let context = format!("add_table: {}!{range}", state.worksheets[self.index]);
+        if state.requires_commit && (spec.headers.is_some() || !spec.sort_by.is_empty()) {
+            return Err(PyValueError::new_err(format!(
+                "{context}: call workbook.commit() before inserting a header row or sorting"
+            )));
+        }
         materialize_intersecting_write_blocks(
             &mut state,
             self.index,
