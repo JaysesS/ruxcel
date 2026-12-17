@@ -1,7 +1,7 @@
 # 59. Согласовать ошибки числовых границ Worksheet и BatchConfig
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 48
 
 ## What to build
@@ -14,12 +14,48 @@ Blocked by: 48
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить `-1`, ноль с учётом смысла параметра, `2**80`, допустимые границы, строку 1048577 и неверный тип через установленный API. Для `BatchConfig` не вводить новый произвольный предел batch_size.
-- [ ] Для ошибок указывать операцию и доступный контекст, проверить неизменность ячеек и layout после отказа в памяти и в XLSX.
-- [ ] Не менять сигнатуру или момент отказа `scan_batches`. Согласовать описания и проверки типов для затронутых методов.
+- [x] Проверить `-1`, ноль с учётом смысла параметра, `2**80`, допустимые границы, строку 1048577 и неверный тип через установленный API. Для `BatchConfig` не вводить новый произвольный предел batch_size.
+- [x] Для ошибок указывать операцию и доступный контекст, проверить неизменность ячеек и layout после отказа в памяти и в XLSX.
+- [x] Не менять сигнатуру или момент отказа `scan_batches`. Согласовать описания и проверки типов для затронутых методов.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+При проверке границ столбцов через установленный API подтверждено, что
+`set_column_width("A0", 35)` и `set_column_width("A1", 35)` меняют ширину A.
+`column_width` и `BatchConfig(start_column=...)` / `BatchConfig(end_column=...)`
+тоже принимают эти адреса за имя столбца. Для `XFE` выводится ошибочное
+`cell: invalid address: XFE1`. Включить в B59 общий разбор имени столбца
+для этих четырёх аргументов с указанием операции, параметра и имени листа
+для Worksheet. Сохранить регистр A–XFD и `start_column=None`.
+
+## Answer
+
+На установленной сборке до исправления PyO3 при преобразовании восьми
+аргументов в `usize` выдавал `OverflowError` для `-1` и `2**80` ещё до
+проверок библиотеки. `BatchConfig` принимал `start_row=1048577`.
+Добавление «1» к имени столбца перед разбором адреса превращало `A0`
+и `A1` в допустимые адреса `A01` и `A11`.
+
+Теперь binding сообщает `ValueError` для выхода за границы и `TypeError`
+для неверного типа, включая `bool` в целочисленных параметрах. Сообщения
+указывают операцию и аргумент, для Worksheet также лист. Проверка
+`start_row` ограничена строками листа, а `batch_size` принимает весь
+положительный диапазон `usize`. Единый разбор имени столбца в domain
+проверяет только заглавные A–XFD. Для `start_column=None` сохраняется A.
+Проверены неизменность данных и layout в памяти, после сохранения и
+повторного открытия, а также строки, ячейки, размеры и панели в XML.
+`scan_batches` и `LoadLimits` не менялись.
+
+Проверки на CPython 3.14 после пересборки и установки wheel:
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'worksheet_rejects_invalid_integer_without_changes or worksheet_rejects_zero_row_and_count or worksheet_accepts_last_row_for_insertion_and_height or batch_config or freeze_panes or insert_rows or scan_batches or open_edit_adds_layout_row or column_width or invalid_address'` — 242 passed.
+- `cargo test --manifest-path src/domain/Cargo.toml --locked --offline limits::tests` — 2 passed.
+- `inspect.signature` — восемь сигнатур сохранены. mypy и Pyright приняли
+  `valid.py` и отклонили все 16 примеров в `invalid.py`, включая 12 новых.
+  Проверка `bool` выполняется во время вызова, так как для типизаторов это подтип `int`.
+- `cargo fmt` для binding и domain, `cargo clippy --locked --offline --lib -- -D warnings`,
+  Ruff и `scripts/check_api_docstrings.py` прошли.

@@ -22,37 +22,32 @@ pub fn validate_range(
     Ok(())
 }
 
+pub fn column_index(column: &str) -> Option<usize> {
+    if !(1..=3).contains(&column.len())
+        || !column
+            .bytes()
+            .all(|character| character.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let number = column.bytes().fold(0_usize, |number, character| {
+        number * 26 + usize::from(character - b'A' + 1)
+    });
+    (number <= MAX_COLUMNS).then_some(number - 1)
+}
+
 pub fn cell_position(address: &str) -> Result<(usize, usize), DomainError> {
+    let invalid = || DomainError::new(format!("cell: invalid address: {address}"));
     let split = address
         .find(|character: char| character.is_ascii_digit())
-        .unwrap_or(0);
+        .ok_or_else(invalid)?;
     let (column, row) = address.split_at(split);
-    let valid_column = !column.is_empty()
-        && column.len() <= 3
-        && column
-            .bytes()
-            .all(|character| character.is_ascii_uppercase());
-    let column_number = valid_column.then(|| {
-        column.bytes().fold(0_usize, |number, character| {
-            number * 26 + usize::from(character - b'A' + 1)
-        })
-    });
-    let valid = valid_column
-        && !row.is_empty()
-        && row.bytes().all(|character| character.is_ascii_digit())
-        && row
-            .parse::<u32>()
-            .is_ok_and(|number| (1..=MAX_ROWS as u32).contains(&number))
-        && column_number.is_some_and(|number| number <= MAX_COLUMNS);
-
-    valid
-        .then(|| {
-            (
-                row.parse::<usize>().unwrap() - 1,
-                column_number.unwrap() - 1,
-            )
-        })
-        .ok_or_else(|| DomainError::new(format!("cell: invalid address: {address}")))
+    let column = column_index(column).ok_or_else(invalid)?;
+    let row = row.parse::<usize>().map_err(|_| invalid())?;
+    if !(1..=MAX_ROWS).contains(&row) {
+        return Err(invalid());
+    }
+    Ok((row - 1, column))
 }
 
 pub fn cell_range(range: &str) -> Result<(usize, usize, usize, usize), DomainError> {

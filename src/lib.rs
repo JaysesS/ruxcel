@@ -22,10 +22,11 @@ use domain::workbook::{
     WorkbookState,
 };
 use pyo3::exceptions::{
-    PyAttributeError, PyImportError, PyOSError, PyTypeError, PyUserWarning, PyValueError,
+    PyAttributeError, PyImportError, PyOSError, PyOverflowError, PyTypeError, PyUserWarning,
+    PyValueError,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyType};
+use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyString, PyType};
 use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
 use ruxcel_adapters::filesystem::FileSystemStorage;
@@ -1616,25 +1617,115 @@ fn template_interpolation(value: &Bound<'_, PyAny>) -> PyResult<String> {
     Ok(value.str()?.to_str()?.to_owned())
 }
 
+fn argument_message(
+    operation: &str,
+    parameter: &str,
+    reason: &str,
+    location: Option<&str>,
+) -> String {
+    match location {
+        Some(location) => format!("{operation}: {parameter} {reason} ({location})"),
+        None => format!("{operation}: {parameter} {reason}"),
+    }
+}
+
+fn column_from_python(
+    value: &Bound<'_, PyAny>,
+    operation: &str,
+    parameter: &str,
+    sheet: Option<&str>,
+) -> PyResult<usize> {
+    let message = |reason: &str| argument_message(operation, parameter, reason, sheet);
+    let name = value
+        .cast::<PyString>()
+        .map_err(|_| PyTypeError::new_err(message("must be a column name")))?;
+    let name = name
+        .to_str()
+        .map_err(|_| PyValueError::new_err(message("is invalid")))?;
+    domain::limits::column_index(name)
+        .ok_or_else(|| PyValueError::new_err(message(&format!("{name:?} must be in A..XFD"))))
+}
+
+// Defer argument errors until the binding knows the operation and worksheet.
+enum IntegerArgument {
+    Value(usize),
+    OutOfRange,
+    WrongType,
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for IntegerArgument {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        if value.is_instance_of::<PyBool>() {
+            return Ok(Self::WrongType);
+        }
+        match value.extract::<usize>() {
+            Ok(number) => Ok(Self::Value(number)),
+            Err(error) if error.is_instance_of::<PyOverflowError>(value.py()) => {
+                Ok(Self::OutOfRange)
+            }
+            Err(error) if error.is_instance_of::<PyTypeError>(value.py()) => Ok(Self::WrongType),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl IntegerArgument {
+    fn unsigned(self, operation: &str, parameter: &str, location: Option<&str>) -> PyResult<usize> {
+        let message = |reason: &str| argument_message(operation, parameter, reason, location);
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::OutOfRange => Err(PyValueError::new_err(message("is out of range"))),
+            Self::WrongType => Err(PyTypeError::new_err(message("must be an integer"))),
+        }
+    }
+
+    fn row_number(self, operation: &str, sheet: &str) -> PyResult<usize> {
+        let row = self.unsigned(operation, "row", Some(sheet))?;
+        if !(1..=domain::limits::MAX_ROWS).contains(&row) {
+            return Err(PyValueError::new_err(format!(
+                "{operation}: invalid row ({sheet}!{row})"
+            )));
+        }
+        Ok(row)
+    }
+}
+
 #[pymethods]
 impl BatchConfig {
     #[new]
-    #[pyo3(signature = (start_row=1, start_column=None, *, end_column, batch_size=1000, metadata=false))]
+    #[pyo3(
+        signature = (
+            start_row=IntegerArgument::Value(1), start_column=None, *,
+            end_column, batch_size=IntegerArgument::Value(1000), metadata=false
+        ),
+        text_signature = "(start_row=1, start_column=None, *, end_column, batch_size=1000, metadata=False)"
+    )]
     fn new(
-        start_row: usize,
-        start_column: Option<String>,
-        end_column: String,
-        batch_size: usize,
+        start_row: IntegerArgument,
+        start_column: Option<&Bound<'_, PyAny>>,
+        end_column: &Bound<'_, PyAny>,
+        batch_size: IntegerArgument,
         metadata: bool,
     ) -> PyResult<Self> {
-        if start_row == 0 || batch_size == 0 {
+        let start_row = start_row.unsigned("BatchConfig", "start_row", None)?;
+        let batch_size = batch_size.unsigned("BatchConfig", "batch_size", None)?;
+        if !(1..=domain::limits::MAX_ROWS).contains(&start_row) {
+            return Err(PyValueError::new_err(format!(
+                "BatchConfig: start_row {start_row} is outside worksheet bounds"
+            )));
+        }
+        if batch_size == 0 {
             return Err(PyValueError::new_err(
-                "BatchConfig: start_row and batch_size must be positive",
+                "BatchConfig: batch_size must be positive",
             ));
         }
-        let start_column = start_column.unwrap_or_else(|| "A".to_owned());
-        let (_, start_column) = cell_position(&format!("{start_column}1"))?;
-        let (_, end_column) = cell_position(&format!("{end_column}1"))?;
+        let start_column = match start_column {
+            Some(column) => column_from_python(column, "BatchConfig", "start_column", None)?,
+            None => 0,
+        };
+        let end_column = column_from_python(end_column, "BatchConfig", "end_column", None)?;
         if start_column > end_column {
             return Err(PyValueError::new_err(
                 "BatchConfig: start_column must not exceed end_column",
@@ -2942,80 +3033,90 @@ impl Worksheet {
         Ok(())
     }
 
-    fn set_column_width(&self, column: String, width: f64) -> PyResult<()> {
-        self.state.borrow().ensure_writable()?;
-        if !width.is_finite() || width <= 0.0 {
-            return Err(PyValueError::new_err(
-                "set_column_width: width must be positive",
-            ));
-        }
-        let (_, column) = cell_position(&format!("{column}1"))?;
-        self.state
-            .borrow_mut()
-            .column_widths
-            .insert((self.index, column), width);
-        Ok(())
-    }
-
-    fn set_row_height(&self, row: usize, height: f64) -> PyResult<()> {
-        self.state.borrow().ensure_writable()?;
-        if !(1..=1_048_576).contains(&row) || !height.is_finite() || height <= 0.0 {
-            return Err(PyValueError::new_err(
-                "set_row_height: invalid row or height",
-            ));
-        }
-        self.state
-            .borrow_mut()
-            .row_heights
-            .insert((self.index, row - 1), height);
-        Ok(())
-    }
-
-    fn freeze_panes(&self, rows: usize, columns: usize) -> PyResult<()> {
+    fn set_column_width(&self, column: &Bound<'_, PyAny>, width: f64) -> PyResult<()> {
         let mut state = self.state.borrow_mut();
         state.ensure_writable()?;
-        domain::operations::freeze_panes(&mut state.state, self.index, rows, columns)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let sheet = &state.worksheets[self.index];
+        let column = column_from_python(column, "set_column_width", "column", Some(sheet))?;
+        if !width.is_finite() || width <= 0.0 {
+            return Err(PyValueError::new_err(format!(
+                "set_column_width: width must be positive ({sheet})"
+            )));
+        }
+        state.column_widths.insert((self.index, column), width);
+        Ok(())
+    }
+
+    fn set_row_height(&self, row: IntegerArgument, height: f64) -> PyResult<()> {
+        let mut state = self.state.borrow_mut();
+        state.ensure_writable()?;
+        let sheet = &state.worksheets[self.index];
+        let row = row.row_number("set_row_height", sheet)?;
+        if !height.is_finite() || height <= 0.0 {
+            return Err(PyValueError::new_err(format!(
+                "set_row_height: invalid height ({sheet}!{row})"
+            )));
+        }
+        state.row_heights.insert((self.index, row - 1), height);
+        Ok(())
+    }
+
+    fn freeze_panes(&self, rows: IntegerArgument, columns: IntegerArgument) -> PyResult<()> {
+        let mut state = self.state.borrow_mut();
+        state.ensure_writable()?;
+        let sheet = &state.worksheets[self.index];
+        let rows = rows.unsigned("freeze_panes", "rows", Some(sheet))?;
+        let columns = columns.unsigned("freeze_panes", "columns", Some(sheet))?;
+        domain::operations::freeze_panes(&mut state.state, self.index, rows, columns).map_err(
+            |error| {
+                PyValueError::new_err(format!(
+                    "{error} ({}: rows={rows}, columns={columns})",
+                    state.worksheets[self.index]
+                ))
+            },
+        )?;
         if state.ooxml.origin.is_some() {
             state.ooxml.changed_panes.insert(self.index);
         }
         Ok(())
     }
 
-    fn column_width(&self, column: String) -> PyResult<Option<f64>> {
-        let (_, column) = cell_position(&format!("{column}1"))?;
-        Ok(self
-            .state
-            .borrow()
-            .column_widths
-            .get(&(self.index, column))
-            .copied())
+    fn column_width(&self, column: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
+        let state = self.state.borrow();
+        let sheet = &state.worksheets[self.index];
+        let column = column_from_python(column, "column_width", "column", Some(sheet))?;
+        Ok(state.column_widths.get(&(self.index, column)).copied())
     }
 
-    fn row_height(&self, row: usize) -> PyResult<Option<f64>> {
-        if !(1..=1_048_576).contains(&row) {
-            return Err(PyValueError::new_err("row_height: invalid row"));
-        }
-        Ok(self
-            .state
-            .borrow()
-            .row_heights
-            .get(&(self.index, row - 1))
-            .copied())
+    fn row_height(&self, row: IntegerArgument) -> PyResult<Option<f64>> {
+        let state = self.state.borrow();
+        let row = row.row_number("row_height", &state.worksheets[self.index])?;
+        Ok(state.row_heights.get(&(self.index, row - 1)).copied())
     }
 
     fn frozen_panes(&self) -> Option<(usize, usize)> {
         self.state.borrow().freeze_panes.get(&self.index).copied()
     }
 
-    #[pyo3(signature = (row, count=1, format_from="above".to_owned()))]
-    fn insert_rows(&self, row: usize, count: usize, format_from: String) -> PyResult<()> {
+    #[pyo3(
+        signature = (row, count=IntegerArgument::Value(1), format_from="above".to_owned()),
+        text_signature = "($self, row, count=1, format_from=...)"
+    )]
+    fn insert_rows(
+        &self,
+        row: IntegerArgument,
+        count: IntegerArgument,
+        format_from: String,
+    ) -> PyResult<()> {
         let mut state = self.state.borrow_mut();
         state.ensure_writable()?;
-        let location = format!("{}!{row}", state.worksheets[self.index]);
+        let sheet = &state.worksheets[self.index];
+        let row = row.row_number("insert_rows", sheet)?;
+        let location = format!("{sheet}!{row}");
+        let count = count.unsigned("insert_rows", "count", Some(&location))?;
         let error = |message: &str| PyValueError::new_err(format!("{message} ({location})"));
-        if row == 0 || count == 0 || row > 1_048_576 || count > 1_048_576 - row + 1 {
-            return Err(error("insert_rows: invalid row or count"));
+        if count == 0 || count > domain::limits::MAX_ROWS - row + 1 {
+            return Err(error("insert_rows: invalid count"));
         }
         if format_from != "above" && format_from != "below" {
             return Err(error("insert_rows: format_from must be above or below"));

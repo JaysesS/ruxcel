@@ -159,8 +159,15 @@ class BatchConfig:
     ) -> None:
         """Select a 1-based starting row, inclusive columns, and batch size.
 
+        Rows run from 1 through 1,048,576. Columns use uppercase names from A
+        through XFD. A missing or None start_column selects A.
+        A positive batch_size may exceed the worksheet row count if it fits
+        a platform-sized unsigned integer.
+
         Raises:
-            ValueError: Bounds are invalid or the batch size is not positive.
+            TypeError: A column name is not a string, or start_row or batch_size
+                is not an integer or is a bool.
+            ValueError: A column name is invalid or the bounds or batch size are out of range.
         """
 
 
@@ -749,29 +756,38 @@ class Worksheet:
             KeyError: The style name is not registered.
         """
     def set_column_width(self, column: str, width: float) -> None:
-        """Set a column width in Excel units.
+        """Set the width of an uppercase column from A through XFD in Excel units.
 
         Raises:
+            TypeError: The column name is not a string.
             ValueError: The width is not positive or the column is invalid.
         """
     def set_row_height(self, row: int, height: float) -> None:
-        """Set a row height in points.
+        """Set a positive, finite height in points for a 1-based row.
 
         Raises:
-            ValueError: The row or height is invalid.
+            TypeError: The row is not an integer or is a bool.
+            ValueError: The row is outside worksheet bounds or the height is invalid.
         """
     def freeze_panes(self, rows: int, columns: int) -> None:
         """Freeze top rows and left columns. Use (0, 0) to unfreeze the sheet.
 
         Raises:
-            ValueError: The counts leave no unfrozen row or column.
+            TypeError: A count is not an integer or is a bool.
+            ValueError: A count is negative or leaves no unfrozen row or column.
         """
     def column_width(self, column: str) -> float | None:
-        """Return an explicit column width, or None if unset."""
+        """Return an explicit column width, or None if unset.
+
+        Raises:
+            TypeError: The column name is not a string.
+            ValueError: The column is not an uppercase name from A through XFD.
+        """
     def row_height(self, row: int) -> float | None:
         """Return an explicit row height, or None if unset.
 
         Raises:
+            TypeError: The row is not an integer or is a bool.
             ValueError: The row is outside worksheet bounds.
         """
     def frozen_panes(self) -> tuple[int, int] | None:
@@ -782,9 +798,12 @@ class Worksheet:
         """Insert rows and adjust supported references and layout.
 
         Args:
+            row: The 1-based row before which to insert.
+            count: A positive number of rows that fit within the worksheet.
             format_from: Copy formatting from the row above or below.
 
         Raises:
+            TypeError: The row or count is not an integer or is a bool.
             ValueError: Bounds or format are invalid, or pending writes need commit().
         """
     def add_table(self, range: str, spec: TableSpec) -> ExcelTable:

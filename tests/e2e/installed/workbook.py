@@ -6728,6 +6728,63 @@ def test_open_edit_clear_removes_only_source_hyperlink_relationships(variant: st
             assert targets == {}
 
 
+def _column_widths(data: bytes) -> list[tuple[int, int, float]]:
+    with ZipFile(BytesIO(data)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    return [
+        (int(col.attrib["min"]), int(col.attrib["max"]), float(col.attrib["width"]))
+        for col in root.findall("{*}cols/{*}col")
+    ]
+
+
+INVALID_COLUMN_ARGUMENTS = (
+    ("A0", ValueError),
+    ("A1", ValueError),
+    ("XFE", ValueError),
+    ("a", ValueError),
+    ("", ValueError),
+    (1, TypeError),
+)
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])
+@pytest.mark.parametrize(("invalid", "error"), INVALID_COLUMN_ARGUMENTS)
+def test_column_width_rejects_invalid_name_without_changes(
+    opened: bool, invalid: str | int, error: type[ValueError] | type[TypeError]
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", text="Keep")
+    report.set_column_width("A", 20)
+    report.set_column_width("XFD", 30)
+    original = workbook.to_bytes()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(original)
+        report = workbook.worksheet("Report")
+    widths = report.column_width("A"), report.column_width("XFD")
+
+    # Act / Assert
+    with pytest.raises(error, match="^set_column_width: column.*Report"):
+        report.set_column_width(invalid, 35)
+    with pytest.raises(error, match="^column_width: column.*Report"):
+        report.column_width(invalid)
+    assert (report.column_width("A"), report.column_width("XFD")) == widths
+    assert report.cell("A1").value == "Keep"
+    workbook.commit()
+    saved = workbook.to_bytes()
+    assert_package_relationships(saved)
+    columns = _column_widths(saved)
+    assert columns == _column_widths(original)
+    first, last = columns
+    assert first[:2] == (1, 1)
+    assert last[:2] == (16_384, 16_384)
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert reopened.cell("A1").value == "Keep"
+    assert reopened.column_width("A") == first[2]
+    assert reopened.column_width("XFD") == last[2]
+
+
 @pytest.mark.parametrize("clear", [False, True], ids=["add", "clear-then-add"])
 def test_open_edit_writes_column_width_on_prefixed_sheet(clear: bool) -> None:
     # Arrange
@@ -8439,6 +8496,113 @@ def test_style_resolves_theme_color_independently_of_other_roles(before: str, af
     _assert_materialized_font_color(saved, "#254061")
 
 
+INVALID_INTEGER_ARGUMENTS = (
+    (-1, ValueError),
+    (2**80, ValueError),
+    ("2", TypeError),
+    (1.5, TypeError),
+    (True, TypeError),
+    (None, TypeError),
+)
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])
+@pytest.mark.parametrize(
+    ("operation", "parameter", "other_arguments"),
+    [
+        ("set_row_height", "row", {"height": 35}),
+        ("row_height", "row", {}),
+        ("insert_rows", "row", {}),
+        ("insert_rows", "count", {"row": 2}),
+        ("freeze_panes", "rows", {"columns": 0}),
+        ("freeze_panes", "columns", {"rows": 0}),
+    ],
+)
+@pytest.mark.parametrize(("invalid", "error"), [*INVALID_INTEGER_ARGUMENTS, (1_048_577, ValueError)])
+def test_worksheet_rejects_invalid_integer_without_changes(
+    opened: bool,
+    operation: str,
+    parameter: str,
+    other_arguments: dict[str, int],
+    invalid: float | str | None,
+    error: type[ValueError] | type[TypeError],
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A2", text="Keep")
+    report.set_row_height(2, 20)
+    report.freeze_panes(1, 1)
+    workbook.commit()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        report = workbook.worksheet("Report")
+    method = getattr(report, operation)
+
+    # Act / Assert
+    with pytest.raises(error, match=rf"^{operation}: .*Report") as raised:
+        method(**other_arguments, **{parameter: invalid})
+    assert parameter in str(raised.value).partition(":")[2]
+    assert report.cell("A2").value == "Keep"
+    assert report.row_height(2) == 20
+    assert report.frozen_panes() == (1, 1)
+    workbook.commit()
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert reopened.cell("A2").value == "Keep"
+    assert reopened.row_height(2) == 20
+    assert reopened.frozen_panes() == (1, 1)
+    rows = _rows_with_heights(saved, {2: 20})
+    assert list(rows) == [2]
+    (cell,) = rows[2].findall("{*}c")
+    assert cell.get("r") == "A2"
+    (pane,) = _sheet_views(saved).findall("{*}sheetView/{*}pane")
+    assert pane.get("topLeftCell") == "B2"
+
+
+def test_worksheet_rejects_zero_row_and_count() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", text="Keep")
+    workbook.commit()
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="set_row_height.*Report!0"):
+        report.set_row_height(0, 20)
+    with pytest.raises(ValueError, match="row_height.*Report!0"):
+        report.row_height(0)
+    with pytest.raises(ValueError, match="insert_rows.*Report!0"):
+        report.insert_rows(0)
+    with pytest.raises(ValueError, match="insert_rows.*count.*Report!1"):
+        report.insert_rows(1, count=0)
+    assert report.cell("A1").value == "Keep"
+    saved = workbook.to_bytes()
+    assert list(_rows_with_heights(saved, {})) == [1]
+    assert ruxcel.Workbook.open_read_bytes(saved).worksheet("Report").cell("A1").value == "Keep"
+
+
+def test_worksheet_accepts_last_row_for_insertion_and_height() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.set_row_height(1_048_575, 20)
+    workbook.commit()
+
+    # Act
+    report.insert_rows(1_048_576)
+    inherited = report.row_height(1_048_576)
+    report.set_row_height(1_048_576, 25)
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert inherited == 20
+    assert report.row_height(1_048_576) == 25
+    _rows_with_heights(saved, {1_048_575: 20, 1_048_576: 25})
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert reopened.row_height(1_048_576) == 25
+
+
 def test_worksheet_serializes_layout_and_freeze_panes() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -9302,6 +9466,71 @@ def test_worksheet_rejects_dataframe_values_that_lose_excel_precision() -> None:
     for dataframe in values:
         with pytest.raises(ValueError):
             worksheet.write_dataframe("A1", dataframe)
+
+
+@pytest.mark.parametrize(("invalid", "error"), INVALID_COLUMN_ARGUMENTS)
+def test_batch_config_rejects_invalid_column_name(
+    invalid: str | int, error: type[ValueError] | type[TypeError]
+) -> None:
+    # Act / Assert
+    with pytest.raises(error, match="BatchConfig: start_column"):
+        ruxcel.BatchConfig(start_column=invalid, end_column="XFD")
+    with pytest.raises(error, match="BatchConfig: end_column"):
+        ruxcel.BatchConfig(end_column=invalid)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [(None, "A", "First"), ("A", "A", "First"), ("XFD", "XFD", "Last")],
+)
+def test_batch_config_scans_boundary_columns(start: str | None, end: str, expected: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", text="First")
+    report.write("XFD1", text="Last")
+    source = workbook.to_bytes()
+
+    # Act
+    config = ruxcel.BatchConfig(start_column=start, end_column=end)
+    with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
+        (batch,) = batches
+
+    # Assert
+    assert [[cell.value for cell in row] for row in batch.rows] == [[expected]]
+
+
+@pytest.mark.parametrize("parameter", ["start_row", "batch_size"])
+@pytest.mark.parametrize(("invalid", "error"), [*INVALID_INTEGER_ARGUMENTS, (0, ValueError)])
+def test_batch_config_rejects_invalid_integer(
+    parameter: str, invalid: float | str | None, error: type[ValueError] | type[TypeError]
+) -> None:
+    # Act / Assert
+    with pytest.raises(error, match=rf"BatchConfig.*{parameter}"):
+        ruxcel.BatchConfig(end_column="A", **{parameter: invalid})
+
+
+def test_batch_config_rejects_start_row_after_last_row() -> None:
+    # Act / Assert
+    with pytest.raises(ValueError, match="BatchConfig.*start_row"):
+        ruxcel.BatchConfig(start_row=1_048_577, end_column="A")
+
+
+@pytest.mark.parametrize("size", [1, 1_048_577, 2 * sys.maxsize + 1])
+def test_batch_config_scans_last_row(size: int) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1048576", text="Last")
+    source = workbook.to_bytes()
+
+    # Act
+    config = ruxcel.BatchConfig(start_row=1_048_576, end_column="A", batch_size=size)
+    with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
+        (batch,) = batches
+
+    # Assert
+    assert batch.start_row == 1_048_576
+    assert [[cell.value for cell in row] for row in batch.rows] == [["Last"]]
 
 
 def test_scan_batches_preserves_gaps_and_link_metadata(tmp_path: Path) -> None:
