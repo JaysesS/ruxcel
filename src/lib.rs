@@ -5124,7 +5124,7 @@ mod tests {
     #[test]
     fn expands_shared_formula_references() {
         assert_eq!(
-            translate_formula("=SUM(A1:$B1)", 2, 3).unwrap(),
+            translate_formula("=SUM(A1:$B1)", 2, 3, &[]).unwrap(),
             "=SUM(D3:$B3)"
         );
     }

@@ -181,51 +181,66 @@ pub struct FormulaXml {
     pub expression: String,
 }
 
-#[derive(Default)]
 struct SharedFormulaXml {
-    anchor: Option<(usize, usize)>,
+    anchor: (usize, usize),
     bounds: (usize, usize, usize, usize),
     expression: String,
     members: Vec<(usize, usize)>,
 }
 
 impl SharedFormulaXml {
-    fn expression_at(&self, (row, column): (usize, usize)) -> Result<String, String> {
-        let (anchor_row, anchor_column) = self.anchor.ok_or("shared formula anchor is missing")?;
-        let (first_row, first_column, last_row, last_column) = self.bounds;
-        if !(first_row..=last_row).contains(&row) || !(first_column..=last_column).contains(&column)
-        {
-            return Err("shared formula member outside anchor range".to_owned());
-        }
+    fn expression_at(
+        &self,
+        (row, column): (usize, usize),
+        worksheets: &[String],
+    ) -> Result<String, String> {
+        let (anchor_row, anchor_column) = self.anchor;
         translate_relative(
             &self.expression,
             row as isize - anchor_row as isize,
             column as isize - anchor_column as isize,
+            worksheets,
         )
         .map_err(|error| error.to_string())
     }
 }
 
-fn shared_formula(
-    groups: &mut HashMap<usize, SharedFormulaXml>,
+fn shared_formula<'a>(
+    groups: &'a mut HashMap<usize, SharedFormulaXml>,
     position: (usize, usize),
-    formula: FormulaXml,
-) -> Result<&mut SharedFormulaXml, String> {
+    formula: &mut FormulaXml,
+) -> Result<&'a mut SharedFormulaXml, String> {
+    use std::collections::hash_map::Entry;
+
     let index = formula
         .shared_index
         .ok_or("missing or invalid shared formula index")?;
-    let group = groups.entry(index).or_default();
-    if let Some(range) = formula.range {
-        if group.anchor.is_some() {
+    let group = match (groups.entry(index), formula.range.as_deref()) {
+        (Entry::Vacant(_), None) => {
+            return Err("shared formula follower has no preceding anchor".to_owned());
+        }
+        (Entry::Occupied(_), Some(_)) => {
             return Err("duplicate shared formula anchor".to_owned());
         }
-        if formula.expression.is_empty() {
-            return Err("empty shared formula anchor".to_owned());
+        (Entry::Vacant(entry), Some(range)) => {
+            if formula.expression.trim().is_empty() {
+                return Err("empty shared formula anchor".to_owned());
+            }
+            let bounds = cell_range_or_cell(range)
+                .map_err(|error| format!("invalid shared formula range: {error}"))?;
+            entry.insert(SharedFormulaXml {
+                anchor: position,
+                bounds,
+                expression: formula_expression(std::mem::take(&mut formula.expression)),
+                members: Vec::new(),
+            })
         }
-        group.bounds = cell_range_or_cell(&range)
-            .map_err(|error| format!("invalid shared formula range: {error}"))?;
-        group.anchor = Some(position);
-        group.expression = formula_expression(formula.expression);
+        (Entry::Occupied(entry), None) => entry.into_mut(),
+    };
+    let (first_row, first_column, last_row, last_column) = group.bounds;
+    let (row, column) = position;
+    if !(first_row..=last_row).contains(&row) || !(first_column..=last_column).contains(&column) {
+        return Err("shared formula member outside anchor range".to_owned());
     }
     Ok(group)
 }
@@ -687,12 +702,7 @@ fn read_formula_groups(
     let mut groups = Vec::new();
     for (sheet, part) in parts.iter().enumerate() {
         let xml = zip_text(&mut archive, part)?;
-        read_sheet_formulas(
-            &xml,
-            sheet,
-            &worksheets[sheet],
-            FormulaTarget::Groups(&mut groups),
-        )?;
+        read_sheet_formulas(&xml, sheet, worksheets, FormulaTarget::Groups(&mut groups))?;
     }
     Ok(groups)
 }
@@ -702,8 +712,8 @@ enum FormulaTarget<'a> {
     Groups(&'a mut Vec<FormulaGroup>),
 }
 
-// Worksheet extensions can contain their own f elements. Only a direct child
-// of worksheet/sheetData/row/c is a cell formula, regardless of XML prefix.
+// Only direct cell children hold formulas and cached values. Inline strings use
+// is/t or is/r/t. Extensions and phonetic runs can have unrelated f and t tags.
 #[derive(Default)]
 struct SheetDataPath {
     depth: usize,
@@ -712,7 +722,7 @@ struct SheetDataPath {
 
 impl SheetDataPath {
     fn includes(&mut self, event: &Event<'_>) -> bool {
-        const PATH: [&[u8]; 4] = [b"worksheet", b"sheetData", b"row", b"c"];
+        const PATH: [&[u8]; 6] = [b"worksheet", b"sheetData", b"row", b"c", b"is", b"r"];
         match event {
             Event::Start(tag) => {
                 if self.depth == self.matched
@@ -731,16 +741,17 @@ impl SheetDataPath {
                 self.matched = self.matched.min(self.depth);
                 included
             }
-            Event::Empty(_) => self.matched == PATH.len() && self.depth == PATH.len(),
+            Event::Empty(_) => self.matched == 4 && self.depth == 4,
             Event::Eof => true,
-            _ => self.matched == PATH.len(),
+            _ => self.matched >= 4 && self.depth == self.matched + 1,
         }
     }
 
     fn includes_tag(&self, name: &[u8]) -> bool {
-        match self.matched {
-            3 => self.depth == 3,
-            4 => self.depth <= 5 || name == b"t", // Inline strings can contain rich text runs.
+        match (self.matched, self.depth) {
+            (3, 3) | (4, 4) => true,
+            (4, 5) => matches!(name, b"f" | b"v"),
+            (5, 6) | (6, 7) => name == b"t",
             _ => false,
         }
     }
@@ -749,9 +760,10 @@ impl SheetDataPath {
 fn read_sheet_formulas(
     xml: &str,
     sheet: usize,
-    name: &str,
+    worksheets: &[String],
     mut target: FormulaTarget<'_>,
 ) -> Result<(), String> {
+    let name = &worksheets[sheet];
     let mut shared = HashMap::new();
     let mut reader = XmlReader::from_str(xml);
     reader.config_mut().trim_text(false);
@@ -832,9 +844,12 @@ fn read_sheet_formulas(
         match &mut target {
             FormulaTarget::Expressions(values) => {
                 for &(row, column) in &group.members {
-                    let expression = group.expression_at((row, column)).map_err(|error| {
-                        format!("{name}!{}: {error}", cell_reference(row, column))
-                    })?;
+                    let expression =
+                        group
+                            .expression_at((row, column), worksheets)
+                            .map_err(|error| {
+                                format!("{name}!{}: {error}", cell_reference(row, column))
+                            })?;
                     values.insert((sheet, row, column), CellValue::Formula(expression));
                 }
             }
@@ -846,7 +861,7 @@ fn read_sheet_formulas(
                     first_column,
                     last_row,
                     last_column,
-                    anchor: group.anchor.ok_or("shared formula anchor is missing")?,
+                    anchor: group.anchor,
                     kind: FormulaGroupKind::Shared(group.members),
                 });
             }
@@ -982,13 +997,13 @@ fn formula_xml(event: &BytesStart<'_>) -> FormulaXml {
 fn record_formula(
     sheet: usize,
     cell: &FormulaXmlCell,
-    formula: FormulaXml,
+    mut formula: FormulaXml,
     target: &mut FormulaTarget<'_>,
     shared: &mut HashMap<usize, SharedFormulaXml>,
 ) -> Result<(), String> {
     if formula.kind == "shared" {
         let position = (cell.row, cell.column);
-        shared_formula(shared, position, formula)?
+        shared_formula(shared, position, &mut formula)?
             .members
             .push(position);
         return Ok(());
@@ -1117,9 +1132,10 @@ fn validate_xml_depth<R: Read>(source: R, limit: usize, operation: &str) -> Resu
 
 pub fn worksheet_part_paths(bytes: &[u8], worksheets: &[String]) -> Result<Vec<String>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let sheets = workbook_sheets(&zip_text(&mut archive, "xl/workbook.xml")?)?;
     worksheets
         .iter()
-        .map(|worksheet| sheet_part(&mut archive, worksheet).map(|(part, _)| part))
+        .map(|worksheet| sheet_part(&mut archive, worksheet, &sheets))
         .collect()
 }
 
@@ -1129,20 +1145,33 @@ pub fn workbook_date_1904(bytes: &[u8]) -> Result<bool, String> {
     Ok(workbook_date_1904_xml(&workbook))
 }
 
+fn workbook_sheets(xml: &str) -> Result<Vec<(String, String)>, String> {
+    let mut reader = XmlReader::from_str(xml);
+    let mut sheets = Vec::new();
+    loop {
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"sheet" => {
+                if let (Some(name), Some(id)) = (
+                    event_attribute(&tag, b"name"),
+                    event_attribute(&tag, b"r:id"),
+                ) {
+                    sheets.push((name, id));
+                }
+            }
+            Event::Eof => return Ok(sheets),
+            _ => {}
+        }
+    }
+}
+
 fn sheet_part<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     worksheet: &str,
-) -> Result<(String, bool), String> {
-    let workbook = zip_text(archive, "xl/workbook.xml")?;
-    let relation = workbook
-        .split("<sheet")
-        .skip(1)
-        .find_map(|tag| {
-            let tag = tag.split_once('>').map(|(tag, _)| tag)?;
-            (xml_attribute(tag, "name").as_deref() == Some(worksheet))
-                .then(|| xml_attribute(tag, "r:id"))
-                .flatten()
-        })
+    sheets: &[(String, String)],
+) -> Result<String, String> {
+    let (_, relation) = sheets
+        .iter()
+        .find(|(name, _)| name == worksheet)
         .ok_or_else(|| format!("scan_batches: worksheet not found: {worksheet}"))?;
     let relationships = zip_text(archive, "xl/_rels/workbook.xml.rels")?;
     let target = relationships
@@ -1150,15 +1179,12 @@ fn sheet_part<R: Read + std::io::Seek>(
         .skip(1)
         .find_map(|tag| {
             let tag = tag.split_once('>').map(|(tag, _)| tag)?;
-            (xml_attribute(tag, "Id").as_deref() == Some(&relation))
+            (xml_attribute(tag, "Id").as_deref() == Some(relation))
                 .then(|| xml_attribute(tag, "Target"))
                 .flatten()
         })
         .ok_or_else(|| "scan_batches: worksheet relationship is missing".to_owned())?;
-    Ok((
-        normalize_part("xl", &target),
-        workbook_date_1904_xml(&workbook),
-    ))
+    Ok(normalize_part("xl", &target))
 }
 
 fn workbook_date_1904_xml(workbook: &str) -> bool {
@@ -1864,7 +1890,7 @@ mod tests {
         super::read_sheet_formulas(
             &xml,
             0,
-            "Report",
+            &["Report".into()],
             super::FormulaTarget::Expressions(&mut values),
         )
         .unwrap();
@@ -2356,7 +2382,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             read_sheet_formulas(
                 &xml,
                 worksheet,
-                name,
+                &worksheets,
                 FormulaTarget::Expressions(&mut values),
             )?;
         } else {

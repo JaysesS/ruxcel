@@ -41,7 +41,11 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     sender: &SyncSender<Result<BatchRowsData, String>>,
 ) -> Result<(), String> {
     let mut archive = ZipArchive::new(source).map_err(|error| error.to_string())?;
-    let (sheet_part, date_1904) = sheet_part(&mut archive, sheet)?;
+    let workbook = zip_text(&mut archive, "xl/workbook.xml")?;
+    let date_1904 = workbook_date_1904_xml(&workbook);
+    let sheets = workbook_sheets(&workbook)?;
+    let sheet_part = sheet_part(&mut archive, sheet, &sheets)?;
+    let worksheets: Vec<_> = sheets.into_iter().map(|(name, _)| name).collect();
     let shared_strings = read_shared_strings(&mut archive)?;
     let date_styles = read_date_styles(&mut archive)?;
     let links = if metadata {
@@ -133,24 +137,30 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
             Event::End(event) => match event.local_name().as_ref() {
                 b"f" | b"v" | b"t" => text_target = None,
                 b"c" => {
-                    if let Some(cell) = current_cell.take() {
+                    if let Some(mut cell) = current_cell.take() {
                         let selected = (start_column..=end_column).contains(&cell.column);
-                        let shared_anchor = cell.formula.as_ref().is_some_and(|formula| {
-                            formula.kind == "shared" && formula.range.is_some()
-                        });
-                        if selected || shared_anchor {
-                            let value = xml_batch_cell(
-                                cell,
-                                sheet,
-                                &shared_strings,
-                                &date_styles,
-                                date_1904,
-                                &mut shared_formulas,
-                            )?;
+                        if let Some(formula) = cell.formula.as_mut().filter(|f| f.kind == "shared")
+                        {
+                            let position = (cell.row, cell.column);
+                            let failure = |error: String| {
+                                format!(
+                                    "scan_batches: {sheet}!{}: {error}",
+                                    cell_reference(cell.row, cell.column)
+                                )
+                            };
+                            let group = shared_formula(&mut shared_formulas, position, formula)
+                                .map_err(failure)?;
                             if selected {
-                                if let Some(row) = &mut current_row {
-                                    row.insert(value.0, value.1);
-                                }
+                                formula.expression = group
+                                    .expression_at(position, &worksheets)
+                                    .map_err(failure)?;
+                            }
+                        }
+                        if selected {
+                            let value =
+                                xml_batch_cell(cell, &shared_strings, &date_styles, date_1904)?;
+                            if let Some(row) = &mut current_row {
+                                row.insert(value.0, value.1);
                             }
                         }
                     }
@@ -318,32 +328,19 @@ fn link_batch_cell(link: &str) -> BatchCellData {
 
 fn xml_batch_cell(
     cell: XmlCell,
-    sheet: &str,
     shared_strings: &[String],
     date_styles: &HashMap<usize, bool>,
     date_1904: bool,
-    shared_formulas: &mut HashMap<usize, SharedFormulaXml>,
 ) -> Result<(usize, BatchCellData), String> {
     let cached_value = cell
         .formula
         .as_ref()
         .and_then(|_| (!cell.value.is_empty()).then(|| cell.value.clone()));
     if let Some(formula) = cell.formula {
-        let formula = if formula.kind == "shared" {
-            let position = (cell.row, cell.column);
-            shared_formula(shared_formulas, position, formula)
-                .and_then(|group| group.expression_at(position))
-                .map_err(|error| {
-                    format!(
-                        "scan_batches: {sheet}!{}: {error}",
-                        cell_reference(cell.row, cell.column)
-                    )
-                })?
-        } else if formula.expression.is_empty() {
+        if formula.expression.is_empty() {
             return Err("scan_batches: empty formula".to_owned());
-        } else {
-            formula_expression(formula.expression)
-        };
+        }
+        let formula = formula_expression(formula.expression);
         return Ok((
             cell.column,
             BatchCellData {

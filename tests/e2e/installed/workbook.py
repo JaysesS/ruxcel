@@ -837,9 +837,67 @@ def test_shared_formula_reads_only_sheet_data_cells(prefixed: bool) -> None:
     assert xml.findtext(".//{*}cfRule/{*}f") == "A1>0"
 
 
+def test_scan_batches_ignores_extension_text_in_shared_formula_and_number() -> None:
+    # Arrange
+    shared = _shared_formula_pair("=LOG10(C1)", "A2")
+    extension = (
+        '<extLst><ext uri="{12345678-ABCD-EF01-2345-6789ABCD1234}" xmlns:other="urn:other">'
+        "<other:t>9</other:t></ext></extLst>"
+    )
+    data = _replace_sheet_xml(
+        shared,
+        lambda xml: xml.replace(
+            "<v>0</v></c>",
+            f'<v>0</v>{extension}</c><c r="B1"><v>7</v>{extension}</c>',
+            1,
+        ),
+    )
+    config = ruxcel.BatchConfig(end_column="B")
+
+    # Act
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        rows = next(batches).rows
+
+    # Assert
+    assert rows[0][0].formula == "=LOG10(C1)"
+    assert rows[0][0].cached_value == "0"
+    assert rows[0][1].number == 7
+    assert rows[1][0].formula == "=LOG10(C2)"
+
+
+def test_scan_batches_reads_inline_text_and_runs_without_phonetic_hints() -> None:
+    # Arrange
+    shared = _shared_formula_pair("=LOG10(C1)", "A2")
+    row = (
+        '<row r="3"><c r="A3" t="inlineStr"><is><t>東京</t><rPh sb="0" eb="2">'
+        '<s:t xmlns:s="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "とうきょう</s:t>"
+        '</rPh><phoneticPr fontId="0"/></is></c>'
+        '<c r="B3" t="inlineStr"><is><r><t>東</t></r><r><t>京</t></r></is></c></row>'
+    )
+    data = _replace_sheet_xml(
+        shared, lambda xml: xml.replace("</sheetData>", f"{row}</sheetData>")
+    )
+    config = ruxcel.BatchConfig(start_row=3, end_column="B")
+
+    # Act
+    original = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        streamed = [cell.value for cell in next(batches).rows[0]]
+
+    # Assert
+    assert [original.cell(address).value for address in ("A3", "B3")] == ["東京", "東京"]
+    assert streamed == ["東京", "東京"]
+
+
 @pytest.mark.parametrize(
     ("anchor", "address", "expected"),
     [
+        ("=SUM(C1:Report!D7)", "A2", "=SUM(C2:Report!D8)"),
+        ("=SUM(C1:'Report'!D7)", "A2", "=SUM(C2:'Report'!D8)"),
+        ("=SUM([book.xlsx]Q1:Q2!B1)", "A2", "=SUM([book.xlsx]Q1:Q2!B2)"),
+        ("=SUM('Q1:Q2'!B1)", "A2", "=SUM('Q1:Q2'!B2)"),
+        ("= LOG10(B1) ", "A2", "= LOG10(B2) "),
         ("=A999999999999999999999999+B1", "A2", "=A999999999999999999999999+B2"),
         ("=SUM(3:$5)+SUM($D:F)", "A2", "=SUM(4:$5)+SUM($D:F)"),
         ("=SUM($3:5)+SUM(d:$F)", "B1", "=SUM($3:5)+SUM(e:$F)"),
@@ -906,6 +964,7 @@ def test_shared_formula_rejects_shift_outside_worksheet(anchor: str, address: st
         ('ref="A1:A2"', 'ref="A1"', "A2"),
         ('ref="A1:A2"', 'ref="A2"', "A1"),
         ("B1</f>", "</f>", "A1"),
+        ("B1</f>", "   </f>", "A1"),
         ('si="0"/>', 'si="0" ref="A2">B2</f>', "A2"),
     ],
     ids=[
@@ -916,6 +975,7 @@ def test_shared_formula_rejects_shift_outside_worksheet(anchor: str, address: st
         "follower-outside-range",
         "anchor-outside-range",
         "empty-anchor",
+        "whitespace-anchor",
         "duplicate-anchor",
     ],
 )
@@ -923,10 +983,32 @@ def test_shared_formula_rejects_invalid_groups(before: str, after: str, address:
     # Arrange
     shared = _shared_formula_pair("=B1", "A2")
     data = _replace_sheet_xml(shared, lambda xml: xml.replace(before, after))
-    config = ruxcel.BatchConfig(end_column="A")
-    failure = rf"Report!{address}.*shared"
 
     # Act / Assert
+    _assert_invalid_shared_formula(data, address)
+
+
+@pytest.mark.parametrize("address", ["A2", "B1"])
+def test_shared_formula_rejects_follower_before_anchor(address: str) -> None:
+    # Arrange
+    shared = _shared_formula_pair("=LOG10(C1)", address)
+    follower = '<f t="shared" si="0"/>'
+    anchor = f'<f t="shared" ref="A1:{address}" si="0">'
+    data = _replace_sheet_xml(
+        shared,
+        lambda xml: xml.replace(follower, f"{anchor}LOG10(C2)</f>").replace(
+            f"{anchor}LOG10(C1)</f>", follower
+        ),
+    )
+
+    # Act / Assert
+    _assert_invalid_shared_formula(data, "A1", column=address[0])
+
+
+def _assert_invalid_shared_formula(data: bytes, address: str, column: str = "A") -> None:
+    config = ruxcel.BatchConfig(start_column=column, end_column=column)
+    failure = rf"Report!{address}.*shared"
+
     with pytest.raises(OSError, match=rf"open_read.*{failure}"):
         ruxcel.Workbook.open_read_bytes(data)
     with pytest.raises(OSError, match=rf"open_edit.*{failure}"):

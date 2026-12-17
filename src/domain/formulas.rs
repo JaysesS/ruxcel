@@ -129,6 +129,7 @@ struct Coordinate {
     value: usize,
 }
 
+#[derive(Clone, Copy)]
 enum ReferenceUse<'a> {
     Template(&'a str),
     InsertRows,
@@ -150,7 +151,7 @@ fn next_reference<'a>(
         *cursor += rest.chars().next().unwrap().len_utf8();
         let name_start = index == 0 || !is_name_byte(bytes[index - 1]);
         let qualifier = if name_start {
-            worksheet_prefix(rest, worksheets)
+            worksheet_prefix(rest, worksheets, usage)
         } else {
             None
         };
@@ -220,8 +221,8 @@ fn next_reference<'a>(
                     continue;
                 }
                 let last = if let Some(after_colon) = suffix.strip_prefix(':') {
-                    let last =
-                        range_endpoint(after_colon, first_sheet, worksheets).and_then(|endpoint| {
+                    let last = range_endpoint(after_colon, first_sheet, worksheets, usage)
+                        .and_then(|endpoint| {
                             a1_reference(bytes, formula.len() - endpoint.len())
                                 .ok_or_else(|| DomainError::new("insert_rows: invalid A1 range"))
                         });
@@ -239,7 +240,7 @@ fn next_reference<'a>(
                     rows: ReferenceRows::Cells { first, last },
                 }));
             }
-            if let Some((rows, end)) = whole_range(formula, index, first_sheet, worksheets) {
+            if let Some((rows, end)) = whole_range(formula, index, first_sheet, worksheets, usage) {
                 *cursor = end;
                 return Ok(Some(A1Reference { sheet, rows }));
             }
@@ -264,6 +265,7 @@ fn whole_range(
     start: usize,
     sheet: Option<&str>,
     worksheets: &[String],
+    usage: ReferenceUse<'_>,
 ) -> Option<(ReferenceRows, usize)> {
     fn axis(text: &str) -> (&str, &str) {
         let text = text.strip_prefix('$').unwrap_or(text);
@@ -271,8 +273,13 @@ fn whole_range(
     }
 
     let (first, suffix) = axis(&formula[start..]);
-    let endpoint =
-        range_endpoint(suffix.trim_start().strip_prefix(':')?, sheet, worksheets).ok()?;
+    let endpoint = range_endpoint(
+        suffix.trim_start().strip_prefix(':')?,
+        sheet,
+        worksheets,
+        usage,
+    )
+    .ok()?;
     let (last, tail) = axis(endpoint);
     if first.is_empty()
         || last.is_empty()
@@ -308,9 +315,10 @@ fn range_endpoint<'a>(
     after_colon: &'a str,
     sheet: Option<&str>,
     worksheets: &[String],
+    usage: ReferenceUse<'_>,
 ) -> Result<&'a str, DomainError> {
     let endpoint = after_colon.trim_start();
-    if let Some((prefix, last_sheet)) = worksheet_prefix(endpoint, worksheets) {
+    if let Some((prefix, last_sheet)) = worksheet_prefix(endpoint, worksheets, usage) {
         if sheet != Some(last_sheet) {
             return Err(DomainError::new("insert_rows: unsupported 3D range"));
         }
@@ -380,6 +388,7 @@ pub fn translate_relative(
     formula: &str,
     row_delta: isize,
     column_delta: isize,
+    worksheets: &[String],
 ) -> Result<String, DomainError> {
     let mut output = String::with_capacity(formula.len());
     let mut copied = 0;
@@ -414,7 +423,7 @@ pub fn translate_relative(
     while index < formula.len() {
         // Reading shared formulas does not require the stricter insert_rows validation.
         let Ok(Some(reference)) =
-            next_reference(formula, &mut index, &[], &[], ReferenceUse::Shared)
+            next_reference(formula, &mut index, worksheets, &[], ReferenceUse::Shared)
         else {
             continue;
         };
@@ -463,7 +472,11 @@ fn column_letters(mut column: usize, lowercase: bool) -> String {
     letters
 }
 
-fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&'a str, &'a str)> {
+fn worksheet_prefix<'a>(
+    formula: &'a str,
+    worksheets: &'a [String],
+    usage: ReferenceUse<'_>,
+) -> Option<(&'a str, &'a str)> {
     let tail = if let Some(mut quoted) = formula.strip_prefix('\'') {
         loop {
             let (_, rest) = quoted.split_once('\'')?;
@@ -483,11 +496,20 @@ fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&
             return None;
         }
         let tail = &plain[length..];
-        // Shared formulas can copy Q1:Q2!B1 without resolving or renaming either sheet.
-        // insert_rows still rejects 3D references.
-        if let Some(last) = tail.strip_prefix(':').filter(|_| worksheets.is_empty()) {
+        // C1:Report!D7 is a cell range unless C1 and Report both name sheets.
+        // External books have their own sheet registry.
+        if let Some(last) = tail
+            .strip_prefix(':')
+            .filter(|_| matches!(usage, ReferenceUse::Shared))
+        {
             let end = last.bytes().take_while(|&byte| is_name_byte(byte)).count();
-            if end == 0 {
+            if end == 0 || !last[end..].starts_with('!') {
+                return None;
+            }
+            if !formula.starts_with('[')
+                && (resolve_worksheet(&plain[..length], worksheets).is_none()
+                    || resolve_worksheet(&last[..end], worksheets).is_none())
+            {
                 return None;
             }
             &last[end..]
@@ -499,11 +521,13 @@ fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&
     let end = formula.len() - tail.len();
     let prefix = &formula[..=end];
     let raw = &formula[..end];
-    // Shared formulas only need the qualifier's extent, even in a streaming reader
-    // with no sheet registry. External qualifiers cannot match a local Worksheet.
-    if worksheets.is_empty() || (raw.contains('[') && raw.contains(']')) {
+    if matches!(usage, ReferenceUse::Shared) || (raw.contains('[') && raw.contains(']')) {
         return Some((prefix, raw));
     }
+    Some((prefix, resolve_worksheet(raw, worksheets)?))
+}
+
+fn resolve_worksheet<'a>(raw: &'a str, worksheets: &'a [String]) -> Option<&'a str> {
     let unquoted;
     let name = if raw.starts_with('\'') {
         unquoted = raw[1..raw.len() - 1].replace("''", "'");
@@ -520,7 +544,7 @@ fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&
                 .find(|worksheet| worksheet.eq_ignore_ascii_case(name))
         })
     {
-        return Some((prefix, worksheet.as_str()));
+        return Some(worksheet.as_str());
     }
     let mut matches = worksheets
         .iter()
@@ -532,7 +556,7 @@ fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&
     } else {
         raw
     };
-    Some((prefix, sheet))
+    Some(sheet)
 }
 
 fn a1_reference(bytes: &[u8], start: usize) -> Option<CellReference> {
@@ -620,22 +644,22 @@ mod tests {
     #[test]
     fn translates_shared_formula_with_utf8_sheet_name() {
         assert_eq!(
-            translate_relative(r#"='Лист'!B1+"текст A1"+$C$2"#, 0, 1).unwrap(),
+            translate_relative(r#"='Лист'!B1+"текст A1"+$C$2"#, 0, 1, &["Лист".into()]).unwrap(),
             r#"='Лист'!C1+"текст A1"+$C$2"#
         );
-        assert_eq!(translate_relative("=A1+$B2", 1, 1).unwrap(), "=B2+$B3");
+        assert_eq!(translate_relative("=A1+$B2", 1, 1, &[]).unwrap(), "=B2+$B3");
     }
 
     #[test]
     fn shared_references_check_signed_offsets_before_rewriting() {
         assert_eq!(
-            translate_relative("=B2+$A$1+SUM(2:$4)+SUM(b:$D)", -1, -1).unwrap(),
+            translate_relative("=B2+$A$1+SUM(2:$4)+SUM(b:$D)", -1, -1, &[]).unwrap(),
             "=A1+$A$1+SUM(1:$4)+SUM(a:$D)"
         );
-        assert!(translate_relative("=A1", -1, 0).is_err());
-        assert!(translate_relative("=A1", 0, -1).is_err());
-        assert!(translate_relative("=A2", isize::MAX, 0).is_err());
-        assert!(translate_relative("=B2", 0, isize::MIN).is_err());
+        assert!(translate_relative("=A1", -1, 0, &[]).is_err());
+        assert!(translate_relative("=A1", 0, -1, &[]).is_err());
+        assert!(translate_relative("=A2", isize::MAX, 0, &[]).is_err());
+        assert!(translate_relative("=B2", 0, isize::MIN, &[]).is_err());
     }
 
     #[test]

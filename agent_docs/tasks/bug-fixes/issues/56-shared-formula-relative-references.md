@@ -78,3 +78,30 @@ shared Formula проверена сохранность правила conditio
 дала 148 passed и тот же известный отказ 40/41. Повторные проверки Rust
 дали 8 и 2 passed. Прошли cargo fmt для domain и adapters, Ruff для
 `tests/e2e/installed/workbook.py` и mypy для `scripts/*.py`.
+
+### Проверка замечаний к `059bbf2`
+
+Для shared Formula оба пути чтения проверяют имена локальных листов
+при распознавании 3D-ссылок. В книге с единственным листом Report при
+сдвиге вниз `C1:Report!D7` теперь даёт `C2:Report!D8`. Прежде первая
+координата оставалась `C1`. Проверены также кавычки, реальные листы Q1
+и Q2, квалификаторы внешней книги и XML после замены anchor.
+
+Поддерживаемый порядок в Ruxcel требует, чтобы первым участником каждого
+`si` на листе был anchor с `ref` и непустым выражением. Пробельное
+выражение отклоняется. Оба reader сообщают адрес follower, встретившегося
+до anchor, даже если его столбец вне выборки `scan_batches`. Пропуски
+среди участников остаются допустимыми.
+
+В `scan_batches` текст inline string читается из `c/is/t` и `c/is/r/t`.
+Фонетические подсказки больше не добавляются к `東京`. Вложенный
+`other:t` в расширении ячейки больше не превращает cache `0` в `09`
+и число 7 в 79. Отдельное ограничение сохраняется при наличии `extLst`
+внутри `c` — calamine отклоняет такой вход с OSError
+`Expecting 'v, f, or is' node` в `open_read_bytes` и `open_edit_bytes`.
+
+После пересборки `-k 'shared_formula or phonetic_hints'` — 34 passed.
+Расширенная выборка с `scan_batches` выше дала 158 passed и прежний
+отказ 40/41. Rust — 8 domain, 2 adapters и 1 тест
+`cargo test --lib --locked --offline expands_shared_formula_references`
+прошли. Проверены cargo fmt, Ruff и mypy для `scripts/*.py`.
