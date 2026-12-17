@@ -5921,10 +5921,26 @@ def test_edit_preserves_source_shared_strings() -> None:
         '<c r="C2" t="s"><v>1</v></c>',
         '<c r="C2" t="s"><v>-1</v></c>',
         '<c r="C2" t="s"><f>A1</f><v>9</v></c>',
+        '<c r="C2" t="s"><is><t>0</t></is></c>',
+        '<c r="C2" t="s"><extLst><ext uri="abc"><v>0</v></ext></extLst></c>',
+        '<c r="C2" t="s"><x:v xmlns:x="urn:other">0</x:v></c>',
     ],
-    ids=["self-closing", "missing", "empty", "out-of-range", "negative", "formula"],
+    ids=[
+        "self-closing",
+        "missing",
+        "empty",
+        "out-of-range",
+        "negative",
+        "formula",
+        "inline",
+        "nested",
+        "foreign",
+    ],
 )
-def test_invalid_shared_string_index_rejects_open_and_scan(tmp_path: Path, cell: str) -> None:
+@pytest.mark.parametrize("metadata", [False, True])
+def test_invalid_shared_string_index_rejects_open_and_scan(
+    tmp_path: Path, cell: str, metadata: bool
+) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write("C2", text="only")
@@ -5933,7 +5949,7 @@ def test_invalid_shared_string_index_rejects_open_and_scan(tmp_path: Path, cell:
     )
     path = tmp_path / "report.xlsx"
     path.write_bytes(data)
-    config = ruxcel.BatchConfig(end_column="C")
+    config = ruxcel.BatchConfig(end_column="C", metadata=metadata)
 
     # Act / Assert
     with pytest.raises(OSError, match=r"^open_read: .*Report!C2.*shared string index"):
@@ -5951,6 +5967,34 @@ def test_invalid_shared_string_index_rejects_open_and_scan(tmp_path: Path, cell:
         ):
             next(batches)
     assert path.read_bytes() == data
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        "<sst><si/><si><t>second</t></si>",
+        "<sst><si><t><![CDATA[A]]>&foo;</t></si></sst>",
+        "<sst><si><t><![CDATA[A]]></t><rPh><t>&foo;</t></rPh></si></sst>",
+    ],
+    ids=["unclosed", "undefined-entity", "undefined-phonetic-entity"],
+)
+def test_invalid_shared_strings_xml_rejected_before_edit(xml: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text="first")
+    data = _replace_zip_part(workbook.to_bytes(), "xl/sharedStrings.xml", lambda _: xml)
+    config = ruxcel.BatchConfig(end_column="A")
+
+    # Act / Assert
+    with pytest.raises(OSError, match="open_edit: .*sharedStrings"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with pytest.raises(OSError, match="open_read: .*sharedStrings"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with (
+        ruxcel.scan_batches(data, sheet="Report", config=config) as batches,
+        pytest.raises(ValueError, match="sharedStrings"),
+    ):
+        next(batches)
 
 
 def test_missing_shared_strings_part_rejects_referenced_index() -> None:
@@ -5973,6 +6017,161 @@ def test_missing_shared_strings_part_rejects_referenced_index() -> None:
         pytest.raises(ValueError, match=r"^scan_batches: .*Report!C2.*shared string index"),
     ):
         next(batches)
+
+
+@pytest.mark.parametrize(
+    ("name", "conflict"),
+    [
+        ("xl/sharedStrings.xml", "xl/sharedstrings.xml"),
+        ("xl/worksheets/sheet1.xml", "xl/worksheets/Sheet1.xml"),
+        ("xl/workbook.xml", "xl/Workbook.xml"),
+        ("xl/_rels/workbook.xml.rels", "xl/_rels/Workbook.xml.rels"),
+    ],
+)
+def test_shared_strings_reject_ambiguous_parts(name: str, conflict: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", text="first")
+    report.write("B1", text="second")
+    package = BytesIO()
+    with ZipFile(BytesIO(workbook.to_bytes())) as source, ZipFile(package, "w") as archive:
+        shadow = source.read(name).replace(b"<si><t>second</t></si>", b"")
+        archive.writestr(conflict, shadow.replace(b"<v>1</v>", b"<v>99</v>"))
+        for part in source.namelist():
+            archive.writestr(part, source.read(part))
+    data = package.getvalue()
+    config = ruxcel.BatchConfig(end_column="B")
+
+    # Act / Assert
+    with pytest.raises(OSError, match="duplicate package part"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match="duplicate package part"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with (
+        ruxcel.scan_batches(data, sheet="Report", config=config) as batches,
+        pytest.raises(ValueError, match="duplicate package part"),
+    ):
+        next(batches)
+
+
+def test_shared_strings_part_name_case_survives_edit() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text="first")
+    package = BytesIO()
+    with ZipFile(BytesIO(workbook.to_bytes())) as source, ZipFile(package, "w") as archive:
+        for part in source.namelist():
+            archive.writestr(
+                part.replace("sharedStrings.xml", "sharedstrings.xml"),
+                source.read(part).replace(b"sharedStrings.xml", b"sharedstrings.xml"),
+            )
+    data = package.getvalue()
+    config = ruxcel.BatchConfig(end_column="A")
+
+    # Act
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+    edit.worksheet("Report").write("B1", number=3)
+    saved = edit.to_bytes()
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        streamed = next(batches).rows[0][0]
+
+    # Assert
+    assert streamed.value == edit.worksheet("Report").cell("A1").value == "first"
+    assert ruxcel.Workbook.open_read_bytes(saved).worksheet("Report").cell("A1").value == "first"
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        assert "xl/sharedstrings.xml" in archive.namelist()
+        assert "xl/sharedStrings.xml" not in archive.namelist()
+
+
+@pytest.mark.parametrize(
+    "index", ["<!--index-->0", "0<!--index-->", "<![CDATA[0]]>", "&#48;", "&#x30;"]
+)
+def test_shared_string_index_uses_xml_character_data(index: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text="first")
+    data = _replace_sheet_xml(
+        workbook.to_bytes(), lambda xml: xml.replace("<v>0</v>", f"<v>{index}</v>")
+    )
+    config = ruxcel.BatchConfig(end_column="A")
+
+    # Act
+    read = ruxcel.Workbook.open_read_bytes(data)
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        streamed = next(batches).rows[0][0]
+    edit.worksheet("Report").write("B1", number=3)
+    saved = edit.to_bytes()
+
+    # Assert
+    assert streamed.value == read.worksheet("Report").cell("A1").value == "first"
+    assert edit.worksheet("Report").cell("A1").value == "first"
+    with ZipFile(BytesIO(saved)) as archive:
+        assert f"<v>{index}</v>".encode() in archive.read("xl/worksheets/sheet1.xml")
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        '<extLst><ext uri="abc"><x:sheetData xmlns:x="urn:other"/></ext></extLst>',
+        (
+            '<extLst><ext uri="abc"><x:c r="C1" t="s" xmlns:x="urn:other">'
+            "<x:v>1</x:v></x:c></ext></extLst>"
+        ),
+        '<x:c r="C1" t="s" xmlns:x="urn:other"><x:v>1</x:v></x:c>',
+    ],
+    ids=["nested-sheet-data", "nested-cell", "foreign-cell"],
+)
+def test_shared_strings_ignore_row_extension(extension: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", text="first")
+    report.write("A2", text="second")
+    data = _replace_sheet_xml(
+        workbook.to_bytes(), lambda xml: xml.replace("</row>", extension + "</row>", 1)
+    )
+    config = ruxcel.BatchConfig(end_column="C")
+
+    # Act
+    read = ruxcel.Workbook.open_read_bytes(data)
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        rows = next(batches).rows
+    edit.worksheet("Report").write("D2", number=3)
+    saved = edit.to_bytes()
+
+    # Assert
+    for book in (read, edit, ruxcel.Workbook.open_read_bytes(saved)):
+        sheet = book.worksheet("Report")
+        assert sheet.cell("A2").value == "second"
+        assert sheet.cell("C1").type is ruxcel.CellType.EMPTY
+    assert rows[1][0].value == "second"
+    assert rows[0][2].type is ruxcel.CellType.EMPTY
+    with ZipFile(BytesIO(saved)) as archive:
+        assert extension.encode() in archive.read("xl/worksheets/sheet1.xml")
+
+
+@pytest.mark.parametrize("value", ["", "<v>9</v>"])
+def test_shared_string_index_validated_after_row_extension(value: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", text="first")
+    report.write("A2", text="second")
+    extension = '<extLst><ext uri="abc"><x:sheetData xmlns:x="urn:other"/></ext></extLst>'
+    data = _replace_sheet_xml(
+        workbook.to_bytes(),
+        lambda xml: xml.replace("</row>", extension + "</row>", 1).replace("<v>1</v>", value),
+    )
+
+    # Act / Assert
+    with pytest.raises(OSError, match="Report!A2.*shared string index"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match="Report!A2.*shared string index"):
+        ruxcel.Workbook.open_edit_bytes(data)
 
 
 def test_shared_strings_ignore_unrelated_worksheet_extension() -> None:

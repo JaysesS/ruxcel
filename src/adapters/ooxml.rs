@@ -1213,6 +1213,24 @@ struct SheetDataPath {
 }
 
 impl SheetDataPath {
+    // Calamine recognizes these local names even within unrelated extensions.
+    // Only the worksheet/sheetData/row/c path contributes cell values.
+    fn skip_element<R: std::io::BufRead>(
+        &self,
+        reader: &NsReader<R>,
+        tag: &BytesStart<'_>,
+        shared_string: bool,
+    ) -> bool {
+        match (self.matched, self.depth, tag.local_name().as_ref()) {
+            (4, 4, b"is") if shared_string => true,
+            (1, 1, b"sheetData") | (2, 2, b"row") | (3, 3, b"c") | (4, 4, b"v" | b"f" | b"is") => {
+                !matches_namespace(reader, tag, SPREADSHEET_NAMESPACES)
+            }
+            (_, _, b"sheetData") | (2, 2, _) | (3, 3, _) | (4, 4, _) => true,
+            _ => false,
+        }
+    }
+
     fn includes(&mut self, event: &Event<'_>) -> bool {
         const PATH: [&[u8]; 6] = [b"worksheet", b"sheetData", b"row", b"c", b"is", b"r"];
         match event {
@@ -1668,6 +1686,7 @@ pub fn workbook_date_1904(bytes: &[u8]) -> Result<bool, String> {
 struct WorkbookSheets {
     names: Vec<String>,
     parts: Vec<String>,
+    shared_strings_part: Option<String>,
     sheet_ids: HashSet<u32>,
     strict: bool,
     date_1904: bool,
@@ -1752,6 +1771,18 @@ fn workbook_sheets<R: Read + std::io::Seek>(
 ) -> Result<WorkbookSheets, String> {
     let mut reader = NsReader::from_str(xml);
     let mut sheets = WorkbookSheets::default();
+    // Calamine locates ZIP entries case-insensitively. A second spelling
+    // would let it read a different part from the one we validated.
+    let mut parts = HashSet::new();
+    for part in archive.file_names() {
+        if !parts.insert(part.to_ascii_lowercase()) {
+            return Err(format!("duplicate package part: {part}"));
+        }
+        if part.eq_ignore_ascii_case(SHARED_STRINGS_PART) {
+            sheets.shared_strings_part = Some(part.to_owned());
+            sheets.needs_aliases |= part != SHARED_STRINGS_PART;
+        }
+    }
     let targets = workbook_targets(
         &zip_text(archive, "xl/_rels/workbook.xml.rels")?,
         &mut sheets,
@@ -3080,23 +3111,36 @@ struct SharedStrings {
 
 fn read_shared_strings<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
+    part: Option<&str>,
 ) -> Result<SharedStrings, String> {
     let mut table = SharedStrings::default();
-    if !archive.file_names().any(|name| name == SHARED_STRINGS_PART) {
+    let Some(part) = part else {
         return Ok(table);
-    }
-    let xml = zip_text(archive, SHARED_STRINGS_PART)?;
+    };
+    let xml = zip_text(archive, part)?;
     let mut reader = NsReader::from_str(&xml);
     reader.config_mut().expand_empty_elements = true;
     let mut value = String::new();
     let mut depth = 0;
+    let mut ignored_depth = 0;
+    let mut root_seen = false;
     let mut in_text = false;
     loop {
         match reader.read_event().map_err(|error| error.to_string())? {
+            // Ignore phonetic hints and extensions as values, but still check
+            // their XML text because edits preserve the original part.
+            Event::Start(_) if ignored_depth != 0 => ignored_depth += 1,
+            Event::End(_) if ignored_depth != 0 => ignored_depth -= 1,
             Event::Start(tag) => {
-                // Only si/t and si/r/t contribute text. Skip phonetic hints and extensions.
                 let name = tag.local_name();
-                if matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES)
+                let spreadsheet = matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES);
+                if depth == 0 {
+                    if root_seen || !spreadsheet || name.as_ref() != b"sst" {
+                        return Err("invalid sharedStrings root".to_owned());
+                    }
+                    root_seen = true;
+                }
+                if spreadsheet
                     && matches!(
                         (depth, name.as_ref()),
                         (0, b"sst") | (1, b"si") | (2, b"r") | (2 | 3, b"t")
@@ -3108,15 +3152,20 @@ fn read_shared_strings<R: Read + std::io::Seek>(
                     in_text = name.as_ref() == b"t";
                 } else {
                     table.needs_normalization = true;
-                    reader
-                        .read_to_end(tag.name())
-                        .map_err(|error| error.to_string())?;
+                    ignored_depth = 1;
                 }
             }
-            Event::Text(event) if in_text => {
-                value.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())))
+            Event::Text(event) => {
+                let text = event
+                    .unescape()
+                    .map_err(|error| format!("sharedStrings: {error}"))?;
+                if in_text && ignored_depth == 0 {
+                    value.push_str(&text);
+                } else if depth == 0 && !text.trim().is_empty() {
+                    return Err("invalid text outside sharedStrings".to_owned());
+                }
             }
-            Event::CData(event) if in_text => {
+            Event::CData(event) if in_text && ignored_depth == 0 => {
                 table.needs_normalization = true;
                 value.push_str(&String::from_utf8_lossy(event.as_ref()))
             }
@@ -3128,7 +3177,8 @@ fn read_shared_strings<R: Read + std::io::Seek>(
                     table.values.push(std::mem::take(&mut value));
                 }
             }
-            Event::Eof => return Ok(table),
+            Event::Eof if root_seen && depth == 0 => return Ok(table),
+            Event::Eof => return Err("incomplete sharedStrings root".to_owned()),
             _ => {}
         }
     }
@@ -3144,35 +3194,79 @@ fn shared_string_index(value: &str, count: usize) -> Result<usize, &'static str>
     Ok(index)
 }
 
-// Calamine indexes the table directly for every c it sees inside sheetData,
-// even below an extension. Validate before handing it the worksheet.
-fn validate_shared_string_indices(xml: &str, sheet: &str, count: usize) -> Result<(), String> {
-    let mut reader = XmlReader::from_str(xml);
+fn read_shared_index(
+    reader: &mut NsReader<&[u8]>,
+    count: usize,
+) -> Result<(usize, String), String> {
+    let mut text = String::new();
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Text(event) => {
+                text.push_str(&event.unescape().map_err(|error| error.to_string())?)
+            }
+            Event::CData(event) => text.push_str(&String::from_utf8_lossy(event.as_ref())),
+            Event::Comment(_) | Event::PI(_) => {}
+            Event::End(_) => {
+                shared_string_index(&text, count)?;
+                return Ok((start, text));
+            }
+            _ => return Err("invalid shared string index".to_owned()),
+        }
+    }
+}
+
+// Calamine indexes the table directly and ignores CDATA in v. Exclude
+// extensions and rewrite non-literal indices only in the reader's copy.
+fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<String>, String> {
+    // quick-xml reports offsets after the BOM.
+    let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
+    let mut reader = NsReader::from_str(xml);
     reader.config_mut().expand_empty_elements = true;
-    let mut in_data = false;
-    let mut shared_cell = None;
+    let mut output = String::new();
+    let mut copied = 0;
+    let mut path = SheetDataPath::default();
+    let mut shared_cell: Option<BytesStart<'_>> = None;
     let mut has_index = false;
     loop {
-        match reader.read_event().map_err(|error| error.to_string())? {
-            Event::Start(tag) if tag.local_name().as_ref() == b"sheetData" => in_data = true,
-            Event::End(tag) if tag.local_name().as_ref() == b"sheetData" => return Ok(()),
-            Event::Start(tag) if in_data && tag.local_name().as_ref() == b"c" => {
-                if event_attribute(&tag, b"t").as_deref() == Some("s") {
-                    shared_cell = Some(tag);
-                    has_index = false;
-                }
+        let start = reader.buffer_position() as usize;
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        if let Event::Start(tag) = &event {
+            if path.skip_element(&reader, tag, shared_cell.is_some()) {
+                reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+                output.push_str(&xml[copied..start]);
+                copied = reader.buffer_position() as usize;
+                continue;
             }
-            Event::Start(tag) if tag.local_name().as_ref() == b"v" => {
-                if let Some(cell) = &shared_cell {
-                    let value = reader
-                        .read_text(tag.name())
-                        .map_err(|error| error.to_string())?;
-                    shared_string_index(&xml_unescape(&value), count).map_err(|error| {
+            if let Some(cell) = &shared_cell {
+                if path.depth == 4 && tag.local_name().as_ref() == b"v" {
+                    let start = reader.buffer_position() as usize;
+                    let (end, text) = read_shared_index(&mut reader, count).map_err(|error| {
                         let address = event_attribute(cell, b"r").unwrap_or_default();
                         format!("{sheet}!{address}: {error}")
                     })?;
+                    if xml[start..end] != text {
+                        output.push_str(&xml[copied..start]);
+                        output.push_str(&text);
+                        copied = end;
+                    }
                     has_index = true;
+                    continue;
                 }
+            }
+        }
+        if !path.includes(&event) {
+            continue;
+        }
+        match event {
+            Event::Start(tag)
+                if tag.local_name().as_ref() == b"c"
+                    && event_attribute(&tag, b"t").as_deref() == Some("s") =>
+            {
+                shared_cell = Some(tag);
+                has_index = false;
             }
             Event::End(tag) if tag.local_name().as_ref() == b"c" => {
                 if let Some(cell) = shared_cell.take().filter(|_| !has_index) {
@@ -3180,10 +3274,15 @@ fn validate_shared_string_indices(xml: &str, sheet: &str, count: usize) -> Resul
                     return Err(format!("{sheet}!{address}: missing shared string index"));
                 }
             }
-            Event::Eof => return Ok(()),
+            Event::Eof => break,
             _ => {}
         }
     }
+    if copied == 0 {
+        return Ok(None);
+    }
+    output.push_str(&xml[copied..]);
+    Ok(Some(output))
 }
 
 // Calamine infers the sheet type from its ZIP directory. Give it conventional
@@ -3192,6 +3291,7 @@ fn calamine_package(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     sheets: &WorkbookSheets,
     shared_strings: &[String],
+    normalized_sheets: &HashMap<usize, String>,
 ) -> zip::result::ZipResult<Vec<u8>> {
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     if archive.file_names().any(|name| name == "xl/styles.xml") {
@@ -3215,10 +3315,13 @@ fn calamine_package(
     );
     for (index, (name, part)) in sheets.names.iter().zip(&sheets.parts).enumerate() {
         let id = index + 1;
-        output.raw_copy_file_rename(
-            archive.by_name(part)?,
-            format!("xl/worksheets/sheet{id}.xml"),
-        )?;
+        let alias = format!("xl/worksheets/sheet{id}.xml");
+        if let Some(xml) = normalized_sheets.get(&index) {
+            output.start_file(alias, SimpleFileOptions::default())?;
+            output.write_all(xml.as_bytes())?;
+        } else {
+            output.raw_copy_file_rename(archive.by_name(part)?, alias)?;
+        }
         workbook.push_str(&format!(
             r#"<sheet name="{}" sheetId="{id}" r:id="rId{id}"/>"#,
             xml_escape_attribute(name)
@@ -3241,12 +3344,27 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
     let sheets = workbook_sheets(&mut archive, &workbook_xml)?;
     let date_1904 = sheets.date_1904;
-    let shared_strings = read_shared_strings(&mut archive)?;
+    let shared_strings = read_shared_strings(&mut archive, sheets.shared_strings_part.as_deref())?;
     let string_count = shared_strings.values.len();
+    let mut normalized_sheets = HashMap::new();
+    for (index, (name, part)) in sheets.names.iter().zip(&sheets.parts).enumerate() {
+        let xml = zip_text(&mut archive, part)?;
+        if let Some(checked) = calamine_worksheet(&xml, name, string_count)? {
+            normalized_sheets.insert(index, checked);
+        }
+    }
     let aliases;
-    let source = if sheets.needs_aliases || shared_strings.needs_normalization {
-        aliases = calamine_package(&mut archive, &sheets, &shared_strings.values)
-            .map_err(|error| error.to_string())?;
+    let source = if sheets.needs_aliases
+        || shared_strings.needs_normalization
+        || !normalized_sheets.is_empty()
+    {
+        aliases = calamine_package(
+            &mut archive,
+            &sheets,
+            &shared_strings.values,
+            &normalized_sheets,
+        )
+        .map_err(|error| error.to_string())?;
         aliases.as_slice()
     } else {
         bytes
@@ -3267,8 +3385,6 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     let mut unmapped_cells = HashMap::new();
     let mut grouped_links = HashMap::new();
     for (worksheet, name) in worksheets.iter().enumerate() {
-        let xml = zip_text(&mut archive, &parts[worksheet])?;
-        validate_shared_string_indices(&xml, name, string_count)?;
         let range = workbook
             .worksheet_range(name)
             .map_err(|error| String::from(error.to_string()))?;
@@ -3314,6 +3430,10 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             }
         }
 
+        let xml = match normalized_sheets.remove(&worksheet) {
+            Some(xml) => xml,
+            None => zip_text(&mut archive, &parts[worksheet])?,
+        };
         let has_shared = read_formula_caches(&xml, worksheet, &mut formula_caches, |position| {
             if !values.contains_key(&position) {
                 unmapped_cells.insert(position, position.1);

@@ -29,6 +29,12 @@ Blocked by: 63
 пустой текст. Ячейки `t="s"` без `v` молча становились пустыми, индекс,
 равный длине таблицы, вызывал panic.
 
+После ревью `aebd3d0` на сборке `5632740` воспроизведены panic при
+конфликте регистра имён частей, чтение индекса из `is/t` вместо `v` в
+потоке, отказ для CDATA и комментариев в индексе, потеря строки и
+появление посторонней ячейки из расширения. Нормализация позволяла
+сохранить повреждённый XML с незакрытым `sst` или неизвестной сущностью.
+
 ## Answer
 
 Адаптеры чтения используют общий разбор `xl/sharedStrings.xml`. Каждому
@@ -47,8 +53,16 @@ metadata, отсутствие таблицы, сохранность файла
 исходной части sharedStrings при сохранении без правок, после правки
 соседней ячейки и при повторном сохранении. ZIP/XML проверены независимо.
 
-- После `bash target/ruxcel-rebuild.sh` прошли 98 тестов
-  `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'shared_string or link_round_trip or shared_formula or scan_batches or worksheet_relationship or absolute_worksheet'`.
+После ревью оба пути отклоняют конфликтующие имена ZIP без учёта
+ASCII-регистра и находят единственную часть sharedStrings в её фактическом
+написании. Проверяется завершённость `sst` и корректность XML-сущностей
+в тексте, включая фонетические подсказки. Источник индекса — прямой `v`
+в ячейке SpreadsheetML. Для calamine в служебной копии листа удаляются
+мешающие расширения, а индексы с CDATA, комментариями и XML-сущностями
+записываются цифрами. Патчер сохраняет исходные формы записи и расширения.
+
+- После `bash target/ruxcel-rebuild.sh` прошли 180 тестов
+  `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'shared_string or scan_batches or shared_formula or worksheet_relationship or add_worksheet or link_round_trip or absolute_worksheet'`.
 - Прошли 20 тестов `cargo test --manifest-path src/adapters/Cargo.toml --offline --locked`,
   `cargo fmt -- --check` для корня и adapters, `cargo clippy --locked --offline --all-targets -- -D warnings`
   и `ruff-check` для изменённого Python-файла.

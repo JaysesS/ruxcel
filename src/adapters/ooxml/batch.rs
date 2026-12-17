@@ -45,7 +45,8 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let date_1904 = sheets.date_1904;
     let sheet_part = sheets.part(sheet)?;
     let worksheets = sheets.names;
-    let shared_strings = read_shared_strings(&mut archive)?.values;
+    let shared_strings =
+        read_shared_strings(&mut archive, sheets.shared_strings_part.as_deref())?.values;
     let date_styles = read_date_styles(&mut archive)?;
     let links = if metadata {
         read_links_part(
@@ -66,7 +67,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let mut buffer = Vec::new();
     let mut row_number: usize = 0;
     let mut current_row = None;
-    let mut current_cell = None;
+    let mut current_cell: Option<XmlCell> = None;
     let mut text_target = None;
     let mut shared_formulas = HashMap::new();
     let mut rows = Vec::new();
@@ -107,6 +108,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
             Ok(())
         };
     let mut path = SheetDataPath::default();
+    let mut skipped = Vec::new();
     let mut root_seen = false;
     loop {
         if closed.load(Ordering::Relaxed) {
@@ -117,6 +119,18 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
             .map_err(|error| error.to_string())?;
         if !root_seen {
             root_seen = worksheet_root(&reader, &event, &sheet_part)?;
+        }
+        if let Event::Start(tag) | Event::Empty(tag) = &event {
+            let shared = current_cell.as_ref().and_then(|cell| cell.kind.as_deref()) == Some("s");
+            if path.skip_element(&reader, tag, shared) {
+                if matches!(event, Event::Start(_)) {
+                    reader
+                        .read_to_end_into(tag.name(), &mut skipped)
+                        .map_err(|error| error.to_string())?;
+                }
+                buffer.clear();
+                continue;
+            }
         }
         if !path.includes(&event) {
             buffer.clear();
