@@ -3571,26 +3571,23 @@ impl Worksheet {
             None
         };
         let value = match alias.as_str() {
-            "text" if value.is_none() => CellValue::Blank,
+            "text" | "number" | "money" | "percent" | "boolean" | "date" | "datetime" | "time"
+            | "formula" | "link" | "error"
+                if is_missing_scalar(&value)? =>
+            {
+                CellValue::Blank
+            }
             "text" => CellValue::Text(value.extract::<String>()?),
-            "number" if value.is_none() => CellValue::Blank,
-            "number" => CellValue::Number(number_from_python(&value)?),
-            "money" => CellValue::Number(number_from_python(&value)?),
-            "percent" => CellValue::Number(number_from_python(&value)?),
-            "boolean" if value.is_none() => CellValue::Blank,
+            "number" | "money" | "percent" => CellValue::Number(number_from_python(&value)?),
             "boolean" => CellValue::Boolean(value.extract::<bool>()?),
-            "blank" if value.extract::<bool>()? => CellValue::Blank,
+            "blank" if value.is(PyBool::new(value.py(), true)) => CellValue::Blank,
             "blank" => return Err(PyTypeError::new_err("write: blank must be True")),
-            "date" if value.is_none() => CellValue::Blank,
             "date" => CellValue::Date(date_from_python(&value)?),
-            "datetime" if value.is_none() => CellValue::Blank,
             "datetime" => CellValue::DateTime(datetime_from_python_in_timezone(
                 &value,
                 &defaults.timezone,
             )?),
-            "time" if value.is_none() => CellValue::Blank,
             "time" => CellValue::Number(time_from_python(&value)?),
-            "formula" if value.is_none() => CellValue::Blank,
             "formula" => {
                 if let Some(formula) = &formula {
                     CellValue::Formula(formula.expression.clone())
@@ -3598,9 +3595,7 @@ impl Worksheet {
                     CellValue::Formula(value.extract::<String>()?)
                 }
             }
-            "link" if value.is_none() => CellValue::Blank,
             "link" => CellValue::Link(link_from_python(&value)?),
-            "error" if value.is_none() => CellValue::Blank,
             "error" => CellValue::Error(error_from_python(&value)?),
             _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
         };
@@ -4052,8 +4047,25 @@ fn batch_cell_value_from_python(
     Ok((cell_value_from_python(value, timezone)?, None))
 }
 
-fn cell_value_from_python(value: &Bound<'_, PyAny>, timezone: &str) -> PyResult<CellValue> {
+fn is_missing_scalar(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     if value.is_none() {
+        return Ok(true);
+    }
+    // Both sentinels are singletons. Do not import an optional dependency to test identity.
+    let modules = PyModule::import(value.py(), "sys")?.getattr("modules")?;
+    let Some(pandas) = modules.cast::<PyDict>()?.get_item("pandas")? else {
+        return Ok(false);
+    };
+    let Ok(pandas) = pandas.cast::<PyModule>() else {
+        return Ok(false);
+    };
+    let exports = pandas.dict();
+    Ok(exports.get_item("NA")?.is_some_and(|na| value.is(&na))
+        || exports.get_item("NaT")?.is_some_and(|nat| value.is(&nat)))
+}
+
+fn cell_value_from_python(value: &Bound<'_, PyAny>, timezone: &str) -> PyResult<CellValue> {
+    if is_missing_scalar(value)? {
         return Ok(CellValue::Blank);
     }
     if value.is_instance_of::<PyBool>() {
@@ -4074,10 +4086,11 @@ fn cell_value_from_python(value: &Bound<'_, PyAny>, timezone: &str) -> PyResult<
     if let Ok(value) = value.extract::<String>() {
         return Ok(CellValue::Text(value));
     }
-    if let Ok(value) = number_from_python(value) {
-        return Ok(CellValue::Number(value));
+    match number_from_python(value) {
+        Ok(number) => Ok(CellValue::Number(number)),
+        Err(error) if error.is_instance_of::<PyValueError>(value.py()) => Err(error),
+        Err(_) => Err(PyTypeError::new_err("write: unsupported batch value")),
     }
-    Err(PyTypeError::new_err("write: unsupported batch value"))
 }
 
 fn empty_formula_caches(rows: &[Vec<CellValue>]) -> FormulaCacheRows {

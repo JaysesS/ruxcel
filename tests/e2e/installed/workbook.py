@@ -511,36 +511,144 @@ def test_repeated_number_write_respects_style_and_custom_default() -> None:
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
-def test_nullable_alias_preserves_style_when_writing_blank(opened: bool) -> None:
+@pytest.mark.parametrize("sentinel", [None, "NA", "NaT"])
+def test_nullable_alias_preserves_style_when_writing_blank(
+    opened: bool, sentinel: str | None
+) -> None:
     # Arrange
+    missing = None if sentinel is None else getattr(pytest.importorskip("pandas"), sentinel)
     workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(number="0.0"))
     sheet = workbook.add_worksheet("Report")
     previous = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
-    for address in ("A1", "A2", "A3"):
+    addresses = [f"A{row}" for row in range(1, 12)] + ["B2"]
+    for address in addresses:
         sheet.write(address, number=7, style=previous)
+    sheet.write("A9", formula=ruxcel.Formula("=3+4", 7))
+    sheet.write("A10", link="https://old.example.com")
+    sheet.write("B1", link="https://keep.example.com")
     if opened:
         workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
         sheet = workbook.worksheet("Report")
 
     # Act
-    sheet.write("A1", date=None)
-    sheet.write("A2", datetime=None)
-    sheet.write("A3", time=None)
-    sheet.write("A4", number=None)
+    sheet.write("A1", date=missing)
+    sheet.write("A2", datetime=missing)
+    sheet.write("A3", time=missing)
+    sheet.write("A4", number=missing)
+    sheet.write("A5", money=missing)
+    sheet.write("A6", percent=missing)
+    sheet.write("A7", text=missing)
+    sheet.write("A8", boolean=missing)
+    sheet.write("A9", formula=missing)
+    sheet.write("A10", link=missing)
+    sheet.write("A11", error=missing)
+    sheet.write("A12", number=missing)
+    sheet.write_row("B2", [missing])
+    sheet.write("B3", money=missing, style=ruxcel.Style(number_format="0.0000"))
+    pending = [sheet.cell(address) for address in addresses]
+    workbook.commit()
+    committed = [sheet.cell(address) for address in addresses]
     data = workbook.to_bytes()
     restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
 
     # Assert
+    assert_package_relationships(data)
     cells = _xml_values_formats_and_bold(data)
-    for current in sheet, restored:
-        for address in ("A1", "A2", "A3"):
-            cell = current.cell(address)
+    for stage in pending, committed, [restored.cell(address) for address in addresses]:
+        for cell in stage:
             assert cell.type is ruxcel.CellType.EMPTY
+            assert cell.value == ""
             assert cell.style.number_format == "0.000"
             assert cell.style.font is not None and cell.style.font.bold is True
-            assert cells[address] == (None, "0.000", True)
-        assert current.cell("A4").type is ruxcel.CellType.EMPTY
-        assert current.cell("A4").style.number_format == "General"
+    for address in addresses:
+        assert cells[address] == (None, "0.000", True)
+    for current in sheet, restored:
+        assert current.cell("A12").type is ruxcel.CellType.EMPTY
+        assert current.cell("A12").style.number_format == "General"
+        assert current.cell("B1").link.url == "https://keep.example.com"
+        assert current.cell("B3").type is ruxcel.CellType.EMPTY
+        assert current.cell("B3").style.number_format == "0.0000"
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        relationships = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    assert xml.find(".//{*}f") is None
+    assert [link.get("ref") for link in xml.findall(".//{*}hyperlink")] == ["B1"]
+    assert [item.get("Target") for item in relationships] == ["https://keep.example.com"]
+
+
+@pytest.mark.parametrize("text", ["<NA>", "NA", "NaT"])
+def test_missing_value_spellings_remain_text(text: str) -> None:
+    # Arrange
+    class NAType:
+        def __str__(self) -> str:
+            return text
+
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+
+    # Act
+    sheet.write("A1", text=text)
+    sheet.write_row("A2", [text])
+    with pytest.raises(TypeError):
+        sheet.write("A1", number=NAType())  # type: ignore[call-overload]  # unsupported value
+    with pytest.raises(TypeError):
+        sheet.write_row("A2", [NAType()])  # type: ignore[list-item]  # unsupported value
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        for address in ("A1", "A2"):
+            assert current.cell(address).type is ruxcel.CellType.TEXT
+            assert current.cell(address).value == text
+
+
+def test_missing_values_require_one_known_alias_or_literal_blank_true() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", link="https://keep.example.com", style=ruxcel.Style(number_format="0.000"))
+
+    # Act
+    with pytest.raises(TypeError):
+        sheet.write("A1", unknown=None)  # type: ignore[call-overload]  # invalid alias
+    with pytest.raises(TypeError):
+        sheet.write("A1", number=None, text=None)  # type: ignore[call-overload]  # two aliases
+    with pytest.raises(TypeError):
+        sheet.write("A1", blank=None)  # type: ignore[call-overload]  # invalid blank
+    with pytest.raises(TypeError):
+        sheet.write("A1", blank=False)  # type: ignore[call-overload]  # invalid blank
+    with pytest.raises(TypeError):
+        sheet.write("A1", blank=numpy.bool_(True))  # type: ignore[call-overload]  # nonliteral
+
+    # Assert
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    for current in sheet, restored:
+        assert current.cell("A1").link.url == "https://keep.example.com"
+        assert current.cell("A1").style.number_format == "0.000"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_numbers_are_rejected_without_writing_blanks(value: float) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", number=7, style=ruxcel.Style(number_format="0.000"))
+
+    # Act
+    with pytest.raises(ValueError):
+        sheet.write("A1", number=value)
+    with pytest.raises(ValueError):
+        sheet.write("A1", money=value)
+    with pytest.raises(ValueError):
+        sheet.write("A1", percent=value)
+    with pytest.raises(ValueError):
+        sheet.write_row("A1", [None, value])
+
+    # Assert
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    for current in sheet, restored:
+        assert _number_and_format(current.cell("A1")) == (7, "0.000")
+        assert current.cell("B1").type is ruxcel.CellType.EMPTY
 
 
 def test_worksheet_writes_formula() -> None:

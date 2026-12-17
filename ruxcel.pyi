@@ -4,7 +4,7 @@ from datetime import datetime as _datetime
 from datetime import time as _time
 from enum import Enum
 from os import PathLike
-from typing import Literal, Self, overload
+from typing import Literal, Protocol, Self, overload
 
 from pandas import DataFrame as _PandasDataFrame
 from polars import DataFrame as _PolarsDataFrame
@@ -92,7 +92,19 @@ class Link:
         """Return the displayed label, if supplied."""
 
 
-type _Scalar = str | int | float | bool | _date | _datetime | Formula | Link | ExcelError | None
+# Use the sentinel signatures from pandas-stubs. Importing their types directly
+# would make every scalar accept Any when the optional stubs are absent.
+class _PandasNA(Protocol):
+    def __reduce__(self) -> Literal["NA"]: ...
+
+
+class _PandasNaT(Protocol):
+    def date(self) -> Self: ...
+    def to_pydatetime(self) -> Self: ...
+
+
+type _Missing = None | _PandasNA | _PandasNaT
+type _Scalar = str | int | float | bool | _date | _datetime | Formula | Link | ExcelError | _Missing
 
 
 class LoadLimits:
@@ -854,57 +866,61 @@ class Worksheet:
         """
 
     @overload
-    def write(self, address: str, *, text: str | None, style: Style = ...) -> None:
-        """Write one semantic value to a cell; None clears nullable aliases.
+    def write(self, address: str, *, text: str | _Missing, style: Style = ...) -> None:
+        """Write one semantic value to a cell.
 
-        Use exactly one of text, number, money, percent, boolean, blank, date,
-        datetime, time, formula, link, or error. An explicit style.number_format
-        overrides the alias's default format. Blank values do not apply that default.
+        Use exactly one of text, number, money, percent, boolean, blank=True,
+        date, datetime, time, formula, link, or error. All aliases except blank
+        accept None, pandas.NA and pandas.NaT as blank values. These preserve
+        the direct style unless a replacement style is supplied and never apply
+        the alias's format. For other values, style.number_format takes precedence.
 
         Raises:
             TypeError: No alias, multiple aliases, or an unknown alias is supplied.
             ValueError: The address or value is invalid.
         """
     @overload
-    def write(self, address: str, *, number: float | None, style: Style = ...) -> None: ...
+    def write(self, address: str, *, number: float | _Missing, style: Style = ...) -> None: ...
     @overload
-    def write(self, address: str, *, money: float, style: Style = ...) -> None: ...
+    def write(self, address: str, *, money: float | _Missing, style: Style = ...) -> None: ...
     @overload
-    def write(self, address: str, *, percent: float, style: Style = ...) -> None: ...
+    def write(self, address: str, *, percent: float | _Missing, style: Style = ...) -> None: ...
     @overload
-    def write(self, address: str, *, boolean: bool | None, style: Style = ...) -> None: ...
+    def write(self, address: str, *, boolean: bool | _Missing, style: Style = ...) -> None: ...
     @overload
     def write(self, address: str, *, blank: Literal[True], style: Style = ...) -> None: ...
     @overload
-    def write(self, address: str, *, date: _date | None, style: Style = ...) -> None: ...
+    def write(self, address: str, *, date: _date | _Missing, style: Style = ...) -> None: ...
     @overload
     def write(
         self,
         address: str,
         *,
-        datetime: _datetime | None,
+        datetime: _datetime | _Missing,
         style: Style = ...,
     ) -> None: ...
     @overload
-    def write(self, address: str, *, time: _time | None, style: Style = ...) -> None: ...
+    def write(self, address: str, *, time: _time | _Missing, style: Style = ...) -> None: ...
     @overload
-    def write(self, address: str, *, formula: str | Formula | None, style: Style = ...) -> None: ...
+    def write(self, address: str, *, formula: str | Formula | _Missing, style: Style = ...) -> None: ...
     @overload
-    def write(self, address: str, *, link: str | Link | None, style: Style = ...) -> None: ...
+    def write(self, address: str, *, link: str | Link | _Missing, style: Style = ...) -> None: ...
     @overload
     def write(
         self,
         address: str,
         *,
-        error: ExcelError | None,
+        error: ExcelError | _Missing,
         style: Style = ...,
     ) -> None: ...
 
     def write_row(self, address: str, values: Iterable[_Scalar]) -> None:
         """Write consecutive values starting at an A1 cell.
 
+        None, pandas.NA and pandas.NaT write blanks and preserve direct styles.
+
         Raises:
-            ValueError: The write exceeds worksheet bounds.
+            ValueError: A number is invalid or the write exceeds worksheet bounds.
         """
     def write_column(self, address: str, values: Iterable[_Scalar]) -> None:
         """Write values downward starting at an A1 cell.
