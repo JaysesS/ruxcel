@@ -209,7 +209,7 @@ pub fn patch_xlsx(
         new_parts.push(NewPart {
             path,
             worksheet: None,
-            mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+            mime: STYLES_MIME,
         });
     }
     for sheet in &added {

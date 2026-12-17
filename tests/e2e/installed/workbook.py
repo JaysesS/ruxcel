@@ -10745,14 +10745,9 @@ def _assert_styles_part(archive: ZipFile) -> str:
     return path
 
 
-def test_styles_part_follows_workbook_relationship() -> None:
-    # Arrange
-    workbook = ruxcel.Workbook.new()
-    day = date(2026, 9, 7)
-    workbook.add_worksheet("Sales").write("A1", date=day)
-    path = "xl/looks/formats.xml"
+def _rename_styles_part(data: bytes, path: str) -> bytes:
     output = BytesIO()
-    with ZipFile(BytesIO(workbook.to_bytes())) as source, ZipFile(output, "w") as result:
+    with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
         for name in source.namelist():
             content = source.read(name)
             if name == "xl/styles.xml":
@@ -10762,7 +10757,44 @@ def test_styles_part_follows_workbook_relationship() -> None:
             elif name == "xl/_rels/workbook.xml.rels":
                 content = content.replace(b'Target="styles.xml"', f'Target="/{path}"'.encode())
             result.writestr(name, content)
-    data = output.getvalue()
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("part", ["xl/styles.xml", "xl/styles.XML", "xl/fmt.dat"])
+def test_styles_part_depth_limit_follows_relationship(part: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("B2", number=24)
+    extension = (
+        '<extLst><ext uri="urn:custom"><a xmlns="urn:custom">'
+        + "<c>" * 16
+        + "</c>" * 16
+        + "</a></ext></extLst>"
+    )
+    data = _replace_zip_part(
+        _rename_styles_part(workbook.to_bytes(), part),
+        part,
+        lambda xml: xml.replace("</styleSheet>", extension + "</styleSheet>"),
+    )
+    options = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=16))
+
+    # Act / Assert
+    with pytest.raises(OSError, match="open_read: XML exceeds nesting depth limit"):
+        ruxcel.Workbook.open_read_bytes(data, options)
+    with pytest.raises(OSError, match="open_edit: XML exceeds nesting depth limit"):
+        ruxcel.Workbook.open_edit_bytes(data, options)
+    with pytest.raises(OSError, match="open_template: XML exceeds nesting depth limit"):
+        ruxcel.Workbook.open_template_bytes(data, options)
+    assert ruxcel.Workbook.open_read_bytes(data).worksheet("Sales").cell("B2").number == 24
+
+
+def test_styles_part_follows_workbook_relationship() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    day = date(2026, 9, 7)
+    workbook.add_worksheet("Sales").write("A1", date=day)
+    path = "xl/looks/formats.xml"
+    data = _rename_styles_part(workbook.to_bytes(), path)
     config = ruxcel.BatchConfig(end_column="A")
 
     # Act
@@ -10821,17 +10853,124 @@ def test_reject_invalid_styles_part_relationship(target: str) -> None:
         "xl/_rels/workbook.xml.rels",
         lambda xml: xml.replace('Target="styles.xml"', target),
     )
-    config = ruxcel.BatchConfig(end_column="A")
 
     # Act / Assert
-    with pytest.raises(OSError, match="styles"):
+    _assert_invalid_styles_package(data, "styles")
+
+
+@pytest.mark.parametrize("attribute", ["Id", "Type"])
+@pytest.mark.parametrize("value", [None, "", " "], ids=["missing", "empty", "space"])
+def test_styles_part_requires_relationship_attributes(attribute: str, value: str | None) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("A1", date=date(2026, 9, 7))
+
+    def damage_relationship(xml: str) -> str:
+        root = ElementTree.fromstring(xml)
+        (relationship,) = root.findall("{*}Relationship[@Target='styles.xml']")
+        if value is None:
+            relationship.attrib.pop(attribute)
+        else:
+            relationship.set(attribute, value)
+        return ElementTree.tostring(root, encoding="unicode")
+
+    data = _replace_zip_part(
+        workbook.to_bytes(), "xl/_rels/workbook.xml.rels", damage_relationship
+    )
+
+    # Act / Assert
+    _assert_invalid_styles_package(data, f"relationship {attribute}")
+
+
+@pytest.mark.parametrize("override", [False, True], ids=["default", "override"])
+def test_styles_part_accepts_effective_content_type(override: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    day = date(2026, 9, 7)
+    workbook.add_worksheet("Sales").write("A1", date=day)
+    path = "xl/custom.fmt"
+
+    def declare_type(xml: str) -> str:
+        root = ElementTree.fromstring(xml)
+        (item,) = root.findall(f"{{*}}Override[@PartName='/{path}']")
+        mime = item.attrib["ContentType"]
+        if not override:
+            root.remove(item)
+        ElementTree.SubElement(
+            root,
+            "{http://schemas.openxmlformats.org/package/2006/content-types}Default",
+            Extension="FMT",
+            ContentType="application/xml" if override else mime,
+        )
+        return "\ufeff" + ElementTree.tostring(root, encoding="unicode", short_empty_elements=False)
+
+    original = _rename_styles_part(workbook.to_bytes(), path)
+    data = _replace_zip_part(original, "[Content_Types].xml", declare_type)
+
+    # Act
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    edited.worksheet("Sales").cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    saved = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Sales").cell("A1")
+
+    # Assert
+    assert restored.date == day
+    assert restored.style.font is not None and restored.style.font.bold is True
+    with ZipFile(BytesIO(saved)) as archive, ZipFile(BytesIO(data)) as original_archive:
+        assert archive.read("[Content_Types].xml") == original_archive.read("[Content_Types].xml")
+
+
+@pytest.mark.parametrize("override", [False, True], ids=["default", "override"])
+def test_styles_part_rejects_wrong_content_type(override: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("A1", number=24)
+
+    def damage_type(xml: str) -> str:
+        root = ElementTree.fromstring(xml)
+        (item,) = root.findall("{*}Override[@PartName='/xl/styles.xml']")
+        if override:
+            (default,) = root.findall("{*}Default[@Extension='xml']")
+            default.set("ContentType", item.attrib["ContentType"])
+            item.set("ContentType", item.attrib["ContentType"].replace("styles", "worksheet"))
+        else:
+            root.remove(item)
+        return ElementTree.tostring(root, encoding="unicode")
+
+    data = _replace_zip_part(workbook.to_bytes(), "[Content_Types].xml", damage_type)
+
+    # Act / Assert
+    _assert_invalid_styles_package(data, "styles content type")
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["removed", "renamed"])
+def test_styles_part_rejects_dangling_override(moved: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("A1", number=24)
+    original = workbook.to_bytes()
+    if moved:
+        source = _rename_styles_part(original, "xl/custom.xml")
+    else:
+        source = _unlink_styles(original, keep_part=False)
+    with ZipFile(BytesIO(original)) as archive:
+        original_types = archive.read("[Content_Types].xml").decode()
+    data = _replace_zip_part(source, "[Content_Types].xml", lambda _: original_types)
+
+    # Act / Assert
+    _assert_invalid_styles_package(data, "missing styles part xl/styles.xml")
+
+
+def _assert_invalid_styles_package(data: bytes, error: str) -> None:
+    config = ruxcel.BatchConfig(end_column="A")
+    with pytest.raises(OSError, match=error):
         ruxcel.Workbook.open_read_bytes(data)
-    with pytest.raises(OSError, match="styles"):
+    with pytest.raises(OSError, match=error):
         ruxcel.Workbook.open_edit_bytes(data)
-    with pytest.raises(OSError, match="styles"):
+    with pytest.raises(OSError, match=error):
         ruxcel.Workbook.open_template_bytes(data)
     with (
-        pytest.raises(ValueError, match="styles"),
+        pytest.raises(ValueError, match=error),
         ruxcel.scan_batches(data, sheet="Sales", config=config) as batches,
     ):
         next(batches)

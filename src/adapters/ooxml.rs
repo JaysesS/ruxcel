@@ -1760,7 +1760,12 @@ pub fn validate_load_limits(
         let invalid = |error: String| format!("{operation}: invalid XLSX: {error}");
         let workbook = zip_text(&mut archive, "xl/workbook.xml").map_err(invalid)?;
         let sheets = workbook_sheets(&mut archive, &workbook).map_err(invalid)?;
-        for part in sheets.parts.iter().filter(|part| !xml_part(part)) {
+        for part in sheets
+            .parts
+            .iter()
+            .chain(&sheets.styles_part)
+            .filter(|part| !xml_part(part))
+        {
             let file = archive
                 .by_name(part)
                 .map_err(|error| invalid(error.to_string()))?;
@@ -1841,15 +1846,15 @@ fn workbook_target(tag: &BytesStart<'_>) -> Result<WorkbookTarget, String> {
         None | Some("Internal")
     );
     let target = event_attribute(tag, b"Target").filter(|_| internal);
-    match event_attribute(tag, b"Type").as_deref() {
-        Some(
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
-            | "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet",
-        ) => Ok(target.map_or(WorkbookTarget::Other, WorkbookTarget::Worksheet)),
-        Some(
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
-            | "http://purl.oclc.org/ooxml/officeDocument/relationships/styles",
-        ) => {
+    let kind = event_attribute(tag, b"Type").ok_or("missing relationship Type")?;
+    match kind.trim() {
+        "" => Err("empty relationship Type".to_owned()),
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+        | "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet" => {
+            Ok(target.map_or(WorkbookTarget::Other, WorkbookTarget::Worksheet))
+        }
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
+        | "http://purl.oclc.org/ooxml/officeDocument/relationships/styles" => {
             let target = target
                 .filter(|target| valid_workbook_target(target))
                 .ok_or("invalid styles relationship")?;
@@ -1877,7 +1882,9 @@ fn workbook_targets(
                     (1, b"Relationship") if namespace => {
                         // Calamine compares raw attribute bytes and accepts foreign elements.
                         sheets.needs_aliases |= tag.as_ref().contains(&b'&');
-                        let id = event_attribute(tag, b"Id").ok_or("missing relationship Id")?;
+                        let id = event_attribute(tag, b"Id")
+                            .filter(|value| !value.trim().is_empty())
+                            .ok_or("missing relationship Id")?;
                         if targets.insert(id, workbook_target(tag)?).is_some() {
                             return Err("duplicate relationship Id".to_owned());
                         }
@@ -2021,12 +2028,71 @@ fn workbook_sheets<R: Read + std::io::Seek>(
             }
         }
     }
+    validate_styles_content_type(
+        &zip_text(archive, "[Content_Types].xml")?,
+        sheets.styles_part.as_deref(),
+        &parts,
+    )?;
     // Calamine always reads xl/styles.xml, even when it is an unrelated part.
     sheets.needs_aliases |= match &sheets.styles_part {
         Some(path) => path != STYLES_PART,
         None => parts.contains(STYLES_PART),
     };
     Ok(sheets)
+}
+
+fn validate_styles_content_type(
+    xml: &str,
+    styles_part: Option<&str>,
+    package_parts: &HashSet<String>,
+) -> Result<(), String> {
+    let extension = styles_part
+        .and_then(|part| part.rsplit('/').next())
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, ext)| ext);
+    let mut reader = NsReader::from_str(xml);
+    let mut by_extension = None;
+    let mut by_name = None;
+    loop {
+        let tag = match next_content_type_tag(&mut reader)?.1 {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::Eof => break,
+            _ => continue,
+        };
+        let is_styles = event_attribute(&tag, b"ContentType")
+            .is_some_and(|mime| mime.eq_ignore_ascii_case(STYLES_MIME));
+        match tag.local_name().as_ref() {
+            b"Default" => {
+                if event_attribute(&tag, b"Extension").is_some_and(|value| {
+                    extension.is_some_and(|ext| value.eq_ignore_ascii_case(ext))
+                }) {
+                    by_extension = Some(is_styles);
+                }
+            }
+            b"Override" => {
+                let part = event_attribute(&tag, b"PartName")
+                    .map(|name| normalize_part("", &name))
+                    .unwrap_or_default();
+                if is_styles && !package_parts.contains(&part.to_ascii_lowercase()) {
+                    return Err(format!(
+                        "[Content_Types].xml references missing styles part {part}"
+                    ));
+                }
+                if styles_part.is_some_and(|path| path.eq_ignore_ascii_case(&part))
+                    && by_name.replace(is_styles).is_some()
+                {
+                    return Err(format!("duplicate styles content type: {part}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(part) = styles_part {
+        if by_name.or(by_extension) != Some(true) {
+            return Err(format!("invalid styles content type: {part}"));
+        }
+    }
+    Ok(())
 }
 
 fn xml_unescape(value: &str) -> String {
@@ -3410,6 +3476,8 @@ mod error_writer_tests {
 }
 
 pub(crate) const STYLES_PART: &str = "xl/styles.xml";
+pub(crate) const STYLES_MIME: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
 const SHARED_STRINGS_PART: &str = "xl/sharedStrings.xml";
 
 #[derive(Default)]

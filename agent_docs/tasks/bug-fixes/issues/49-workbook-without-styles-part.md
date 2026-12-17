@@ -58,3 +58,19 @@ OOXML и резервирует начальные записи для прям�
 С выборкой `-k 'style or source_xf or worksheet_relationship or open_edit_add_worksheet or date_1904 or workbook_packages'` — 217 passed.
 Также прошли Rust-тест `reads_style_parts_without_python`, cargo fmt для adapters,
 корневой Clippy и штатный ruff-check. Диагностика mypy для workbook.py не изменилась.
+
+### Проверки связей, типа содержимого и глубины XML
+
+На `66cf149` открытие допускало связь с отсутствующим Type или пустым Id,
+неверный MIME и оставшийся Override после удаления styles part. Переименование
+styles part в `xl/styles.XML` или `xl/fmt.dat` позволяло обойти `max_xml_depth`.
+Теперь все три режима открытия проверяют глубину XML по пути из связи.
+Reader и streaming требуют непустые Type и Id у связей Workbook. Для styles part
+они проверяют MIME из Override, а при его отсутствии — из Default по расширению.
+Override для отсутствующей части стилей отклоняется. Существующая часть без
+связи остаётся нетронутой.
+
+После пересборки `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k styles_part` — 33 passed.
+С выборкой `-k 'styles_part or worksheet_relationship or worksheet_identity or open_edit_add_worksheet or depth_limit or load_limit or shared_strings or workbook_packages or content_type'` — 122 passed.
+Прошли Rust-тест `reads_style_parts_without_python`, cargo fmt для adapters,
+корневой Clippy и ruff-check. Диагностика mypy для workbook.py совпадает с исходной.
