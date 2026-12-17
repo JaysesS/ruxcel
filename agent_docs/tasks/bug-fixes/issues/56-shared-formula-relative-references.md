@@ -2,7 +2,7 @@
 
 Type: task
 Status: claimed
-Blocked by: 30, 32
+Blocked by: 30, 32, 46
 
 ## What to build
 
@@ -23,6 +23,9 @@ Blocked by: 30, 32
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+После ревью `0505895` нужна проверка ложного имени C1 из расширения Workbook.
+Проблема отнесена к разрешению листов в [46](46-absolute-package-targets.md).
 
 ## Answer
 
