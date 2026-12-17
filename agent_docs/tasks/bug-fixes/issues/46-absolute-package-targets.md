@@ -1,7 +1,7 @@
 # 46. Разрешать абсолютные пути Worksheet в relationships
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build

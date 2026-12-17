@@ -35,7 +35,7 @@
 - [43. Сохранить тип DATETIME для полуночи с форматом даты и времени](issues/43-midnight-datetime.md) — ready-for-agent.
 - [44. Записать данные в пустой лист открытой Workbook](issues/44-self-closing-sheet-data.md) — resolved. Проверены первая запись, очистка и перезапись, сохранность соседних ссылок и атрибутов строк и колонок (`832c983`).
 - [45. Защитить источник Pivot после переименования Table](issues/45-pivot-source-after-rename.md) — ready-for-agent.
-- [46. Разрешать абсолютные пути Worksheet в relationships](issues/46-absolute-package-targets.md) — ready-for-agent.
+- [46. Разрешать абсолютные пути Worksheet в relationships](issues/46-absolute-package-targets.md) — resolved. Оба reader и patch используют проверенные пути листов, проверены идентификаторы, глубина XML и система дат (`dd51496`).
 - [47. Записать формулы итогов Table в открытой Workbook](issues/47-edited-table-totals.md) — ready-for-agent.
 - [48. Записывать freeze panes внутри sheetView и сохранять исходную панель](issues/48-edited-freeze-panes.md) — resolved. В первичном окне сохраняются параметры панели, явная замена и снятие проверены через XML двух сохранений (`1269513`).
 - [49. Открывать книги без необязательного styles part](issues/49-workbook-without-styles-part.md) — ready-for-agent.
