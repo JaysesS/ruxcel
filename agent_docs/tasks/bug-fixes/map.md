@@ -19,7 +19,7 @@
 - [30. insert_rows меняет имена столбцов и отвергает внутренние ссылки](issues/30-insert-row-reference-tokens.md) — resolved. Проверены A1, границы листа, структурированные ссылки и совпадения с именами Table (`320e332`).
 - [31. Сохранить межлистовые ссылки после вставки в открытой книге](issues/31-open-edit-insert-dependent-sheets.md) — resolved. Вставка обновляет зависимые листы и группы Formula, повторная проверка проведена после 56 (`6c94101`).
 - [32. Template пропускает ссылки на диапазон повторяемых строк](issues/32-template-formula-range-intersection.md) — resolved. Проверены диапазоны и подстановки Formula при повторном render и точном выборе листа (`2b6d021`).
-- [33. Новый Worksheet в открытой Workbook не попадает в XLSX](issues/33-open-edit-add-worksheet.md) — ready-for-agent.
+- [33. Новый Worksheet в открытой Workbook не попадает в XLSX](issues/33-open-edit-add-worksheet.md) — resolved. Новые листы, parts, связи и content types проверены при повторном сохранении, включая коллизии имён и ID (`63381c2`).
 - [34. save и to_bytes возвращают RuntimeError вместо ошибок контракта](issues/34-save-exceptions.md) — ready-for-agent.
 - [35. Неуспешная запись Excel Table оставляет часть данных](issues/35-atomic-table-write.md) — resolved. Границы, сдвиг соседней Table, итоги и ключи сортировки проверяются до записи (`fda84dc`).
 - [36. Потоковое чтение теряет пустой строковый cache Formula](issues/36-stream-empty-formula-cache.md) — ready-for-agent.

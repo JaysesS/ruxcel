@@ -1,7 +1,7 @@
 # 33. Новый Worksheet в открытой Workbook не попадает в XLSX
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
