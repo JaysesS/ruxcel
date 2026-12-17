@@ -1816,16 +1816,31 @@ pub(crate) fn default_alignment() -> AlignmentData {
         rotation: 0,
     }
 }
+
+pub(crate) fn read_number_formats(xml: &str) -> Result<HashMap<u32, String>, String> {
+    let mut reader = NsReader::from_str(xml);
+    let mut formats = HashMap::new();
+    loop {
+        let (_, event) = next_spreadsheet_tag(&mut reader, |name| {
+            matches!(name, b"styleSheet" | b"numFmts" | b"numFmt")
+        })?;
+        match event {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"numFmt" => {
+                let id = event_attribute(&tag, b"numFmtId")
+                    .and_then(|id| id.trim().parse().ok())
+                    .ok_or("invalid styles.xml: invalid numFmtId")?;
+                let code = event_attribute(&tag, b"formatCode")
+                    .ok_or("invalid styles.xml: missing formatCode")?;
+                formats.insert(id, code);
+            }
+            Event::Eof => return Ok(formats),
+            _ => {}
+        }
+    }
+}
+
 pub fn read_style_definitions(xml: &str, theme: &[String]) -> Result<Vec<StyleData>, String> {
-    let number_formats = xml_start_tags(xml, "numFmt")
-        .into_iter()
-        .filter_map(|tag| {
-            Some((
-                xml_attribute(tag, "numFmtId")?.parse().ok()?,
-                xml_attribute(tag, "formatCode")?,
-            ))
-        })
-        .collect::<HashMap<usize, String>>();
+    let number_formats = read_number_formats(xml)?;
     let fonts = xml_section(xml, "fonts")
         .map(|section| {
             xml_elements(section, "font")
@@ -1860,7 +1875,7 @@ pub fn read_style_definitions(xml: &str, theme: &[String]) -> Result<Vec<StyleDa
                         .next()
                         .unwrap_or("");
                     let number_format = xml_attribute(tag, "numFmtId")
-                        .and_then(|value| value.parse::<usize>().ok())
+                        .and_then(|value| value.parse::<u32>().ok())
                         .and_then(|id| {
                             number_formats
                                 .get(&id)
@@ -1901,7 +1916,7 @@ pub fn read_style_definitions(xml: &str, theme: &[String]) -> Result<Vec<StyleDa
         .unwrap_or_else(|| vec![default_style()]))
 }
 
-fn builtin_number_format(id: usize) -> Option<String> {
+fn builtin_number_format(id: u32) -> Option<String> {
     match id {
         0 => Some("General".to_owned()),
         1 => Some("0".to_owned()),

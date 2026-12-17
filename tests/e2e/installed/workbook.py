@@ -476,6 +476,38 @@ def test_write_uses_semantic_format_only_when_style_format_is_unset(opened: bool
         assert current.cell("A9").style.number_format == "0.0000"
 
 
+def test_repeated_number_write_respects_style_and_custom_default() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(number="0.0"))
+    sheet = workbook.add_worksheet("Report")
+    italic = ruxcel.Style(font=ruxcel.Font(italic=True))
+    custom = ruxcel.Style(number_format="0.000")
+    sheet.write("B1", number=1, style=custom)
+
+    # Act
+    outputs = []
+    for _ in range(2):
+        sheet.write("A1", number=8, style=italic)
+        sheet.write("B1", number=8)
+        sheet.write("C1", number=8, style=ruxcel.Style(number_format=None))
+        sheet.write("D1", number=8, style=ruxcel.Style.default())
+        sheet.write("E1", number=8, style=custom)
+        outputs.append(workbook.to_bytes())
+
+    # Assert
+    for data in outputs:
+        assert _xml_values_formats_and_bold(data)["A1"] == ("8", "0.0", False)
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        for current in sheet, restored:
+            assert _number_and_format(current.cell("A1")) == (8, "0.0")
+            font = current.cell("A1").style.font
+            assert font is not None and font.italic is True
+            assert current.cell("B1").style.number_format == "0.000"
+            assert current.cell("C1").style.number_format == "General"
+            assert current.cell("D1").style.number_format == "General"
+            assert current.cell("E1").style.number_format == "0.000"
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 def test_nullable_alias_preserves_style_when_writing_blank(opened: bool) -> None:
     # Arrange
@@ -6125,14 +6157,139 @@ def test_worksheet_round_trips_full_direct_style_and_formula_cache() -> None:
         ruxcel.Fill(colro=color)
 
 
-def test_open_edit_appends_style_to_empty_number_formats() -> None:
+@pytest.mark.parametrize(
+    "source_tag",
+    ['<numFmt\nnumFmtId="164"', "<numFmt numFmtId='164'", '<numFmt numFmtId = "164"'],
+    ids=["newline", "single-quotes", "spaces"],
+)
+def test_open_edit_keeps_style_number_format_ids_unique(source_tag: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", number=4, style=ruxcel.Style(number_format="0.0000"))
+    sheet.write("B2", number=3)
+    fixture = _replace_zip_part(
+        workbook.to_bytes(),
+        "xl/styles.xml",
+        lambda xml: xml.replace('<numFmt numFmtId="164"', source_tag),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+    report = edited.worksheet("Report")
+
+    # Act
+    report.cell("B2").patch_style(ruxcel.Style(number_format="0.00%"))
+    data = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    styles, first = _xml_direct_style(data, "A1")
+    _, second = _xml_direct_style(data, "B2")
+    assert first.attrib["numFmtId"] == "164"
+    assert second.attrib["numFmtId"] != "164"
+    formats = styles.findall("{*}numFmts/{*}numFmt")
+    assert len(formats) == 2
+    assert {fmt.attrib["numFmtId"]: fmt.attrib["formatCode"] for fmt in formats} == {
+        "164": "0.0000",
+        second.attrib["numFmtId"]: "0.00%",
+    }
+    for current in report, restored:
+        assert _number_and_format(current.cell("A1")) == (4, "0.0000")
+        assert _number_and_format(current.cell("B2")) == (3, "0.00%")
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["add-numFmts", "append-numFmt"])
+def test_open_edit_adds_style_records_in_prefixed_stylesheet(existing: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    if existing:
+        sheet.write("A1", number=4, style=ruxcel.Style(number_format="0.000"))
+    sheet.write("B2", number=3)
+    fixture = _replace_zip_part(
+        workbook.to_bytes(),
+        "xl/styles.xml",
+        lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+    style = ruxcel.Style(
+        number_format="0.0000",
+        font=ruxcel.Font(italic=True),
+        fill=ruxcel.Fill(color=ruxcel.Color.hex("#112233")),
+        border=ruxcel.Border(left=ruxcel.BorderSide(style="thin")),
+    )
+
+    # Act
+    edited.worksheet("Report").cell("B2").patch_style(style)
+    data = edited.to_bytes()
+
+    # Assert
+    styles, xf = _xml_direct_style(data, "B2")
+    namespace = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    assert all(element.tag.startswith(namespace) for element in styles.iter())
+    for name in "numFmts", "fonts", "fills", "borders", "cellXfs":
+        (section,) = styles.findall(namespace + name)
+        assert section.get("count") == str(len(section))
+    formats = styles.findall("{*}numFmts/{*}numFmt")
+    assert len(formats) == (2 if existing else 1)
+    assert formats[-1].get("numFmtId") == xf.get("numFmtId")
+    assert formats[-1].get("formatCode") == "0.0000"
+
+
+def test_open_edit_indexes_style_records_with_stale_counts_and_max_format_id() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", number=4)
+    fixture = _replace_zip_part(
+        workbook.to_bytes(),
+        "xl/styles.xml",
+        lambda xml: xml.replace(
+            '<fonts count="2">',
+            '<numFmts count="0"><numFmt numFmtId="4294967295" formatCode="0.0"/></numFmts>'
+            "<fonts>",
+        ).replace('<cellXfs count="2">', "<cellXfs count='0'>"),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+    style = ruxcel.Style(number_format="0.0000", font=ruxcel.Font(italic=True))
+
+    # Act
+    edited.worksheet("Report").cell("A1").patch_style(style)
+    data = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1")
+
+    # Assert
+    styles, xf = _xml_direct_style(data, "A1")
+    for name in "numFmts", "fonts", "cellXfs":
+        (section,) = styles.findall(f"{{*}}{name}")
+        assert section.get("count") == str(len(section))
+    formats = styles.findall("{*}numFmts/{*}numFmt")
+    assert {fmt.attrib["numFmtId"]: fmt.attrib["formatCode"] for fmt in formats} == {
+        "4294967295": "0.0",
+        xf.attrib["numFmtId"]: "0.0000",
+    }
+    assert _number_and_format(restored) == (4, "0.0000")
+    font = restored.style.font
+    assert font is not None and font.italic is True
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        '<numFmts count="0"/>',
+        "<numFmts count='0'/>",
+        '<numFmts count = "0"/>',
+        "<numFmts/>",
+        '<numFmts count="18446744073709551615"></numFmts>',
+        '<!-- <numFmts count="1"/> --><numFmts></numFmts>',
+    ],
+)
+def test_open_edit_appends_style_to_empty_number_formats(section: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write("A1", number=7)
     fixture = _replace_zip_part(
         workbook.to_bytes(),
         "xl/styles.xml",
-        lambda xml: xml.replace("<fonts ", '<numFmts count="0"/><fonts '),
+        lambda xml: "\ufeff" + xml.replace("<fonts ", section + "<fonts "),
     )
     edited = ruxcel.Workbook.open_edit_bytes(fixture)
 
@@ -6141,6 +6298,8 @@ def test_open_edit_appends_style_to_empty_number_formats() -> None:
     data = edited.to_bytes()
 
     # Assert
+    with ZipFile(BytesIO(data)) as archive:
+        assert archive.read("xl/styles.xml").startswith(b"\xef\xbb\xbf")
     styles, xf = _xml_direct_style(data, "A1")
     (formats,) = styles.findall("{*}numFmts")
     assert formats.get("count") == "1"

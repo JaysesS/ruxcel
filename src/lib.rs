@@ -3398,7 +3398,7 @@ impl Worksheet {
             .or_else(|| state.source_styles.get(&position));
         let format = match alias.as_str() {
             _ if matches!(value, CellValue::Blank) => None,
-            "number" if existing_style.is_none() => Some(defaults.number),
+            "number" if style.is_some() || existing_style.is_none() => Some(defaults.number),
             "money" => Some(defaults.money),
             "percent" => Some(defaults.percent),
             "date" => Some(defaults.date),

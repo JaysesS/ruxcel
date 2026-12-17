@@ -79,3 +79,25 @@ Writer создаёт стилизованные Blank и назначает и�
 корневые `cargo fmt -- --check` и `cargo clippy --locked --offline --all-targets -- -D warnings`,
 Ruff, `mypy scripts/*.py ruxcel.pyi` и `scripts/check_api_docstrings.py`.
 Дополнительные случаи переноса цветов и пропущенных значений остаются в 61 и 62.
+
+### После ревью 73e73b5
+
+На `2a3c4b3` подтверждены и исправлены три замечания.
+
+- При повторной записи `number` с явно заданным Style и `number_format=UNSET`
+  применяется `WorkbookDefaults.number`. Проверены предыдущий формат при записи
+  без Style, явный формат, сброс через `None` и `Style.default()`.
+- Чтение и редактирование используют один XML-парсер для `numFmt`. Новый ID
+  выбирается среди свободных начиная с 164. Перенос строки, одинарные кавычки,
+  пробелы вокруг `=` и предельный ID 4294967295 не приводят к коллизии.
+  За пределами u32 проверен `OSError` при открытии.
+- Патчер считает записи в секциях Style по дочерним XML-элементам и обновляет
+  `count`. Проверены отсутствующий и устаревший счётчик, пустые секции, XML-
+  комментарий и BOM. В двух дополнительных регрессиях для `ns0:styleSheet`
+  проверены namespace и счётчики при создании и дополнении `numFmts`.
+  Чтение прежних `ns0:xf` остаётся за рамками этой правки.
+
+На пересобранном wheel `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'style or merge or direct_alignment_rotation or semantic or defaults or clear or template or insert_rows or formula or hyperlink or totals or empty_sheet or writes_dates or add_worksheet or number_format' --tb=short` — 383 passed, 216 deselected.
+Прошли `cargo test --locked --offline --manifest-path src/adapters/Cargo.toml --lib ooxml::`
+(15 тестов), `cargo fmt -- --check`, корневой `cargo clippy --locked --offline --all-targets -- -D warnings`,
+Ruff и `mypy scripts/*.py ruxcel.pyi`.
