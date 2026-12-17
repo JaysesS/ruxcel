@@ -120,6 +120,7 @@ pub enum WriteBlock {
         last_row: usize,
         last_column: usize,
         value: CellValue,
+        formula_cache: FormulaCache,
     },
 }
 
@@ -179,12 +180,12 @@ pub fn materialize_write_block(block: WriteBlock) -> Vec<(Position, CellValue, F
             first_column,
             last_row,
             last_column,
-            value,
+            ref value,
+            ref formula_cache,
         } => (first_row..=last_row)
             .flat_map(|row| {
-                let value = value.clone();
                 (first_column..=last_column)
-                    .map(move |column| ((sheet, row, column), value.clone(), None))
+                    .map(move |column| ((sheet, row, column), value.clone(), formula_cache.clone()))
             })
             .collect(),
     }
@@ -1066,6 +1067,7 @@ mod tests {
             last_row: 2,
             last_column: 3,
             value: crate::values::CellValue::Number(7.0),
+            formula_cache: None,
         });
         assert_eq!(values.len(), 4);
     }

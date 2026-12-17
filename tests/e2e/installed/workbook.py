@@ -1197,7 +1197,7 @@ def test_worksheet_writes_formula() -> None:
     assert reopened.worksheet("Report").cell("A1").formula.expression == "=SUM(1, 2)"
 
 
-@pytest.mark.parametrize(
+_formula_cache_cases = pytest.mark.parametrize(
     ("cache", "kind", "value"),
     [
         (None, "n", None),
@@ -1211,6 +1211,19 @@ def test_worksheet_writes_formula() -> None:
     ],
     ids=["absent", "empty", "numeric-text", "text", "number", "false", "true", "error"],
 )
+
+
+def _assert_formula_xml(
+    xml: ElementTree.Element, address: str, expression: str, kind: str, value: str | None
+) -> None:
+    cell = xml.find(f".//{{*}}c[@r='{address}']")
+    assert cell is not None
+    assert cell.findtext("{*}f") == expression
+    assert cell.get("t", "n") == kind
+    assert cell.findtext("{*}v") == value
+
+
+@_formula_cache_cases
 def test_write_preserves_formula_cache(
     cache: str | float | bool | ruxcel.ExcelError | None, kind: str, value: str | None
 ) -> None:
@@ -1247,11 +1260,7 @@ def test_write_preserves_formula_cache(
         assert_package_relationships(data)
         with ZipFile(BytesIO(data)) as archive:
             xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-        cell = xml.find(f".//{{*}}c[@r='{typed}']")
-        assert cell is not None
-        assert cell.findtext("{*}f") == "1"
-        assert cell.get("t", "n") == kind
-        assert cell.findtext("{*}v") == value
+        _assert_formula_xml(xml, typed, "1", kind, value)
         assert xml.findtext(f".//{{*}}c[@r='{plain}']/{{*}}f") == "2"
         assert xml.find(f".//{{*}}c[@r='{plain}']/{{*}}v") is None
 
@@ -1266,6 +1275,89 @@ def test_write_preserves_formula_cache(
         assert uncached.expression == "=2"
         assert uncached.has_cached_value is False
         assert uncached.cached_value is None
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@_formula_cache_cases
+def test_fill_preserves_formula_cache(
+    opened: bool,
+    cache: str | float | bool | ruxcel.ExcelError | None,
+    kind: str,
+    value: str | None,
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", formula=ruxcel.Formula("=0", "old"))
+    sheet.write("C2", formula=ruxcel.Formula("=0", "old"))
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    formula = ruxcel.Formula("=E3+1", cache)
+    addresses = ("A1", "B1", "A2", "B2", "C1", "D1", "C2", "D2")
+
+    # Act
+    sheet.fill_range("A1:B2", value=formula)
+    sheet.range("C1:D2").fill(formula)
+    readings = [sheet.cell(address).formula for address in addresses]
+    pending = workbook.to_bytes()
+    workbook.commit()
+    readings.extend(sheet.cell(address).formula for address in addresses)
+    committed = workbook.to_bytes()
+
+    # Assert
+    for data in pending, committed:
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        for address in addresses:
+            _assert_formula_xml(xml, address, "E3+1", kind, value)
+            readings.append(restored.cell(address).formula)
+
+    for result in readings:
+        assert result.expression == "=E3+1"
+        assert result.has_cached_value is (cache is not None)
+        assert type(result.cached_value) is type(cache)
+        assert result.cached_value == cache
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_overlapping_formula_fills_keep_only_the_last_cache(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("E1", formula=ruxcel.Formula("=0", "original"))
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.fill_range("A1:E1", value=ruxcel.Formula("=H1", "first"))
+    sheet.range("B1:F1").fill(ruxcel.Formula("=I1", "second"))
+    sheet.fill_range("C1:C1", value=ruxcel.Formula("=I1"))
+    sheet.range("D1:D1").fill(9)
+    sheet.range("E1:E1").clear()
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        assert current.cell("A1").formula.cached_value == "first"
+        for address in ("B1", "F1"):
+            result = current.cell(address).formula
+            assert result.expression == "=I1"
+            assert result.cached_value == "second"
+        assert current.cell("C1").formula.expression == "=I1"
+        assert current.cell("C1").formula.has_cached_value is False
+        assert current.cell("D1").number == 9
+        assert current.cell("E1").type is ruxcel.CellType.EMPTY
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert xml.find(".//{*}c[@r='C1']/{*}v") is None
+    assert xml.find(".//{*}c[@r='D1']/{*}f") is None
+    assert xml.find(".//{*}c[@r='E1']") is None
 
 
 @pytest.mark.parametrize(
@@ -2756,7 +2848,10 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
         sheet.write("A2", number=3)
     with pytest.raises(ValueError, match="array formula"):
         sheet.range("A2:B3").clear()
+    with pytest.raises(ValueError, match="array formula"):
+        sheet.fill_range("A2:B3", value=ruxcel.Formula("=3", 3))
     assert sheet.cell("A2").number == 2
+    assert sheet.cell("B3").type is ruxcel.CellType.EMPTY
 
     # Act
     sheet.range("A1:A2").clear()
@@ -2778,6 +2873,10 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
     # Act / Assert
     with pytest.raises(ValueError):
         sheet.write("A2", number=3)
+    with pytest.raises(ValueError, match="spill formula"):
+        sheet.range("A2:B3").fill(ruxcel.Formula("=3", 3))
+    assert sheet.cell("A2").number == 2
+    assert sheet.cell("B3").type is ruxcel.CellType.EMPTY
 
     # Act
     sheet.cell("A1").clear()
@@ -4742,6 +4841,32 @@ def test_batch_rejects_table_header_and_totals(opened: bool, operation: str, add
     assert sheet.cell("C3").number == 5
     assert sheet.cell("B4").type is ruxcel.CellType.EMPTY
     assert sheet.cell("C4").formula.expression == "=SUBTOTAL(109,[Sum])"
+
+    # Act
+    workbook.commit()
+
+    # Assert
+    assert _table_parts(workbook.to_bytes()) == before
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_formula_fill_rejects_table_header_and_totals_atomically(opened: bool) -> None:
+    # Arrange
+    workbook = _workbook_with_table_totals(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.fill_range("A2:A4", value=ruxcel.Formula("=1", "original"))
+    before = _table_parts(workbook.to_bytes())
+    replacement = ruxcel.Formula("=2", 2)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="Table header or totals"):
+        sheet.fill_range("A2:C3", value=replacement)
+    with pytest.raises(ValueError, match="Table header or totals"):
+        sheet.range("A3:C4").fill(replacement)
+
+    # Assert
+    for address in ("A2", "A3", "A4"):
+        assert sheet.cell(address).formula.cached_value == "original"
 
     # Act
     workbook.commit()
@@ -15556,6 +15681,7 @@ def test_range_style_blocks_preserve_overlapping_order_before_and_after_commit()
 def test_range_fill_rejects_ranges_over_materialization_limit() -> None:
     # Arrange
     worksheet = ruxcel.Workbook.new().add_worksheet("Report")
+    worksheet.write("A1", formula=ruxcel.Formula("=1", "original"))
 
     # Act / Assert
     with pytest.raises(
@@ -15563,6 +15689,9 @@ def test_range_fill_rejects_ranges_over_materialization_limit() -> None:
         match="Range.fill: range exceeds 1000000-cell limit",
     ):
         worksheet.range("A1:A1000001").fill(1)
+    with pytest.raises(ValueError, match="1000000-cell limit"):
+        worksheet.fill_range("A1:A1000001", value=ruxcel.Formula("=2", 2))
+    assert worksheet.cell("A1").formula.cached_value == "original"
 
 
 def test_workbook_serializes_to_bytes() -> None:

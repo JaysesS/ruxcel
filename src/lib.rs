@@ -4830,7 +4830,7 @@ impl Range {
             ));
         }
         let timezone = self.state.borrow().defaults.timezone.clone();
-        let value = cell_value_from_python(value, &timezone, context)?;
+        let (value, formula_cache) = batch_cell_value_from_python(value, &timezone, context)?;
         let mut state = self.state.borrow_mut();
         materialize_intersecting_values(
             &mut state,
@@ -4856,6 +4856,7 @@ impl Range {
             last_row: self.last_row,
             last_column: self.last_column,
             value,
+            formula_cache,
         });
         state.requires_commit = true;
         Ok(())
