@@ -3662,12 +3662,21 @@ enum DateFormat {
     DateTime,
 }
 
-fn date_format(code: &str) -> Option<DateFormat> {
-    let mut has_date = false;
-    let mut has_time = false;
-    let mut chars = code.chars();
+#[derive(Clone, Copy, Default)]
+struct DateFormats {
+    positive: Option<DateFormat>,
+    zero: Option<DateFormat>,
+}
+
+fn date_formats(code: &str) -> DateFormats {
+    let mut sections = [(false, false); 3];
+    let mut section = 0;
+    let mut chars = code.chars().peekable();
     while let Some(token) = chars.next() {
         match token {
+            // Conditions override Excel's positional sections. Keep the raw
+            // number rather than guessing which condition applies.
+            '[' if matches!(chars.peek(), Some('<' | '>' | '=')) => return DateFormats::default(),
             '"' | '[' => {
                 let end = if token == '"' { '"' } else { ']' };
                 chars.find(|&ch| ch == end);
@@ -3675,17 +3684,27 @@ fn date_format(code: &str) -> Option<DateFormat> {
             '\\' | '_' | '*' => {
                 chars.next();
             }
-            ';' => break,
-            'y' | 'Y' | 'd' | 'D' => has_date = true,
-            'h' | 'H' | 's' | 'S' => has_time = true,
+            ';' if section == 2 => break,
+            ';' => section += 1,
+            'y' | 'Y' | 'd' | 'D' => sections[section].0 = true,
+            'h' | 'H' | 's' | 'S' => sections[section].1 = true,
             _ => {}
         }
     }
-    has_date.then_some(if has_time {
-        DateFormat::DateTime
-    } else {
-        DateFormat::Date
-    })
+    let classify = |(has_date, has_time)| match (has_date, has_time) {
+        (true, true) => Some(DateFormat::DateTime),
+        (true, false) => Some(DateFormat::Date),
+        _ => None,
+    };
+    let positive = classify(sections[0]);
+    DateFormats {
+        positive,
+        zero: if section == 2 {
+            classify(sections[2])
+        } else {
+            positive
+        },
+    }
 }
 
 fn calamine_cell_value(
@@ -3707,8 +3726,10 @@ fn calamine_cell_value(
         }
         DataRef::Empty | DataRef::DateTimeIso(_) | DataRef::DurationIso(_) => return None,
     };
-    let format = style.and_then(|style| date_format(&style.number_format));
-    Some(match formatted_datetime(serial, date_1904, format) {
+    let formats = style
+        .map(|style| date_formats(&style.number_format))
+        .unwrap_or_default();
+    Some(match formatted_datetime(serial, date_1904, formats) {
         Some((DateFormat::Date, datetime)) => CellValue::Date(datetime.date),
         Some((DateFormat::DateTime, datetime)) => CellValue::DateTime(datetime),
         None => CellValue::Number(serial),
@@ -3913,9 +3934,25 @@ fn read_direct_styles(
 fn formatted_datetime(
     serial: f64,
     date_1904: bool,
-    format: Option<DateFormat>,
+    formats: DateFormats,
 ) -> Option<(DateFormat, DateTimeValue)> {
-    Some((format?, serial_to_datetime(serial, date_1904)?))
+    let format = if serial == 0.0 {
+        formats.zero
+    } else {
+        formats.positive
+    }?;
+    let datetime = serial_to_datetime(serial, date_1904)?;
+    // A date-only format can hide a time that must survive edits.
+    let kind = if datetime.hour == 0
+        && datetime.minute == 0
+        && datetime.second == 0
+        && datetime.microsecond == 0
+    {
+        format
+    } else {
+        DateFormat::DateTime
+    };
+    Some((kind, datetime))
 }
 
 fn serial_to_datetime(serial: f64, date_1904: bool) -> Option<DateTimeValue> {

@@ -30,7 +30,7 @@ Blocked by: none
 На `4231c42` обычный reader выбирал DATE по нулевому времени после округления.
 Потоковый reader искал теги стилей строковыми операциями и терял форматы
 при переводе строки или XML-префиксах. Оба reader теперь используют общий
-разбор numFmt и xf и определяют DATE и DATETIME по коду формата. Для
+разбор numFmt и xf и различают DATE и DATETIME в полночь по формату. Для
 числовых XML-ссылок на символы кода учтено, что Calamine может вернуть число.
 
 Проверены обе эпохи, перенос суток с округлением до микросекунд, встроенные
@@ -49,3 +49,24 @@ target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb
 Дополнительный Clippy с `-D warnings` отдельно для adapters сообщает о трёх
 исходных предупреждениях в Table и Pivot (строки 2561, 2899 и 2955
 в `src/adapters/ooxml.rs` на `4231c42`).
+
+### Проверка после ревью
+
+На `66a2337` при сортировке Table в открытой книге формат `yyyy-mm-dd`
+приводил к потере скрытого времени. Оба reader теперь сохраняют DATETIME
+при ненулевом времени после округления до микросекунд, если формат содержит
+дату. После сортировки по Rank в XML проверены serial `45659.25` и `45658.5`,
+а после открытия и в streaming проверены 06:00 и 12:00.
+
+Для положительного serial распознаётся первая секция формата, для нуля
+системы 1904 — третья при её наличии, иначе первая. Разделители внутри
+литералов пропускаются. Условия сравнения в квадратных скобках не вычисляются.
+Для таких кодов сохраняется NUMBER с исходным форматом.
+
+После пересборки и установки wheel прошли 51 E2E, Rust-тест
+`reads_style_parts_without_python`, cargo fmt для корня и adapters,
+корневой Clippy с `-D warnings`, Ruff и mypy для scripts.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'time_hidden_by_date_format or date_format_sections_in_1904 or midnight_formats or rounds_datetime or builtin_serial_formats or keep_raw_serial or date_1904 or date_systems or out_of_range_date_serial or writes_dates_and_datetimes or semantic_format or defaults_format_semantic or direct_number_formats or style_number_format_ids or empty_number_formats or opened_table_sort_moves_direct_styles or add_table_sorts_body'
+```

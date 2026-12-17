@@ -411,7 +411,7 @@ fn xml_batch_cell(
     cell: XmlCell,
     sheet: &str,
     shared_strings: &[String],
-    date_styles: &[Option<DateFormat>],
+    date_styles: &[DateFormats],
     date_1904: bool,
 ) -> Result<(usize, BatchCellData), String> {
     let kind = cell.kind.as_deref().unwrap_or_default();
@@ -501,12 +501,12 @@ fn xml_batch_cell(
             let number = value
                 .parse::<f64>()
                 .map_err(|_| "scan_batches: invalid numeric cell")?;
-            let format = cell
+            let formats = cell
                 .style
                 .and_then(|style| date_styles.get(style))
                 .copied()
-                .flatten();
-            if let Some((format, datetime)) = formatted_datetime(number, date_1904, format) {
+                .unwrap_or_default();
+            if let Some((format, datetime)) = formatted_datetime(number, date_1904, formats) {
                 let is_datetime = matches!(format, DateFormat::DateTime);
                 BatchCellData {
                     value,
@@ -638,7 +638,7 @@ fn read_links_part<R: Read + std::io::Seek>(
 
 fn read_date_styles<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
-) -> Result<Vec<Option<DateFormat>>, String> {
+) -> Result<Vec<DateFormats>, String> {
     let xml = match zip_text(archive, "xl/styles.xml") {
         Ok(xml) => xml,
         Err(_) => return Ok(Vec::new()),
@@ -653,7 +653,7 @@ fn read_date_styles<R: Read + std::io::Seek>(
         }
     }
     read_style_records(&mut reader, b"xf", |item| {
-        date_format(item.number_format(&formats))
+        date_formats(item.number_format(&formats))
     })
 }
 

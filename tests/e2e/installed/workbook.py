@@ -428,6 +428,77 @@ def test_midnight_formats_round_trip(
     assert streamed[1].datetime == midnight
 
 
+def test_table_sort_preserves_time_hidden_by_date_format() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    style = ruxcel.Style(number_format="yyyy-mm-dd")
+    noon = datetime.combine(date(2025, 1, 1), time(12))
+    morning = datetime.combine(date(2025, 1, 2), time(6))
+    sheet.write("A1", text="When")
+    sheet.write("B1", text="Rank")
+    sheet.write("A2", datetime=noon, style=style)
+    sheet.write("B2", number=2)
+    sheet.write("A3", datetime=morning, style=style)
+    sheet.write("B3", number=1)
+    source = workbook.to_bytes()
+    spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
+
+    # Act
+    edited = ruxcel.Workbook.open_edit_bytes(source)
+    edited.worksheet("Report").add_table("A1:B3", spec)
+    saved = edited.to_bytes()
+    opened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    with ruxcel.scan_batches(
+        saved, sheet="Report", config=ruxcel.BatchConfig(start_row=2, end_column="A")
+    ) as batches:
+        rows = next(batches).rows
+
+    # Assert
+    assert_package_relationships(saved)
+    cells = _xml_values_formats_and_bold(saved)
+    assert cells["A2"][:2] == ("45659.25", "yyyy-mm-dd")
+    assert cells["A3"][:2] == ("45658.5", "yyyy-mm-dd")
+    assert opened.cell("A2").datetime == rows[0][0].datetime == morning
+    assert opened.cell("A3").datetime == rows[1][0].datetime == noon
+
+
+@pytest.mark.parametrize(
+    ("code", "zero_type"),
+    [
+        ("yyyy-mm-dd;yyyy-mm-dd;yyyy-mm-dd hh:mm:ss", ruxcel.CellType.DATETIME),
+        ("yyyy-mm-dd;yyyy-mm-dd;[h]:mm", ruxcel.CellType.NUMBER),
+        ('yyyy-mm-dd ";";[h]:mm', ruxcel.CellType.DATE),
+    ],
+)
+def test_date_format_sections_in_1904(code: str, zero_type: ruxcel.CellType) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    style = ruxcel.Style(number_format=code)
+    sheet.write("A1", number=0, style=style)
+    sheet.write("B1", number=1, style=style)
+    source = _with_date_1904(workbook.to_bytes())
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(source).worksheet("Report")
+    with ruxcel.scan_batches(
+        source, sheet="Report", config=ruxcel.BatchConfig(end_column="B")
+    ) as batches:
+        streamed = next(batches).rows[0]
+
+    # Assert
+    assert opened.cell("B1").date == streamed[1].date == date(1904, 1, 2)
+    for cell in (opened.cell("A1"), streamed[0]):
+        assert cell.type is zero_type
+        if zero_type is ruxcel.CellType.DATETIME:
+            assert cell.datetime == datetime.combine(date(1904, 1, 1), time())
+        elif zero_type is ruxcel.CellType.DATE:
+            assert cell.date == date(1904, 1, 1)
+        else:
+            assert cell.number == 0
+
+
 @pytest.mark.parametrize(
     ("serial", "code"),
     [
@@ -438,6 +509,7 @@ def test_midnight_formats_round_trip(
         (42, '0.00 "days"'),
         (42, r"0\d"),
         (42, "[Red]0"),
+        (45658, "[>=46000]yyyy-mm-dd hh:mm:ss;[h]:mm"),
     ],
 )
 def test_number_formats_keep_raw_serial(serial: float, code: str) -> None:
