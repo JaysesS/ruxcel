@@ -48,6 +48,10 @@
 - [53. Согласовать сохранение Excel Table без строк данных](issues/53-table-without-body.md) — needs-info. Вопрос Q3 требует решения владельца.
 - [54. Проверять строку итогов до применения ExcelTable.apply_spec](issues/54-apply-spec-totals-bounds.md) — ready-for-agent.
 
+## Текст в SpreadsheetML
+
+- [55. Сохранить возврат каретки и буквальные коды Excel в тексте](issues/55-spreadsheet-text-escapes.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
