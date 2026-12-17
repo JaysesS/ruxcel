@@ -13,7 +13,7 @@
 воспроизведено в domain. Для остальных есть статическое обоснование и сценарий
 проверки. Результат и регрессия нужны до [приёмки кода](../excel-engine/issues/50-code-acceptance.md).
 
-- [27. После удаления Excel Table ссылка может указывать на соседнюю таблицу](issues/27-stable-excel-table-handles.md) — claimed. Повторная проверка недефолтного стиля после 39.
+- [27. После удаления Excel Table ссылка может указывать на соседнюю таблицу](issues/27-stable-excel-table-handles.md) — resolved. Ссылки проверены после удаления и переименования, отдельная проверка стиля в 1205c79 (`500ba41`).
 - [28. Чтение меняет результат пересекающихся fill и Style](issues/28-overlapping-block-read-order.md) — resolved. Порядок записей и наследование Style проверены до и после сохранения (`2d2ba16`).
 - [29. Template.compile теряет отложенные batch-записи и стили](issues/29-template-pending-writes.md) — claimed. Итоговая проверка после 38 и 50.
 - [30. insert_rows меняет имена столбцов и отвергает внутренние ссылки](issues/30-insert-row-reference-tokens.md) — ready-for-agent.
