@@ -28,7 +28,7 @@
 
 ## Регрессии исходной сборки 9195508
 
-- [39. Сохранить Style и totals Excel Table в новом XLSX](issues/39-table-spec-serialization.md) — claimed. Повторная проверка явных headers после 51.
+- [39. Сохранить Style и totals Excel Table в новом XLSX](issues/39-table-spec-serialization.md) — resolved. Все стили и итоги новой книги проверены с учётом исправлений заголовков в 51 (`efc87d8`).
 - [40. Сохранить полный прямой Style и оформление пустых ячеек](issues/40-full-style-serialization.md) — ready-for-agent.
 - [41. Сохранить тип и отсутствие cache Formula при записи](issues/41-formula-cache-writer.md) — ready-for-agent.
 - [42. Отличать пустой текст от Blank после сохранения](issues/42-empty-text-round-trip.md) — ready-for-agent.

@@ -1,7 +1,7 @@
 # 39. Сохранить Style и totals Excel Table в новом XLSX
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 51
 
 ## What to build
@@ -36,6 +36,12 @@ Blocked by: 51
 валидации заголовков в [51](51-table-header-uniqueness.md).
 
 ## Answer
+
+После правок заголовков в [51](51-table-header-uniqueness.md)
+(`a3370d2`, `fb4b6ec`) повторно проверены пустые имена и несовпадение
+ширины при `headers=None`. В обеих книгах операция отклоняется до изменений
+ячеек, Table и XML. Независимое ревью подтвердило 20 целевых тестов и
+8 дополнительных сценариев на `a3370d2`.
 
 На `9195508` упали все три обязательных теста. Writer оставлял
 `TableStyleMedium9` из rust_xlsxwriter. Диапазон, `totalsRowCount="1"`,
