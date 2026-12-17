@@ -1062,13 +1062,13 @@ def test_write_preserves_formula_cache(
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
-def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool) -> None:
+@pytest.mark.parametrize("expression", ['="_x0041_"', '="A\rB"', '="_x000D_\r&#xD;"'])
+def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool, expression: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")
     if opened:
         workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
-    expression = '="_x0041_"'
     cache = "a\x01b\r_x0041_ &amp;"
 
     # Act
@@ -1081,7 +1081,7 @@ def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool) -> None:
         assert_package_relationships(data)
         with ZipFile(BytesIO(data)) as archive:
             xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-        assert xml.findtext(".//{*}c[@r='A1']/{*}f") == '"_x0041_"'
+        assert xml.findtext(".//{*}c[@r='A1']/{*}f") == expression[1:]
         assert xml.findtext(".//{*}c[@r='A1']/{*}v") == "a_x0001_b\r_x005F_x0041_ &amp;"
         formula = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1").formula
         assert formula.expression == expression
@@ -1092,6 +1092,35 @@ def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool) -> None:
             cell = next(batches).rows[0][0]
         assert cell.formula == expression
         assert cell.cached_value == cache
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("invalid", ["\x01", "\ufffe", "\uffff"])
+def test_formula_rejects_invalid_xml_characters_on_save(
+    tmp_path: Path, opened: bool, invalid: str
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("B3", text="before")
+    original = workbook.to_bytes()
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(original)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(original)
+    sheet = workbook.worksheet("Report")
+    expression = f'="A{invalid}B"'
+    sheet.write("B3", formula=expression)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="to_bytes.*Report!B3.*formula.*XML"):
+        workbook.to_bytes()
+    with pytest.raises(ValueError, match="save.*Report!B3.*formula.*XML"):
+        workbook.save(path)
+    assert path.read_bytes() == original
+    assert sheet.cell("B3").formula.expression == expression
+    sheet.write("B3", formula="=1")
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
+    assert restored.worksheet("Report").cell("B3").formula.expression == "=1"
 
 
 def test_formula_preserves_cached_value_states() -> None:
@@ -2518,6 +2547,47 @@ def test_scan_batches_ignores_extension_text_in_shared_formula_and_number() -> N
     assert rows[0][0].cached_value == "0"
     assert rows[0][1].number == 7
     assert rows[1][0].formula == "=LOG10(C2)"
+
+
+@pytest.mark.parametrize("inline", [False, True], ids=["shared", "inline"])
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("<r><rPr><b/></rPr><t>_x00</t></r><r><t>41_</t></r>", "_x0041_"),
+        ("<t>_x00<![CDATA[41]]>_</t>", "A"),
+        ("<r><t>_x005F_x0041_</t></r><r><t>_x0001_</t></r>", "_x0041_\x01"),
+    ],
+    ids=["separate-runs", "split-cdata", "escaped-and-control"],
+)
+def test_spreadsheet_text_decodes_each_run_once(inline: bool, content: str, expected: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text="example")
+    if inline:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        workbook.worksheet("Report").write("A1", text="example")
+    part = "xl/worksheets/sheet1.xml" if inline else "xl/sharedStrings.xml"
+    data = _replace_zip_part(
+        workbook.to_bytes(), part, lambda xml: xml.replace("<t>example</t>", content)
+    )
+
+    # Act
+    original = ruxcel.Workbook.open_read_bytes(data)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    edited.worksheet("Report").write("B1", number=1)
+    resaved = edited.to_bytes()
+    with ruxcel.scan_batches(
+        data, sheet="Report", config=ruxcel.BatchConfig(end_column="A")
+    ) as batches:
+        streamed = next(batches).rows[0][0]
+
+    # Assert
+    assert streamed.value == expected
+    for book in original, edited, ruxcel.Workbook.open_read_bytes(resaved):
+        assert book.worksheet("Report").cell("A1").value == expected
+    assert_package_relationships(resaved)
+    with ZipFile(BytesIO(resaved)) as archive:
+        assert content.encode() in archive.read(part)
 
 
 def test_scan_batches_reads_inline_text_and_runs_without_phonetic_hints() -> None:
@@ -4933,6 +5003,45 @@ def test_excel_table_writes_all_totals_functions() -> None:
         formula = restored.cell(f"{column}3").formula
         assert formula.has_cached_value is False
         assert formula.cached_value is None
+
+
+@pytest.mark.parametrize("invalid", ["\ufffe", "\uffff"])
+def test_table_totals_reference_distinct_spreadsheet_text_headers(invalid: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    headers = ["A\rB", "A_x000D_B", "A\x01B", "A_x0001_B", f"A{invalid}B"]
+    totals = dict.fromkeys(headers, "sum")
+    expected = [
+        "SUBTOTAL(109,B4:B5)",
+        "SUBTOTAL(109,[A_x000D_B])",
+        "SUBTOTAL(109,D4:D5)",
+        "SUBTOTAL(109,[A_x0001_B])",
+        "SUBTOTAL(109,F4:F5)",
+    ]
+
+    # Act
+    report.write_matrix(
+        "B3",
+        [headers, [1, 2, 3, 4, 5], [6, 7, 8, 9, 10]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales", totals=totals),
+    )
+    saved = workbook.to_bytes()
+    resaved = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for data in saved, resaved:
+        parts = _table_parts(data)
+        xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+        assert [node.text for node in xml.findall(".//{*}c/{*}f")] == expected
+        definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+        columns = definition.findall("{*}tableColumns/{*}tableColumn")
+        assert len({column.attrib["name"] for column in columns}) == len(headers)
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        assert restored.table("Sales").spec.totals == totals
+        assert [restored.cell(f"{col}3").value for col in "BCDEF"] == headers
+        for col, formula in zip("BCDEF", expected, strict=True):
+            assert restored.cell(f"{col}6").formula.expression == f"={formula}"
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -8866,14 +8975,15 @@ def test_open_edit_write_after_clear_does_not_restore_style(clear_range: bool) -
     assert cells["D1"] == (None, "0.000", False)
 
 
-def test_styled_dynamic_formula_keeps_array_metadata_and_cache() -> None:
+@pytest.mark.parametrize("suffix", ["", '+LEN("A\r\nB_x000D_")'])
+def test_styled_dynamic_formula_keeps_array_metadata_and_cache(suffix: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     report = workbook.add_worksheet("Report")
     style = ruxcel.Style(number_format="0.000")
 
     # Act
-    report.write("A1", formula=ruxcel.Formula("=SEQUENCE(2)", "001"), style=style)
+    report.write("A1", formula=ruxcel.Formula(f"=SEQUENCE(2){suffix}", "001"), style=style)
     created = workbook.to_bytes()
     editable = ruxcel.Workbook.open_edit_bytes(created)
     editable.worksheet("Report").cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
@@ -8887,7 +8997,7 @@ def test_styled_dynamic_formula_keeps_array_metadata_and_cache() -> None:
             assert "xl/metadata.xml" in archive.namelist()
         cell = xml.find(".//{*}c[@r='A1']")
         assert cell is not None and cell.get("cm") == "1" and cell.get("t") == "str"
-        assert cell.findtext("{*}f[@t='array'][@ref='A1']") == "_xlfn.SEQUENCE(2)"
+        assert cell.findtext("{*}f[@t='array'][@ref='A1']") == f"_xlfn.SEQUENCE(2){suffix}"
         assert _xml_values_formats_and_bold(data)["A1"] == ("001", "0.000", bold)
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1")
         assert restored.formula.cached_value == "001"

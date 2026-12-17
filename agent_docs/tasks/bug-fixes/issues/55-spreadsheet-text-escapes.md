@@ -68,3 +68,29 @@ XML-ссылки на TAB, CR и LF. Проблемные для writer стро
 - Отдельный Clippy adapters с `-D warnings` не проходит из-за существующих
   `type_complexity` и двух `useless_conversion` в `ooxml.rs`
   (на `82020fa` строки 2523, 2857, 2913). Эти строки не менялись.
+
+### После ревью 5cb0d13
+
+На `68bd773` подтверждены некорректный XML итогов с U+FFFE и U+FFFF и
+совпадение ссылок SUBTOTAL для заголовков с CR или U+0001 и их буквальных
+кодов. В новой книге формула итога для заголовка с CR или недопустимым
+XML-символом использует A1-диапазон данных своего столбца. Обычные заголовки
+сохраняют структурные ссылки. Проверены XML и streaming до и после повторного
+сохранения, в том числе для одной строки данных и для таблицы с началом в B3.
+
+Shared и inline strings теперь декодируются по отдельным `t` после объединения
+текста и CDATA. Разделённые между двумя runs части `_x0041_` остаются текстом.
+Нормализация выполняется только для входа calamine. Тест проверяет, что после
+редактирования соседней ячейки исходная разметка осталась в пакете.
+
+В выражениях Formula возврат каретки сохраняется через `&#xD;`, включая
+соседство с буквальными кодами, LF и префиксом динамической функции.
+Сохранение выражения с U+0001, U+FFFE или U+FFFF завершается `ValueError`
+с операцией, листом и адресом. Целевой файл остаётся прежним. Книгу можно
+сохранить после исправления ячейки.
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'spreadsheet_text or shared_string or reads_inline_text or rich_link or cdata or removes_explicit_blank_cells or formula_cache or formula_rejects_invalid_xml or dynamic_formula or table_header or table_writes_all_totals or distinct_xml_headers or internal_link or link_round_trip or empty_text or empty_and_missing_labels or template_distinguishes_escaped or worksheet_names_preserve_xml or shared_formula or preserves_dependent_array_formula'` — 221 passed.
+- `cargo test --offline --locked --manifest-path src/adapters/Cargo.toml ooxml::` — 16 passed.
+- Rustfmt, корневой Clippy, pre-commit ruff-check и mypy scripts прошли.
+  Отдельный Clippy adapters с `-D warnings` по-прежнему сообщает только три
+  указанных выше замечания.

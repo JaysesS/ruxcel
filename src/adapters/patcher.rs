@@ -1649,7 +1649,7 @@ fn patch_array_formula(
                 let replacement = format!(
                     "<{}>{}",
                     tag_with_attributes(&event, &[("ref", &range)])?,
-                    xml_escape(expression.trim_start_matches('='))
+                    formula_expression_xml(expression)
                 );
                 xml.replace_range(tag..start + text.end as usize, &replacement);
                 return Ok(());
@@ -1698,7 +1698,7 @@ fn patch_cell(
             let (kind, cache) = formula_cache_xml(formula_cache);
             format!(
                 "<c {attributes}{kind}><f>{}</f>{cache}</c>",
-                xml_escape(value.trim_start_matches('='))
+                formula_expression_xml(value)
             )
         }
         CellValue::Link(value) => format!(

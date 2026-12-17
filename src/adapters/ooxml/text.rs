@@ -1,5 +1,9 @@
 use std::fmt::Write;
 
+pub(super) fn invalid_xml_character(ch: char) -> bool {
+    matches!(ch, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
 fn code_prefix(text: &str) -> Option<u16> {
     let digits = text.strip_prefix("_x")?.get(..4)?;
     if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -41,8 +45,7 @@ pub(super) fn encode_xstring(text: &str) -> String {
             '_' if index + 6 < text.len() && code_prefix(&text[index..]).is_some() => {
                 result.push_str("_x005F_")
             }
-            '\t' | '\n' | '\r' => result.push(ch),
-            '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+            ch if invalid_xml_character(ch) => {
                 write!(result, "_x{:04X}_", ch as u32).unwrap();
             }
             _ => result.push(ch),

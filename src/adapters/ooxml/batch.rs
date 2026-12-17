@@ -133,6 +133,24 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 buffer.clear();
                 continue;
             }
+            if matches!(event, Event::Start(_))
+                && path.depth == 4
+                && path.matched == 4
+                && tag.local_name().as_ref() == b"is"
+            {
+                if let Some(cell) = current_cell
+                    .as_mut()
+                    .filter(|cell| (start_column..=end_column).contains(&cell.column))
+                {
+                    cell.value = Some(read_inline_string(&mut reader, &mut scratch)?.value);
+                } else {
+                    reader
+                        .read_to_end_into(tag.name(), &mut scratch)
+                        .map_err(|error| error.to_string())?;
+                }
+                buffer.clear();
+                continue;
+            }
             if let Some(cell) = shared.filter(|cell| {
                 matches!(event, Event::Start(_))
                     && path.depth == 4
@@ -182,7 +200,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                         cell.formula = Some(formula_xml(&event));
                     }
                 }
-                b"v" | b"t" => {
+                b"v" => {
                     text_target = Some(event.local_name().as_ref().to_vec());
                     if let Some(cell) = &mut current_cell {
                         cell.value.get_or_insert_default();
@@ -226,7 +244,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 }
             }
             Event::End(event) => match event.local_name().as_ref() {
-                b"f" | b"v" | b"t" => text_target = None,
+                b"f" | b"v" => text_target = None,
                 b"c" => {
                     if let Some(mut cell) = current_cell.take() {
                         let selected = (start_column..=end_column).contains(&cell.column);
@@ -407,7 +425,7 @@ fn xml_batch_cell(
             return Ok((
                 cell.column,
                 BatchCellData {
-                    value: decode_xstring(&shared_strings[index]),
+                    value: shared_strings[index].clone(),
                     kind: "TEXT",
                     ..blank_batch_cell()
                 },
@@ -415,7 +433,8 @@ fn xml_batch_cell(
         }
     }
     let value = match kind {
-        "inlineStr" | "str" => cell.value.as_deref().map(decode_xstring),
+        "str" => cell.value.as_deref().map(decode_xstring),
+        "inlineStr" if cell.formula.is_some() => cell.value.as_deref().map(decode_xstring),
         _ => cell.value,
     };
     if let Some(formula) = cell.formula {

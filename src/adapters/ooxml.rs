@@ -5,7 +5,7 @@ mod text;
 use batch::scan_batch_rows;
 pub use batch::{BatchCellData, BatchRowsData};
 pub(crate) use text::inline_text;
-use text::{decode_xstring, encode_xstring};
+use text::{decode_xstring, encode_xstring, invalid_xml_character};
 
 use crate::patcher::{patch_xlsx, patch_xlsx_styles, tag_with_attributes};
 
@@ -50,7 +50,7 @@ impl WorkbookCodec for OoxmlCodec {
         &self,
         workbook: &OpenedWorkbook<Self::Metadata>,
     ) -> Result<Vec<u8>, ApplicationError> {
-        validate_cell_lengths(workbook)?;
+        validate_cell_values(workbook)?;
         if let Some(origin) = &workbook.metadata.origin {
             return patch_xlsx(origin, &workbook.state, &workbook.metadata)
                 .map_err(ApplicationError::External);
@@ -3248,6 +3248,7 @@ fn read_shared_strings<R: Read + std::io::Seek>(
     let mut reader = NsReader::from_str(&xml);
     reader.config_mut().expand_empty_elements = true;
     let mut value = String::new();
+    let mut run = String::new();
     let mut depth = 0;
     let mut ignored_depth = 0;
     let mut root_seen = false;
@@ -3296,7 +3297,7 @@ fn read_shared_strings<R: Read + std::io::Seek>(
                     .unescape()
                     .map_err(|error| format!("sharedStrings: {error}"))?;
                 if in_text && ignored_depth == 0 {
-                    value.push_str(&text);
+                    run.push_str(&text);
                 } else if depth == 0 && !text.trim().is_empty() {
                     return Err("invalid text outside sharedStrings".to_owned());
                 }
@@ -3306,10 +3307,14 @@ fn read_shared_strings<R: Read + std::io::Seek>(
             }
             Event::CData(event) if in_text && ignored_depth == 0 => {
                 table.needs_normalization = true;
-                value.push_str(&String::from_utf8_lossy(event.as_ref()))
+                run.push_str(&String::from_utf8_lossy(event.as_ref()))
             }
             Event::End(event) => {
                 depth -= 1;
+                if in_text {
+                    value.push_str(&decode_xstring(&run));
+                    run.clear();
+                }
                 in_text = false;
                 if event.local_name().as_ref() == b"si" {
                     table.needs_normalization |= value.is_empty();
@@ -3360,6 +3365,67 @@ fn read_shared_index<R: std::io::BufRead>(
     }
 }
 
+// One SpreadsheetML escape can span XML text and CDATA in a single t,
+// but two runs must never complete one another's escapes.
+#[derive(Default)]
+struct InlineString {
+    value: String,
+    needs_normalization: bool,
+}
+
+fn read_inline_string<R: std::io::BufRead>(
+    reader: &mut NsReader<R>,
+    buffer: &mut Vec<u8>,
+) -> Result<InlineString, String> {
+    let mut inline = InlineString::default();
+    let mut run = String::new();
+    let mut in_text = false;
+    let mut in_run = false;
+    loop {
+        buffer.clear();
+        match reader
+            .read_event_into(buffer)
+            .map_err(|error| error.to_string())?
+        {
+            Event::Start(tag) => {
+                let spreadsheet = matches_namespace(reader, &tag, SPREADSHEET_NAMESPACES);
+                match tag.local_name().as_ref() {
+                    b"r" if spreadsheet && !in_text && !in_run => {
+                        in_run = true;
+                        inline.needs_normalization = true;
+                    }
+                    b"t" if spreadsheet && !in_text => in_text = true,
+                    _ => {
+                        let name = tag.into_owned();
+                        reader
+                            .read_to_end_into(name.name(), buffer)
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+            Event::Text(text) if in_text => {
+                run.push_str(&text.unescape().map_err(|error| error.to_string())?);
+            }
+            Event::CData(text) if in_text => {
+                inline.needs_normalization = true;
+                run.push_str(&String::from_utf8_lossy(text.as_ref()));
+            }
+            Event::End(tag) => match tag.local_name().as_ref() {
+                b"t" => {
+                    inline.value.push_str(&decode_xstring(&run));
+                    run.clear();
+                    in_text = false;
+                }
+                b"r" => in_run = false,
+                b"is" => return Ok(inline),
+                _ => {}
+            },
+            Event::Eof => return Err("incomplete inline string".to_owned()),
+            _ => {}
+        }
+    }
+}
+
 // Calamine indexes the table directly and ignores CDATA in v. Exclude
 // extensions and rewrite non-literal indices only in the reader's copy.
 fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<String>, String> {
@@ -3383,6 +3449,17 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
                     .map_err(|error| error.to_string())?;
                 output.push_str(&xml[copied..start]);
                 copied = reader.buffer_position() as usize;
+                continue;
+            }
+            if path.depth == 4 && path.matched == 4 && tag.local_name().as_ref() == b"is" {
+                let inline = read_inline_string(&mut reader, &mut buffer)?;
+                if inline.needs_normalization {
+                    output.push_str(&xml[copied..start]);
+                    output.push_str("<is>");
+                    output.push_str(&inline_text(&inline.value));
+                    output.push_str("</is>");
+                    copied = reader.buffer_position() as usize;
+                }
                 continue;
             }
             if let Some(cell) = &shared_cell {
@@ -3450,7 +3527,7 @@ fn calamine_package(
         output.start_file(SHARED_STRINGS_PART, SimpleFileOptions::default())?;
         write!(output, r#"<sst xmlns="{MAIN_NS}">"#)?;
         for value in shared_strings {
-            write!(output, "<si><t>{}</t></si>", xml_escape(value))?;
+            write!(output, "<si>{}</si>", inline_text(value))?;
         }
         output.write_all(b"</sst>")?;
     }
@@ -3799,7 +3876,7 @@ mod codec_tests {
     }
 }
 
-fn validate_cell_lengths(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), DomainError> {
+fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), DomainError> {
     // Leave unmodified values in the source package untouched.
     let values = if workbook.metadata.origin.is_some() {
         &workbook.metadata.patches
@@ -3814,6 +3891,9 @@ fn validate_cell_lengths(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(),
         };
         let text = match value {
             CellValue::Text(text) => text,
+            CellValue::Formula(expression) if expression.contains(invalid_xml_character) => {
+                return Err(error("formula contains an invalid XML character"));
+            }
             CellValue::Link(link) => {
                 // The writer counts a URL and its fragment separately and normalizes file paths.
                 // Only consult it for long targets, without enforcing its supported schemes.
@@ -3834,6 +3914,35 @@ fn validate_cell_lengths(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(),
         }
     }
     Ok(())
+}
+
+fn table_function(total: &str) -> Option<(TableFunction, u8)> {
+    match total {
+        "sum" => Some((TableFunction::Sum, 109)),
+        "average" => Some((TableFunction::Average, 101)),
+        "count" => Some((TableFunction::Count, 103)),
+        "min" => Some((TableFunction::Min, 105)),
+        "max" => Some((TableFunction::Max, 104)),
+        _ => None,
+    }
+}
+
+// An escaped control in a structured reference would point to a different
+// column whose name contains the literal code.
+pub(crate) fn subtotal_for_escaped_header(
+    table: &TableData,
+    offset: usize,
+    total: &str,
+) -> Option<String> {
+    let header = table.headers.get(offset)?;
+    if !header.contains('\r') && !header.contains(invalid_xml_character) {
+        return None;
+    }
+    let (_, function) = table_function(total)?;
+    let column = table.first_column + offset;
+    let first = cell_reference(table.first_row + 1, column);
+    let last = cell_reference(table.last_row - 1, column);
+    Some(format!("SUBTOTAL({function},{first}:{last})"))
 }
 
 fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
@@ -3918,7 +4027,14 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                         }
                     }
                     CellValue::Formula(value) => {
-                        worksheet.write_formula(row, column, Formula::new(value))
+                        // rust_xlsxwriter turns CR into a literal _x000D_.
+                        // Keep one LF per line break until the final XML pass.
+                        let formula = if value.contains('\r') {
+                            Formula::new(value.replace('\r', "\n"))
+                        } else {
+                            Formula::new(value)
+                        };
+                        worksheet.write_formula(row, column, formula)
                     }
                     CellValue::Link(value) => {
                         let url = if value.url.starts_with('#') {
@@ -3948,23 +4064,21 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
             let columns = table_data
                 .headers
                 .iter()
-                .map(|header| {
+                .enumerate()
+                .map(|(offset, header)| {
                     let column = TableColumn::new().set_header(header);
-                    match table_data
+                    let Some(total) = table_data
                         .totals
                         .as_ref()
                         .and_then(|totals| totals.get(header))
-                    {
-                        Some(total) => column.set_total_function(match total.as_str() {
-                            "sum" => TableFunction::Sum,
-                            "average" => TableFunction::Average,
-                            "count" => TableFunction::Count,
-                            "min" => TableFunction::Min,
-                            "max" => TableFunction::Max,
-                            _ => unreachable!("validated table total"),
-                        }),
-                        None => column,
-                    }
+                    else {
+                        return column;
+                    };
+                    let function = match subtotal_for_escaped_header(table_data, offset, total) {
+                        Some(formula) => TableFunction::Custom(Formula::new(formula)),
+                        None => table_function(total).expect("validated table total").0,
+                    };
+                    column.set_total_function(function)
                 })
                 .collect::<Vec<_>>();
             let table = Table::new()
@@ -4224,19 +4338,42 @@ fn write_worksheet_metadata(
                     copied = end;
                 }
             }
-            Event::End(tag) if tag.name().as_ref() == b"f" => {
+            Event::Start(tag) if tag.name().as_ref() == b"f" => {
                 let (row, column, cell_tag_end) = cell.take().ok_or("formula outside cell")?;
+                let expression = reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+                let total = generated_totals.contains(&(row, column));
                 let cache = state
                     .formula_caches
                     .get(&(sheet, row, column))
-                    .filter(|_| !generated_totals.contains(&(row, column)));
+                    .filter(|_| !total);
                 let (kind, cache) = formula_cache_xml(cache);
                 let result = reader
                     .read_to_end(quick_xml::name::QName(b"c"))
                     .map_err(|error| error.to_string())?;
                 output.push_str(&xml[copied..cell_tag_end]);
                 output.push_str(kind);
-                output.push_str(&xml[cell_tag_end..result.start as usize]);
+                // Restore only the original line breaks. The writer may have
+                // added function prefixes such as _xlfn. to the expression.
+                match state.values.get(&(sheet, row, column)) {
+                    Some(CellValue::Formula(value)) if !total && value.contains('\r') => {
+                        output.push_str(&xml[cell_tag_end..expression.start as usize]);
+                        let mut generated =
+                            &xml[expression.start as usize..expression.end as usize];
+                        for (_, line_break) in value.match_indices(['\r', '\n']) {
+                            let (line, rest) = generated
+                                .split_once('\n')
+                                .ok_or("missing line break in generated formula")?;
+                            output.push_str(line);
+                            output.push_str(if line_break == "\r" { "&#xD;" } else { "\n" });
+                            generated = rest;
+                        }
+                        output.push_str(generated);
+                        output.push_str(&xml[expression.end as usize..result.start as usize]);
+                    }
+                    _ => output.push_str(&xml[cell_tag_end..result.start as usize]),
+                }
                 output.push_str(&cache);
                 copied = result.end as usize;
             }
@@ -4247,6 +4384,10 @@ fn write_worksheet_metadata(
     output.push_str(&xml[copied..]);
     *xml = output;
     Ok(())
+}
+
+pub(crate) fn formula_expression_xml(value: &str) -> String {
+    xml_escape(value.trim_start_matches('=')).replace('\r', "&#xD;")
 }
 
 pub(crate) fn formula_cache_xml(cache: Option<&CachedValue>) -> (&'static str, String) {
