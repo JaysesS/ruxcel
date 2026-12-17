@@ -1,7 +1,7 @@
 # 65. Исключить panic и потерю текста при чтении sharedStrings
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 63
 
 ## What to build

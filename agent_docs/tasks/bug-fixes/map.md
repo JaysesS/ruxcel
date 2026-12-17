@@ -84,7 +84,7 @@
 
 ## Общие строки XLSX
 
-- [65. Исключить panic и потерю текста при чтении sharedStrings](issues/65-shared-strings-reader.md) — ready-for-agent.
+- [65. Исключить panic и потерю текста при чтении sharedStrings](issues/65-shared-strings-reader.md) — resolved. Проверены общие строки, индексы, совпадение проверяемых частей ZIP и сохранность оригинала при редактировании (`3da5eda`).
 
 ## Решены
 
