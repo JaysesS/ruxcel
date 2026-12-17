@@ -93,7 +93,7 @@
 
 ## Подстановка и проверка scalar
 
-- [68. Учитывать пропущенные scalar при подстановке Template](issues/68-template-missing-values.md) — ready-for-agent.
+- [68. Учитывать пропущенные scalar при подстановке Template](issues/68-template-missing-values.md) — resolved. Проверены пропуски и однократная подстановка исходного текста и Formula, сценарии экранирования собраны в 55 (`62670c3`).
 - [69. Согласовать ошибки числовых scalar и контекст отказа](issues/69-scalar-numeric-errors.md) — ready-for-agent.
 
 ## Решены

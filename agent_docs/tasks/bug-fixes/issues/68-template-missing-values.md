@@ -1,7 +1,7 @@
 # 68. Учитывать пропущенные scalar при подстановке Template
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 62
 
 ## What to build
