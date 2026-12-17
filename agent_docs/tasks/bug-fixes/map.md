@@ -59,7 +59,7 @@
 
 ## Высота строк и числовые границы Worksheet
 
-- [58. Переносить высоту пустой строки при повторе строк Template](issues/58-repeating-row-heights.md) — ready-for-agent.
+- [58. Переносить высоту пустой строки при повторе строк Template](issues/58-repeating-row-heights.md) — resolved. Проверены перенос высот и оформления, 15 пунктов, вставки до и после повтора, отказы на границе листа (`3c077d7`).
 - [59. Согласовать ошибки числовых границ Worksheet и BatchConfig](issues/59-worksheet-integer-input-errors.md) — ready-for-agent.
 
 ## Защита заголовков и итогов Excel Table

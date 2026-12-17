@@ -1,7 +1,7 @@
 # 58. Переносить высоту пустой строки при повторе строк Template
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 44, 50
 
 ## What to build
