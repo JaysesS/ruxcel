@@ -7299,6 +7299,22 @@ def test_open_edit_warns_for_unsupported_ooxml_artifacts() -> None:
     assert not captured
 
 
+def _isolated_ruxcel_command(script: str, *args: str) -> list[str]:
+    # -I ignores the PYTHONPATH that selects the wheel or sdist under test.
+    bootstrap = """
+import sys
+from pathlib import Path
+
+expected = Path(sys.argv.pop(1))
+sys.path.insert(0, str(expected.parent.parent))
+import ruxcel
+
+assert Path(ruxcel.__file__).resolve() == expected, (ruxcel.__file__, expected)
+"""
+    package_file = str(Path(ruxcel.__file__).resolve())
+    return [sys.executable, "-I", "-c", bootstrap + script, package_file, *args]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux address space limits")
 @pytest.mark.parametrize(
     ("formulas", "expected"),
@@ -7327,8 +7343,6 @@ def test_open_sparse_worksheet_under_address_space_limit(
     # A dense rectangle would exceed the child's hard limit before any gaps are filled.
     script = """
 import resource
-import sys
-import ruxcel
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 limit = 256 * 1024 * 1024
@@ -7339,7 +7353,7 @@ print(sheet.cell("B2").value, sheet.cell("XFD2049").value)
 
     # Act
     result = subprocess.run(
-        [sys.executable, "-I", "-c", script],
+        _isolated_ruxcel_command(script),
         cwd=tmp_path,
         env={},
         input=data,
@@ -10627,8 +10641,6 @@ def test_workbook_save_preserves_target_on_write_failure(tmp_path: Path) -> None
     script = """
 import resource
 import signal
-import sys
-import ruxcel
 
 workbook = ruxcel.Workbook.open_edit(sys.argv[1])
 workbook.worksheet("Report").write("A1", text="updated")
@@ -10642,7 +10654,7 @@ except OSError as error:
 
     # Act
     result = subprocess.run(
-        [sys.executable, "-I", "-c", script, str(path)],
+        _isolated_ruxcel_command(script, str(path)),
         cwd=tmp_path,
         env={},
         capture_output=True,

@@ -36,3 +36,9 @@ Blocked by: 56, 65
 - `cargo test --offline --locked --manifest-path src/adapters/Cargo.toml --lib ooxml::` — 16 passed.
 - Пройдены `cargo fmt` и `cargo check` для adapters, корневой `cargo clippy --locked --offline --all-targets -- -D warnings` и `ruff-check`.
 - Отдельный `cargo clippy --manifest-path src/adapters/Cargo.toml --offline --locked --lib -- -D warnings` указал на три неизменённые строки `ooxml.rs` (2523, 2857, 2913). При явном запуске mypy для исключённого из общей проверки `tests/e2e/installed/workbook.py` до и после изменений одинаковые 29 диагностик.
+
+### После ревью `a054218`
+
+Флаг `-I` скрывал от дочерних процессов B67 и B34 путь к установленной сборке, который внешний pytest передаёт через `PYTHONPATH`. Теперь оба теста передают путь к `ruxcel.__file__` аргументом. Дочерний процесс добавляет каталог пакетов в начало `sys.path` перед импортом и сверяет загруженный файл с родительским. Сохранены `-I`, пустое окружение и ограничения ресурсов.
+
+На CPython 3.14 с отдельной копией пакета в `target/`, выбранной через `PYTHONPATH`, проверка совпадения файлов до исправления упала во всех трёх случаях, после исправления прошла во всех трёх. В основной среде `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'open_sparse_worksheet or workbook_save_preserves_target_on_write_failure'` — 7 passed. Пройден `ruff-check`, новых диагностик mypy нет.
