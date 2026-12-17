@@ -13,6 +13,7 @@ use arrow_cast::cast;
 use arrow_schema::{DataType, TimeUnit};
 use domain::operations::{BlockBounds, WriteBlock};
 use domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData};
+use domain::table_sort::{prepare_table_sort, TableSort};
 use domain::values::{
     CachedValue, CellValue, DateTimeValue, DateValue, FormulaCache, FormulaCacheRows, LinkData,
 };
@@ -1222,7 +1223,11 @@ impl ExcelTable {
             updated.last_row,
             updated.last_column,
         );
-        sort_table_rows(&mut state, &updated)?;
+        let sort = prepare_table_sort(&updated, |row, col| {
+            state.values.get(&(updated.sheet, row, col))
+        })
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        sort_table_rows(&mut state, &sort);
         apply_table_column_formats(&mut state, &current, &updated);
         if pivot_source && current.name != updated.name {
             state.pivot_sources.remove(&current.name);
@@ -2757,6 +2762,50 @@ impl Worksheet {
         state.tables.push(table);
         handle
     }
+
+    fn write_table(
+        &self,
+        row: usize,
+        column: usize,
+        rows: Vec<Vec<CellValue>>,
+        formula_caches: FormulaCacheRows,
+        headers: Vec<String>,
+        spec: TableSpec,
+    ) -> PyResult<ExcelTable> {
+        let table = prepare_table(
+            &mut self.state.borrow_mut(),
+            TableData {
+                id: TableId::default(),
+                sheet: self.index,
+                first_row: row,
+                first_column: column,
+                last_row: row + rows.len() - 1 + usize::from(spec.totals.is_some()),
+                last_column: column + headers.len() - 1,
+                headers,
+                name: spec.name.unwrap_or_default(),
+                style: spec.style,
+                totals: spec.totals,
+                column_formats: spec.column_formats,
+                sort_by: spec.sort_by,
+            },
+            0,
+        )?;
+        let sort = prepare_table_sort(&table, |r, c| Some(&rows[r - row][c - column]))
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        write_batch(self.index, &self.state, row, column, rows, formula_caches)?;
+        let mut state = self.state.borrow_mut();
+        materialize_intersecting_write_blocks(
+            &mut state,
+            self.index,
+            row,
+            column,
+            table.last_row,
+            table.last_column,
+        );
+        sort_table_rows(&mut state, &sort);
+        apply_table_column_formats(&mut state, &table, &table);
+        Ok(self.attach_table(&mut state, table))
+    }
 }
 
 #[pymethods]
@@ -2909,8 +2958,9 @@ impl Worksheet {
             ));
         };
         let last_row = last_row + usize::from(spec.totals.is_some());
+        let header_shift = usize::from(spec.headers.is_some());
         let table = prepare_table(
-            &state,
+            &mut state,
             TableData {
                 id: TableId::default(),
                 sheet: self.index,
@@ -2925,7 +2975,12 @@ impl Worksheet {
                 column_formats: spec.column_formats.clone(),
                 sort_by: spec.sort_by.clone(),
             },
+            header_shift,
         )?;
+        let sort = prepare_table_sort(&table, |row, col| {
+            state.values.get(&(self.index, row - header_shift, col))
+        })
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
         if let Some(headers) = &spec.headers {
             materialize_intersecting_write_blocks(
                 &mut state,
@@ -2942,7 +2997,7 @@ impl Worksheet {
                 write_cell_value(&mut state, position, value);
             }
         }
-        sort_table_rows(&mut state, &table)?;
+        sort_table_rows(&mut state, &sort);
         apply_table_column_formats(&mut state, &table, &table);
         Ok(self.attach_table(&mut state, table))
     }
@@ -3417,7 +3472,7 @@ impl Worksheet {
         self.state.borrow().ensure_writable()?;
         let (row, column) = cell_position(&address)?;
         let timezone = self.state.borrow().defaults.timezone.clone();
-        let (rows, formula_caches) = if let Some(rows) = buffer_matrix(values)? {
+        let (mut rows, mut formula_caches) = if let Some(rows) = buffer_matrix(values)? {
             let formula_caches = empty_formula_caches(&rows);
             (rows, formula_caches)
         } else {
@@ -3444,15 +3499,17 @@ impl Worksheet {
             ));
         }
         let width = rows[0].len();
-        let (headers, data_row, table_last_row) = if let Some(headers) = &spec.headers {
+        let headers = if let Some(headers) = &spec.headers {
             if headers.len() != width {
                 return Err(PyValueError::new_err(
                     "write_matrix: headers length must match data width",
                 ));
             }
-            (headers.clone(), row + 1, row + rows.len())
+            rows.insert(0, headers.iter().cloned().map(CellValue::Text).collect());
+            formula_caches.insert(0, vec![None; width]);
+            headers.clone()
         } else if spec.header_first_row {
-            let headers = rows[0]
+            rows[0]
                 .iter()
                 .map(|value| match value {
                     CellValue::Text(value) if !value.is_empty() => Ok(value.clone()),
@@ -3460,59 +3517,14 @@ impl Worksheet {
                         "write_matrix: header row must contain non-empty text",
                     )),
                 })
-                .collect::<PyResult<Vec<_>>>()?;
-            (headers, row, row + rows.len() - 1)
+                .collect::<PyResult<Vec<_>>>()?
         } else {
             return Err(PyValueError::new_err(
                 "write_matrix: table requires headers or header_first_row=True",
             ));
         };
-        let mut state = self.state.borrow_mut();
-        let table = prepare_table(
-            &state,
-            TableData {
-                id: TableId::default(),
-                sheet: self.index,
-                first_row: row,
-                first_column: column,
-                last_row: table_last_row + usize::from(spec.totals.is_some()),
-                last_column: column + width - 1,
-                headers: headers.clone(),
-                name: spec.name.clone().unwrap_or_default(),
-                style: spec.style.clone(),
-                totals: spec.totals.clone(),
-                column_formats: spec.column_formats.clone(),
-                sort_by: spec.sort_by.clone(),
-            },
-        )?;
-        if spec.headers.is_some() {
-            for (offset, header) in headers.iter().enumerate() {
-                let position = (self.index, row, column + offset);
-                let value = CellValue::Text(header.clone());
-                write_cell_value(&mut state, position, value);
-            }
-        }
-        drop(state);
-        write_batch(
-            self.index,
-            &self.state,
-            data_row,
-            column,
-            rows,
-            formula_caches,
-        )?;
-        let mut state = self.state.borrow_mut();
-        materialize_intersecting_write_blocks(
-            &mut state,
-            self.index,
-            row,
-            column,
-            table_last_row,
-            column + width - 1,
-        );
-        sort_table_rows(&mut state, &table)?;
-        apply_table_column_formats(&mut state, &table, &table);
-        Ok(Some(self.attach_table(&mut state, table)))
+        self.write_table(row, column, rows, formula_caches, headers, spec)
+            .map(Some)
     }
 
     #[pyo3(signature = (address, values, table=None))]
@@ -3595,40 +3607,9 @@ impl Worksheet {
                 "write_dataframe: table requires headers or header_first_row=True",
             ));
         };
-        let state = self.state.borrow_mut();
-        let table = prepare_table(
-            &state,
-            TableData {
-                id: TableId::default(),
-                sheet: self.index,
-                first_row: row,
-                first_column: column,
-                last_row: row + rows.len() - 1 + usize::from(spec.totals.is_some()),
-                last_column: column + width - 1,
-                headers,
-                name: spec.name.clone().unwrap_or_default(),
-                style: spec.style.clone(),
-                totals: spec.totals.clone(),
-                column_formats: spec.column_formats.clone(),
-                sort_by: spec.sort_by.clone(),
-            },
-        )?;
-        drop(state);
-        let last_row = row + rows.len() - 1;
         let formula_caches = empty_formula_caches(&rows);
-        write_batch(self.index, &self.state, row, column, rows, formula_caches)?;
-        let mut state = self.state.borrow_mut();
-        materialize_intersecting_write_blocks(
-            &mut state,
-            self.index,
-            row,
-            column,
-            last_row,
-            column + width - 1,
-        );
-        sort_table_rows(&mut state, &table)?;
-        apply_table_column_formats(&mut state, &table, &table);
-        Ok(Some(self.attach_table(&mut state, table)))
+        self.write_table(row, column, rows, formula_caches, headers, spec)
+            .map(Some)
     }
 }
 
@@ -4016,7 +3997,19 @@ fn insert_rows(
     Ok(())
 }
 
-fn prepare_table(state: &WorkbookSession, mut table: TableData) -> PyResult<TableData> {
+fn prepare_table(
+    state: &mut WorkbookSession,
+    mut table: TableData,
+    header_shift: usize,
+) -> PyResult<TableData> {
+    domain::limits::validate_range(
+        "add_table",
+        table.first_row,
+        table.first_column,
+        table.last_row,
+        table.last_column,
+    )
+    .map_err(|error| PyValueError::new_err(error.to_string()))?;
     if table.headers.iter().collect::<HashSet<_>>().len() != table.headers.len() {
         return Err(PyValueError::new_err("add_table: headers must be unique"));
     }
@@ -4085,6 +4078,25 @@ fn prepare_table(state: &WorkbookSession, mut table: TableData) -> PyResult<Tabl
         return Err(PyValueError::new_err(
             "add_table: range intersects a merge or table",
         ));
+    }
+    if table.totals.is_some() {
+        let row = table.last_row - header_shift;
+        materialize_intersecting_values(
+            state,
+            table.sheet,
+            row,
+            table.first_column,
+            row,
+            table.last_column,
+        );
+        if (table.first_column..=table.last_column).any(|column| {
+            !matches!(
+                state.values.get(&(table.sheet, row, column)),
+                None | Some(CellValue::Blank)
+            )
+        }) {
+            return Err(PyValueError::new_err("add_table: totals row is occupied"));
+        }
     }
     Ok(table)
 }
@@ -4155,9 +4167,8 @@ fn apply_table_column_formats(
     }
 }
 
-fn sort_table_rows(state: &mut WorkbookSession, table: &TableData) -> PyResult<()> {
-    TableSortService::sort(&mut state.state, &mut state.ooxml, table)
-        .map_err(|error| PyValueError::new_err(error.to_string()))
+fn sort_table_rows(state: &mut WorkbookSession, sort: &TableSort<'_>) {
+    TableSortService::sort(&mut state.state, &mut state.ooxml, sort);
 }
 
 fn shift_formula_rows(

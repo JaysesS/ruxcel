@@ -56,9 +56,20 @@ fn compare_values(left: &SortValue, right: &SortValue) -> Result<Ordering, Domai
     })
 }
 
-pub fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> Result<(), DomainError> {
+pub struct TableSort<'a> {
+    pub table: &'a TableData,
+    rows: Vec<usize>,
+}
+
+pub fn prepare_table_sort<'table, 'cell>(
+    table: &'table TableData,
+    value_at: impl Fn(usize, usize) -> Option<&'cell CellValue>,
+) -> Result<TableSort<'table>, DomainError> {
     if table.sort_by.is_empty() {
-        return Ok(());
+        return Ok(TableSort {
+            table,
+            rows: Vec::new(),
+        });
     }
     let sort_keys = table
         .sort_by
@@ -84,11 +95,23 @@ pub fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> Result<(
         .map(|row| {
             let keys = sort_keys
                 .iter()
-                .map(|(column, _)| sort_value(state.values.get(&(table.sheet, row, *column))))
+                .map(|(column, _)| sort_value(value_at(row, *column)))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok((row, keys))
         })
         .collect::<Result<Vec<_>, DomainError>>()?;
+    // A preceding key may decide every comparison before a mixed column is reached.
+    for column in 0..sort_keys.len() {
+        let mut values = rows
+            .iter()
+            .map(|(_, keys)| &keys[column])
+            .filter(|value| !matches!(value, SortValue::Blank));
+        if let Some(first) = values.next() {
+            for value in values {
+                compare_values(first, value)?;
+            }
+        }
+    }
     for index in 1..rows.len() {
         let mut current = index;
         while current > 0 {
@@ -117,14 +140,23 @@ pub fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> Result<(
             current -= 1;
         }
     }
+    Ok(TableSort {
+        table,
+        rows: rows.into_iter().map(|(row, _)| row).collect(),
+    })
+}
+
+pub fn apply_table_sort(state: &mut WorkbookState, sort: &TableSort<'_>) {
+    let table = sort.table;
+    let rows = &sort.rows;
     for column in table.first_column..=table.last_column {
         let values = rows
             .iter()
-            .map(|(row, _)| state.values.remove(&(table.sheet, *row, column)))
+            .map(|row| state.values.remove(&(table.sheet, *row, column)))
             .collect::<Vec<_>>();
         let styles = rows
             .iter()
-            .map(|(row, _)| {
+            .map(|row| {
                 let position = (table.sheet, *row, column);
                 let changed = state.styles.remove(&position);
                 let source = state.source_styles.remove(&position);
@@ -133,11 +165,11 @@ pub fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> Result<(
             .collect::<Vec<_>>();
         let formula_caches = rows
             .iter()
-            .map(|(row, _)| state.formula_caches.remove(&(table.sheet, *row, column)))
+            .map(|row| state.formula_caches.remove(&(table.sheet, *row, column)))
             .collect::<Vec<_>>();
         let formula_cache_absent = rows
             .iter()
-            .map(|(row, _)| {
+            .map(|row| {
                 state
                     .formula_cache_absent
                     .remove(&(table.sheet, *row, column))
@@ -159,15 +191,21 @@ pub fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> Result<(
             }
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::sort_table_rows;
+    use super::{apply_table_sort, prepare_table_sort, DomainError};
     use crate::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData};
     use crate::values::{CachedValue, CellValue, LinkData};
     use crate::workbook::{SortColumn, SortKeyData, TableData, WorkbookDefaults, WorkbookState};
+
+    fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> Result<(), DomainError> {
+        let sort =
+            prepare_table_sort(table, |row, col| state.values.get(&(table.sheet, row, col)))?;
+        apply_table_sort(state, &sort);
+        Ok(())
+    }
 
     fn table(keys: Vec<SortKeyData>) -> TableData {
         TableData {

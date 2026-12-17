@@ -1,7 +1,7 @@
 # 35. Неуспешная запись Excel Table оставляет часть данных
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -22,11 +22,32 @@ Blocked by: none
 
 ## Acceptance criteria
 
-- [ ] Ошибка до изменения содержимого, стилей, Formula caches и состава Tables.
+- [x] Ошибка до изменения содержимого, стилей, Formula caches и состава Tables.
   Сравнить значения и результат сохранения до и после неудачной операции.
-- [ ] Проверить границу с totals, некорректный ключ сортировки, новую и
+- [x] Проверить границу с totals, некорректный ключ сортировки, новую и
   открытую Workbook, а также успешный соседний сценарий вплоть до последней строки.
-- [ ] Не создавать огромную плотную матрицу для проверки последней строки.
+- [x] Не создавать огромную плотную матрицу для проверки последней строки.
   Для разреженного XLSX проверить нужные координаты непосредственно в XML.
 
 ## Comments
+
+## Answer
+
+Подтверждено на установленной сборке. При выходе за границу явный
+заголовок заменял контрольную ячейку, а totals допускал строку 1048577.
+Ошибки сортировки оставляли данные после `write_matrix` и `write_dataframe`
+или сдвигали строки в `add_table`. Смешанные типы второго ключа могли
+не проверяться, если сравнение завершалось на первом.
+
+Теперь создание Table проверяет весь диапазон и занятость строки totals
+с учётом будущего сдвига. Domain проверяет все ключи и вычисляет порядок
+строк до записи или вставки. Матрица и DataFrame используют общую запись,
+явный заголовок матрицы входит в тот же WriteBlock, что и тело. Более
+ранний `fill` больше не затирает заголовок.
+
+Проверки на CPython 3.14 после установки пересобранного wheel
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'test_excel_table_overwrites_pending or test_excel_table_rejects or test_add_table_sorts_body'` — 32 passed. Новая и открытая Workbook, значения, прямой Style, Formula cache, состав Tables, commit, bytes round-trip и сверка ZIP/XML до и после отказа. Последняя строка проверена в XML без чтения плотного диапазона.
+- Та же команда с `-k 'table or sort or overlapping_fills'` — 56 passed, 3 прежних отказа по Style и totals в [задаче 39](39-table-spec-serialization.md).
+- `cargo test --manifest-path src/domain/Cargo.toml --locked --offline table_sort` — 4 passed. Прошли `rustfmt --check` изменённых файлов, корневые `cargo fmt -- --check`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `mypy scripts/*.py`.
+- Дополнительно проверены неизменность заголовка при пересечении тела с array formula и сохранение числовых Formula caches при сортировке со смещённым началом.

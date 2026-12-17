@@ -773,6 +773,216 @@ def test_excel_table_round_trip() -> None:
         ruxcel.TableSpec(headers=["Name"], header_first_row=True)
 
 
+def _table_workbook(opened: bool) -> ruxcel.Workbook:
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_matrix(
+        "D1", [["Item"], ["Books"]], table=ruxcel.TableSpec(header_first_row=True, name="Stock")
+    )
+    workbook.commit()
+    return ruxcel.Workbook.open_edit_bytes(workbook.to_bytes()) if opened else workbook
+
+
+def _table_parts(data: bytes) -> dict[str, bytes]:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        return {
+            name: archive.read(name)
+            for name in archive.namelist()
+            if name.startswith(("xl/worksheets/", "xl/tables/"))
+            or name in ("xl/styles.xml", "xl/sharedStrings.xml", "[Content_Types].xml")
+        }
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize("header_first_row", [False, True], ids=["explicit", "first_row"])
+@pytest.mark.parametrize("totals", [False, True], ids=["body", "totals"])
+def test_excel_table_rejects_row_overflow(
+    opened: bool,
+    header_first_row: bool,
+    totals: bool,
+) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    address = "A1048575" if totals else "A1048576"
+    style = ruxcel.Style(font=ruxcel.Font(bold=True), number_format="0.0000")
+    sheet.write(address, number=41, style=style)
+    before = _table_parts(workbook.to_bytes())
+    spec = ruxcel.TableSpec(
+        headers=None if header_first_row else ["Value"],
+        header_first_row=header_first_row,
+        totals={"Value": "sum"} if totals else None,
+    )
+    rows: list[list[str | int]] = [["Value"], [2]] if header_first_row else [[2]]
+
+    # Act
+    with pytest.raises(ValueError, match="range exceeds worksheet bounds"):
+        sheet.write_matrix(address, rows, table=spec)
+
+    # Assert
+    assert sheet.cell(address).number == 41
+    assert [table.name for table in sheet.tables()] == ["Stock"]
+    workbook.commit()
+    saved = workbook.to_bytes()
+    assert _xml_values_formats_and_bold(saved)[address] == ("41", "0.0000", True)
+    assert _table_parts(saved) == before
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_excel_table_overwrites_pending_fill_through_last_row(opened: bool) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.range("A1048575:B1048575").fill(7)
+    spec = ruxcel.TableSpec(headers=["Count"], name="Stats")
+
+    # Act
+    table = sheet.write_matrix("B1048575", [[2]], table=spec)
+
+    # Assert
+    assert table.top_left.value == "Count"
+    assert sheet.cell("A1048575").number == 7
+    assert sheet.cell("B1048576").number == 2
+    workbook.commit()
+    data = workbook.to_bytes()
+    parts = _table_parts(data)
+    table_xml = ElementTree.fromstring(parts["xl/tables/table2.xml"])
+    assert table_xml.get("ref") == "B1048575:B1048576"
+    (column,) = table_xml.findall(".//{*}tableColumn")
+    assert column.get("name") == "Count"
+    assert _xml_values_formats_and_bold(data)["B1048576"][0] == "2"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(
+    ("operation", "keys", "message"),
+    [
+        ("explicit", ("Order",), "sort key values must have one type"),
+        ("first_row", ("Order",), "sort key values must have one type"),
+        ("explicit", ("Value", "Order"), "sort key values must have one type"),
+        ("explicit", (3,), "sort index is out of bounds"),
+        ("dataframe", ("Missing",), "unknown sort column"),
+        ("add", ("Order",), "sort key values must have one type"),
+    ],
+    ids=["explicit", "first_row", "secondary", "invalid_index", "dataframe", "add"],
+)
+def test_excel_table_rejects_sort_before_writing(
+    opened: bool,
+    operation: str,
+    keys: tuple[str | int, ...],
+    message: str,
+) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.write_matrix("A1", [[11, 1], [None, "text"]])
+    style = ruxcel.Style(font=ruxcel.Font(bold=True), number_format="0.0000")
+    sheet.write("A2", formula=ruxcel.Formula("=6*7", 42), style=style)
+    workbook.commit()
+    before = _table_parts(workbook.to_bytes())
+    headers = ["Value", "Order"]
+    first = operation in ("first_row", "dataframe")
+    spec = ruxcel.TableSpec(
+        headers=None if first else headers,
+        header_first_row=first,
+        sort_by=[ruxcel.SortKey(key) for key in keys],
+    )
+    rows: list[list[str | int]] = [[5, 1], [6, "text"]]
+    if operation == "first_row":
+        rows.insert(0, [*headers])
+    if operation == "dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table({"Value": [5, 6], "Order": [1, 2]})
+
+    # Act
+    with pytest.raises(ValueError, match=message):
+        if operation == "dataframe":
+            sheet.write_dataframe("A1", frame, table=spec)
+        elif operation == "add":
+            sheet.add_table("A1:B2", spec)
+        else:
+            sheet.write_matrix("A1", rows, table=spec)
+
+    # Assert
+    assert sheet.cell("A1").number == 11
+    assert sheet.cell("A2").formula.cached_value == 42
+    font = sheet.cell("A2").style.font
+    assert font is not None and font.bold
+    assert sheet.cell("A2").style.number_format == "0.0000"
+    assert [table.name for table in sheet.tables()] == ["Stock"]
+    workbook.commit()
+    saved = workbook.to_bytes()
+    assert _table_parts(saved) == before
+    assert _xml_values_formats_and_bold(saved)["A2"] == ("42", "0.0000", True)
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.cell("A2").formula.expression == "=6*7"
+    assert restored.cell("A2").formula.cached_value == 42
+    assert restored.table("Stock").spec.range == "D1:D2"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize("operation", ["matrix", "dataframe", "add", "add_with_headers"])
+def test_excel_table_rejects_occupied_totals_row(opened: bool, operation: str) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.write_matrix("A1", [["Value"], [11]])
+    sheet.range("A3:A3").fill(7)
+    before = _table_parts(workbook.to_bytes())
+    spec = ruxcel.TableSpec(header_first_row=True, totals={"Value": "sum"})
+    if operation == "dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table({"Value": [5]})
+    elif operation == "add_with_headers":
+        spec = ruxcel.TableSpec(headers=["Value"], totals={"Value": "sum"})
+
+    # Act
+    with pytest.raises(ValueError, match="totals row"):
+        if operation == "matrix":
+            sheet.write_matrix("A1", [["Value"], [5]], table=spec)
+        elif operation == "dataframe":
+            sheet.write_dataframe("A1", frame, table=spec)
+        else:
+            sheet.add_table("A1:A2", spec)
+
+    # Assert
+    assert sheet.cell("A2").number == 11
+    assert sheet.cell("A3").number == 7
+    assert [table.name for table in sheet.tables()] == ["Stock"]
+    assert _table_parts(workbook.to_bytes()) == before
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_add_table_sorts_body_with_totals_on_last_row(opened: bool) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.write_matrix("B1048573", [[2], [1]])
+    workbook.commit()
+    spec = ruxcel.TableSpec(
+        headers=["Count"],
+        totals={"Count": "sum"},
+        sort_by=[ruxcel.SortKey("Count")],
+    )
+
+    # Act
+    table = sheet.add_table("B1048573:B1048574", spec)
+
+    # Assert
+    assert table.top_left.value == "Count"
+    assert sheet.cell("B1048574").number == 1
+    assert sheet.cell("B1048575").number == 2
+    workbook.commit()
+    data = workbook.to_bytes()
+    parts = _table_parts(data)
+    table_xml = ElementTree.fromstring(parts["xl/tables/table2.xml"])
+    assert table_xml.get("ref") == "B1048573:B1048576"
+    cells = _xml_values_formats_and_bold(data)
+    assert cells["B1048574"][0] == "1"
+    assert cells["B1048575"][0] == "2"
+
+
 def test_excel_table_column_formats_round_trip() -> None:
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
