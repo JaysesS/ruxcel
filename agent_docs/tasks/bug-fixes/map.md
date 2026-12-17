@@ -53,6 +53,10 @@
 - [55. Сохранить возврат каретки и буквальные коды Excel в тексте](issues/55-spreadsheet-text-escapes.md) — ready-for-agent.
 - [56. Сохранить функции и имена при раскрытии shared Formula](issues/56-shared-formula-relative-references.md) — ready-for-agent.
 
+## Границы больших диапазонов
+
+- [57. Проверить границы материализации диапазонов Style при commit и сохранении](issues/57-range-style-materialization.md) — needs-triage. Статический риск, полный лист не запускался.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
