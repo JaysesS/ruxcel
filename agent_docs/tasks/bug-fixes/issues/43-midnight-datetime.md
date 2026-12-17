@@ -22,3 +22,5 @@ Blocked by: none
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+При ревью [40](40-full-style-serialization.md) на `6cb74cc` подтверждено и для streaming. В книге с `datetime(2025, 1, 1)` в A1 потоковый reader возвращает DATETIME. В `xl/styles.xml` достаточно заменить пробел после `<numFmt` переводом строки или выполнить `ElementTree.tostring(ElementTree.fromstring(xml),encoding='unicode')`, чтобы поток вернул NUMBER. Проверить обе формы XML для DATE и DATETIME. Использовать разбор numFmt и xf из задач 40 и 61, где возможно.
