@@ -3231,7 +3231,7 @@ impl Worksheet {
         let (row, column) = cell_position(&address)?;
         let mut state = self.state.borrow_mut();
         materialize_intersecting_write_blocks(&mut state, self.index, row, column, row, column);
-        let value = state.values.get(&(self.index, row, column)).cloned();
+        let value = state.ooxml.cell_value(&state, (self.index, row, column));
         let style = state
             .styles
             .get(&(self.index, row, column))
@@ -3959,7 +3959,13 @@ fn insert_rows(
             .style_blocks
             .iter()
             .map(|style| &style.bounds)
-            .chain(state.ooxml.grouped_links.values().flatten())
+            .chain(
+                state
+                    .ooxml
+                    .grouped_links
+                    .values()
+                    .flat_map(|group| &group.areas),
+            )
             .any(|bounds| {
                 bounds.sheet == sheet && bounds.last_row >= row && exceeds_bounds(bounds.last_row)
             })
@@ -4013,7 +4019,12 @@ fn insert_rows(
     for style in &mut state.operation_log.style_blocks {
         style.bounds.insert_rows(sheet, row, count, format_from);
     }
-    for area in state.ooxml.grouped_links.values_mut().flatten() {
+    for area in state
+        .ooxml
+        .grouped_links
+        .values_mut()
+        .flat_map(|group| &mut group.areas)
+    {
         area.first_row = shift_row(area.sheet, area.first_row);
         area.last_row = shift_row(area.sheet, area.last_row);
     }
@@ -5099,6 +5110,11 @@ impl Cell {
 
     #[getter]
     fn formula(&self) -> PyResult<FormulaValue> {
+        // A grouped hyperlink can cover an existing formula in the source worksheet.
+        let not_formula = || PyTypeError::new_err("cell.formula: cell is not FORMULA");
+        if self.link.is_some() {
+            return Err(not_formula());
+        }
         let mut state = self.state.borrow_mut();
         state.ensure_formula_groups()?;
         match state.values.get(&self.position) {
@@ -5113,7 +5129,7 @@ impl Cell {
                     expression,
                     cached_value: None,
                 })
-                .ok_or_else(|| PyTypeError::new_err("cell.formula: cell is not FORMULA")),
+                .ok_or_else(not_formula),
         }
     }
 

@@ -1926,9 +1926,10 @@ fn patch_grouped_hyperlinks(
             return Ok(None);
         }
         let anchor = (sheet, original.first_row, original.first_column);
-        let Some(areas) = metadata.grouped_links.get(&anchor) else {
+        let Some(group) = metadata.grouped_links.get(&anchor) else {
             return Ok(None);
         };
+        let areas = &group.areas;
         if areas.as_slice() == [original] {
             return Ok(None);
         }

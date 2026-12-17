@@ -8,7 +8,6 @@ use std::time::Duration;
 use zip::ZipArchive;
 
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader as XmlReader;
 use ruxcel_domain::limits::cell_position;
 use ruxcel_domain::values::{DateTimeValue, DateValue, LinkData};
 
@@ -49,14 +48,16 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let shared_strings = read_shared_strings(&mut archive)?;
     let date_styles = read_date_styles(&mut archive)?;
     let links = if metadata {
-        read_links_part(&mut archive, &sheet_part)?
+        read_links_part(
+            &mut archive,
+            &sheet_part,
+            start_row - 1,
+            start_column,
+            end_column,
+        )?
     } else {
-        Vec::new()
+        BatchLinks::default()
     };
-    let links = links
-        .into_iter()
-        .map(|(row, column, link)| ((row, column), link))
-        .collect::<HashMap<_, _>>();
     let sheet_file = archive
         .by_name(&sheet_part)
         .map_err(|error| error.to_string())?;
@@ -71,6 +72,40 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let mut rows = Vec::new();
     let mut next_row = start_row;
     let mut first_row = start_row;
+    let row_values = |row, cells: &HashMap<usize, BatchCellData>| {
+        (start_column..=end_column)
+            .map(|column| {
+                if let Some(link) = links.get(row, column) {
+                    link_batch_cell(link, cells.get(&column))
+                } else {
+                    cells.get(&column).cloned().unwrap_or_else(blank_batch_cell)
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    // Hyperlinks may cover rows with no sheetData entry, including after the last XML row.
+    let empty = HashMap::new();
+    let mut emit_through =
+        |last: usize, mut values: Option<Vec<BatchCellData>>| -> Result<(), String> {
+            while next_row <= last {
+                let current = if next_row == last {
+                    values.take()
+                } else {
+                    None
+                };
+                rows.push(current.unwrap_or_else(|| row_values(next_row - 1, &empty)));
+                next_row += 1;
+                flush_batch(
+                    &mut rows,
+                    &mut first_row,
+                    next_row,
+                    batch_size,
+                    closed,
+                    sender,
+                )?;
+            }
+            Ok(())
+        };
     let mut path = SheetDataPath::default();
     let mut root_seen = false;
     loop {
@@ -179,44 +214,21 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 }
                 b"row" => {
                     let cells = current_row.take().unwrap_or_default();
-                    let row = row_number.saturating_sub(1);
-                    let values = (start_column..=end_column)
-                        .map(|column| {
-                            if let Some(link) = links.get(&(row, column)) {
-                                link_batch_cell(link, cells.get(&column))
-                            } else {
-                                cells.get(&column).cloned().unwrap_or_else(blank_batch_cell)
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    if row + 1 >= start_row && values.iter().any(|cell| cell.kind != "EMPTY") {
-                        while next_row < row + 1 {
-                            rows.push(blank_batch_row(end_column - start_column + 1));
-                            next_row += 1;
-                            flush_batch(
-                                &mut rows,
-                                &mut first_row,
-                                next_row,
-                                batch_size,
-                                closed,
-                                sender,
-                            )?;
+                    if row_number >= start_row {
+                        let values = row_values(row_number - 1, &cells);
+                        if values.iter().any(|cell| cell.kind != "EMPTY") {
+                            emit_through(row_number, Some(values))?;
                         }
-                        rows.push(values);
-                        next_row += 1;
-                        flush_batch(
-                            &mut rows,
-                            &mut first_row,
-                            next_row,
-                            batch_size,
-                            closed,
-                            sender,
-                        )?;
                     }
                 }
                 _ => {}
             },
-            Event::Eof => break,
+            Event::Eof => {
+                if let Some(last) = links.last_row() {
+                    emit_through(last + 1, None)?;
+                }
+                break;
+            }
             _ => {}
         }
         buffer.clear();
@@ -299,10 +311,6 @@ pub fn send_batch(
             Err(TrySendError::Disconnected(_)) => return false,
         }
     }
-}
-
-fn blank_batch_row(width: usize) -> Vec<BatchCellData> {
-    (0..width).map(|_| blank_batch_cell()).collect()
 }
 
 fn blank_batch_cell() -> BatchCellData {
@@ -482,10 +490,42 @@ fn xml_event_attribute(event: &BytesStart<'_>, name: &[u8]) -> Option<String> {
         .map(|attribute| xml_unescape(&String::from_utf8_lossy(attribute.value.as_ref())))
 }
 
+#[derive(Default)]
+struct BatchLinks {
+    cells: HashMap<(usize, usize), String>,
+    ranges: Vec<(BlockBounds, String)>,
+}
+
+impl BatchLinks {
+    fn last_row(&self) -> Option<usize> {
+        self.cells
+            .keys()
+            .map(|&(row, _)| row)
+            .chain(self.ranges.iter().map(|(area, _)| area.last_row))
+            .max()
+    }
+
+    fn get(&self, row: usize, column: usize) -> Option<&str> {
+        self.cells
+            .get(&(row, column))
+            .map(String::as_str)
+            .or_else(|| {
+                self.ranges
+                    .iter()
+                    .rev()
+                    .find(|(area, _)| area.contains((0, row, column)))
+                    .map(|(_, url)| url.as_str())
+            })
+    }
+}
+
 fn read_links_part<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     sheet_part: &str,
-) -> Result<Vec<(usize, usize, String)>, String> {
+    first_row: usize,
+    first_column: usize,
+    last_column: usize,
+) -> Result<BatchLinks, String> {
     let relationships = zip_text(archive, &part_relationship_part(sheet_part)?).unwrap_or_default();
     let sheet = archive
         .by_name(sheet_part)
@@ -493,8 +533,9 @@ fn read_links_part<R: Read + std::io::Seek>(
     let mut reader = NsReader::from_reader(BufReader::new(sheet));
     let mut buffer = Vec::new();
     let mut skipped = Vec::new();
-    let mut links = Vec::new();
+    let mut links = BatchLinks::default();
     loop {
+        buffer.clear();
         let event = reader
             .read_event_into(&mut buffer)
             .map_err(|error| error.to_string())?;
@@ -503,11 +544,28 @@ fn read_links_part<R: Read + std::io::Seek>(
                 if matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES)
                     && hyperlink_element(tag.local_name().as_ref()) =>
             {
-                if tag.local_name().as_ref() == b"hyperlink" {
-                    let id = relationship_id(&reader, &tag)?;
-                    if let Some(target) = hyperlink_target(&tag, id.as_deref(), &relationships) {
-                        append_link(&mut links, &tag, target);
-                    }
+                if tag.local_name().as_ref() != b"hyperlink" {
+                    continue;
+                }
+                let Some(area) = hyperlink_bounds(&tag, 0) else {
+                    continue;
+                };
+                if area.last_row < first_row
+                    || area.last_column < first_column
+                    || area.first_column > last_column
+                {
+                    continue;
+                }
+                let id = relationship_id(&reader, &tag)?;
+                let Some(target) = hyperlink_target(&tag, id.as_deref(), &relationships) else {
+                    continue;
+                };
+                if area.first_row == area.last_row && area.first_column == area.last_column {
+                    links
+                        .cells
+                        .insert((area.first_row, area.first_column), target);
+                } else {
+                    links.ranges.push((area, target));
                 }
             }
             Event::Start(tag) => {
@@ -517,20 +575,6 @@ fn read_links_part<R: Read + std::io::Seek>(
             }
             Event::Eof => return Ok(links),
             _ => {}
-        }
-        buffer.clear();
-    }
-}
-
-fn append_link(links: &mut Vec<(usize, usize, String)>, tag: &BytesStart<'_>, target: String) {
-    let Some(reference) = xml_event_attribute(tag, b"ref") else {
-        return;
-    };
-    if let Ok((first_row, first_column, last_row, last_column)) = cell_range_or_cell(&reference) {
-        for row in first_row..=last_row {
-            for column in first_column..=last_column {
-                links.push((row, column, target.clone()));
-            }
         }
     }
 }
@@ -542,35 +586,53 @@ fn read_shared_strings<R: Read + std::io::Seek>(
         Ok(xml) => xml,
         Err(_) => return Ok(Vec::new()),
     };
-    let mut reader = XmlReader::from_str(&xml);
-    reader.config_mut().trim_text(false);
-    let mut buffer = Vec::new();
+    let mut reader = NsReader::from_str(&xml);
     let mut values = Vec::new();
     let mut value = String::new();
-    let mut in_string = false;
+    let mut depth = 0;
+    let mut in_text = false;
     loop {
-        match reader
-            .read_event_into(&mut buffer)
-            .map_err(|error| error.to_string())?
-        {
-            Event::Start(event) if event.name().as_ref() == b"si" => {
-                in_string = true;
-                value.clear();
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(tag) => {
+                // Only si/t and si/r/t contribute text. Skip phonetic hints and extensions.
+                let name = tag.local_name();
+                if matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES)
+                    && matches!(
+                        (depth, name.as_ref()),
+                        (0, b"sst") | (1, b"si") | (2, b"r") | (2 | 3, b"t")
+                    )
+                {
+                    depth += 1;
+                    in_text = name.as_ref() == b"t";
+                } else {
+                    reader
+                        .read_to_end(tag.name())
+                        .map_err(|error| error.to_string())?;
+                }
             }
-            Event::Text(event) if in_string => {
+            Event::Empty(tag)
+                if depth == 1
+                    && tag.local_name().as_ref() == b"si"
+                    && matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES) =>
+            {
+                values.push(String::new());
+            }
+            Event::Text(event) if in_text => {
                 value.push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())))
             }
-            Event::CData(event) if in_string => {
+            Event::CData(event) if in_text => {
                 value.push_str(&String::from_utf8_lossy(event.as_ref()))
             }
-            Event::End(event) if event.name().as_ref() == b"si" => {
-                values.push(value.clone());
-                in_string = false;
+            Event::End(event) => {
+                depth -= 1;
+                in_text = false;
+                if event.local_name().as_ref() == b"si" {
+                    values.push(std::mem::take(&mut value));
+                }
             }
             Event::Eof => return Ok(values),
             _ => {}
         }
-        buffer.clear();
     }
 }
 
@@ -626,4 +688,33 @@ fn is_date_format(format: &str) -> bool {
 fn is_time_format(format: &str) -> bool {
     let format = format.to_ascii_lowercase();
     format.contains('h') || format.contains('s') || format.contains(':')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_hyperlink_metadata_keeps_one_entry_per_range() {
+        let part = "xl/worksheets/sheet1.xml";
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file(part, SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(br#"<m:worksheet xmlns:m="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <m:hyperlinks>
+                <m:hyperlink ref="B2:D4" location="Report!A1"/>
+                <m:hyperlink ref="E2:G4" location="Report!A2"/>
+            </m:hyperlinks>
+            </m:worksheet>"#).unwrap();
+        let mut archive = ZipArchive::new(writer.finish().unwrap()).unwrap();
+
+        let links = read_links_part(&mut archive, part, 1, 1, 3).unwrap();
+
+        assert!(links.cells.is_empty());
+        assert_eq!(links.ranges.len(), 1);
+        assert_eq!(links.get(1, 1), Some("Report!A1"));
+        assert_eq!(links.get(3, 3), Some("Report!A1"));
+        assert_eq!(links.get(1, 4), None);
+    }
 }

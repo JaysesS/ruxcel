@@ -123,6 +123,12 @@ pub(crate) const ROW_ATTRIBUTES: &[&str] = &[
     "ph",
 ];
 
+#[derive(Clone)]
+pub struct GroupedLink {
+    url: String,
+    pub areas: Vec<BlockBounds>,
+}
+
 #[derive(Clone, Default)]
 pub struct OoxmlMetadata {
     // Added worksheets follow the original sheets in the IR and have no source XML.
@@ -134,7 +140,7 @@ pub struct OoxmlMetadata {
     // XML cells without an IR value, keyed by logical position. Keep the original row for templates.
     pub unmapped_cells: HashMap<Position, usize>,
     // Original hyperlink anchor -> surviving rectangles in current worksheet coordinates.
-    pub grouped_links: HashMap<Position, Vec<BlockBounds>>,
+    pub grouped_links: HashMap<Position, GroupedLink>,
     pub pivots: Vec<PivotData>,
     pub pivot_renames: Vec<(String, String)>,
     pub formula_group_source: Option<Vec<u8>>,
@@ -152,8 +158,23 @@ pub struct OoxmlMetadata {
 }
 
 impl OoxmlMetadata {
+    pub fn cell_value(&self, state: &WorkbookState, position: Position) -> Option<CellValue> {
+        let value = state.values.get(&position);
+        // Only the original anchor is materialized. Other cells keep their own text.
+        if !matches!(value, Some(CellValue::Link(_))) {
+            if let Some(link) = self
+                .grouped_links
+                .values()
+                .find(|link| link.areas.iter().any(|area| area.contains(position)))
+            {
+                return Some(link_cell(link.url.clone(), value));
+            }
+        }
+        value.cloned()
+    }
+
     pub fn clear_grouped_links(&mut self, range: BlockBounds) {
-        for areas in self.grouped_links.values_mut() {
+        for GroupedLink { areas, .. } in self.grouped_links.values_mut() {
             let mut pieces = Vec::new();
             areas.retain(|area| {
                 if let Some((_, outside)) = area.split_intersection(range) {
@@ -840,6 +861,14 @@ fn hyperlink_target(tag: &BytesStart<'_>, id: Option<&str>, relationships: &str)
 fn worksheet_link(url: String, text: Option<&str>) -> LinkData {
     let display_text = text.filter(|&text| text != url).map(str::to_owned);
     LinkData { url, display_text }
+}
+
+fn link_cell(url: String, value: Option<&CellValue>) -> CellValue {
+    let text = match value {
+        Some(CellValue::Text(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    CellValue::Link(worksheet_link(url, text))
 }
 
 fn hyperlink_element(name: &[u8]) -> bool {
@@ -3152,13 +3181,15 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         for (bounds, url) in read_links(bytes, &parts[worksheet], worksheet)? {
             let position = (worksheet, bounds.first_row, bounds.first_column);
             if bounds.first_row != bounds.last_row || bounds.first_column != bounds.last_column {
-                grouped_links.insert(position, vec![bounds]);
+                grouped_links.insert(
+                    position,
+                    GroupedLink {
+                        url: url.clone(),
+                        areas: vec![bounds],
+                    },
+                );
             }
-            let text = match values.get(&position) {
-                Some(CellValue::Text(text)) => Some(text.as_str()),
-                _ => None,
-            };
-            values.insert(position, CellValue::Link(worksheet_link(url, text)));
+            values.insert(position, link_cell(url, values.get(&position)));
         }
         let (columns, rows, panes) =
             parse_layout_rows(&layout_xml(bytes, &parts[worksheet])?, |row| {
@@ -3774,7 +3805,7 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
             block,
             count,
         )?;
-        for areas in self.grouped_links.values_mut() {
+        for GroupedLink { areas, .. } in self.grouped_links.values_mut() {
             for area in std::mem::take(areas) {
                 areas.extend(block.repeat_bounds(area, count)?);
             }
@@ -3826,7 +3857,7 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
                         if self
                             .grouped_links
                             .values()
-                            .flatten()
+                            .flat_map(|group| &group.areas)
                             .any(|area| area.contains(position))
                         {
                             let text = link.display_text.as_ref().unwrap_or(&link.url);

@@ -34,7 +34,7 @@ SpreadsheetML или атрибута ID ячейка оставалась TEXT.
 `location` без связи сохраняется как есть. Подпись берётся из текста ячейки,
 если он отличается от URL. При `metadata=True` поток читает имена и ID
 с учётом пространств имён через буферизованный XML reader без Workbook IR.
-В диапазоне `A1:B1` проверены anchor и обе подписи в потоке.
+В диапазоне `A1:B1` проверены обе подписи в обычном и потоковом чтении.
 
 Writer новой книги удалял пустой фрагмент, делая `doc#` и `doc` неразличимыми.
 При финализации пакета завершающий `#` восстанавливается по исходной ячейке
@@ -48,6 +48,25 @@ Writer новой книги удалял пустой фрагмент, дел�
 `cargo check --manifest-path src/adapters/Cargo.toml --locked --offline --lib`,
 `ruff-check` и `mypy scripts/*.py` (2 файла).
 
-Отдельный `cargo clippy --manifest-path src/adapters/Cargo.toml --locked --offline --all-targets -- -D warnings`
-заблокирован уже присутствующим в `2f5839e` вызовом удалённой
-`read_formula_caches` в тесте адаптера и четырьмя предупреждениями вне правок.
+### После ревью a677834
+
+На `c922f5b` воспроизведены потеря второй подписи при обычном чтении диапазона
+и ошибка индекса shared string при смене префикса. В потоке проверены оба режима
+metadata, обычные и составные подписи, пробелы, CDATA и пустой элемент `si`.
+Учитывается текст только из `si/t` и `si/r/t`.
+
+Обычное чтение использует URL и сохранившиеся части диапазона из метаданных
+открытого XLSX. Поток хранит границы ссылки и разрешает её в выбранных
+координатах, включая строки без записи в sheetData. На `B2:D4` Rust-тест
+зафиксировал одну запись вместо девяти. Ссылка `E2:G4` правее выбранной
+колонки D пропущена. Проверены очистка и перезапись с сохранением соседей,
+вставка строк, неподходящий accessor Formula, значения до и после явного commit.
+
+После пересборки прошли 172 проверки
+`target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'link or scan_batches or opened_template_repeats_rows_in_package or shared_string or sparse or clear_last_row or formula'`
+и все 20 тестов `cargo test --manifest-path src/adapters/Cargo.toml --offline --locked`.
+Прошли cargo fmt корня и adapters, Ruff и mypy для scripts.
+`cargo clippy --manifest-path src/adapters/Cargo.toml --locked --offline --all-targets`
+завершился с четырьмя прежними предупреждениями вне изменений.
+Пустая подпись при записи новой книги относится к [42](42-empty-text-round-trip.md),
+управляющие символы и буквальные коды Excel — к [55](55-spreadsheet-text-escapes.md).
