@@ -1,7 +1,7 @@
 # 34. save и to_bytes возвращают RuntimeError вместо ошибок контракта
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
