@@ -140,7 +140,7 @@ pub fn patch_xlsx(
         origin,
         &state.styles,
         state.ooxml.source_style_ids.clone(),
-        Some(&state.ooxml.source_xfs),
+        Some(metadata),
     )?;
     let (link_ids, mut link_relationships) =
         patch_xlsx_links(origin, &state, &sheet_parts, relationship_ns)?;
@@ -191,24 +191,44 @@ pub fn patch_xlsx(
         }
     }
     let mut new_parts = Vec::new();
+    let new_styles_part = if styles_xml.is_some() && metadata.styles_part.is_none() {
+        let path = std::iter::once(STYLES_PART.to_owned())
+            .chain((1..=usize::MAX).map(|id| format!("xl/styles{id}.xml")))
+            .find(|path| {
+                !origin_names
+                    .keys()
+                    .any(|name| name.eq_ignore_ascii_case(path))
+            })
+            .ok_or("no available styles part")?;
+        Some(path)
+    } else {
+        None
+    };
+    if let Some(path) = &new_styles_part {
+        new_parts.push(NewPart {
+            path,
+            worksheet: None,
+            mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+        });
+    }
     for sheet in &added {
         new_parts.push(NewPart {
             path: &sheet.part,
-            worksheet: sheet.name,
+            worksheet: Some(sheet.name),
             mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
         });
     }
     for table in &table_parts {
         new_parts.push(NewPart {
             path: &table.part,
-            worksheet: &state.worksheets[table.table.sheet],
+            worksheet: Some(&state.worksheets[table.table.sheet]),
             mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
         });
     }
     for (&path, &sheet) in &new_relationships {
         new_parts.push(NewPart {
             path,
-            worksheet: &state.worksheets[sheet],
+            worksheet: Some(&state.worksheets[sheet]),
             mime: RELS_MIME,
         });
     }
@@ -238,6 +258,9 @@ pub fn patch_xlsx(
         let had_bom = contents.starts_with(UTF8_BOM);
         if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
             let mut xml = xml_for_patch(contents)?;
+            if metadata.styles_part.is_none() {
+                remove_unbound_style_indices(&mut xml)?;
+            }
             let mut source_links = worksheet_hyperlink_ids(&xml)?;
             let repeated = state.ooxml.repeated_sheets.contains(&worksheet);
             let mut repeated_cells = Vec::new();
@@ -347,7 +370,7 @@ pub fn patch_xlsx(
             for (&(_, row, column), _) in state
                 .styles
                 .iter()
-                .filter(|((index, ..), _)| *index == worksheet)
+                .filter(|((index, ..), _)| styles_xml.is_some() && *index == worksheet)
             {
                 set_or_insert_cell_style(
                     &mut xml,
@@ -396,7 +419,7 @@ pub fn patch_xlsx(
             let mut xml = xml_for_patch(contents)?;
             patch_content_types(&mut xml, &new_parts, &deleted_parts)?;
             contents = xml.into_bytes();
-        } else if name == "xl/styles.xml" {
+        } else if metadata.styles_part.as_deref() == Some(&name) {
             if let Some(styles_xml) = &styles_xml {
                 contents = styles_xml.as_bytes().to_vec();
             }
@@ -429,7 +452,9 @@ pub fn patch_xlsx(
                 contents = relationships.into_bytes();
             }
         } else if name == "xl/_rels/workbook.xml.rels"
-            && (!cleared_pivot_cache_ids.is_empty() || !added.is_empty())
+            && (!cleared_pivot_cache_ids.is_empty()
+                || !added.is_empty()
+                || new_styles_part.is_some())
         {
             let mut xml = xml_for_patch(contents)?;
             if !cleared_pivot_cache_ids.is_empty() {
@@ -442,6 +467,18 @@ pub fn patch_xlsx(
                         r#"Id="{}" Type="{relationship_ns}/worksheet" Target="{}""#,
                         sheet.relationship_id,
                         relative_part("xl/workbook.xml", &sheet.part)?
+                    ),
+                )?;
+            }
+            if let Some(path) = &new_styles_part {
+                let id = available_relationship_ids(&xml)?
+                    .next()
+                    .ok_or("no available relationship ID")?;
+                append_relationship(
+                    &mut xml,
+                    &format!(
+                        r#"Id="{id}" Type="{relationship_ns}/styles" Target="{}""#,
+                        relative_part("xl/workbook.xml", path)?
                     ),
                 )?;
             }
@@ -490,6 +527,14 @@ pub fn patch_xlsx(
         }
         output
             .write_all(&contents)
+            .map_err(|error| error.to_string())?;
+    }
+    if let (Some(path), Some(xml)) = (new_styles_part, styles_xml) {
+        output
+            .start_file(path, SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        output
+            .write_all(xml.as_bytes())
             .map_err(|error| error.to_string())?;
     }
     for (relationship, sheet) in new_relationships {
@@ -566,7 +611,7 @@ fn new_worksheet_parts<'a>(
 
 struct NewPart<'a> {
     path: &'a str,
-    worksheet: &'a str,
+    worksheet: Option<&'a str>,
     mime: &'static str,
 }
 
@@ -635,10 +680,11 @@ fn check_part_reference(parts: &[NewPart<'_>], source: &str, part: &str) -> Resu
         .iter()
         .find(|item| item.path.eq_ignore_ascii_case(part))
     {
-        return Err(format!(
-            "{source} references missing part {} for worksheet {}",
-            item.path, item.worksheet
-        ));
+        let mut error = format!("{source} references missing part {}", item.path);
+        if let Some(name) = item.worksheet {
+            error.push_str(&format!(" for worksheet {name}"));
+        }
+        return Err(error);
     }
     Ok(())
 }
@@ -1183,16 +1229,81 @@ fn append_relationship(xml: &mut String, attributes: &str) -> Result<(), String>
     Ok(())
 }
 
+// A stale index must not bind to a different Style when the first stylesheet is added.
+fn remove_unbound_style_indices(xml: &mut String) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    let mut replacements = Vec::new();
+    loop {
+        let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
+            matches!(
+                name,
+                b"worksheet" | b"sheetData" | b"row" | b"c" | b"cols" | b"col"
+            )
+        })?;
+        let tag = match event {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::Eof => break,
+            _ => continue,
+        };
+        let remove: &[&str] = match tag.local_name().as_ref() {
+            b"c" => &["s"],
+            b"row" => &["s", "customFormat"],
+            b"col" => &["style"],
+            _ => continue,
+        };
+        if event_attribute(&tag, remove[0].as_bytes()).is_some() {
+            let updated = edit_tag_attributes(&tag, &[], remove)?;
+            replacements.push((start + 1..start + 1 + tag.len(), updated));
+        }
+    }
+    for (range, updated) in replacements.into_iter().rev() {
+        xml.replace_range(range, &updated);
+    }
+    Ok(())
+}
+
+fn default_styles_xml(strict: bool) -> String {
+    let namespace = if strict { STRICT_MAIN_NS } else { MAIN_NS };
+    format!(
+        r#"<styleSheet xmlns="{namespace}"><fonts count="1">{}</fonts>
+<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+<borders count="1">{}</borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#,
+        style_font_xml(&default_font()),
+        style_border_xml(&default_border())
+    )
+}
+
 pub(crate) fn patch_xlsx_styles(
     origin: &[u8],
     direct_styles: &DirectStyles,
     mut style_ids: CellStyleIds,
-    source_xfs: Option<&SourceXfs>,
+    metadata: Option<&OoxmlMetadata>,
 ) -> Result<(CellStyleIds, Option<String>), String> {
     if direct_styles.is_empty() {
         return Ok((style_ids, None));
     }
-    let mut xml = xml_for_patch(read_styles_xml(origin)?.into_bytes())?;
+    // The writer always provides styles.xml. An opened Workbook may have no stylesheet.
+    let (mut xml, source_xfs) = match metadata {
+        None => (xml_for_patch(read_styles_xml(origin)?.into_bytes())?, None),
+        Some(meta) => {
+            if let Some(part) = &meta.styles_part {
+                let mut archive =
+                    ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
+                let xml = read_styles_part(&mut archive, part)?;
+                (xml_for_patch(xml.into_bytes())?, Some(&meta.source_xfs))
+            } else {
+                // Plain writes also carry the default direct Style in the IR.
+                let default = default_style();
+                if direct_styles.values().all(|style| style == &default) {
+                    return Ok((style_ids, None));
+                }
+                (default_styles_xml(meta.strict), None)
+            }
+        }
+    };
     let mut formats = HashMap::new();
     let source_formats = read_number_formats(&xml)?;
     let mut available_formats = (164..=u32::MAX).filter(|id| !source_formats.contains_key(id));

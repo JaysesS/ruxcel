@@ -10560,6 +10560,221 @@ def test_workbook_packages_have_consistent_relationships() -> None:
     assert_package_relationships(edited_twice)
 
 
+def _without_styles_part(*, orphan: bool = False) -> bytes:
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("B2", number=24)
+    return _unlink_styles(workbook.to_bytes(), keep_part=orphan)
+
+
+def _unlink_styles(data: bytes, *, keep_part: bool) -> bytes:
+    output = BytesIO()
+    with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
+        for name in source.namelist():
+            if not keep_part and name == "xl/styles.xml":
+                continue
+            content = source.read(name)
+            if name in ("xl/_rels/workbook.xml.rels", "[Content_Types].xml"):
+                root = ElementTree.fromstring(content)
+                for child in list(root):
+                    if child.get("Target") == "styles.xml" or (
+                        not keep_part and child.get("PartName") == "/xl/styles.xml"
+                    ):
+                        root.remove(child)
+                content = b"\xef\xbb\xbf" + ElementTree.tostring(root)
+            result.writestr(name, content)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("stale_index", [False, True])
+def test_workbook_without_styles_part(stale_index: bool) -> None:
+    # Arrange
+    def set_style_index(xml: str) -> str:
+        root = ElementTree.fromstring(xml)
+        (cell,) = root.findall(".//{*}c[@r='B2']")
+        if stale_index:
+            cell.set("s", "1")
+        else:
+            cell.attrib.pop("s", None)
+        return ElementTree.tostring(root, encoding="unicode")
+
+    data = _replace_sheet_xml(_without_styles_part(), set_style_index)
+    config = ruxcel.BatchConfig(start_row=2, start_column="B", end_column="B")
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(data)
+    with ruxcel.scan_batches(data, sheet="Sales", config=config) as batches:
+        streamed = next(batches).rows[0][0]
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    rendered = ruxcel.Workbook.open_template_bytes(data).render({})
+    unchanged = edited.to_bytes()
+    template = rendered.to_bytes()
+    edited.worksheet("Sales").write("D4", number=25)
+    updated = edited.to_bytes()
+
+    # Assert
+    for book in opened, edited, rendered:
+        cell = book.worksheet("Sales").cell("B2")
+        assert cell.number == streamed.number == 24
+        assert cell.style.number_format == "General"
+        assert cell.style.font is not None and cell.style.font.bold is False
+    assert ruxcel.Workbook.open_read_bytes(updated).worksheet("Sales").cell("D4").number == 25
+    for package in unchanged, template, updated:
+        assert_package_relationships(package)
+        with ZipFile(BytesIO(package)) as archive:
+            assert "xl/styles.xml" not in archive.namelist()
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            assert sheet.find(".//{*}c[@s]") is None
+        assert ruxcel.Workbook.open_read_bytes(package).worksheet("Sales").cell("B2").number == 24
+
+
+@pytest.mark.parametrize("orphan", [False, True])
+def test_add_first_direct_style_without_styles_part(orphan: bool) -> None:
+    # Arrange
+    data = _without_styles_part(orphan=orphan)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    style = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
+
+    # Act
+    edited.worksheet("Sales").write("C3", number=12, style=style)
+    edited.add_worksheet("Extra")
+    saved = edited.to_bytes()
+    reedited = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for package in saved, reedited:
+        assert_package_relationships(package)
+        with ZipFile(BytesIO(package)) as archive:
+            path = _assert_styles_part(archive)
+            if orphan:
+                with ZipFile(BytesIO(data)) as original:
+                    assert archive.read("xl/styles.xml") == original.read("xl/styles.xml")
+                assert path != "xl/styles.xml"
+            for name in "xl/_rels/workbook.xml.rels", "[Content_Types].xml":
+                assert archive.read(name).startswith(b"\xef\xbb\xbf")
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            styles = ElementTree.fromstring(archive.read(path))
+            (cell,) = sheet.findall(".//{*}c[@r='C3']")
+            xf = styles.findall("{*}cellXfs/{*}xf")[int(cell.attrib["s"])]
+            font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
+            assert font.find("{*}b") is not None
+            format_id = xf.attrib["numFmtId"]
+            (number,) = styles.findall(f"{{*}}numFmts/{{*}}numFmt[@numFmtId='{format_id}']")
+            assert number.get("formatCode") == "0.000"
+        restored = ruxcel.Workbook.open_read_bytes(package).worksheet("Sales")
+        assert restored.cell("B2").number == 24
+        assert restored.cell("B2").style.number_format == "General"
+        assert restored.cell("C3").number == 12
+        assert restored.cell("C3").style.number_format == "0.000"
+
+
+def _assert_styles_part(archive: ZipFile) -> str:
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
+    rels = ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+    rel_ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    (relationship,) = rels.findall(f"{rel_ns}Relationship[@Type='{rel}']")
+    path = normpath(join("xl", relationship.attrib["Target"])).lstrip("/")
+    assert archive.namelist().count(path) == 1
+    types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+    ns = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+    (override,) = types.findall(f"{ns}Override[@PartName='/{path}']")
+    assert override.get("ContentType") == (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"
+    )
+    return path
+
+
+def test_styles_part_follows_workbook_relationship() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    day = date(2026, 9, 7)
+    workbook.add_worksheet("Sales").write("A1", date=day)
+    path = "xl/looks/formats.xml"
+    output = BytesIO()
+    with ZipFile(BytesIO(workbook.to_bytes())) as source, ZipFile(output, "w") as result:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "xl/styles.xml":
+                name = path
+            elif name == "[Content_Types].xml":
+                content = content.replace(b"/xl/styles.xml", f"/{path}".encode())
+            elif name == "xl/_rels/workbook.xml.rels":
+                content = content.replace(b'Target="styles.xml"', f'Target="/{path}"'.encode())
+            result.writestr(name, content)
+    data = output.getvalue()
+    config = ruxcel.BatchConfig(end_column="A")
+
+    # Act
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    edited.worksheet("Sales").cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    saved = edited.to_bytes()
+
+    # Assert
+    for package, bold in (data, False), (saved, True):
+        assert_package_relationships(package)
+        with ZipFile(BytesIO(package)) as archive:
+            assert _assert_styles_part(archive) == path
+            assert "xl/styles.xml" not in archive.namelist()
+        cell = ruxcel.Workbook.open_read_bytes(package).worksheet("Sales").cell("A1")
+        assert cell.date == day
+        assert cell.style.font is not None and cell.style.font.bold is bold
+        with ruxcel.scan_batches(package, sheet="Sales", config=config) as batches:
+            assert next(batches).rows[0][0].date == day
+
+
+def test_ignore_unlinked_styles_part() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("A1", date=date(1900, 1, 24))
+    data = _unlink_styles(workbook.to_bytes(), keep_part=True)
+    config = ruxcel.BatchConfig(end_column="A")
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(data)
+    with ruxcel.scan_batches(data, sheet="Sales", config=config) as batches:
+        streamed = next(batches).rows[0][0]
+
+    # Assert
+    assert opened.worksheet("Sales").cell("A1").number == streamed.number == 24
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        'Target="missing.xml"',
+        'Target="worksheets/sheet1.xml"',
+        'Target="styles.xml" TargetMode="External"',
+        (
+            'Target="styles.xml"/><Relationship Id="extra" Target="styles.xml" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"'
+        ),
+    ],
+    ids=["dangling", "wrong-part", "external", "duplicate"],
+)
+def test_reject_invalid_styles_part_relationship(target: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("A1", number=24)
+    data = _replace_zip_part(
+        workbook.to_bytes(),
+        "xl/_rels/workbook.xml.rels",
+        lambda xml: xml.replace('Target="styles.xml"', target),
+    )
+    config = ruxcel.BatchConfig(end_column="A")
+
+    # Act / Assert
+    with pytest.raises(OSError, match="styles"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match="styles"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with pytest.raises(OSError, match="styles"):
+        ruxcel.Workbook.open_template_bytes(data)
+    with (
+        pytest.raises(ValueError, match="styles"),
+        ruxcel.scan_batches(data, sheet="Sales", config=config) as batches,
+    ):
+        next(batches)
+
+
 def test_worksheet_applies_direct_number_formats() -> None:
     # Arrange
     worksheet = ruxcel.Workbook.new().add_worksheet("Report")

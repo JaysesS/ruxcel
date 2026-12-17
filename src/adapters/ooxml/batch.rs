@@ -47,7 +47,10 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let worksheets = sheets.names;
     let shared_strings =
         read_shared_strings(&mut archive, sheets.shared_strings_part.as_deref())?.values;
-    let date_styles = read_date_styles(&mut archive)?;
+    let date_styles = match sheets.styles_part {
+        Some(part) => read_date_styles(&mut archive, &part)?,
+        None => Vec::new(),
+    };
     let links = if metadata {
         read_links_part(
             &mut archive,
@@ -638,11 +641,9 @@ fn read_links_part<R: Read + std::io::Seek>(
 
 fn read_date_styles<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
+    part: &str,
 ) -> Result<Vec<DateFormats>, String> {
-    let xml = match zip_text(archive, "xl/styles.xml") {
-        Ok(xml) => xml,
-        Err(_) => return Ok(Vec::new()),
-    };
+    let xml = read_styles_part(archive, part)?;
     let formats = read_number_formats(&xml)?;
     let mut reader = NsReader::from_str(&xml);
     reader.config_mut().expand_empty_elements = true;

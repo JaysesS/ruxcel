@@ -140,6 +140,7 @@ pub struct OoxmlMetadata {
     // Added worksheets follow the original sheets in the IR and have no source XML.
     pub(crate) source_sheet_parts: Vec<String>,
     pub(crate) source_sheet_ids: HashSet<u32>,
+    pub(crate) styles_part: Option<String>,
     pub(crate) strict: bool,
     pub patches: HashMap<(usize, usize, usize), CellValue>,
     pub source_style_ids: CellStyleIds,
@@ -608,7 +609,7 @@ fn finalize_worksheets(
         } else if name == "xl/workbook.xml" && contents.iter().any(|b| matches!(b, b'\t' | b'\r')) {
             let xml = std::str::from_utf8(&contents).map_err(|error| error.to_string())?;
             contents = preserve_sheet_name_whitespace(xml)?.into_bytes();
-        } else if name == "xl/styles.xml" {
+        } else if name == STYLES_PART {
             if let Some(styles) = &styles_xml {
                 contents = styles.as_bytes().to_vec();
             }
@@ -1810,6 +1811,7 @@ pub fn workbook_date_1904(bytes: &[u8]) -> Result<bool, String> {
 struct WorkbookSheets {
     names: Vec<String>,
     parts: Vec<String>,
+    styles_part: Option<String>,
     shared_strings_part: Option<String>,
     sheet_ids: HashSet<u32>,
     strict: bool,
@@ -1827,10 +1829,40 @@ impl WorkbookSheets {
     }
 }
 
+enum WorkbookTarget {
+    Worksheet(String),
+    Styles(String),
+    Other,
+}
+
+fn workbook_target(tag: &BytesStart<'_>) -> Result<WorkbookTarget, String> {
+    let internal = matches!(
+        event_attribute(tag, b"TargetMode").as_deref(),
+        None | Some("Internal")
+    );
+    let target = event_attribute(tag, b"Target").filter(|_| internal);
+    match event_attribute(tag, b"Type").as_deref() {
+        Some(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet",
+        ) => Ok(target.map_or(WorkbookTarget::Other, WorkbookTarget::Worksheet)),
+        Some(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships/styles",
+        ) => {
+            let target = target
+                .filter(|target| valid_workbook_target(target))
+                .ok_or("invalid styles relationship")?;
+            Ok(WorkbookTarget::Styles(normalize_part("xl", &target)))
+        }
+        _ => Ok(WorkbookTarget::Other),
+    }
+}
+
 fn workbook_targets(
     xml: &str,
     sheets: &mut WorkbookSheets,
-) -> Result<HashMap<String, Option<String>>, String> {
+) -> Result<HashMap<String, WorkbookTarget>, String> {
     let mut targets = HashMap::new();
     let mut reader = NsReader::from_str(xml);
     let mut depth = 0_usize;
@@ -1846,13 +1878,7 @@ fn workbook_targets(
                         // Calamine compares raw attribute bytes and accepts foreign elements.
                         sheets.needs_aliases |= tag.as_ref().contains(&b'&');
                         let id = event_attribute(tag, b"Id").ok_or("missing relationship Id")?;
-                        let worksheet = matches!(
-                            event_attribute(tag, b"Type").as_deref(),
-                            Some("http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
-                                | "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet")
-                        ) && matches!(event_attribute(tag, b"TargetMode").as_deref(), None | Some("Internal"));
-                        let target = event_attribute(tag, b"Target").filter(|_| worksheet);
-                        if targets.insert(id, target).is_some() {
+                        if targets.insert(id, workbook_target(tag)?).is_some() {
                             return Err("duplicate relationship Id".to_owned());
                         }
                     }
@@ -1867,7 +1893,7 @@ fn workbook_targets(
     }
 }
 
-fn valid_worksheet_target(target: &str) -> bool {
+fn valid_workbook_target(target: &str) -> bool {
     // Relative targets start in xl/, absolute targets at the package root.
     let (path, mut depth) = match target.strip_prefix('/') {
         Some(path) => (path, 0_usize),
@@ -1955,11 +1981,10 @@ fn workbook_sheets<R: Read + std::io::Seek>(
                         }
                         let id = relationship_id(&reader, tag)?
                             .ok_or("missing worksheet relationship")?;
-                        let target = targets
-                            .get(&id)
-                            .and_then(Option::as_deref)
-                            .ok_or("invalid worksheet relationship")?;
-                        if !valid_worksheet_target(target) {
+                        let Some(WorkbookTarget::Worksheet(target)) = targets.get(&id) else {
+                            return Err("invalid worksheet relationship".to_owned());
+                        };
+                        if !valid_workbook_target(target) {
                             return Err("invalid worksheet target".to_owned());
                         }
                         let part = normalize_part("xl", target);
@@ -1989,6 +2014,18 @@ fn workbook_sheets<R: Read + std::io::Seek>(
     if sheets.parts.iter().any(|part| !seen.insert(part)) {
         return Err("duplicate worksheet part".to_owned());
     }
+    for target in targets.into_values() {
+        if let WorkbookTarget::Styles(part) = target {
+            if sheets.styles_part.replace(part).is_some() {
+                return Err("duplicate styles relationship".to_owned());
+            }
+        }
+    }
+    // Calamine always reads xl/styles.xml, even when it is an unrelated part.
+    sheets.needs_aliases |= match &sheets.styles_part {
+        Some(path) => path != STYLES_PART,
+        None => parts.contains(STYLES_PART),
+    };
     Ok(sheets)
 }
 
@@ -2128,10 +2165,23 @@ pub fn read_cell_style_ids(bytes: &[u8], parts: &[String]) -> Result<CellStyleId
 
 pub fn read_styles_xml(bytes: &[u8]) -> Result<String, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    zip_text(&mut archive, "xl/styles.xml")
+    read_styles_part(&mut archive, STYLES_PART)
 }
 
-fn default_style() -> StyleData {
+pub(crate) fn read_styles_part<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    part: &str,
+) -> Result<String, String> {
+    let xml =
+        zip_text(archive, part).map_err(|error| format!("invalid styles part {part}: {error}"))?;
+    let mut reader = NsReader::from_str(&xml);
+    match next_spreadsheet_tag(&mut reader, |name| name == b"styleSheet")?.1 {
+        Event::Start(_) | Event::Empty(_) => Ok(xml),
+        _ => Err(format!("invalid styles part: {part}")),
+    }
+}
+
+pub(crate) fn default_style() -> StyleData {
     StyleData {
         number_format: "General".to_owned(),
         source: Default::default(),
@@ -3353,6 +3403,7 @@ mod error_writer_tests {
     }
 }
 
+pub(crate) const STYLES_PART: &str = "xl/styles.xml";
 const SHARED_STRINGS_PART: &str = "xl/sharedStrings.xml";
 
 #[derive(Default)]
@@ -3649,8 +3700,8 @@ fn calamine_package(
     normalized_sheets: &HashMap<usize, String>,
 ) -> zip::result::ZipResult<Vec<u8>> {
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
-    if archive.file_names().any(|name| name == "xl/styles.xml") {
-        output.raw_copy_file(archive.by_name("xl/styles.xml")?)?;
+    if let Some(path) = &sheets.styles_part {
+        output.raw_copy_file_rename(archive.by_name(path)?, STYLES_PART)?;
     }
     // Calamine skips empty si and loses CDATA. Give it one plain t per index.
     if !shared_strings.is_empty() {
@@ -3788,6 +3839,8 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             normalized_sheets.insert(index, checked);
         }
     }
+    let (source_styles, source_style_ids, source_xfs) =
+        read_direct_styles(bytes, &mut archive, &sheets)?;
     let aliases;
     let source = if sheets.needs_aliases
         || shared_strings.needs_normalization
@@ -3815,7 +3868,6 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     let mut freeze_panes = HashMap::new();
     let mut merges = Vec::new();
 
-    let (source_styles, source_style_ids, source_xfs) = read_direct_styles(bytes, &parts)?;
     let mut formula_caches = HashMap::new();
     let mut unmapped_cells = HashMap::new();
     let mut grouped_links = HashMap::new();
@@ -3946,6 +3998,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         metadata: OoxmlMetadata {
             source_sheet_parts: parts,
             source_sheet_ids: sheets.sheet_ids,
+            styles_part: sheets.styles_part,
             strict: sheets.strict,
             source_style_ids,
             source_xfs,
@@ -3963,12 +4016,16 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
 
 fn read_direct_styles(
     bytes: &[u8],
-    parts: &[String],
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    sheets: &WorkbookSheets,
 ) -> Result<(DirectStyles, CellStyleIds, SourceXfs), String> {
-    let xml = read_styles_xml(bytes)?;
+    let ids = read_cell_style_ids(bytes, &sheets.parts)?;
+    let Some(part) = &sheets.styles_part else {
+        return Ok(Default::default());
+    };
+    let xml = read_styles_part(archive, part)?;
     let theme = read_theme_colors(bytes)?;
     let (styles, source_xfs) = read_style_definitions(&xml, &theme)?;
-    let ids = read_cell_style_ids(bytes, parts)?;
     let values = ids
         .iter()
         .filter_map(|(position, style_id)| {

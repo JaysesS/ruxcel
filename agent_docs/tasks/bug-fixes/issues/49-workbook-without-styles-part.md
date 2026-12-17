@@ -1,7 +1,7 @@
 # 49. Открывать книги без необязательного styles part
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -14,11 +14,33 @@ Blocked by: none
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить открытие read, edit и template и обычное сохранение без стилей.
-- [ ] Проверить добавление Style и согласованность XML, content types и relationships. Отсутствие части с объявленной, но недействительной связью не следует считать нормой.
+- [x] Проверить открытие read, edit и template и обычное сохранение без стилей.
+- [x] Проверить добавление Style и согласованность XML, content types и relationships. Отсутствие части с объявленной, но недействительной связью не следует считать нормой.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+На установленной сборке до исправления открытие Sales с числом 24 в B2 без
+styles part завершалось `OSError`. Reader и патчер обращались к фиксированному
+`xl/styles.xml`, а streaming пропускал любую ошибку чтения этой части.
+
+Теперь reader, streaming и патчер используют путь из workbook relationship.
+Без связи действует прямой Style по умолчанию. При сохранении удаляются старые
+индексы стилей без определений. Обычная запись числа не создаёт styles part.
+Для первого отличного от стандартного Style патчер добавляет XML, relationship
+и Override, не заменяя несвязанную часть с занятым именем. Проверены повторное
+сохранение, нестандартный путь, UTF-8 BOM и префиксы пространств имён. Битая,
+внешняя, дублирующаяся связь и ссылка на Worksheet отклоняются.
+
+Проверки после `bash target/ruxcel-rebuild.sh` на CPython 3.14:
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'styles_part'` — 10 passed.
+- Тот же запуск с `-k 'style or worksheet_relationship or open_edit_add_worksheet or date_1904 or workbook_packages'` — 206 passed.
+- `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline reads_style_parts_without_python` — 1 passed.
+- Прошли cargo fmt для adapters, штатный ruff-check и `cargo clippy --locked --offline --all-targets -- -D warnings` в корне.
+- При прямой проверке исключённого из mypy файла workbook.py остаются 29 прежних ошибок. При отдельном Clippy для adapters с `-D warnings` остаются три прежних замечания в read_tables и чтении Pivot.
