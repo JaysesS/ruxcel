@@ -3931,32 +3931,19 @@ fn insert_rows(
     }) {
         return Err("insert_rows: range intersects a Pivot source or output".to_owned());
     }
-    let mut patches = HashMap::new();
-    for (&position, value) in &state.ooxml.patches {
-        let (patch_sheet, patch_row, column) = position;
-        let patch_row = if patch_sheet == sheet && patch_row >= row {
-            patch_row + count
+    let shift = |(index, source_row, column): domain::operations::Position| {
+        if index == sheet && source_row >= row {
+            (index, source_row + count, column)
         } else {
-            patch_row
-        };
-        patches.insert((patch_sheet, patch_row, column), value.clone());
-    }
-    let clears = state
+            (index, source_row, column)
+        }
+    };
+    let mut patches = state
         .ooxml
-        .clears
+        .patches
         .iter()
-        .map(|&(clear_sheet, clear_row, column)| {
-            (
-                clear_sheet,
-                if clear_sheet == sheet && clear_row >= row {
-                    clear_row + count
-                } else {
-                    clear_row
-                },
-                column,
-            )
-        })
-        .collect();
+        .map(|(&position, value)| (shift(position), value.clone()))
+        .collect::<HashMap<_, _>>();
     let insertion =
         domain::operations::insert_rows(&mut state.state, sheet, row, count, format_from)
             .map_err(|error| error.to_string())?;
@@ -4006,7 +3993,14 @@ fn insert_rows(
         state.ooxml.tables.entry(key).or_default().dirty = true;
     }
     state.ooxml.patches = patches;
-    state.ooxml.clears = clears;
+    state.ooxml.clears = state.ooxml.clears.iter().copied().map(shift).collect();
+    state.ooxml.template_clears = state
+        .ooxml
+        .template_clears
+        .iter()
+        .copied()
+        .map(shift)
+        .collect();
     state.ooxml.row_insertions.push((sheet, row, count));
     state.requires_commit = true;
     Ok(())

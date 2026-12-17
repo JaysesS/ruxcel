@@ -201,6 +201,12 @@ impl TemplateService {
             items.len(),
         )
         .map_err(|error| context.error(error))?;
+        workbook.state.source_styles = repeat_entries(
+            std::mem::take(&mut workbook.state.source_styles),
+            block,
+            items.len(),
+        )
+        .map_err(|error| context.error(error))?;
         workbook.state.formula_caches = repeat_entries(
             std::mem::take(&mut workbook.state.formula_caches),
             block,
@@ -253,6 +259,7 @@ impl TemplateService {
             || state
                 .styles
                 .keys()
+                .chain(state.source_styles.keys())
                 .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row))
             || state
                 .row_heights

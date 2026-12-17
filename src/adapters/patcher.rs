@@ -7,7 +7,7 @@ use std::ops::{Deref, Range};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use ruxcel_domain::limits::{cell_position, cell_range_or_cell};
+use ruxcel_domain::limits::{cell_position, cell_range_or_cell, MAX_ROWS};
 use ruxcel_domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData};
 use ruxcel_domain::values::{CachedValue, CellValue, LinkData};
 use ruxcel_domain::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
@@ -189,13 +189,27 @@ pub fn patch_xlsx(
         }
         if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
-            for &(_, row, count) in state
+            let insertions = state
                 .ooxml
                 .row_insertions
                 .iter()
-                .filter(|(sheet, ..)| *sheet == worksheet)
-            {
-                insert_xml_rows(&mut xml, row, count)?;
+                .filter(|(sheet, ..)| *sheet == worksheet);
+            let mut remaining: usize = insertions.clone().map(|(_, _, count)| count).sum();
+            for &(_, row, count) in insertions {
+                // A shortened template can free the last row. Its old XML must
+                // disappear before an out-of-bounds reference becomes unparseable.
+                // All remaining insertions precede such a row.
+                insert_xml_rows(&mut xml, row, count, |old_row, column| {
+                    old_row >= MAX_ROWS - count
+                        && state.ooxml.template_clears.iter().any(
+                            |&(sheet, cleared_row, cleared_column)| {
+                                sheet == worksheet
+                                    && cleared_row == old_row + remaining
+                                    && column.is_none_or(|col| col == cleared_column)
+                            },
+                        )
+                })?;
+                remaining -= count;
             }
             if state.ooxml.clear_sheets.contains(&worksheet) {
                 clear_sheet_data(&mut xml)?;
@@ -1421,7 +1435,12 @@ fn insert_cell(xml: &mut String, reference: &str, cell: &str) -> Result<(), Stri
     Ok(())
 }
 
-fn insert_xml_rows(xml: &mut String, row: usize, count: usize) -> Result<(), String> {
+fn insert_xml_rows(
+    xml: &mut String,
+    row: usize,
+    count: usize,
+    discarded: impl Fn(usize, Option<usize>) -> bool,
+) -> Result<(), String> {
     let mut replacements = Vec::new();
     let mut reader = Reader::from_str(xml);
     let shift = |value| if value >= row { value + count } else { value };
@@ -1433,42 +1452,58 @@ fn insert_xml_rows(xml: &mut String, row: usize, count: usize) -> Result<(), Str
             Event::Eof => break,
             _ => continue,
         };
-        let (key, reference) = match tag.local_name().as_ref() {
-            b"row" => (
-                "r",
-                event_attribute(&tag, b"r")
+        let update = match tag.local_name().as_ref() {
+            b"row" => {
+                let Some(value) = event_attribute(&tag, b"r")
                     .and_then(|value| value.parse::<usize>().ok())
                     .filter(|value| *value > row)
-                    .map(|value| (value + count).to_string()),
-            ),
-            b"c" => (
-                "r",
-                event_attribute(&tag, b"r")
+                else {
+                    continue;
+                };
+                (!discarded(value - 1, None)).then(|| ("r", (value + count).to_string()))
+            }
+            b"c" => {
+                let Some((value_row, column)) = event_attribute(&tag, b"r")
                     .and_then(|value| cell_position(&value).ok())
                     .filter(|(value_row, _)| *value_row >= row)
-                    .map(|(value_row, column)| cell_reference(value_row + count, column)),
-            ),
-            b"hyperlink" => (
-                "ref",
-                event_attribute(&tag, b"ref")
-                    .and_then(|value| cell_range_or_cell(&value).ok())
-                    .map(|(first_row, first_column, last_row, last_column)| {
-                        let first = cell_reference(shift(first_row), first_column);
-                        let last = cell_reference(shift(last_row), last_column);
+                else {
+                    continue;
+                };
+                Some(("r", cell_reference(value_row + count, column)))
+            }
+            b"hyperlink" => {
+                let Some((first_row, first_column, last_row, last_column)) =
+                    event_attribute(&tag, b"ref").and_then(|value| cell_range_or_cell(&value).ok())
+                else {
+                    continue;
+                };
+                (!discarded(first_row, Some(first_column))).then(|| {
+                    let first = cell_reference(shift(first_row), first_column);
+                    let last = cell_reference(shift(last_row), last_column);
+                    (
+                        "ref",
                         if first == last {
                             first
                         } else {
                             format!("{first}:{last}")
-                        }
-                    }),
-            ),
+                        },
+                    )
+                })
+            }
             _ => continue,
         };
-        if let Some(reference) = reference {
+        if let Some((key, reference)) = update {
             let end = reader.buffer_position() as usize;
             let updated = tag_with_reference(&tag, key, &reference)?;
             let close = if empty { "/>" } else { ">" };
             replacements.push((start, end, format!("<{updated}{close}")));
+        } else {
+            if !empty {
+                reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+            }
+            replacements.push((start, reader.buffer_position() as usize, String::new()));
         }
     }
     for (start, end, replacement) in replacements.into_iter().rev() {

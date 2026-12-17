@@ -2905,20 +2905,14 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
     }
 
     fn prepare_template(&mut self, state: &mut WorkbookState, sheets: &HashSet<usize>) {
-        self.template_clears = state
-            .values
-            .keys()
-            .chain(state.source_styles.keys())
-            .filter(|(sheet, ..)| sheets.contains(sheet))
-            .copied()
-            .collect();
-        let source_styles = state
-            .source_styles
-            .iter()
-            .filter(|((sheet, ..), _)| sheets.contains(sheet))
-            .map(|(position, style)| (*position, style.clone()))
-            .collect::<Vec<_>>();
-        state.styles.extend(source_styles);
+        self.template_clears.extend(
+            state
+                .values
+                .keys()
+                .chain(state.source_styles.keys())
+                .filter(|(sheet, ..)| sheets.contains(sheet))
+                .copied(),
+        );
     }
 
     fn repeat_block(
@@ -2928,6 +2922,11 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
     ) -> Result<(), String> {
         self.patches = ruxcel_domain::template::repeat_entries(
             std::mem::take(&mut self.patches),
+            block,
+            count,
+        )?;
+        self.source_style_ids = ruxcel_domain::template::repeat_entries(
+            std::mem::take(&mut self.source_style_ids),
             block,
             count,
         )?;
@@ -2968,5 +2967,11 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
                 .filter(|((sheet, ..), _)| sheets.contains(sheet))
                 .map(|(position, value)| (*position, value.clone())),
         );
+        // Styled blanks have an OOXML style ID but no value in the workbook.
+        for &position in self.source_style_ids.keys() {
+            if sheets.contains(&position.0) {
+                self.patches.entry(position).or_insert(CellValue::Blank);
+            }
+        }
     }
 }

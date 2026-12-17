@@ -3502,6 +3502,130 @@ def test_template_preserves_formula_outside_repeating_rows(opened: bool, formula
         assert xml.findtext(".//{*}c[@r='C1']/{*}f") == formula[1:]
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("commit", [False, True], ids=["pending", "committed"])
+def test_template_repeats_patched_styles_without_inheriting_markers(
+    opened: bool, commit: bool
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("A2", text="old", style=ruxcel.Style(number_format="0.00"))
+    sheet.write("B1", blank=True, style=ruxcel.Style(number_format="0.0000"))
+    sheet.write("B2", text="Name")
+    sheet.write("C2", blank=True, style=ruxcel.Style(number_format="0.000"))
+    if opened:
+        source = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+        sheet = source.worksheet("Report")
+
+    sheet.write_matrix("A1", [["{{#items}}"], ["{{ item.name }}"], ["{{/items}}"]])
+    sheet.range("A2:B2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    if commit:
+        source.commit()
+
+    # Act
+    template = ruxcel.Template.compile(source)
+    rendered = template.render({"items": [{"name": "Ada"}, {"name": "Lin"}]})
+    output = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    for book in rendered, restored:
+        report = book.worksheet("Report")
+        for row, name in ((1, "Ada"), (2, "Lin")):
+            assert report.cell(f"A{row}").value == name
+            for column, code in (("A", "0.00"), ("B", "General")):
+                style = report.cell(f"{column}{row}").style
+                assert style.number_format == code
+                assert style.font is not None and style.font.bold is True
+            assert report.cell(f"C{row}").style.number_format == "0.000"
+    assert_package_relationships(output)
+    cells = _xml_values_formats_and_bold(output)
+    for row in (1, 2):
+        assert cells[f"A{row}"][1:] == ("0.00", True)
+        assert cells[f"B{row}"][1:] in ((None, True), ("General", True))
+        assert cells[f"C{row}"] == (None, "0.000", False)
+
+
+@pytest.mark.parametrize(
+    ("count", "insert_at", "moved", "recompile"),
+    [
+        (1, 9, "B6", False),
+        (4, 9, "B10", False),
+        (1, 1, "B7", False),
+        (4, 1, "B10", False),
+        (1, 1, "B7", True),
+    ],
+)
+def test_template_moves_source_style_only_with_its_value(
+    count: int, insert_at: int, moved: str, recompile: bool
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    sheet.write("B8", number=4, style=ruxcel.Style(number_format="0.000"))
+    template = ruxcel.Workbook.open_template_bytes(source.to_bytes())
+
+    # Act
+    rendered = template.render({"items": [{"name": "Ada"}] * count})
+    if recompile:
+        rendered = ruxcel.Template.compile(rendered).render({})
+    report = rendered.worksheet("Report")
+    report.insert_rows(insert_at)
+    output = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    for result in report, restored:
+        assert _number_and_format(result.cell(moved)) == (4, "0.000")
+        for address in ("B8", "B9"):
+            assert result.cell(address).type is ruxcel.CellType.EMPTY
+            assert result.cell(address).style.number_format == "General"
+    assert_package_relationships(output)
+    cells = _xml_values_formats_and_bold(output)
+    assert {key: cell for key, cell in cells.items() if key.startswith("B")} == {
+        moved: ("4", "0.000", False)
+    }
+
+
+@pytest.mark.parametrize("final_row", [1_048_575, 1_048_576])
+def test_template_shrinking_rows_frees_space_at_last_row(final_row: int) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    style = ruxcel.Style(number_format="0.000")
+    sheet.write("B1048576", number=4, style=style)
+    sheet.write("C1048576", link="https://example.com", style=style)
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    report = edited.worksheet("Report")
+    report.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    template = ruxcel.Template.compile(edited)
+
+    # Act
+    rendered = template.render({"items": [{"name": "Ada"}]})
+    result = rendered.worksheet("Report")
+    shifted = _number_and_format(result.cell("B1048574"))
+    result.insert_rows(1)
+    if final_row == 1_048_576:
+        rendered.commit()
+        result.insert_rows(1)
+    output = rendered.to_bytes()
+
+    # Assert
+    assert shifted == (4, "0.000")
+    assert _number_and_format(result.cell(f"B{final_row}")) == (4, "0.000")
+    assert_package_relationships(output)
+    cells = _xml_values_formats_and_bold(output)
+    assert cells[f"B{final_row}"] == ("4", "0.000", False)
+    assert cells[f"C{final_row}"][1:] == ("0.000", False)
+    assert len(cells) == 3
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert all(int(row.attrib["r"]) <= 1_048_576 for row in xml.findall(".//{*}row"))
+    assert [link.get("ref") for link in xml.findall(".//{*}hyperlink")] == [f"C{final_row}"]
+
+
 def test_opened_template_repeats_rows_in_package() -> None:
     source = ruxcel.Workbook.new()
     worksheet = source.add_worksheet("Report")
