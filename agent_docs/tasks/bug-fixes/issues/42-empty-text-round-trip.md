@@ -1,7 +1,7 @@
 # 42. Отличать пустой текст от Blank после сохранения
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
