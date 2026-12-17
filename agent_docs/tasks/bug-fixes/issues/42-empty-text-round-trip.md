@@ -22,3 +22,5 @@ Blocked by: none
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+При проверке [63](63-hyperlink-fragment-and-label.md) на `a677834` запись `Link('https://example.com/doc#section', '')` в новую книгу теряет пустую подпись. Обычное чтение и поток с metadata дают display_text=None, без metadata виден URL. При записи в открытую Workbook пустая подпись сохраняется. Проверить пустую строку как отображаемый текст Link в обеих ветвях, соседние непустые подписи и отсутствие подписи.
