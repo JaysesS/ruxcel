@@ -725,8 +725,13 @@ impl Workbook {
     ///     OSError: XLSX processing, file writing, or replacement fails.
     fn save(&self, #[pyo3(from_py_with = save_path_from_python)] path: PathBuf) -> PyResult<()> {
         materialize_write_blocks(&mut self.state.borrow_mut());
-        self.save_to_path(&path)
-            .map_err(|error| serialization_error(&format!("save: {}", path.display()), error))
+        self.save_to_path(&path).map_err(|error| {
+            let context = match path.to_str() {
+                Some(path) => format!("save: {path}"),
+                None => format!("save: {path:?}"),
+            };
+            serialization_error(&context, error)
+        })
     }
 
     fn commit(&self) {

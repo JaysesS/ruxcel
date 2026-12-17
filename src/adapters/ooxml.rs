@@ -45,6 +45,7 @@ impl WorkbookCodec for OoxmlCodec {
         &self,
         workbook: &OpenedWorkbook<Self::Metadata>,
     ) -> Result<Vec<u8>, ApplicationError> {
+        validate_cell_lengths(workbook)?;
         if let Some(origin) = &workbook.metadata.origin {
             return patch_xlsx(origin, &workbook.state, &workbook.metadata)
                 .map_err(ApplicationError::External);
@@ -3187,6 +3188,43 @@ mod codec_tests {
             Some(CellValue::Number(value)) if *value == 7.0
         ));
     }
+}
+
+fn validate_cell_lengths(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), DomainError> {
+    // Leave unmodified values in the source package untouched.
+    let values = if workbook.metadata.origin.is_some() {
+        &workbook.metadata.patches
+    } else {
+        &workbook.state.values
+    };
+    for (&(sheet, row, column), value) in values {
+        let error = |message: &str| {
+            let name = &workbook.state.worksheets[sheet];
+            let address = cell_reference(row, column);
+            DomainError::new(format!("{name}!{address}: {message}"))
+        };
+        let text = match value {
+            CellValue::Text(text) => text,
+            CellValue::Link(link) => {
+                // The writer counts a URL and its fragment separately and normalizes file paths.
+                // Only consult it for long targets, without enforcing its supported schemes.
+                if link.url.chars().count() > 2_080
+                    && matches!(
+                        rust_xlsxwriter::Worksheet::new().write_url(0, 0, link.url.as_str()),
+                        Err(XlsxError::MaxUrlLengthExceeded)
+                    )
+                {
+                    return Err(error("URL exceeds 2,080 characters"));
+                }
+                link.display_text.as_ref().unwrap_or(&link.url)
+            }
+            _ => continue,
+        };
+        if text.chars().count() > 32_767 {
+            return Err(error("text exceeds 32,767 characters"));
+        }
+    }
+    Ok(())
 }
 
 fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {

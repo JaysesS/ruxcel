@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import warnings
@@ -8125,15 +8126,38 @@ def test_workbook_save_reports_path_conversion_errors(
     assert isinstance(failure.value.__cause__, error)
 
 
-def test_workbook_save_invalid_cell_preserves_target(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["new", "edited", "appended"])
+@pytest.mark.parametrize("batch", [False, True], ids=["scalar", "batch"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "x" * 32_768,
+        ruxcel.Link("https://example.com", "x" * 32_768),
+        ruxcel.Link("https://example.com/".ljust(2_081, "a"), "x"),
+    ],
+    ids=["text", "label", "url"],
+)
+def test_workbook_save_invalid_cell_preserves_target(
+    tmp_path: Path,
+    mode: Literal["new", "edited", "appended"],
+    batch: bool,
+    value: str | ruxcel.Link,
+) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
-    sheet = workbook.add_worksheet("Report")
-    sheet.write("B2", text="original")
+    workbook.add_worksheet("Source" if mode == "appended" else "Report").write("B2", text="original")
     path = tmp_path / "report.xlsx"
     original = workbook.to_bytes()
     path.write_bytes(original)
-    sheet.write("B2", text="x" * 32_768)
+    if mode != "new":
+        workbook = ruxcel.Workbook.open_edit_bytes(original)
+    sheet = workbook.add_worksheet("Report") if mode == "appended" else workbook.worksheet("Report")
+    if batch:
+        sheet.write_matrix("B2", [[value]])
+    elif isinstance(value, str):
+        sheet.write("B2", text=value)
+    else:
+        sheet.write("B2", link=value)
 
     # Act / Assert
     with pytest.raises(ValueError, match="^to_bytes:.*Report!B2"):
@@ -8145,7 +8169,82 @@ def test_workbook_save_invalid_cell_preserves_target(tmp_path: Path) -> None:
     assert str(path) in str(error.value)
     assert path.read_bytes() == original
     assert list(tmp_path.iterdir()) == [path]
-    assert sheet.cell("B2").value == "x" * 32_768
+    assert sheet.cell("B2").value == (value if isinstance(value, str) else value.url)
+
+
+def _long_cell_text(length: int) -> str:
+    # Vary multibyte characters to stay below the default ZIP compression ratio.
+    return "".join(chr(0x4E00 + i % 20_000) for i in range(length))
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_workbook_save_cell_length_limits(tmp_path: Path, opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("B2", text="original")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    sheet = workbook.worksheet("Report")
+    text = _long_cell_text(32_767)
+    url = "https://example.com/".ljust(2_080, "a")
+    fragment = "a" * 2_080
+    sheet.write("B2", text=text)
+    sheet.write("C2", link=ruxcel.Link(url, text))
+    sheet.write("D2", link=ruxcel.Link("https://example.org/#" + fragment, "jump"))
+    path = tmp_path / "report.xlsx"
+
+    # Act
+    data = workbook.to_bytes()
+    workbook.save(path)
+
+    # Assert
+    for package in (data, path.read_bytes()):
+        restored = ruxcel.Workbook.open_read_bytes(package).worksheet("Report")
+        assert restored.cell("B2").value == text
+        assert restored.cell("C2").link.url == url
+        assert restored.cell("C2").link.display_text == text
+        assert_package_relationships(package)
+        with ZipFile(BytesIO(package)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            rels = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+            targets = {item.attrib["Id"]: item.attrib["Target"] for item in rels}
+            assert url in targets.values()
+            link = xml.find(".//{*}hyperlink[@ref='D2']")
+            assert link is not None
+            id_attribute = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+            target = targets[link.attrib[id_attribute]]
+            if "location" in link.attrib:
+                target += "#" + link.attrib["location"]
+            assert target == "https://example.org/#" + fragment
+            for address in ("B2", "C2"):
+                cell = xml.find(f".//{{*}}c[@r='{address}']")
+                assert cell is not None
+                if cell.get("t") == "s":
+                    strings = ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
+                    index = cell.findtext("{*}v")
+                    assert index is not None
+                    assert strings[int(index)].findtext("{*}t") == text
+                else:
+                    assert cell.findtext("{*}is/{*}t") == text
+
+
+def test_workbook_save_preserves_unchanged_source_text() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("B2", text="original")
+    original = _long_cell_text(32_768)
+    data = _replace_zip_part(
+        source.to_bytes(), "xl/sharedStrings.xml", lambda xml: xml.replace("original", original)
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    workbook.worksheet("Report").write("C2", link=ruxcel.Link("#Report!B2", "jump"))
+
+    # Act
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert restored.cell("B2").value == original
+    assert restored.cell("C2").link.url == "#Report!B2"
 
 
 def test_workbook_save_missing_parent(tmp_path: Path) -> None:
@@ -8161,6 +8260,23 @@ def test_workbook_save_missing_parent(tmp_path: Path) -> None:
     # Assert
     assert str(path) in str(error.value)
     assert not path.parent.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Non-UTF-8 file names require Unix")
+@pytest.mark.parametrize("filename", [b"\xfe.xlsx", b"\xff.xlsx"])
+def test_workbook_save_distinguishes_non_utf8_paths(tmp_path: Path, filename: bytes) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    path = tmp_path / "missing" / os.fsdecode(filename)
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^save:") as error:
+        workbook.save(path)
+
+    # Assert
+    assert str(path.parent) in str(error.value)
+    assert filename.decode("ascii", "backslashreplace") in str(error.value).lower()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="RLIMIT_FSIZE requires Unix")

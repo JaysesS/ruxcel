@@ -51,7 +51,22 @@ Blocked by: none
 Проверки B33 для отсутствующих частей XLSX теперь требуют `OSError`.
 Повторные path и bytes round-trip проверены через Python API и ZIP/XML.
 
-Установленный wheel CPython 3.14 — 76 passed, Rust — 10 passed.
+После ревью `eaa630e` на `0d9790f` воспроизведено расхождение writer и
+patcher. Открытая Workbook пропускала изменённый текст и подпись Link
+в 32 768 символов, а также URL в 2 081 символ. Теперь до сериализации
+проверяются значения новой книги или только изменённые ячейки открытой
+книги. Для длинных URL учитывается именно `MaxUrlLengthExceeded` writer,
+который отдельно считает фрагмент после `#`. Внутренние ссылки открытой
+книги и неизменённый исходный текст сохраняются.
+
+Проверены одиночная и batch-запись в новую и открытую Workbook, в том числе
+на добавленный лист. В обоих методах превышение длины даёт `ValueError`
+с `Report!B2`. Прежний файл сохраняется. ZIP/XML подтверждает запись
+32 767 символов текста и подписи Link, а также URL в 2 080 символов.
+На Unix ошибки `save` для путей с байтами `FE` и `FF` теперь различимы
+благодаря экранированию не-UTF-8 имён.
+
+Установленный wheel CPython 3.14 после ревью — 98 passed, Rust — 10 passed.
 
 ```bash
 target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'workbook_save or workbook_serializes_to_bytes or workbook_opens or open_edit_add_worksheet or worksheet_relationship or worksheet_writes_text or worksheet_writes_links_and_excel_errors or worksheet_round_trips_full_direct_style_and_formula_cache or worksheet_batch_writes_common_scalar_values or styled_blanks_survive_save or direct_styles_on_table_header_and_totals'
