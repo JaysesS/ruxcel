@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::styles::StyleData;
 use super::values::{CachedValue, CellValue};
@@ -75,8 +76,19 @@ impl WorkbookState {
     }
 }
 
+/// In-memory identity shared by a table and its handles, independent of its name and XLSX part.
+#[derive(Clone, Default)]
+pub struct TableId(Arc<()>);
+
+impl PartialEq for TableId {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Clone)]
 pub struct TableData {
+    pub id: TableId,
     pub sheet: usize,
     pub first_row: usize,
     pub first_column: usize,

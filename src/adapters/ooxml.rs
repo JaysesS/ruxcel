@@ -1556,6 +1556,7 @@ pub fn read_tables(
                 })
                 .collect();
             let table = TableData {
+                id: Default::default(),
                 sheet,
                 first_row,
                 first_column,
@@ -1623,6 +1624,7 @@ mod tests {
     #[test]
     fn writes_and_updates_table_xml() {
         let table = TableData {
+            id: Default::default(),
             sheet: 0,
             first_row: 0,
             first_column: 0,

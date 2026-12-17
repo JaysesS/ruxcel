@@ -553,7 +553,12 @@ class SortKey:
 
 
 class ExcelTable:
-    """A table attached to a worksheet."""
+    """A table attached to a worksheet.
+
+    References follow renames and survive deletion of other tables. After
+    deletion or worksheet clearing, all table operations raise ValueError,
+    even if a new table reuses the name.
+    """
 
     @property
     def name(self) -> str:

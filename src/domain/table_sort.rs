@@ -171,6 +171,7 @@ mod tests {
 
     fn table(keys: Vec<SortKeyData>) -> TableData {
         TableData {
+            id: Default::default(),
             sheet: 0,
             first_row: 0,
             first_column: 0,

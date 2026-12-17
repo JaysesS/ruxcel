@@ -888,6 +888,172 @@ def test_excel_table_delete_removes_opened_table_and_data() -> None:
     assert_package_relationships(result)
 
 
+def _assert_deleted_table(table: ruxcel.ExcelTable) -> None:
+    with pytest.raises(ValueError, match="ExcelTable.delete"):
+        table.delete()
+    with pytest.raises(ValueError, match="ExcelTable.name"):
+        _ = table.name
+    with pytest.raises(ValueError, match="ExcelTable.spec"):
+        _ = table.spec
+    with pytest.raises(ValueError, match="ExcelTable.top_left"):
+        _ = table.top_left
+    with pytest.raises(ValueError, match="ExcelTable.apply_spec"):
+        table.apply_spec(ruxcel.TableSpec(name="Unexpected"))
+
+
+def _assert_stock_table_package(data: bytes, opened: bool) -> None:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        (part,) = [name for name in archive.namelist() if name.startswith("xl/tables/")]
+        table = ElementTree.fromstring(archive.read(part))
+        worksheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        relationships = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+        types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+        styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
+
+    if opened:
+        assert part == "xl/tables/table2.xml"
+        assert table.get("id") == "2"
+    assert table.get("displayName") == "Stock"
+    assert table.get("ref") == "C1:C2"
+    style = table.find("{*}tableStyleInfo")
+    assert style is not None and style.get("name") == "TableStyleMedium9"
+    (override,) = [item for item in types if item.get("PartName", "").startswith("/xl/tables/")]
+    assert override.attrib["PartName"] == f"/{part}"
+    assert override.attrib["ContentType"].endswith(".table+xml")
+
+    parts = worksheet.find("{*}tableParts")
+    assert parts is not None and parts.get("count") == "1"
+    (reference,) = parts
+    (relationship,) = [item for item in relationships if item.attrib["Type"].endswith("/table")]
+    id_attribute = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    assert reference.attrib[id_attribute] == relationship.attrib["Id"]
+    assert normpath(f"xl/worksheets/{relationship.attrib['Target']}") == part
+
+    cell = worksheet.find(".//{*}c[@r='C2']")
+    assert cell is not None and cell.findtext("{*}v") == "42"
+    cell_style = styles.findall("{*}cellXfs/{*}xf")[int(cell.attrib["s"])]
+    font = styles.findall("{*}fonts/{*}font")[int(cell_style.attrib["fontId"])]
+    assert font.find("{*}b") is not None
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_excel_table_delete_preserves_neighbor(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    first = sheet.write_matrix(
+        "A1",
+        [["Item"], ["Books"]],
+        table=ruxcel.TableSpec(header_first_row=True, name="First"),
+    )
+    second = sheet.write_matrix(
+        "C1",
+        [["Units"], [42]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Second", style="TableStyleMedium9"),
+    )
+    sheet.cell("C2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+        first, second = sheet.table("First"), sheet.table("Second")
+    alias = next(table for table in sheet.tables() if table.name == "Second")
+
+    # Act
+    first.delete()
+
+    # Assert
+    assert second.name == "Second"
+    assert second.top_left.value == "Units"
+    _assert_deleted_table(first)
+    assert sheet.cell("C2").number == 42
+
+    # Arrange
+    renamed = second.spec
+    renamed.name = "Stock"
+
+    # Act
+    second.apply_spec(renamed)
+
+    # Assert
+    assert alias.name == "Stock"
+    assert alias.spec.range == "C1:C2"
+    assert alias.top_left.value == "Units"
+
+    # Arrange
+    updated = alias.spec
+    updated.headers = ["Count"]
+
+    # Act
+    alias.apply_spec(updated)
+    workbook.commit()
+    result = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+
+    # Assert
+    assert second.name == "Stock"
+    assert second.top_left.value == "Count"
+    assert sheet.table("Stock").spec.headers == ["Count"]
+    assert [table.name for table in restored.tables()] == ["Stock"]
+    assert restored.table("Stock").spec.style == "TableStyleMedium9"
+    assert restored.cell("C2").number == 42
+    font = restored.cell("C2").style.font
+    assert font is not None and font.bold is True
+    _assert_stock_table_package(result, opened)
+
+    # Act
+    alias.delete()
+
+    # Assert
+    _assert_deleted_table(second)
+    assert sheet.tables() == []
+    assert sheet.cell("C2").value == ""
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize("clear_sheet", [False, True], ids=["delete", "clear"])
+def test_excel_table_name_reuse_keeps_old_handles_invalid(opened: bool, clear_sheet: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    spec = ruxcel.TableSpec(header_first_row=True, name="Stock")
+    original = sheet.write_matrix("A1", [["Item"], ["Books"]], table=spec)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+        original = sheet.table("Stock")
+    alias = sheet.tables()[0]
+
+    # Act
+    if clear_sheet:
+        sheet.clear()
+    else:
+        original.delete()
+
+    # Assert
+    _assert_deleted_table(original)
+    assert sheet.tables() == []
+
+    # Act
+    replacement = sheet.write_matrix("A1", [["Count"], [17]], table=spec)
+
+    # Assert
+    _assert_deleted_table(alias)
+    assert replacement.name == "Stock"
+    assert replacement.top_left.value == "Count"
+    assert sheet.cell("A2").number == 17
+
+    # Act
+    workbook.commit()
+    result = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+
+    # Assert
+    assert restored.table("Stock").spec.headers == ["Count"]
+    assert restored.cell("A2").number == 17
+    assert_package_relationships(result)
+
+
 def test_add_table_with_headers_shifts_existing_table() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

@@ -17,7 +17,7 @@ use domain::values::{
     CachedValue, CellValue, DateTimeValue, DateValue, FormulaCache, FormulaCacheRows, LinkData,
 };
 use domain::workbook::{
-    Merge, SortColumn, SortKeyData, TableData, WorkbookDefaults as WorkbookDefaultsData,
+    Merge, SortColumn, SortKeyData, TableData, TableId, WorkbookDefaults as WorkbookDefaultsData,
     WorkbookState,
 };
 use pyo3::exceptions::{
@@ -194,7 +194,7 @@ struct SortKey {
 
 #[pyclass(unsendable)]
 struct ExcelTable {
-    index: usize,
+    id: TableId,
     state: Rc<RefCell<WorkbookSession>>,
 }
 
@@ -1009,17 +1009,37 @@ impl SortKey {
     }
 }
 
+impl ExcelTable {
+    fn resolve<'a>(
+        &self,
+        state: &'a WorkbookState,
+        operation: &str,
+    ) -> PyResult<(usize, &'a TableData)> {
+        state
+            .tables
+            .iter()
+            .enumerate()
+            .find(|(_, table)| table.id == self.id)
+            .ok_or_else(|| {
+                PyValueError::new_err(format!("ExcelTable.{operation}: table no longer exists"))
+            })
+    }
+}
+
 #[pymethods]
 impl ExcelTable {
     #[getter]
-    fn name(&self) -> String {
-        self.state.borrow().tables[self.index].name.clone()
+    fn name(&self) -> PyResult<String> {
+        let state = self.state.borrow();
+        let (_, table) = self.resolve(&state, "name")?;
+        Ok(table.name.clone())
     }
 
     #[getter]
-    fn spec(&self) -> TableSpec {
-        let table = &self.state.borrow().tables[self.index];
-        TableSpec {
+    fn spec(&self) -> PyResult<TableSpec> {
+        let state = self.state.borrow();
+        let (_, table) = self.resolve(&state, "spec")?;
+        Ok(TableSpec {
             headers: Some(table.headers.clone()),
             header_first_row: false,
             name: Some(table.name.clone()),
@@ -1028,28 +1048,36 @@ impl ExcelTable {
             range: Some(cell_range_reference(table)),
             column_formats: table.column_formats.clone(),
             sort_by: table.sort_by.clone(),
-        }
+        })
     }
 
     #[getter]
     fn top_left(&self) -> PyResult<Cell> {
-        let table = self.state.borrow().tables[self.index].clone();
+        let (sheet, address) = {
+            let state = self.state.borrow();
+            let (_, table) = self.resolve(&state, "top_left")?;
+            (
+                table.sheet,
+                cell_reference(table.first_row, table.first_column),
+            )
+        };
         Worksheet {
-            index: table.sheet,
+            index: sheet,
             state: Rc::clone(&self.state),
         }
-        .cell(cell_reference(table.first_row, table.first_column))
+        .cell(address)
     }
 
     fn apply_spec(&self, spec: PyRef<'_, TableSpec>) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
+        let (index, current) = self.resolve(&state, "apply_spec")?;
         if !spec.sort_by.is_empty() && state.requires_commit {
             return Err(PyValueError::new_err(
                 "ExcelTable.apply_spec: call workbook.commit() before sorting",
             ));
         }
-        let current = state.tables[self.index].clone();
+        let current = current.clone();
         materialize_intersecting_write_blocks(
             &mut state,
             current.sheet,
@@ -1142,9 +1170,10 @@ impl ExcelTable {
                 .bytes()
                 .next()
                 .is_some_and(|byte| byte.is_ascii_digit())
-            || state.tables.iter().enumerate().any(|(index, table)| {
-                index != self.index && table.name.eq_ignore_ascii_case(&updated.name)
-            })
+            || state
+                .tables
+                .iter()
+                .any(|table| table.id != self.id && table.name.eq_ignore_ascii_case(&updated.name))
         {
             return Err(PyValueError::new_err(
                 "ExcelTable.apply_spec: invalid or duplicate table name",
@@ -1156,8 +1185,8 @@ impl ExcelTable {
                 && updated.first_row <= merge.last_row
                 && merge.first_column <= updated.last_column
                 && updated.first_column <= merge.last_column
-        }) || state.tables.iter().enumerate().any(|(index, table)| {
-            index != self.index
+        }) || state.tables.iter().any(|table| {
+            table.id != self.id
                 && table.sheet == updated.sheet
                 && table.first_row <= updated.last_row
                 && updated.first_row <= table.last_row
@@ -1206,22 +1235,20 @@ impl ExcelTable {
             .unwrap_or_default();
         metadata.dirty = true;
         state.ooxml.tables.insert(table_key(&updated), metadata);
-        state.tables[self.index] = updated;
+        state.tables[index] = updated;
         Ok(())
     }
 
     fn delete(&self) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
-        let table =
-            state.tables.get(self.index).cloned().ok_or_else(|| {
-                PyValueError::new_err("ExcelTable.delete: table no longer exists")
-            })?;
+        let (index, table) = self.resolve(&state, "delete")?;
         if state.pivot_sources.contains(&table.name) {
             return Err(PyValueError::new_err(
                 "ExcelTable.delete: cannot delete a Pivot source Table",
             ));
         }
+        let table = table.clone();
         materialize_intersecting_write_blocks(
             &mut state,
             table.sheet,
@@ -1243,7 +1270,7 @@ impl ExcelTable {
                 state.ooxml.clears.insert(position);
             }
         }
-        state.tables.remove(self.index);
+        state.tables.remove(index);
         if let Some(part) = state
             .ooxml
             .tables
@@ -2695,6 +2722,21 @@ impl ReadWorkbook {
     }
 }
 
+impl Worksheet {
+    fn table_handle(&self, table: &TableData) -> ExcelTable {
+        ExcelTable {
+            id: table.id.clone(),
+            state: Rc::clone(&self.state),
+        }
+    }
+
+    fn attach_table(&self, state: &mut WorkbookState, table: TableData) -> ExcelTable {
+        let handle = self.table_handle(&table);
+        state.tables.push(table);
+        handle
+    }
+}
+
 #[pymethods]
 impl Worksheet {
     #[getter]
@@ -2848,6 +2890,7 @@ impl Worksheet {
         let table = prepare_table(
             &state,
             TableData {
+                id: TableId::default(),
                 sheet: self.index,
                 first_row,
                 first_column,
@@ -2874,12 +2917,7 @@ impl Worksheet {
         }
         sort_table_rows(&mut state, &table)?;
         apply_table_column_formats(&mut state, &table, &table);
-        let index = state.tables.len();
-        state.tables.push(table);
-        Ok(ExcelTable {
-            index,
-            state: Rc::clone(&self.state),
-        })
+        Ok(self.attach_table(&mut state, table))
     }
 
     fn tables(&self) -> Vec<ExcelTable> {
@@ -2887,27 +2925,19 @@ impl Worksheet {
             .borrow()
             .tables
             .iter()
-            .enumerate()
-            .filter(|(_, table)| table.sheet == self.index)
-            .map(|(index, _)| ExcelTable {
-                index,
-                state: Rc::clone(&self.state),
-            })
+            .filter(|table| table.sheet == self.index)
+            .map(|table| self.table_handle(table))
             .collect()
     }
 
     fn table(&self, name: String) -> PyResult<ExcelTable> {
-        let index = self
-            .state
+        self.state
             .borrow()
             .tables
             .iter()
-            .position(|table| table.sheet == self.index && table.name.eq_ignore_ascii_case(&name))
-            .ok_or_else(|| PyValueError::new_err(format!("table: table not found: {name}")))?;
-        Ok(ExcelTable {
-            index,
-            state: Rc::clone(&self.state),
-        })
+            .find(|table| table.sheet == self.index && table.name.eq_ignore_ascii_case(&name))
+            .map(|table| self.table_handle(table))
+            .ok_or_else(|| PyValueError::new_err(format!("table: table not found: {name}")))
     }
 
     fn merge(&self, range: String) -> PyResult<()> {
@@ -2985,6 +3015,10 @@ impl Worksheet {
         }
         domain::operations::clear_worksheet(&mut state.state, self.index)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        state
+            .ooxml
+            .tables
+            .retain(|(sheet, _), _| *sheet != self.index);
         state
             .ooxml
             .patches
@@ -3410,6 +3444,7 @@ impl Worksheet {
         let table = prepare_table(
             &state,
             TableData {
+                id: TableId::default(),
                 sheet: self.index,
                 first_row: row,
                 first_column: column,
@@ -3450,12 +3485,7 @@ impl Worksheet {
         );
         sort_table_rows(&mut state, &table)?;
         apply_table_column_formats(&mut state, &table, &table);
-        let index = state.tables.len();
-        state.tables.push(table);
-        Ok(Some(ExcelTable {
-            index,
-            state: Rc::clone(&self.state),
-        }))
+        Ok(Some(self.attach_table(&mut state, table)))
     }
 
     #[pyo3(signature = (address, values, table=None))]
@@ -3542,6 +3572,7 @@ impl Worksheet {
         let table = prepare_table(
             &state,
             TableData {
+                id: TableId::default(),
                 sheet: self.index,
                 first_row: row,
                 first_column: column,
@@ -3570,12 +3601,7 @@ impl Worksheet {
         );
         sort_table_rows(&mut state, &table)?;
         apply_table_column_formats(&mut state, &table, &table);
-        let index = state.tables.len();
-        state.tables.push(table);
-        Ok(Some(ExcelTable {
-            index,
-            state: Rc::clone(&self.state),
-        }))
+        Ok(Some(self.attach_table(&mut state, table)))
     }
 }
 
