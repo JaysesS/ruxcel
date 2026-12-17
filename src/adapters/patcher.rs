@@ -338,7 +338,7 @@ pub fn patch_xlsx(
                 )?;
                 match value {
                     CellValue::Link(target) => {
-                        let link = if target.url.starts_with('#') {
+                        let link = if is_internal_link(target) {
                             format!("location=\"{}\"", xml_escape_attribute(&target.url))
                         } else {
                             let id = link_ids
@@ -1169,7 +1169,7 @@ fn patch_xlsx_links(
         .patches
         .iter()
         .filter_map(|(position, value)| match value {
-            CellValue::Link(target) if !target.url.starts_with('#') => Some((*position, target)),
+            CellValue::Link(target) if !is_internal_link(target) => Some((*position, target)),
             _ => None,
         })
         .collect::<Vec<_>>();

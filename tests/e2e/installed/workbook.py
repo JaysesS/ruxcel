@@ -6904,8 +6904,8 @@ def test_replace_internal_link_with_text(reopen: bool) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     report = workbook.add_worksheet("Report")
-    workbook.add_worksheet("Bob's\tQ1").write("A1", text="target")
-    url = "#'Bob''s\tQ1'!A1"
+    workbook.add_worksheet("Bob's\tQ1\r\n").write("A1", text="target")
+    url = "#'Bob''s\tQ1\r\n'!A1"
     report.write("B2", link=url)
     original = workbook.to_bytes()
     if reopen:
@@ -11488,8 +11488,13 @@ def test_workbook_save_reports_path_conversion_errors(
         "x" * 32_768,
         ruxcel.Link("https://example.com", "x" * 32_768),
         ruxcel.Link("https://example.com/".ljust(2_081, "a"), "x"),
+        ruxcel.Link("#".ljust(2_081, "A"), "jump"),
+        ruxcel.Link("#Report!A1\x00", "jump"),
+        ruxcel.Link("#Report!A1\x01", "jump"),
+        ruxcel.Link("#Report!A1\ufffe", "jump"),
+        ruxcel.Link("#Report!A1\uffff", "jump"),
     ],
-    ids=["text", "label", "url"],
+    ids=["text", "label", "url", "internal", "nul", "control", "fffe", "ffff"],
 )
 def test_workbook_save_invalid_cell_preserves_target(
     tmp_path: Path,
@@ -11542,9 +11547,11 @@ def test_workbook_save_cell_length_limits(tmp_path: Path, opened: bool) -> None:
     text = _long_cell_text(32_767)
     url = "https://example.com/".ljust(2_080, "a")
     fragment = "a" * 2_080
+    internal = "#".ljust(2_080, "Я")
     sheet.write("B2", text=text)
     sheet.write("C2", link=ruxcel.Link(url, text))
     sheet.write("D2", link=ruxcel.Link("https://example.org/#" + fragment, "jump"))
+    sheet.write("E2", link=internal)
     path = tmp_path / "report.xlsx"
 
     # Act
@@ -11557,6 +11564,7 @@ def test_workbook_save_cell_length_limits(tmp_path: Path, opened: bool) -> None:
         assert restored.cell("B2").value == text
         assert restored.cell("C2").link.url == url
         assert restored.cell("C2").link.display_text == text
+        assert restored.cell("E2").link.url == internal
         assert_package_relationships(package)
         with ZipFile(BytesIO(package)) as archive:
             xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
@@ -11570,6 +11578,10 @@ def test_workbook_save_cell_length_limits(tmp_path: Path, opened: bool) -> None:
             if "location" in link.attrib:
                 target += "#" + link.attrib["location"]
             assert target == "https://example.org/#" + fragment
+            internal_link = xml.find(".//{*}hyperlink[@ref='E2']")
+            assert internal_link is not None
+            assert internal_link.get("location") == internal
+            assert id_attribute not in internal_link.attrib
             for address in ("B2", "C2"):
                 cell = xml.find(f".//{{*}}c[@r='{address}']")
                 assert cell is not None

@@ -3876,6 +3876,10 @@ mod codec_tests {
     }
 }
 
+pub(crate) fn is_internal_link(link: &LinkData) -> bool {
+    link.url.starts_with('#')
+}
+
 fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), DomainError> {
     // Leave unmodified values in the source package untouched.
     let values = if workbook.metadata.origin.is_some() {
@@ -3895,13 +3899,18 @@ fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), 
                 return Err(error("formula contains an invalid XML character"));
             }
             CellValue::Link(link) => {
-                // The writer counts a URL and its fragment separately and normalizes file paths.
-                // Only consult it for long targets, without enforcing its supported schemes.
+                let internal = is_internal_link(link);
+                if internal && link.url.contains(invalid_xml_character) {
+                    return Err(error("internal link contains an invalid XML character"));
+                }
+                // Internal locations include '#'. For external URLs the writer counts
+                // the fragment separately and normalizes file paths.
                 if link.url.chars().count() > 2_080
-                    && matches!(
-                        rust_xlsxwriter::Worksheet::new().write_url(0, 0, link.url.as_str()),
-                        Err(XlsxError::MaxUrlLengthExceeded)
-                    )
+                    && (internal
+                        || matches!(
+                            rust_xlsxwriter::Worksheet::new().write_url(0, 0, link.url.as_str()),
+                            Err(XlsxError::MaxUrlLengthExceeded)
+                        ))
                 {
                     return Err(error("URL exceeds 2,080 characters"));
                 }
@@ -4037,8 +4046,10 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                         worksheet.write_formula(row, column, formula)
                     }
                     CellValue::Link(value) => {
-                        let url = if value.url.starts_with('#') {
-                            Url::new(format!("internal:{}", value.url))
+                        let url = if is_internal_link(value) {
+                            // Reserve the hyperlink without counting "internal:" against
+                            // the limit. write_worksheet_metadata sets the real location.
+                            Url::new("internal:A1")
                         } else {
                             Url::new(value.url.as_str())
                         };
@@ -4238,7 +4249,7 @@ fn write_worksheet_metadata(
         && !xml.contains("</f>")
         && !state.values.values().any(|value| {
             inline_cell_text(value).is_some()
-                || matches!(value, CellValue::Link(link) if link.url.starts_with('#'))
+                || matches!(value, CellValue::Link(link) if is_internal_link(link))
         })
     {
         return Ok(());
@@ -4328,7 +4339,7 @@ fn write_worksheet_metadata(
                 let Some(CellValue::Link(link)) = state.values.get(&(sheet, row, column)) else {
                     continue;
                 };
-                if link.url.starts_with('#') {
+                if is_internal_link(link) {
                     let end = reader.buffer_position() as usize;
                     output.push_str(&xml[copied..end - tag.len() - 3]);
                     output.push_str(&format!(
