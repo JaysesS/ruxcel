@@ -90,3 +90,22 @@ ruff-check и `mypy scripts/*.py`. Отдельная проверка `workbook
 target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'add_worksheet or worksheet_relationship or worksheet_identity or renamed_worksheet or pivot or empty_sheet or hyperlink or open_edit_adds_excel_table or excel_table_delete or root_worksheet or excel_table_round_trip or direct_style'
 cargo test --manifest-path src/adapters/Cargo.toml --locked --offline -- patches_opened_workbook_without_python writes_and_updates_table_xml reads_xlsx_into_domain_without_python reads_pivot_metadata_without_python edits_relationship_attributes_and_parts
 ```
+
+### Доработка после ревью `2a3c4b3`
+
+На `a497008` воспроизведены ложный конфликт с `xl/tables/TABLE1.xml` и
+повторный ID таблицы при пути `xl/Tables/custom.xml` или записи `id='&#49;'`.
+Теперь патчер резервирует пути без учёта регистра ASCII, находит исходные
+таблицы по связям Worksheet и читает их ID из атрибута XML.
+
+Шесть новых случаев воспроизвели присвоение новой части чужой внутренней
+связи из `_rels/.rels` или relationships исходного Worksheet. Патчер сверяет
+внутренние ссылки с новыми путями относительно каталога владельца связи.
+Внешняя ссылка с совпадающим путём сохранена. Все 12 случаев в
+`test_open_edit_add_worksheet_rejects_dangling_reference` проверяют отказ
+`to_bytes` и `save` без изменения файла. Тип ошибки до B34 остаётся `RuntimeError`.
+
+После пересборки wheel повторены команды предыдущего раздела. Прошли
+126 E2E и 5 Rust-тестов, rustfmt, ruff-check и `mypy scripts/*.py`.
+Отдельная проверка `workbook.py` показала те же 10 ошибок mypy, что и
+на `a497008`. Desktop Excel не проверялся.

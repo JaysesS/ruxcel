@@ -222,10 +222,6 @@ pub fn patch_xlsx(
             mime: RELS_MIME,
         });
     }
-    if !new_parts.is_empty() {
-        let relationships = zip_text(&mut archive, "xl/_rels/workbook.xml.rels")?;
-        check_workbook_targets(&relationships, &new_parts)?;
-    }
     let mut removed_links = HashMap::new();
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let originals = order.into_iter().map(|index| {
@@ -243,6 +239,9 @@ pub fn patch_xlsx(
     });
     for entry in originals.chain(new_sheets) {
         let (name, mut contents) = entry?;
+        if !new_parts.is_empty() && name.ends_with(".rels") {
+            check_relationship_targets(&name, &contents, &new_parts)?;
+        }
         if cleared_table_parts.contains(&name) || cleared_pivot_parts.contains(&name) {
             continue;
         }
@@ -567,25 +566,40 @@ struct NewPart<'a> {
     mime: &'static str,
 }
 
-// A reference without a ZIP entry must not silently acquire a new target.
-fn check_workbook_targets(relationships: &str, parts: &[NewPart<'_>]) -> Result<(), String> {
-    let mut reader = NsReader::from_str(relationships);
+fn next_internal_relationship<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+) -> Result<Option<BytesStart<'a>>, String> {
     loop {
-        match next_relationship_tag(&mut reader)?.1 {
+        match next_relationship_tag(reader)?.1 {
             Event::Start(tag) | Event::Empty(tag)
                 if tag.local_name().as_ref() == b"Relationship"
                     && event_attribute(&tag, b"TargetMode").as_deref() != Some("External") =>
             {
-                if let Some(target) = event_attribute(&tag, b"Target") {
-                    check_part_reference(
-                        parts,
-                        "xl/_rels/workbook.xml.rels",
-                        &normalize_part("xl", &target),
-                    )?;
-                }
+                return Ok(Some(tag));
             }
-            Event::Eof => break,
+            Event::Eof => return Ok(None),
             _ => {}
+        }
+    }
+}
+
+// A reference without a ZIP entry must not silently acquire a new target.
+fn check_relationship_targets(
+    source: &str,
+    contents: &[u8],
+    parts: &[NewPart<'_>],
+) -> Result<(), String> {
+    let directory = part_directory(source);
+    if directory.rsplit('/').next() != Some("_rels") {
+        return Ok(());
+    }
+    // Targets are relative to the owning part, not its _rels directory.
+    let base = part_directory(directory);
+    let xml = std::str::from_utf8(contents).map_err(|error| format!("{source}: {error}"))?;
+    let mut reader = NsReader::from_str(xml);
+    while let Some(tag) = next_internal_relationship(&mut reader)? {
+        if let Some(target) = event_attribute(&tag, b"Target") {
+            check_part_reference(parts, source, &normalize_part(base, &target))?;
         }
     }
     Ok(())
@@ -747,17 +761,26 @@ fn new_table_parts(
     sheet_parts: &[String],
     link_relationships: &LinkRelationshipParts,
 ) -> Result<Vec<TablePart>, String> {
-    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
-    let mut names = HashSet::new();
-    for index in 0..archive.len() {
-        names.insert(
-            archive
-                .by_index(index)
-                .map_err(|error| error.to_string())?
-                .name()
-                .to_owned(),
-        );
+    let mut tables = state
+        .tables
+        .iter()
+        .filter(|table| {
+            state
+                .ooxml
+                .tables
+                .get(&table_key(table))
+                .is_none_or(|metadata| metadata.part.is_none())
+        })
+        .peekable();
+    if tables.peek().is_none() {
+        return Ok(Vec::new());
     }
+    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
+    let mut names = archive
+        .file_names()
+        .map(str::to_ascii_lowercase)
+        .collect::<HashSet<_>>();
+    let mut table_ids = HashSet::new();
     let mut relationship_ids = HashMap::new();
     for (sheet, sheet_part) in sheet_parts.iter().enumerate() {
         let relationships = match link_relationships.get(&sheet) {
@@ -769,28 +792,39 @@ fn new_table_parts(
             .unwrap_or_default(),
         };
         relationship_ids.insert(sheet, available_relationship_ids(&relationships)?);
+        let mut reader = NsReader::from_str(&relationships);
+        while let Some(tag) = next_internal_relationship(&mut reader)? {
+            if !matches!(
+                event_attribute(&tag, b"Type").as_deref(),
+                Some(
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
+                        | "http://purl.oclc.org/ooxml/officeDocument/relationships/table"
+                )
+            ) {
+                continue;
+            }
+            let Some(target) = event_attribute(&tag, b"Target") else {
+                continue;
+            };
+            let part = normalize_part(part_directory(sheet_part), &target);
+            if !names.contains(&part.to_ascii_lowercase()) {
+                continue;
+            }
+            let xml = zip_text(&mut archive, &part)?;
+            let mut reader = NsReader::from_str(&xml);
+            let (_, event) = next_spreadsheet_tag(&mut reader, |name| name == b"table")?;
+            if let Event::Start(table) | Event::Empty(table) = event {
+                let id = event_attribute(&table, b"id")
+                    .and_then(|id| id.trim().parse::<usize>().ok())
+                    .ok_or_else(|| format!("{part}: invalid table id"))?;
+                table_ids.insert(id);
+            }
+        }
     }
-    let mut table_ids = names
-        .iter()
-        .filter(|name| name.starts_with("xl/tables/") && name.ends_with(".xml"))
-        .filter_map(|name| zip_text(&mut archive, name).ok())
-        .filter_map(|xml| {
-            xml.split("<table ")
-                .nth(1)
-                .and_then(|tag| xml_attribute(tag, "id"))
-                .and_then(|id| id.parse::<usize>().ok())
-        })
-        .collect::<HashSet<_>>();
     let mut number = 1;
     let mut id = 1;
     let mut parts = Vec::new();
-    for table in state.tables.iter().filter(|table| {
-        state
-            .ooxml
-            .tables
-            .get(&table_key(table))
-            .is_none_or(|metadata| metadata.part.is_none())
-    }) {
+    for table in tables {
         while names.contains(&format!("xl/tables/table{number}.xml")) {
             number += 1;
         }

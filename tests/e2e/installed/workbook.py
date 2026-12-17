@@ -800,6 +800,63 @@ def test_open_edit_add_worksheet_with_utf8_bom(part: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("source_part", "id_attribute"),
+    [
+        ("xl/tables/TABLE1.xml", 'id="1"'),
+        ("xl/Tables/custom.xml", 'id="1"'),
+        ("xl/tables/table1.xml", "id='&#49;'"),
+    ],
+    ids=["case-insensitive-path", "custom-path", "escaped-id"],
+)
+def test_open_edit_add_worksheet_preserves_table_identity(
+    source_part: str, id_attribute: str
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Source").write_matrix(
+        "A1", [["Amount"], [1]], table=ruxcel.TableSpec(header_first_row=True, name="Sales")
+    )
+    output = BytesIO()
+    with ZipFile(BytesIO(workbook.to_bytes())) as before, ZipFile(output, "w") as after:
+        for name in before.namelist():
+            contents = before.read(name)
+            if name == "xl/tables/table1.xml":
+                name = source_part
+                contents = contents.replace(b'id="1"', id_attribute.encode())
+            elif name == "[Content_Types].xml":
+                contents = contents.replace(b"/xl/tables/table1.xml", f"/{source_part}".encode())
+            elif name == "xl/worksheets/_rels/sheet1.xml.rels":
+                contents = contents.replace(b"../tables/table1.xml", f"/{source_part}".encode())
+            after.writestr(name, contents)
+    edited = ruxcel.Workbook.open_edit_bytes(output.getvalue())
+
+    # Act
+    edited.add_worksheet("Extra").write_matrix(
+        "B1", [["Total"], [2]], table=ruxcel.TableSpec(header_first_row=True, name="Revenue")
+    )
+    saved = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved)
+
+    # Assert
+    assert restored.worksheet("Source").table("Sales").spec.headers == ["Amount"]
+    assert restored.worksheet("Extra").table("Revenue").spec.headers == ["Total"]
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        assert len({name.lower() for name in archive.namelist()}) == len(archive.namelist())
+        types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+        parts = [
+            item.attrib["PartName"].lstrip("/")
+            for item in types
+            if item.attrib["ContentType"].endswith(".table+xml")
+        ]
+        assert len(parts) == 2
+        tables = {name: ElementTree.fromstring(archive.read(name)) for name in parts}
+        assert tables[source_part].get("displayName") == "Sales"
+        assert tables[source_part].get("id") == "1"
+        assert len({int(table.attrib["id"]) for table in tables.values()}) == 2
+
+
+@pytest.mark.parametrize(
     "missing",
     ["xl/worksheets/sheet2.xml", "xl/worksheets/_rels/sheet2.xml.rels", "xl/tables/table1.xml"],
 )
@@ -819,15 +876,28 @@ def test_open_edit_add_worksheet_with_utf8_bom(part: str) -> None:
                 '2006/relationships/worksheet" Target="../xl/./{target}"/>'
             ),
         ),
+        (
+            "_rels/.rels",
+            "</Relationships>",
+            '<Relationship Id="rId20" Type="urn:custom" Target="{missing}"/>',
+        ),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            "</Relationships>",
+            (
+                '<Relationship Id="rId20" Type="http://schemas.openxmlformats.org/officeDocument/'
+                '2006/relationships/table" Target="../{target}"/>'
+            ),
+        ),
     ],
-    ids=["dangling-override", "dangling-relationship"],
+    ids=["override", "workbook", "package", "worksheet"],
 )
 def test_open_edit_add_worksheet_rejects_dangling_reference(
     part: str, closing_tag: str, reference: str, missing: str, tmp_path: Path
 ) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
-    workbook.add_worksheet("Source").write("A1", text="Keep")
+    workbook.add_worksheet("Source").write("A1", link="https://example.com")
     reference = reference.format(missing=missing, target=missing.removeprefix("xl/"))
     data = _replace_zip_part(
         workbook.to_bytes(), part, lambda xml: xml.replace(closing_tag, reference + closing_tag)
@@ -853,6 +923,29 @@ def test_open_edit_add_worksheet_rejects_dangling_reference(
         assert part in str(error.value)
         assert missing in str(error.value)
         assert "Extra" in str(error.value)
+
+
+def test_open_edit_add_worksheet_preserves_external_target_matching_new_part() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Source").write("A1", link="https://example.com")
+    part = "xl/worksheets/_rels/sheet1.xml.rels"
+    data = _replace_zip_part(
+        workbook.to_bytes(), part, lambda xml: xml.replace("https://example.com", "sheet2.xml")
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edited.add_worksheet("Extra")
+    saved = edited.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        assert "xl/worksheets/sheet2.xml" in archive.namelist()
+        (relationship,) = ElementTree.fromstring(archive.read(part))
+        assert relationship.get("Target") == "sheet2.xml"
+        assert relationship.get("TargetMode") == "External"
 
 
 def test_open_edit_add_worksheet_registers_relationship_content_type() -> None:
