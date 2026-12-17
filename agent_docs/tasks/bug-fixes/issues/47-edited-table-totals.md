@@ -84,3 +84,17 @@ reader терял Table или функцию итогов. Патчер дуб�
 
 - `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'apply_spec_preserves_unchanged_table_totals or apply_spec_regenerates_missing_table_total'` — 7 passed. Проверены обе формы ссылки, смена стиля, заголовка или функции второго столбца, восстановление отсутствующей Formula, повторная запись и ZIP/XML.
 - Та же команда с `-k 'table or sort or pivot or formula_cache'` — 275 passed, включая проверку занятости строки итогов. Прошли `cargo fmt -- --check`, `rustfmt --check`, `cargo clippy --locked --offline --all-targets -- -D warnings`, `ruff-check` и `mypy scripts/*.py`.
+
+### Доработка после ревью 50a4883 — UTF-8 BOM в XML Table
+
+На `35402fa` при удалении итогов `NsReader` отсчитывал позиции после BOM,
+а патчер применял их к XML вместе с BOM. Это повреждало XML, приводило
+к `PanicException` на заголовке `三` или к ошибке записи без XML-декларации.
+Теперь перед правкой Table используется `xml_for_patch`, а при записи части
+восстанавливается исходный BOM. Последний срез XML проверяет границы UTF-8.
+
+Проверки на пересобранном wheel CPython 3.14
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k table_totals_patch_utf8_bom` — 4 passed. Проверены удаление и повторное добавление итогов после открытия, заголовки ASCII и `三`, XML с декларацией и без неё, сохранность BOM и чтение XLSX.
+- Та же команда с `-k 'table or sort or pivot or formula_cache or utf8_bom'` — 284 passed.
+- `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline writes_and_updates_table_xml` — 1 passed. Прошли `cargo fmt -- --check`, `rustfmt --check` изменённых файлов, `cargo clippy --locked --offline --all-targets -- -D warnings`, `ruff-check` и `mypy scripts/*.py`.

@@ -476,7 +476,7 @@ pub fn patch_xlsx(
                 .get(&table_key(table))
                 .is_some_and(|metadata| metadata.part.as_deref() == Some(&name) && metadata.dirty)
         }) {
-            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            let mut xml = xml_for_patch(contents)?;
             patch_table_xml(&mut xml, table)?;
             contents = xml.into_bytes();
         }

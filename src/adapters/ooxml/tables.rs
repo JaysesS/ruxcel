@@ -178,7 +178,7 @@ impl<'a> TableXml<'a> {
             output.push_str(&value);
             copied = span.end;
         }
-        output.push_str(&xml[copied..]);
+        output.push_str(xml.get(copied..).ok_or("invalid table element")?);
         Ok(output)
     }
 }

@@ -6687,6 +6687,62 @@ def test_table_totals_patch_xml_attributes(original: str, variant: str) -> None:
         assert restored.cell("B3").type is ruxcel.CellType.EMPTY
 
 
+@pytest.mark.parametrize("header", ["Qty", "三"], ids=["ascii", "multibyte"])
+@pytest.mark.parametrize("declaration", [True, False], ids=["declaration", "bare"])
+def test_table_totals_patch_utf8_bom(header: str, declaration: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write_matrix(
+        "A1",
+        [["Total", header], [3, 4]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales", totals={"Total": "sum"}),
+    )
+    part = "xl/tables/table1.xml"
+    data = _replace_zip_part(
+        source.to_bytes(),
+        part,
+        lambda xml: "\ufeff" + (xml if declaration else xml[xml.index("<table ") :]),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    table = workbook.worksheet("Report").table("Sales")
+    spec = table.spec
+    spec.totals = None
+
+    # Act
+    table.apply_spec(spec)
+    removed = workbook.to_bytes()
+
+    # Assert
+    prefix = b"\xef\xbb\xbf" + (b"<?xml" if declaration else b"<table ")
+    xml = _table_parts(removed)[part]
+    assert xml.startswith(prefix)
+    definition = ElementTree.fromstring(xml)
+    assert definition.get("ref") == "A1:B2"
+    assert definition.find(".//{*}tableColumn[@totalsRowFunction]") is None
+    assert [col.get("name") for col in definition.findall(".//{*}tableColumn")] == ["Total", header]
+
+    # Arrange
+    reopened = ruxcel.Workbook.open_edit_bytes(removed)
+    table = reopened.worksheet("Report").table("Sales")
+    spec = table.spec
+    spec.totals = {"Total": "sum"}
+
+    # Act
+    table.apply_spec(spec)
+    restored = reopened.to_bytes()
+
+    # Assert
+    xml = _table_parts(restored)[part]
+    assert xml.startswith(prefix)
+    definition = ElementTree.fromstring(xml)
+    assert definition.get("ref") == "A1:B3"
+    assert definition.find("{*}autoFilter[@ref='A1:B2']") is not None
+    sheet = ruxcel.Workbook.open_read_bytes(restored).worksheet("Report")
+    assert sheet.table("Sales").spec.headers == ["Total", header]
+    assert sheet.table("Sales").spec.totals == {"Total": "sum"}
+    assert sheet.cell("A3").formula.expression == "=SUBTOTAL(109,[Total])"
+
+
 @pytest.mark.parametrize("with_filter", [True, False], ids=["existing", "missing"])
 def test_table_totals_patch_prefixed_xml_preserves_sort_state(with_filter: bool) -> None:
     # Arrange
