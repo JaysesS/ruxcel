@@ -1,7 +1,7 @@
 # 61. Сохранять не редактируемые через Style атрибуты исходного xf
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 40
 
 ## What to build
