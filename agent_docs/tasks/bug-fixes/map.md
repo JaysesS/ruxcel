@@ -57,6 +57,10 @@
 
 - [57. Проверить границы материализации диапазонов Style при commit и сохранении](issues/57-range-style-materialization.md) — needs-info. Проверены малые книги, для больших архивов ожидается решение Q4.
 
+## Высота строк в шаблонах
+
+- [58. Переносить высоту пустой строки при повторе строк Template](issues/58-repeating-row-heights.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
