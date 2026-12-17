@@ -4604,6 +4604,122 @@ def test_write_reports_operation_and_address_once(operation: str, expected: str)
     assert str(error.value) == expected
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(
+    ("invoke", "expected"),
+    [
+        (lambda ws: ws.write("XFE1", number=1), "write: Data!XFE1: invalid address"),
+        (lambda ws: ws.cell("A0"), "cell: Data!A0: invalid address"),
+        (lambda ws: ws.cell("a1"), "cell: Data!a1: invalid address"),
+        (lambda ws: ws.cell("$A$1"), "cell: Data!$A$1: invalid address"),
+        (
+            lambda ws: ws.set_named_style("A1:B1", "header"),
+            "set_named_style: Data!A1:B1: invalid address",
+        ),
+        (lambda ws: ws.write_row("A0", [1]), "write_row: Data!A0: invalid address"),
+        (
+            lambda ws: ws.write_column("A1048577", [1]),
+            "write_column: Data!A1048577: invalid address",
+        ),
+        (
+            lambda ws: ws.write_matrix("A1:B1", [[1]]),
+            "write_matrix: Data!A1:B1: invalid address",
+        ),
+        (
+            lambda ws: ws.write_dataframe(
+                "XFE1", pytest.importorskip("pyarrow").table({"x": [1]})
+            ),
+            "write_dataframe: Data!XFE1: invalid address",
+        ),
+        (lambda ws: ws.range("A1:A0"), "range: Data!A1:A0: invalid range"),
+        (lambda ws: ws.range("A1"), "range: Data!A1: invalid range"),
+        (lambda ws: ws.fill_range("A1:A0", 2), "fill_range: Data!A1:A0: invalid range"),
+        (lambda ws: ws.merge("A0:B1"), "merge: Data!A0:B1: invalid range"),
+        (lambda ws: ws.unmerge("B1:A1"), "unmerge: Data!B1:A1: invalid range"),
+        (lambda ws: ws.merge("A1:A1"), "merge: Data!A1:A1: range must contain multiple cells"),
+        (lambda ws: ws.unmerge("A1:A1"), "unmerge: Data!A1:A1: range is not merged"),
+        (
+            lambda ws: ws.add_table("A1:B1:C1", ruxcel.TableSpec(header_first_row=True)),
+            "add_table: Data!A1:B1:C1: invalid range",
+        ),
+        (
+            lambda ws: ws.write_matrix("A1", [[1], [2, 3]]),
+            "write_matrix: Data!A1: matrix must be rectangular",
+        ),
+        (
+            lambda ws: ws.write_matrix("A1", [], table=ruxcel.TableSpec(headers=["Value"])),
+            "write_matrix: Data!A1: table data must not be empty",
+        ),
+        pytest.param(
+            lambda ws: ws.write_matrix("A1", memoryview(b"12")),
+            "write_matrix: Data!A1: buffer must be two-dimensional C-contiguous native-endian "
+            "bool, integer, float32, or float64",
+            id="one-dimensional-buffer",
+        ),
+        (
+            lambda ws: ws.write_dataframe("A1", pytest.importorskip("pyarrow").table({})),
+            "write_dataframe: Data!A1: dataframe must have at least one column",
+        ),
+        (
+            lambda ws: ws.write_row("XFD1", [1, 2]),
+            "write_row: Data!XFD1: range exceeds worksheet bounds",
+        ),
+        (
+            lambda ws: ws.write_column("A1048576", [1, 2]),
+            "write_column: Data!A1048576: range exceeds worksheet bounds",
+        ),
+        (
+            lambda ws: ws.write_matrix("XFD1", [[1, 2]]),
+            "write_matrix: Data!XFD1: range exceeds worksheet bounds",
+        ),
+        (
+            lambda ws: ws.write_dataframe(
+                "A1048576", pytest.importorskip("pyarrow").table({"x": [1]})
+            ),
+            "write_dataframe: Data!A1048576: range exceeds worksheet bounds",
+        ),
+        (
+            lambda ws: ws.fill_range("A1:A1000001", 1),
+            "fill_range: Data!A1:A1000001: range exceeds 1000000-cell limit",
+        ),
+    ],
+)
+def test_worksheet_reports_invalid_coordinates(
+    opened: bool,
+    invoke: Callable[[ruxcel.Worksheet], ruxcel.Cell | ruxcel.Range | ruxcel.ExcelTable | None],
+    expected: str,
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Data")
+    sheet.write("C3", number=30)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Data")
+    sheet.write_row("A1", [10, 20])
+    addresses = ("A1", "B1", "C3")
+
+    # Act
+    with pytest.raises(ValueError) as error:
+        invoke(sheet)
+    pending = [sheet.cell(address).number for address in addresses]
+    workbook.commit()
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Data")
+    with ZipFile(BytesIO(saved)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    cells = [(cell.attrib["r"], cell.findtext("{*}v")) for cell in xml.iterfind(".//{*}c")]
+
+    # Assert
+    assert str(error.value) == expected
+    assert pending == [10, 20, 30]
+    assert [reopened.cell(address).number for address in addresses] == [10, 20, 30]
+    assert_package_relationships(saved)
+    assert cells == [("A1", "10"), ("B1", "20"), ("C3", "30")]
+    assert xml.find("{*}mergeCells") is None
+    assert xml.find("{*}tableParts") is None
+
+
 def _open_table_without_header_row() -> ruxcel.Workbook:
     source = ruxcel.Workbook.new()
     sheet = source.add_worksheet("Report")
@@ -15788,7 +15904,7 @@ def test_range_fill_rejects_ranges_over_materialization_limit() -> None:
     # Act / Assert
     with pytest.raises(
         ValueError,
-        match="Range.fill: range exceeds 1000000-cell limit",
+        match=r"^Range\.fill: range exceeds 1000000-cell limit$",
     ):
         worksheet.range("A1:A1000001").fill(1)
     with pytest.raises(ValueError, match="1000000-cell limit"):

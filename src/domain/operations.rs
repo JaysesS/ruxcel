@@ -435,7 +435,7 @@ pub fn clear_worksheet(
 
 pub fn merge(state: &mut WorkbookState, merge: Merge) -> Result<Vec<Position>, DomainError> {
     if merge.first_row == merge.last_row && merge.first_column == merge.last_column {
-        return Err(DomainError::new("merge: range must contain multiple cells"));
+        return Err(DomainError::new("range must contain multiple cells"));
     }
     if state.tables.iter().any(|table| {
         table.sheet == merge.sheet
@@ -444,16 +444,14 @@ pub fn merge(state: &mut WorkbookState, merge: Merge) -> Result<Vec<Position>, D
             && table.first_column <= merge.last_column
             && merge.first_column <= table.last_column
     }) {
-        return Err(DomainError::new("merge: range intersects an Excel Table"));
+        return Err(DomainError::new("range intersects an Excel Table"));
     }
     if state
         .merges
         .iter()
         .any(|existing| merges_intersect(existing, &merge))
     {
-        return Err(DomainError::new(
-            "merge: range intersects an existing merge",
-        ));
+        return Err(DomainError::new("range intersects an existing merge"));
     }
     let mut removed = Vec::new();
     for row in merge.first_row..=merge.last_row {
@@ -495,7 +493,7 @@ pub fn unmerge(
                     merge.last_column,
                 ) == (first_row, first_column, last_row, last_column)
         })
-        .ok_or_else(|| DomainError::new("unmerge: range is not merged"))?;
+        .ok_or_else(|| DomainError::new("range is not merged"))?;
     state.merges.remove(index);
     Ok(())
 }
