@@ -66,14 +66,23 @@ B8 переезжает в B6, но следующая вставка насле
 исходных записей и добавляет два блока.
 Числовые лимиты не вводились, большие объёмы не запускались.
 
-После `bash target/ruxcel-rebuild.sh` все 8 случаев B38 прошли.
+При ревью `ecb664a` выявлен конфликт с `Worksheet.set_named_style()`.
+На `f5fc532` без чтения A2 перед заменой стиля отложенный блок возвращал
+старый формат `0.0000` и жирный шрифт как после вставки, так и после
+`Range.set_style()`. Теперь после успешного поиска имени применяется
+отложенный стиль только целевой ячейки, затем именованный стиль полностью
+заменяет его. Формат `0.00000` без жирного шрифта проверен с промежуточным
+чтением и без него, сразу и после сохранения. При неизвестном имени
+`KeyError` оставляет значение и стиль без изменений.
+
+После `bash target/ruxcel-rebuild.sh` все 13 случаев B38 прошли.
 Проверены оба направления наследования, высоты, два сохранения и повторное
 открытие, XML обоих листов, связи пакета, заголовок Table, приоритет
 отложенного patch, следующая вставка после `commit()`, отказ на
 границе и Template с явным `commit()` и без него. В обеих ветвях A3
 содержит `Ada`, жирный шрифт и формат `0.000` до и после сохранения.
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or template_styles_follow_repeated_and_inserted_rows or template_rejects_moving_a_style or overlapping_fills_preserve_last_write_and_style or add_table_inherits or add_table_with_headers or template_snapshots_batch_writes_and_styles'` — 84 passed.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'named_style or insert_rows or template_styles_follow_repeated_and_inserted_rows or template_rejects_moving_a_style or overlapping_fills_preserve_last_write_and_style or add_table_inherits or add_table_with_headers or template_snapshots_batch_writes_and_styles'` — 91 passed.
 - `cargo test --lib --offline --locked inserting_rows_defers_inherited_styles_until_read` — 1 passed.
 - `cargo test --manifest-path src/domain/Cargo.toml --locked --offline operations::tests::inserting_rows` — 2 passed.
 - Проверки `cargo fmt` для корня и domain, `cargo clippy --locked --offline --all-targets -- -D warnings` в корне и `uv run mypy scripts/*.py` прошли.

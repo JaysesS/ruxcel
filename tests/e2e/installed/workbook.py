@@ -3766,6 +3766,61 @@ def test_worksheet_applies_named_styles() -> None:
         worksheet.cell("A1").set_named_style("missing")
 
 
+@pytest.mark.parametrize("insert_row", [False, True], ids=["range", "inserted"])
+@pytest.mark.parametrize("read_first", [False, True], ids=["unread", "read"])
+def test_worksheet_named_style_replaces_pending_style(insert_row: bool, read_first: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A1", number=7, style=ruxcel.Style(number_format="0.0000"))
+    edited = ruxcel.Workbook.open_edit_bytes(
+        source.to_bytes(), named_styles={"price": ruxcel.Style(number_format="0.00000")}
+    )
+    sheet = edited.worksheet("Report")
+    bold = ruxcel.Font(bold=True)
+    if insert_row:
+        sheet.cell("A1").patch_style(ruxcel.Style(font=bold))
+        edited.commit()
+        sheet.insert_rows(2)
+    else:
+        sheet.range("A1:A2").set_style(ruxcel.Style(number_format="0.0000", font=bold))
+    if read_first:
+        sheet.cell("A2")
+
+    # Act
+    sheet.set_named_style("A2", "price")
+    immediate = sheet.cell("A2")
+    output = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    for cell in immediate, restored.cell("A2"):
+        assert cell.type is ruxcel.CellType.EMPTY
+        assert cell.style.number_format == "0.00000"
+        assert cell.style.font is not None and cell.style.font.bold is False
+    assert_package_relationships(output)
+    assert _xml_values_formats_and_bold(output) == {
+        "A1": ("7", "0.0000", True),
+        "A2": (None, "0.00000", False),
+    }
+
+
+def test_worksheet_missing_named_style_preserves_pending_style() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new(named_styles={"price": ruxcel.Style(number_format="0.00000")})
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", number=7)
+    sheet.range("A1:A1").set_style(ruxcel.Style(number_format="0.0000"))
+
+    # Act / Assert
+    with pytest.raises(KeyError, match="missing"):
+        sheet.set_named_style("A1", "missing")
+    assert _number_and_format(sheet.cell("A1")) == (7, "0.0000")
+    output = workbook.to_bytes()
+    assert_package_relationships(output)
+    assert _xml_values_formats_and_bold(output)["A1"] == ("7", "0.0000", False)
+
+
 def test_range_applies_named_style_and_public_unset_patches() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new(

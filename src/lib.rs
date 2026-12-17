@@ -2850,6 +2850,7 @@ impl Worksheet {
             .get(&name)
             .cloned()
             .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
+        materialize_intersecting_style_blocks(&mut state, self.index, row, column, row, column);
         state.styles.insert((self.index, row, column), style);
         Ok(())
     }
