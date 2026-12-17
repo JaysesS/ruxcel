@@ -1,7 +1,7 @@
 # 25. Восстановить локальные статические проверки проекта
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
