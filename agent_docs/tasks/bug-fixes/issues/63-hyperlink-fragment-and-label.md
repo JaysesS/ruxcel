@@ -1,7 +1,7 @@
 # 63. Читать полный URL с фрагментом и подпись Link
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 44
 
 ## What to build
@@ -14,12 +14,40 @@ Blocked by: 44
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Сверить `cell.value`, `link.url` и `link.display_text` для новой и изменённой книги, `open_read`, `open_edit` и потока по path и bytes. С `metadata=False` читается отображаемый текст.
-- [ ] Проверить отдельные Target и location, полный URL с `#` в Target, обычный URL без фрагмента, `&`, подпись и её отсутствие, исходную внутреннюю ссылку только с location. Не дублировать `#`. Сохранить перенос ссылок при вставке строк.
-- [ ] Проверить ZIP/XML и повторное сохранение. Учитывать префиксы SpreadsheetML и relationship ID как в [44](44-self-closing-sheet-data.md). Не вводить новый публичный синтаксис Link.
+- [x] Сверить `cell.value`, `link.url` и `link.display_text` для новой и изменённой книги, `open_read`, `open_edit` и потока по path и bytes. С `metadata=False` читается отображаемый текст.
+- [x] Проверить отдельные Target и location, полный URL с `#` в Target, обычный URL без фрагмента, `&`, подпись и её отсутствие, исходную внутреннюю ссылку только с location. Не дублировать `#`. Сохранить перенос ссылок при вставке строк.
+- [x] Проверить ZIP/XML и повторное сохранение. Учитывать префиксы SpreadsheetML и relationship ID как в [44](44-self-closing-sheet-data.md). Не вводить новый публичный синтаксис Link.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+На установленной сборке до исправления обе ветви чтения выбирали `location`
+вместо URL. В потоке подпись всегда была `None`, а при смене префикса
+SpreadsheetML или атрибута ID ячейка оставалась TEXT.
+
+Теперь общий разбор дополняет Target фрагментом один раз. Внутренний
+`location` без связи сохраняется как есть. Подпись берётся из текста ячейки,
+если он отличается от URL. При `metadata=True` поток читает имена и ID
+с учётом пространств имён через буферизованный XML reader без Workbook IR.
+В диапазоне `A1:B1` проверены anchor и обе подписи в потоке.
+
+Writer новой книги удалял пустой фрагмент, делая `doc#` и `doc` неразличимыми.
+При финализации пакета завершающий `#` восстанавливается по исходной ячейке
+и ID связи. Для чужого XLSX без такой информации символ не добавляется.
+
+После пересборки через `bash target/ruxcel-rebuild.sh` на CPython 3.14
+прошли 15 новых случаев и исходное воспроизведение. Проверены оба входа,
+режимы metadata, вставка строк, повторное сохранение и ZIP/XML. Общая выборка
+`target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'link or scan_batches or opened_template_repeats_rows_in_package'`
+дала 56 passed, включая новые случаи. Успешны `cargo fmt --manifest-path src/adapters/Cargo.toml -- --check`,
+`cargo check --manifest-path src/adapters/Cargo.toml --locked --offline --lib`,
+`ruff-check` и `mypy scripts/*.py` (2 файла).
+
+Отдельный `cargo clippy --manifest-path src/adapters/Cargo.toml --locked --offline --all-targets -- -D warnings`
+заблокирован уже присутствующим в `2f5839e` вызовом удалённой
+`read_formula_caches` в тесте адаптера и четырьмя предупреждениями вне правок.

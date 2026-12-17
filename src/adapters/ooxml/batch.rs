@@ -183,7 +183,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                     let values = (start_column..=end_column)
                         .map(|column| {
                             if let Some(link) = links.get(&(row, column)) {
-                                link_batch_cell(link)
+                                link_batch_cell(link, cells.get(&column))
                             } else {
                                 cells.get(&column).cloned().unwrap_or_else(blank_batch_cell)
                             }
@@ -320,21 +320,15 @@ fn blank_batch_cell() -> BatchCellData {
     }
 }
 
-fn link_batch_cell(link: &str) -> BatchCellData {
+fn link_batch_cell(link: &str, cell: Option<&BatchCellData>) -> BatchCellData {
+    let text = cell
+        .filter(|cell| cell.kind == "TEXT")
+        .map(|cell| cell.value.as_str());
     BatchCellData {
         value: link.to_owned(),
-        number: None,
-        boolean: None,
-        date: None,
-        datetime: None,
-        formula: None,
-        cached_value: None,
-        link: Some(LinkData {
-            url: link.to_owned(),
-            display_text: None,
-        }),
-        error: None,
+        link: Some(worksheet_link(link.to_owned(), text)),
         kind: "LINK",
+        ..blank_batch_cell()
     }
 }
 
@@ -496,19 +490,30 @@ fn read_links_part<R: Read + std::io::Seek>(
     let sheet = archive
         .by_name(sheet_part)
         .map_err(|error| error.to_string())?;
-    let mut reader = XmlReader::from_reader(BufReader::new(sheet));
+    let mut reader = NsReader::from_reader(BufReader::new(sheet));
     let mut buffer = Vec::new();
+    let mut skipped = Vec::new();
     let mut links = Vec::new();
     loop {
-        match reader
+        let event = reader
             .read_event_into(&mut buffer)
-            .map_err(|error| error.to_string())?
-        {
-            Event::Start(event) if event.name().as_ref() == b"hyperlink" => {
-                append_link(&mut links, &event, &relationships);
+            .map_err(|error| error.to_string())?;
+        match event {
+            Event::Start(tag) | Event::Empty(tag)
+                if matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES)
+                    && hyperlink_element(tag.local_name().as_ref()) =>
+            {
+                if tag.local_name().as_ref() == b"hyperlink" {
+                    let id = relationship_id(&reader, &tag)?;
+                    if let Some(target) = hyperlink_target(&tag, id.as_deref(), &relationships) {
+                        append_link(&mut links, &tag, target);
+                    }
+                }
             }
-            Event::Empty(event) if event.name().as_ref() == b"hyperlink" => {
-                append_link(&mut links, &event, &relationships);
+            Event::Start(tag) => {
+                reader
+                    .read_to_end_into(tag.name(), &mut skipped)
+                    .map_err(|error| error.to_string())?;
             }
             Event::Eof => return Ok(links),
             _ => {}
@@ -517,22 +522,11 @@ fn read_links_part<R: Read + std::io::Seek>(
     }
 }
 
-fn append_link(links: &mut Vec<(usize, usize, String)>, tag: &BytesStart<'_>, relationships: &str) {
+fn append_link(links: &mut Vec<(usize, usize, String)>, tag: &BytesStart<'_>, target: String) {
     let Some(reference) = xml_event_attribute(tag, b"ref") else {
         return;
     };
-    let target = xml_event_attribute(tag, b"location").or_else(|| {
-        xml_event_attribute(tag, b"r:id").and_then(|id| relationship_target(relationships, &id))
-    });
-    let Some(target) = target else {
-        return;
-    };
-    let (first, last) = reference
-        .split_once(':')
-        .unwrap_or((&reference, &reference));
-    if let (Ok((first_row, first_column)), Ok((last_row, last_column))) =
-        (cell_position(first), cell_position(last))
-    {
+    if let Ok((first_row, first_column, last_row, last_column)) = cell_range_or_cell(&reference) {
         for row in first_row..=last_row {
             for column in first_column..=last_column {
                 links.push((row, column, target.clone()));

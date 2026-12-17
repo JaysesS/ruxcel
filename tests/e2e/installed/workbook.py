@@ -5522,6 +5522,162 @@ def test_opened_template_repeats_rows_in_package() -> None:
     assert_package_relationships(empty_bytes)
 
 
+def _link_xml(data: bytes) -> dict[str, tuple[str | None, str | None]]:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        rels = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    links = root.findall("{*}hyperlinks/{*}hyperlink")
+    key = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    targets = {item.attrib["Id"]: item.attrib["Target"] for item in rels}
+    assert all(item.attrib["Type"].endswith("/hyperlink") for item in rels)
+    assert all(item.get("TargetMode") == "External" for item in rels)
+    assert set(targets) == {link.attrib[key] for link in links if key in link.attrib}
+    return {
+        link.attrib["ref"]: (targets.get(link.attrib.get(key, "")), link.get("location"))
+        for link in links
+    }
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["new", "edited"])
+@pytest.mark.parametrize(
+    ("url", "label"),
+    [
+        ("https://example.com/doc?id=1&x=2#section", None),
+        ("https://example.com/doc?id=1&x=2#section", "A & B"),
+        ("https://example.com/doc#", None),
+        ("https://example.com/doc", "Report"),
+        ("https://example.com/doc", None),
+    ],
+)
+def test_link_round_trip(tmp_path: Path, edited: bool, url: str, label: str | None) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    if edited:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = workbook.worksheet("Report")
+    report.write("A1", link=ruxcel.Link(url, label))
+    data = workbook.to_bytes()
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(data)
+    config = ruxcel.BatchConfig(end_column="A", metadata=True)
+
+    # Act
+    opened = (
+        ruxcel.Workbook.open_read(path),
+        ruxcel.Workbook.open_read_bytes(data),
+        ruxcel.Workbook.open_edit(path),
+        ruxcel.Workbook.open_edit_bytes(data),
+    )
+    repeated = opened[-1].to_bytes()
+    linked = []
+    plain = []
+    for source in (path, data):
+        with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
+            linked.append(next(batches).rows[0][0])
+        with ruxcel.scan_batches(
+            source, sheet="Report", config=ruxcel.BatchConfig(end_column="A")
+        ) as batches:
+            plain.append(next(batches).rows[0][0])
+
+    # Assert
+    cells = [book.worksheet("Report").cell("A1") for book in opened]
+    cells.append(ruxcel.Workbook.open_read_bytes(repeated).worksheet("Report").cell("A1"))
+    for cell in (report.cell("A1"), *cells, *linked):
+        assert cell.type is ruxcel.CellType.LINK
+        assert cell.value == url
+        assert cell.link.url == url
+        assert cell.link.display_text == label
+    for text in plain:
+        assert text.type is ruxcel.CellType.TEXT
+        assert text.value == (url if label is None else label)
+    expected = (
+        ("https://example.com/doc?id=1&x=2", "section")
+        if not edited and url.endswith("#section")
+        else (url, None)
+    )
+    for output in (data, repeated):
+        assert _link_xml(output) == {"A1": expected}
+
+
+def test_link_preserves_empty_fragment_next_to_plain_url() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    urls = ("https://example.com/doc?i=1&j=2#", "https://example.com/doc?i=1&j=2")
+    report.write("A1", link=ruxcel.Link(urls[0], "Report"))
+    report.write("B1", link=ruxcel.Link(urls[1], "Report"))
+
+    # Act
+    data = workbook.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(data).to_bytes()
+    sheet = ruxcel.Workbook.open_read_bytes(repeated).worksheet("Report")
+
+    # Assert
+    assert (sheet.cell("A1").value, sheet.cell("B1").value) == urls
+    for output in (data, repeated):
+        assert _link_xml(output) == {"A1": (urls[0], None), "B1": (urls[1], None)}
+
+
+@pytest.mark.parametrize(
+    ("target", "location"),
+    [
+        ("https://example.com/doc", "section"),
+        ("https://example.com/doc", "#section"),
+        ("https://example.com/doc#", "section"),
+        ("https://example.com/doc#section", "section"),
+    ],
+)
+def test_prefixed_links_move_with_inserted_rows(target: str, location: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", link=ruxcel.Link("https://example.com/doc", "First"))
+    report.write("B1", text="Second")
+    report.write("C1", text="Jump")
+    data = _replace_sheet_xml(
+        workbook.to_bytes(),
+        lambda xml: _prefixed_sheet(
+            xml.replace(
+                '<hyperlink ref="A1" r:id="rId1"/>',
+                f'<hyperlink ref="A1:B1" r:id="rId1" location="{location}"/>'
+                '<hyperlink ref="C1" location="Report!D4"/>',
+            )
+        ),
+    )
+    relations = "xl/worksheets/_rels/sheet1.xml.rels"
+    data = _replace_zip_part(
+        data,
+        relations,
+        lambda xml: _prefixed_sheet(xml.replace("https://example.com/doc", target)),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    edited.commit()
+    config = ruxcel.BatchConfig(start_row=2, end_column="C", metadata=True)
+
+    # Act
+    edited.worksheet("Report").insert_rows(1)
+    saved = edited.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(repeated).worksheet("Report")
+    with ruxcel.scan_batches(repeated, sheet="Report", config=config) as batches:
+        first, second, jump = next(batches).rows[0]
+
+    # Assert
+    url = "https://example.com/doc#section"
+    for cell in (reopened.cell("A2"), first, second):
+        assert cell.type is ruxcel.CellType.LINK
+        assert cell.value == cell.link.url == url
+    assert first.link.display_text == "First"
+    assert second.link.display_text == "Second"
+    for cell in (reopened.cell("C2"), jump):
+        assert cell.value == cell.link.url == "Report!D4"
+        assert cell.link.display_text == "Jump"
+    for output in (saved, repeated):
+        assert _link_xml(output) == {"A2:B2": (target, location), "C2": (None, "Report!D4")}
+
+
 def test_worksheet_writes_links_and_excel_errors() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()

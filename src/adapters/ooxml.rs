@@ -555,6 +555,23 @@ fn finalize_worksheets(
         Some(state) => patch_xlsx_styles(&bytes, &state.styles, CellStyleIds::new())?,
         None => (CellStyleIds::new(), None),
     };
+    // rust_xlsxwriter drops an empty URL fragment. Two cells with the same base
+    // URL can differ only by a final '#', so restore it by cell and relationship ID.
+    let mut empty_fragments = HashMap::<String, (String, HashSet<String>)>::new();
+    if let Some(state) = state {
+        for (&(sheet, row, column), value) in &state.values {
+            let CellValue::Link(link) = value else {
+                continue;
+            };
+            if let Some((_, "")) = link.url.split_once('#') {
+                let part = format!("xl/worksheets/sheet{}.xml", sheet + 1);
+                let (_, refs) = empty_fragments
+                    .entry(part_relationship_part(&part)?)
+                    .or_insert_with(|| (part, HashSet::new()));
+                refs.insert(cell_reference(row, column));
+            }
+        }
+    }
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -577,6 +594,11 @@ fn finalize_worksheets(
             }
             patch_merges(&mut xml, sheet - 1, merges);
             contents = xml.into_bytes();
+        } else if let Some((sheet, refs)) = empty_fragments.get(&name) {
+            let xml = zip_text(&mut archive, sheet)?;
+            let relationships =
+                std::str::from_utf8(&contents).map_err(|error| error.to_string())?;
+            contents = restore_empty_fragments(&xml, refs, relationships)?.into_bytes();
         } else if name == "xl/styles.xml" {
             if let Some(styles) = &styles_xml {
                 contents = styles.as_bytes().to_vec();
@@ -605,6 +627,48 @@ fn finalize_worksheets(
         .finish()
         .map(|cursor| cursor.into_inner())
         .map_err(|error| error.to_string())
+}
+
+fn restore_empty_fragments(
+    sheet: &str,
+    refs: &HashSet<String>,
+    relationships: &str,
+) -> Result<String, String> {
+    let mut reader = NsReader::from_str(sheet);
+    let mut ids = HashSet::new();
+    while let Some((tag, id)) = next_worksheet_hyperlink(&mut reader)? {
+        if event_attribute(&tag, b"ref").is_some_and(|reference| refs.contains(&reference)) {
+            ids.extend(id);
+        }
+    }
+    let mut reader = NsReader::from_str(relationships);
+    let mut output = String::new();
+    let mut copied = 0;
+    while !ids.is_empty() {
+        let (start, event) = next_relationship_tag(&mut reader)?;
+        let tag = match event {
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"Relationship" =>
+            {
+                tag
+            }
+            Event::Eof => return Err("missing hyperlink relationship".to_owned()),
+            _ => continue,
+        };
+        if event_attribute(&tag, b"Id").is_some_and(|id| ids.remove(&id)) {
+            let target = event_attribute(&tag, b"Target").ok_or("missing hyperlink target")?;
+            if !target.contains('#') {
+                output.push_str(&relationships[copied..start + 1]);
+                output.push_str(&tag_with_attributes(
+                    &tag,
+                    &[("Target", &format!("{target}#"))],
+                )?);
+                copied = start + 1 + tag.len();
+            }
+        }
+    }
+    output.push_str(&relationships[copied..]);
+    Ok(output)
 }
 
 pub fn patch_merges(xml: &mut String, worksheet: usize, merges: &[ruxcel_domain::workbook::Merge]) {
@@ -712,9 +776,7 @@ pub fn read_links(bytes: &[u8], sheet_part: &str) -> Result<Vec<(usize, usize, S
         let Some(reference) = event_attribute(&tag, b"ref") else {
             continue;
         };
-        let target = event_attribute(&tag, b"location")
-            .or_else(|| relationship_target(&relationships, id.as_deref()?));
-        if let Some(target) = target {
+        if let Some(target) = hyperlink_target(&tag, id.as_deref(), &relationships) {
             if let Ok((row, column)) =
                 cell_position(reference.split(':').next().unwrap_or_default())
             {
@@ -725,13 +787,37 @@ pub fn read_links(bytes: &[u8], sheet_part: &str) -> Result<Vec<(usize, usize, S
     Ok(links)
 }
 
+fn hyperlink_target(tag: &BytesStart<'_>, id: Option<&str>, relationships: &str) -> Option<String> {
+    let location = event_attribute(tag, b"location");
+    let Some(mut target) = id.and_then(|id| relationship_target(relationships, id)) else {
+        return location;
+    };
+    // External links may store their fragment separately or already in Target.
+    if let Some(fragment) = location.filter(|s| !s.is_empty()) {
+        match target.split_once('#') {
+            Some((_, "")) => {}
+            Some(_) => return Some(target),
+            None => target.push('#'),
+        }
+        target.push_str(fragment.strip_prefix('#').unwrap_or(&fragment));
+    }
+    Some(target)
+}
+
+fn worksheet_link(url: String, text: Option<&str>) -> LinkData {
+    let display_text = text.filter(|&text| text != url).map(str::to_owned);
+    LinkData { url, display_text }
+}
+
+fn hyperlink_element(name: &[u8]) -> bool {
+    matches!(name, b"worksheet" | b"hyperlinks" | b"hyperlink")
+}
+
 pub(crate) fn next_worksheet_hyperlink<'a>(
     reader: &mut NsReader<&'a [u8]>,
 ) -> Result<Option<(BytesStart<'a>, Option<String>)>, String> {
     loop {
-        let (_, event) = next_spreadsheet_tag(reader, |name| {
-            matches!(name, b"worksheet" | b"hyperlinks" | b"hyperlink")
-        })?;
+        let (_, event) = next_spreadsheet_tag(reader, hyperlink_element)?;
         let tag = match event {
             Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"hyperlink" => {
                 tag
@@ -744,8 +830,8 @@ pub(crate) fn next_worksheet_hyperlink<'a>(
     }
 }
 
-fn relationship_id(
-    reader: &NsReader<&[u8]>,
+fn relationship_id<R: std::io::BufRead>(
+    reader: &NsReader<R>,
     tag: &BytesStart<'_>,
 ) -> Result<Option<String>, String> {
     for attribute in tag.attributes() {
@@ -3030,17 +3116,12 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         }
 
         for (row, column, url) in read_links(bytes, &parts[worksheet])? {
-            let display_text =
-                values
-                    .get(&(worksheet, row, column))
-                    .and_then(|value| match value {
-                        CellValue::Text(text) if text != &url => Some(text.clone()),
-                        _ => None,
-                    });
-            values.insert(
-                (worksheet, row, column),
-                CellValue::Link(LinkData { url, display_text }),
-            );
+            let position = (worksheet, row, column);
+            let text = match values.get(&position) {
+                Some(CellValue::Text(text)) => Some(text.as_str()),
+                _ => None,
+            };
+            values.insert(position, CellValue::Link(worksheet_link(url, text)));
         }
         let (columns, rows, panes) =
             parse_layout_rows(&layout_xml(bytes, &parts[worksheet])?, |row| {
