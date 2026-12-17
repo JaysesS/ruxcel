@@ -251,6 +251,22 @@ pub fn patch_xlsx(
             let mut xml = xml_for_patch(contents)?;
             let mut source_links = worksheet_hyperlink_ids(&xml)?;
             let repeated = state.ooxml.repeated_sheets.contains(&worksheet);
+            let mut repeated_cells = Vec::new();
+            if repeated {
+                for (&(sheet, row, column), &source_row) in &state.ooxml.unmapped_cells {
+                    if sheet != worksheet {
+                        continue;
+                    }
+                    // Copy raw cells before insertions and template clears change the source rows.
+                    let cell = find_cell(&xml, &cell_reference(source_row, column))?
+                        .ok_or("missing source XML cell")?;
+                    let mut raw = xml[cell.range].to_owned();
+                    let tag =
+                        tag_with_attributes(&cell.tag, &[("r", &cell_reference(row, column))])?;
+                    raw.replace_range(1..1 + cell.tag.len(), &tag);
+                    repeated_cells.push((row, column, raw));
+                }
+            }
             let row_attributes = if repeated && !state.ooxml.clear_sheets.contains(&worksheet) {
                 take_template_row_attributes(&mut xml)?
             } else {
@@ -291,6 +307,9 @@ pub fn patch_xlsx(
                 .filter(|(index, ..)| *index == worksheet)
             {
                 remove_cell(&mut xml, &cell_reference(row, column))?;
+            }
+            for (row, column, cell) in repeated_cells {
+                patch_row(&mut xml, row + 1, RowEdit::SourceCell(column, &cell))?;
             }
             for (&(_, row, column), value) in state
                 .ooxml
@@ -339,6 +358,9 @@ pub fn patch_xlsx(
                 .filter(|(index, ..)| *index == worksheet)
             {
                 remove_cell(&mut xml, &cell_reference(row, column))?;
+            }
+            if !state.ooxml.grouped_links.is_empty() {
+                patch_grouped_hyperlinks(&mut xml, worksheet, state.ooxml)?;
             }
             for (&(_, row, column), _) in state
                 .styles
@@ -1655,6 +1677,7 @@ fn find_cell<'a>(xml: &'a str, reference: &str) -> Result<Option<XmlCell<'a>>, S
 
 enum RowEdit<'a> {
     Cell(usize, &'a str),
+    SourceCell(usize, &'a str),
     Attributes(&'a [(&'a str, &'a str)]),
     Height(f64),
 }
@@ -1679,7 +1702,9 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
         if tag.local_name().as_ref() == b"sheetData" {
             let namespace = namespace_attribute(&reader, tag)?;
             row_xml = match edit {
-                RowEdit::Cell(_, cell) => format!(r#"<row r="{row}"{namespace}>{cell}</row>"#),
+                RowEdit::Cell(_, cell) | RowEdit::SourceCell(_, cell) => {
+                    format!(r#"<row r="{row}"{namespace}>{cell}</row>"#)
+                }
                 RowEdit::Attributes(attributes) => {
                     let updated = tag_with_attributes(&BytesStart::new("row"), attributes)?;
                     format!(r#"<{updated} r="{row}"{namespace}/>"#)
@@ -1723,9 +1748,11 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
                 )?;
                 xml.replace_range(start + 1..start + 1 + tag.len(), &updated);
             }
-            RowEdit::Cell(column, cell) => {
+            RowEdit::Cell(column, cell) | RowEdit::SourceCell(column, cell) => {
                 let mut cell = cell.to_owned();
-                cell.insert_str(2, &namespace_attribute(&reader, tag)?);
+                if matches!(edit, RowEdit::Cell(..)) {
+                    cell.insert_str(2, &namespace_attribute(&reader, tag)?);
+                }
                 if empty {
                     let expanded = expand_empty(tag, &cell);
                     xml.replace_range(end - 2..end, &expanded);
@@ -1824,18 +1851,12 @@ fn insert_xml_rows(
                 else {
                     continue;
                 };
-                (!discarded(first_row, Some(first_column))).then(|| {
-                    let first = cell_reference(shift(first_row), first_column);
-                    let last = cell_reference(shift(last_row), last_column);
-                    (
-                        "ref",
-                        if first == last {
-                            first
-                        } else {
-                            format!("{first}:{last}")
-                        },
-                    )
-                })
+                // Grouped links are rewritten once from their surviving logical rectangles.
+                if (first_row, first_column) != (last_row, last_column) {
+                    continue;
+                }
+                (!discarded(first_row, Some(first_column)))
+                    .then(|| ("ref", cell_reference(shift(first_row), first_column)))
             }
             _ => continue,
         };
@@ -1885,6 +1906,48 @@ fn follows_hyperlinks(name: &[u8]) -> bool {
     )
 }
 
+fn is_cell_hyperlink(tag: &BytesStart<'_>, reference: &str) -> bool {
+    event_attribute(tag, b"ref")
+        .and_then(|value| cell_range_or_cell(&value).ok())
+        .is_some_and(|bounds| Some(bounds) == cell_range_or_cell(reference).ok())
+}
+
+fn patch_grouped_hyperlinks(
+    xml: &mut String,
+    sheet: usize,
+    metadata: &OoxmlMetadata,
+) -> Result<(), String> {
+    edit_hyperlinks(xml, |tag| {
+        let Some(original) = hyperlink_bounds(tag, sheet) else {
+            return Ok(None);
+        };
+        if original.first_row == original.last_row && original.first_column == original.last_column
+        {
+            return Ok(None);
+        }
+        let anchor = (sheet, original.first_row, original.first_column);
+        let Some(areas) = metadata.grouped_links.get(&anchor) else {
+            return Ok(None);
+        };
+        if areas.as_slice() == [original] {
+            return Ok(None);
+        }
+        let mut replacement = String::new();
+        for area in areas {
+            let first = cell_reference(area.first_row, area.first_column);
+            let last = cell_reference(area.last_row, area.last_column);
+            let reference = if first == last {
+                first
+            } else {
+                format!("{first}:{last}")
+            };
+            let updated = tag_with_attributes(tag, &[("ref", &reference)])?;
+            replacement.push_str(&format!("<{updated}/>"));
+        }
+        Ok(Some(replacement))
+    })
+}
+
 fn patch_hyperlink(xml: &mut String, reference: &str, link: &str) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
     let mut namespace = String::new();
@@ -1909,7 +1972,7 @@ fn patch_hyperlink(xml: &mut String, reference: &str, link: &str) -> Result<(), 
             }
             Event::Start(tag) | Event::Empty(tag)
                 if tag.local_name().as_ref() == b"hyperlink"
-                    && event_attribute(&tag, b"ref").as_deref() == Some(reference) =>
+                    && is_cell_hyperlink(&tag, reference) =>
             {
                 if !empty {
                     reader
@@ -1949,9 +2012,18 @@ fn worksheet_hyperlink_ids(xml: &str) -> Result<HashSet<String>, String> {
 }
 
 fn remove_hyperlink(xml: &mut String, reference: &str) -> Result<(), String> {
+    edit_hyperlinks(xml, |tag| {
+        Ok(is_cell_hyperlink(tag, reference).then(String::new))
+    })
+}
+
+fn edit_hyperlinks(
+    xml: &mut String,
+    mut edit: impl FnMut(&BytesStart<'_>) -> Result<Option<String>, String>,
+) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
     let mut container = None;
-    let mut removed = Vec::new();
+    let mut changes = Vec::new();
     let mut kept = false;
     loop {
         let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
@@ -1976,19 +2048,20 @@ fn remove_hyperlink(xml: &mut String, reference: &str) -> Result<(), String> {
             Event::Eof => break,
             _ => continue,
         };
-        if event_attribute(tag, b"ref").as_deref() != Some(reference) {
+        let Some(replacement) = edit(tag)? else {
             kept = true;
             continue;
-        }
+        };
+        kept |= !replacement.is_empty();
         if matches!(event, Event::Start(_)) {
             reader
                 .read_to_end(tag.name())
                 .map_err(|error| error.to_string())?;
         }
-        removed.push(start..reader.buffer_position() as usize);
+        changes.push((start..reader.buffer_position() as usize, replacement));
     }
-    for range in removed.into_iter().rev() {
-        xml.replace_range(range, "");
+    for (range, replacement) in changes.into_iter().rev() {
+        xml.replace_range(range, &replacement);
     }
     Ok(())
 }

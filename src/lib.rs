@@ -1351,6 +1351,7 @@ impl ExcelTable {
                 state.styles.remove(&position);
                 state.source_styles.remove(&position);
                 state.ooxml.source_style_ids.remove(&position);
+                state.ooxml.unmapped_cells.remove(&position);
                 state.formula_caches.remove(&position);
                 state.ooxml.clears.insert(position);
             }
@@ -3109,6 +3110,7 @@ impl Worksheet {
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         for position in removed {
             state.ooxml.source_style_ids.remove(&position);
+            state.ooxml.unmapped_cells.remove(&position);
             state.ooxml.patches.remove(&position);
             state.ooxml.clears.insert(position);
         }
@@ -3174,6 +3176,14 @@ impl Worksheet {
         state
             .ooxml
             .source_style_ids
+            .retain(|(sheet, _, _), _| *sheet != self.index);
+        state
+            .ooxml
+            .unmapped_cells
+            .retain(|(sheet, _, _), _| *sheet != self.index);
+        state
+            .ooxml
+            .grouped_links
             .retain(|(sheet, _, _), _| *sheet != self.index);
         state
             .ooxml
@@ -3933,6 +3943,7 @@ fn insert_rows(
         .ooxml
         .patches
         .keys()
+        .chain(state.ooxml.unmapped_cells.keys())
         .any(|(patch_sheet, patch_row, _)| {
             *patch_sheet == sheet && *patch_row >= row && exceeds_bounds(*patch_row)
         })
@@ -3943,10 +3954,15 @@ fn insert_rows(
             .any(|&(index, source_row)| {
                 index == sheet && source_row >= row && exceeds_bounds(source_row)
             })
-        || state.operation_log.style_blocks.iter().any(|style| {
-            let bounds = style.bounds;
-            bounds.sheet == sheet && bounds.last_row >= row && exceeds_bounds(bounds.last_row)
-        })
+        || state
+            .operation_log
+            .style_blocks
+            .iter()
+            .map(|style| &style.bounds)
+            .chain(state.ooxml.grouped_links.values().flatten())
+            .any(|bounds| {
+                bounds.sheet == sheet && bounds.last_row >= row && exceeds_bounds(bounds.last_row)
+            })
     {
         return Err("insert_rows: insertion exceeds worksheet bounds".to_owned());
     }
@@ -3997,6 +4013,10 @@ fn insert_rows(
     for style in &mut state.operation_log.style_blocks {
         style.bounds.insert_rows(sheet, row, count, format_from);
     }
+    for area in state.ooxml.grouped_links.values_mut().flatten() {
+        area.first_row = shift_row(area.sheet, area.first_row);
+        area.last_row = shift_row(area.sheet, area.last_row);
+    }
     // Inherit the effective base style before applying any pending patches.
     let mut inherited = insertion.inherited_source_styles;
     for (column, style) in insertion.inherited_styles {
@@ -4021,6 +4041,12 @@ fn insert_rows(
         state.ooxml.tables.entry(key).or_default().dirty = true;
     }
     state.ooxml.patches = patches;
+    state.ooxml.unmapped_cells = state
+        .ooxml
+        .unmapped_cells
+        .iter()
+        .map(|(&position, &source)| (shift(position), source))
+        .collect();
     state.ooxml.row_attribute_sources = state
         .ooxml
         .row_attribute_sources
@@ -4459,6 +4485,14 @@ fn write_cell_value(
 ) {
     state.formula_caches.remove(&position);
     state.values.insert(position, value.clone());
+    state.ooxml.unmapped_cells.remove(&position);
+    state.ooxml.clear_grouped_links(BlockBounds {
+        sheet: position.0,
+        first_row: position.1,
+        first_column: position.2,
+        last_row: position.1,
+        last_column: position.2,
+    });
     state.ooxml.patches.insert(position, value);
     state.ooxml.clears.remove(&position);
 }
@@ -4492,14 +4526,16 @@ fn clear_cells(state: &mut WorkbookSession, range: BlockBounds, operation: &str)
         };
         PyValueError::new_err(format!("{operation}: {error} ({sheet}!{address})"))
     })?;
-    // Styled blanks can have a source cell even without a value.
-    metadata.source_style_ids.retain(|&position, _| {
-        if range.contains(position) {
-            metadata.clears.insert(position);
-            return false;
-        }
-        true
-    });
+    metadata.clear_grouped_links(range);
+    for cells in [&mut metadata.unmapped_cells, &mut metadata.source_style_ids] {
+        cells.retain(|&position, _| {
+            if range.contains(position) {
+                metadata.clears.insert(position);
+                return false;
+            }
+            true
+        });
+    }
     metadata
         .patches
         .retain(|&position, _| !range.contains(position));

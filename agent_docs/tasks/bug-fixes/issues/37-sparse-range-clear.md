@@ -62,3 +62,22 @@ Blocked by: none
 - `bash target/ruxcel-rebuild.sh`, затем `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'clear or formula_groups or styled_blank or removes_cell_hyperlink or template_shrinking_rows or template_moves_empty_last_row or overlapping or formula_cache or shared_formula or merge_keeps or hidden_row'` — 146 passed.
 - `cargo test --manifest-path src/domain/Cargo.toml --locked --offline operations::tests` — 12 passed.
 - `cargo fmt -- --check`, `rustfmt --edition 2021 --check src/{domain/operations,adapters/patcher,adapters/ooxml}.rs`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `ruff-check` прошли.
+
+### Доработка после ревью 152bb65
+
+На `91d4ae2` воспроизведены ошибка сборки теста адаптера E0425, остатки
+`<v/>`, `<is/>` и даты `t="d"` после очистки, потеря соседней даты в
+A1048576 при вставке и возврат старой ссылки с ref B2:B2 или B2:C2.
+
+Ячейки XML без значения в IR учитываются отдельно в `OoxmlMetadata`.
+Это сохраняет единственного читателя значений и исходное содержимое соседей
+при вставках и повторениях Template. Типизация ISO-дат не менялась.
+Для групповых ссылок хранятся оставшиеся прямоугольники. При сохранении
+они используют исходную связь, которая удаляется вместе с последним участком.
+Чтение остальных ячеек групповой ссылки проверяется отдельно в задаче 63.
+Проверены частичная и полная очистка, запись нового значения или ссылки,
+границы листа, Template и `Worksheet.clear`.
+
+- После `bash target/ruxcel-rebuild.sh` команда `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'clear or hyperlink or link or insert_rows or template or styled_blank or formula_cache or formula_groups or shared_formula'` — 328 passed.
+- `cargo test --manifest-path src/adapters/Cargo.toml --offline --locked` — 19 passed, `cargo test --manifest-path src/domain/Cargo.toml --offline --locked` — 27 passed, `cargo test --lib --offline --locked` — 6 passed.
+- `cargo fmt -- --check`, `rustfmt --edition 2021 --check src/adapters/{ooxml,patcher}.rs`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `ruff-check` прошли.

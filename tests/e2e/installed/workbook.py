@@ -2695,6 +2695,78 @@ def test_clear_last_row_frees_space_for_insertions(by_range: bool, other_link: b
         assert len(links) == 0
 
 
+@pytest.mark.parametrize(("kind", "value"), [("d", "2026-12-17"), ("n", "5")])
+def test_clear_last_row_protects_neighbor_on_insert(kind: str, value: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    rows = (
+        f'<sheetData><row r="1048576"><c r="A1048576" t="{kind}"><v>{value}</v></c>'
+        '<c r="B1048576"><v>5</v></c></row></sheetData>'
+    )
+    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    sheet.range("B1048576:C1048576").clear()
+    workbook.commit()
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"worksheet bounds.*Report!1"):
+        sheet.insert_rows(1)
+
+    # Assert
+    row = _rows_with_heights(workbook.to_bytes(), {})[1_048_576]
+    (remaining,) = row.findall("{*}c")
+    assert remaining.get("r") == "A1048576"
+    assert remaining.get("t") == kind
+    assert remaining.findtext("{*}v") == value
+
+    # Act
+    sheet.clear()
+    workbook.commit()
+    sheet.insert_rows(1)
+
+    # Assert
+    assert _rows_with_heights(workbook.to_bytes(), {}) == {}
+
+
+def test_clear_last_row_protects_remaining_hyperlink_until_cleared() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("B1048576", link="https://old.example.com")
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace('ref="B1048576" r:id', 'ref="B1048576:C1048576" r:id'),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    sheet.cell("B1048576").clear()
+    workbook.commit()
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"worksheet bounds.*Report!1"):
+        sheet.insert_rows(1)
+
+    # Assert
+    with ZipFile(BytesIO(workbook.to_bytes())) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert [link.get("ref") for link in xml.findall(".//{*}hyperlink")] == ["C1048576"]
+
+    # Act
+    sheet.range("C1048576:D1048576").clear()
+    workbook.commit()
+    sheet.insert_rows(1)
+    output = workbook.to_bytes()
+
+    # Assert
+    assert _rows_with_heights(output, {}) == {}
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        links = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    assert xml.find("{*}hyperlinks") is None
+    assert len(links) == 0
+
+
 def test_open_edit_insert_rows_rejects_moving_styled_blank_past_last_row() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -5392,6 +5464,37 @@ def _workbook_with_hidden_last_row() -> ruxcel.Workbook:
     return ruxcel.Workbook.open_edit_bytes(sparse)
 
 
+@pytest.mark.parametrize("prefixed", [False, True])
+def test_clear_after_repeat_and_insert_preserves_unmapped_neighbor(prefixed: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    rows = (
+        '<sheetData><row r="2"><c r="B2" t="d"><v>2026-12-17</v></c></row>'
+        '<row r="5"><c r="B5" t="n"><v/></c></row></sheetData>'
+    )
+    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    if prefixed:
+        data = _replace_sheet_xml(data, _prefixed_sheet)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    edited.worksheet("Report").write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    workbook = ruxcel.Template.compile(edited).render({"items": [{"name": "X"}, {"name": "Y"}]})
+    sheet = workbook.worksheet("Report")
+    sheet.insert_rows(1)
+    workbook.commit()
+
+    # Act
+    sheet.range("B3:C3").clear()
+    sheet.cell("B5").clear()
+    output = workbook.to_bytes()
+
+    # Assert
+    result = _rows_with_heights(output, {})
+    assert result[3].find("{*}c[@r='B3']") is None
+    assert result[2].findtext("{*}c[@r='B2']/{*}v") == "2026-12-17"
+    assert set(_xml_values_formats_and_bold(output)) == {"A2", "A3", "B2"}
+
+
 def test_clear_preserves_last_row_attributes_and_bounds() -> None:
     # Arrange
     workbook = _workbook_with_hidden_last_row()
@@ -5800,6 +5903,110 @@ def test_open_edit_clear_then_write_on_empty_sheet(prefixed: bool) -> None:
     (cell,) = sheet.findall("m:sheetData/m:row/m:c", namespaces)
     assert cell.attrib["r"] == "A1"
     assert cell.findtext("m:is/m:t", namespaces=namespaces) == "replacement"
+
+
+def _workbook_with_link_ref(reference: str) -> ruxcel.Workbook:
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("B2", link="https://old.example.com")
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace('ref="B2" r:id', f'ref="{reference}" r:id'),
+    )
+    return ruxcel.Workbook.open_edit_bytes(data)
+
+
+@pytest.mark.parametrize("reference", ["B2:B2", "B2:C2"])
+@pytest.mark.parametrize("replacement", ["none", "number", "link"])
+def test_clear_replaces_range_hyperlink(reference: str, replacement: str) -> None:
+    # Arrange
+    workbook = _workbook_with_link_ref(reference)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.range("A2:C2").clear()
+    if replacement == "number":
+        sheet.write("B2", number=4)
+    elif replacement == "link":
+        sheet.write("B2", link="https://new.example.com")
+    output = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(output)
+    for current in sheet, restored:
+        if replacement == "number":
+            assert current.cell("B2").number == 4
+        elif replacement == "link":
+            assert current.cell("B2").link.url == "https://new.example.com"
+        else:
+            assert current.cell("B2").type is ruxcel.CellType.EMPTY
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        links = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    refs = ["B2"] if replacement == "link" else []
+    targets = ["https://new.example.com"] if replacement == "link" else []
+    assert [tag.get("ref") for tag in xml.findall(".//{*}hyperlink")] == refs
+    assert [rel.get("Target") for rel in links] == targets
+
+
+@pytest.mark.parametrize("clear", [False, True], ids=["overwrite", "cell-clear"])
+@pytest.mark.parametrize("insert", [False, True], ids=["in-place", "shifted"])
+def test_clear_keeps_both_parts_of_range_hyperlink(clear: bool, insert: bool) -> None:
+    # Arrange
+    workbook = _workbook_with_link_ref("B2:G2")
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.range("D2:E2").clear()
+    if clear:
+        sheet.cell("B2").clear()
+    else:
+        sheet.write("B2", number=4)
+    if insert:
+        workbook.commit()
+        sheet.insert_rows(1)
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(data)
+    row = 3 if insert else 2
+    if clear:
+        assert restored.cell(f"B{row}").type is ruxcel.CellType.EMPTY
+    else:
+        assert restored.cell(f"B{row}").number == 4
+    for column in ("C", "F"):
+        assert restored.cell(f"{column}{row}").link.url == "https://old.example.com"
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        links = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    (rel,) = links
+    assert rel.get("Target") == "https://old.example.com"
+    link_id = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    remaining = [(tag.attrib["ref"], tag.attrib[link_id]) for tag in xml.findall(".//{*}hyperlink")]
+    assert sorted(remaining) == [
+        (f"C{row}", rel.attrib["Id"]),
+        (f"F{row}:G{row}", rel.attrib["Id"]),
+    ]
+
+
+def test_clear_range_hyperlink_after_template_repeat() -> None:
+    # Arrange
+    source = _workbook_with_link_ref("B2:G2")
+    source.worksheet("Report").write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    workbook = ruxcel.Template.compile(source).render({"items": [{"name": "X"}, {"name": "Y"}]})
+
+    # Act
+    workbook.worksheet("Report").range("B2:C2").clear()
+    output = workbook.to_bytes()
+
+    # Assert
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        links = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    assert sorted(link.attrib["ref"] for link in xml.findall(".//{*}hyperlink")) == ["B1:G1", "D2:G2"]
+    assert [rel.get("Target") for rel in links] == ["https://old.example.com"]
 
 
 @pytest.mark.parametrize("clear", [False, True], ids=["overwrite", "cell-clear"])
@@ -6634,26 +6841,42 @@ def test_range_clear_sparse_values_styles_and_links(opened: bool, area: str) -> 
     assert [item.get("Target") for item in links] == ["https://keep.example.com"]
 
 
-def test_range_clear_removes_explicit_blank_cells_from_source_xml() -> None:
+@pytest.mark.parametrize("by_range", [False, True], ids=["cell", "range"])
+def test_range_clear_removes_explicit_blank_cells_from_source_xml(by_range: bool) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report")
     rows = (
-        '<sheetData><row r="2" hidden="1"><c r="B2"/><c r="C2"></c>'
-        '<c r="D2"/></row></sheetData>'
+        '<sheetData><row r="2" hidden="1"><c r="A2"/>'
+        '<c r="B2" t="n"><v/></c><c r="C2" t="inlineStr"><is/></c>'
+        '<c r="D2" t="d"><v>2026-12-17</v></c><c r="E2"><v>5</v></c>'
+        '<c r="F2"></c></row></sheetData>'
     )
     data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     sheet = workbook.worksheet("Report")
 
     # Act
-    sheet.range("B2:C2").clear()
+    if by_range:
+        sheet.range("A2:D2").clear()
+    else:
+        for address in ("A2", "B2", "C2", "D2"):
+            sheet.cell(address).clear()
     output = workbook.to_bytes()
 
     # Assert
     row = _rows_with_heights(output, {})[2]
     assert row.get("hidden") == "1"
-    assert [cell.get("r") for cell in row.findall("{*}c")] == ["D2"]
+    assert [cell.get("r") for cell in row.findall("{*}c")] == ["E2", "F2"]
+    assert row.findtext("{*}c[@r='E2']/{*}v") == "5"
+
+    # Act
+    sheet.write("D2", number=4)
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert restored.cell("D2").number == 4
+    assert restored.cell("E2").number == 5
 
 
 @pytest.mark.parametrize("clear_range", [False, True], ids=["clear-cell", "clear-range"])

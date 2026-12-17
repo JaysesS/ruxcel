@@ -20,6 +20,7 @@ use ruxcel_application::workbook_service::{
 use ruxcel_domain::error::DomainError;
 use ruxcel_domain::formulas::translate_relative;
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
+use ruxcel_domain::operations::{BlockBounds, Position};
 use ruxcel_domain::styles::{
     AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData,
 };
@@ -130,6 +131,10 @@ pub struct OoxmlMetadata {
     pub(crate) strict: bool,
     pub patches: HashMap<(usize, usize, usize), CellValue>,
     pub source_style_ids: CellStyleIds,
+    // XML cells without an IR value, keyed by logical position. Keep the original row for templates.
+    pub unmapped_cells: HashMap<Position, usize>,
+    // Original hyperlink anchor -> surviving rectangles in current worksheet coordinates.
+    pub grouped_links: HashMap<Position, Vec<BlockBounds>>,
     pub pivots: Vec<PivotData>,
     pub pivot_renames: Vec<(String, String)>,
     pub formula_group_source: Option<Vec<u8>>,
@@ -144,6 +149,22 @@ pub struct OoxmlMetadata {
     pub(crate) repeated_sheets: HashSet<usize>,
     // Map each logical formatted row to the corresponding source XML row.
     pub row_attribute_sources: HashMap<(usize, usize), usize>,
+}
+
+impl OoxmlMetadata {
+    pub fn clear_grouped_links(&mut self, range: BlockBounds) {
+        for areas in self.grouped_links.values_mut() {
+            let mut pieces = Vec::new();
+            areas.retain(|area| {
+                if let Some((_, outside)) = area.split_intersection(range) {
+                    pieces.extend(outside);
+                    return false;
+                }
+                true
+            });
+            areas.extend(pieces);
+        }
+    }
 }
 
 impl ruxcel_application::table_sort_service::TableSortMetadata for OoxmlMetadata {
@@ -750,7 +771,23 @@ fn layout_xml(bytes: &[u8], sheet_part: &str) -> Result<String, String> {
     Ok(xml)
 }
 
-pub fn read_links(bytes: &[u8], sheet_part: &str) -> Result<Vec<(usize, usize, String)>, String> {
+pub(crate) fn hyperlink_bounds(tag: &BytesStart<'_>, sheet: usize) -> Option<BlockBounds> {
+    let reference = event_attribute(tag, b"ref")?;
+    let (first_row, first_column, last_row, last_column) = cell_range_or_cell(&reference).ok()?;
+    Some(BlockBounds {
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+    })
+}
+
+pub fn read_links(
+    bytes: &[u8],
+    sheet_part: &str,
+    sheet: usize,
+) -> Result<Vec<(BlockBounds, String)>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let xml = {
         let mut sheet = archive
@@ -773,15 +810,11 @@ pub fn read_links(bytes: &[u8], sheet_part: &str) -> Result<Vec<(usize, usize, S
     let mut links = Vec::new();
     let mut reader = NsReader::from_str(&xml);
     while let Some((tag, id)) = next_worksheet_hyperlink(&mut reader)? {
-        let Some(reference) = event_attribute(&tag, b"ref") else {
+        let Some(bounds) = hyperlink_bounds(&tag, sheet) else {
             continue;
         };
         if let Some(target) = hyperlink_target(&tag, id.as_deref(), &relationships) {
-            if let Ok((row, column)) =
-                cell_position(reference.split(':').next().unwrap_or_default())
-            {
-                links.push((row, column, target));
-            }
+            links.push((bounds, target));
         }
     }
     Ok(links)
@@ -1309,18 +1342,17 @@ fn formula_expression(mut expression: String) -> String {
     expression
 }
 
-fn read_formula_caches_and_blanks(
+fn read_formula_caches(
     xml: &str,
     sheet: usize,
-    values: &mut HashMap<(usize, usize, usize), CellValue>,
     caches: &mut HashMap<(usize, usize, usize), CachedValue>,
+    mut record_cell: impl FnMut(Position),
 ) -> Result<bool, String> {
     let mut has_shared = false;
     let mut reader = XmlReader::from_str(xml);
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
     let mut cell = None;
-    let mut unstyled_blank = None;
     let mut formula = false;
     let mut has_value = false;
     let mut in_value = false;
@@ -1330,32 +1362,23 @@ fn read_formula_caches_and_blanks(
         let event = reader
             .read_event_into(&mut buffer)
             .map_err(|error| error.to_string())?;
-        if matches!(event, Event::Start(_) | Event::Empty(_)) {
-            unstyled_blank = None;
-        }
         if !path.includes(&event) {
             buffer.clear();
             continue;
         }
         match event {
-            // Calamine omits explicit blanks. Styled blanks already have a source style ID.
-            Event::Empty(event)
-                if xml_name(event.name().as_ref(), b"c")
-                    && event_attribute(&event, b"s").is_none() =>
-            {
+            Event::Empty(event) if xml_name(event.name().as_ref(), b"c") => {
                 if let Some((row, column)) =
                     event_attribute(&event, b"r").and_then(|value| cell_position(&value).ok())
                 {
-                    values.insert((sheet, row, column), CellValue::Blank);
+                    record_cell((sheet, row, column));
                 }
             }
             Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
                 let reference = event_attribute(&event, b"r")
                     .ok_or_else(|| "formula cache: cell has no reference".to_owned())?;
                 let position = cell_position(&reference).map_err(|error| error.to_string())?;
-                if event_attribute(&event, b"s").is_none() {
-                    unstyled_blank = Some((sheet, position.0, position.1));
-                }
+                record_cell((sheet, position.0, position.1));
                 cell = Some((position, event_attribute(&event, b"t")));
                 formula = false;
                 has_value = false;
@@ -1381,9 +1404,6 @@ fn read_formula_caches_and_blanks(
             }
             Event::End(event) if xml_name(event.name().as_ref(), b"v") => in_value = false,
             Event::End(event) if xml_name(event.name().as_ref(), b"c") => {
-                if let Some(position) = unstyled_blank.take() {
-                    values.insert(position, CellValue::Blank);
-                }
                 if formula && has_value {
                     let ((row, column), kind) = cell.as_ref().expect("cell is set");
                     let value = match kind.as_deref() {
@@ -2524,8 +2544,17 @@ mod tests {
         archive.write_all(br#"<Relationships><Relationship Id="rId1" Target="https://example.com"/></Relationships>"#).unwrap();
         let bytes = archive.finish().unwrap().into_inner();
         assert_eq!(
-            read_links(&bytes, "xl/worksheets/sheet1.xml").unwrap(),
-            vec![(1, 1, "https://example.com".to_owned())]
+            read_links(&bytes, "xl/worksheets/sheet1.xml", 0).unwrap(),
+            vec![(
+                super::BlockBounds {
+                    sheet: 0,
+                    first_row: 1,
+                    first_column: 1,
+                    last_row: 1,
+                    last_column: 1,
+                },
+                "https://example.com".to_owned()
+            )]
         );
     }
 
@@ -2562,7 +2591,7 @@ mod tests {
     fn reads_formula_caches_without_python() {
         let xml = r#"<worksheet><sheetData><row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="b"><f>TRUE</f><v>1</v></c></row></sheetData></worksheet>"#;
         let mut caches = Default::default();
-        assert!(!super::read_formula_caches(xml, 0, &mut caches).unwrap());
+        assert!(!super::read_formula_caches(xml, 0, &mut caches, |_| {}).unwrap());
         assert!(
             matches!(caches.get(&(0, 0, 0)), Some(ruxcel_domain::values::CachedValue::Number(value)) if *value == 2.0)
         );
@@ -3035,6 +3064,8 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
 
     let (source_styles, source_style_ids) = read_direct_styles(bytes, &parts)?;
     let mut formula_caches = HashMap::new();
+    let mut unmapped_cells = HashMap::new();
+    let mut grouped_links = HashMap::new();
     for (worksheet, name) in worksheets.iter().enumerate() {
         let range = workbook
             .worksheet_range(name)
@@ -3082,8 +3113,11 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         }
 
         let xml = zip_text(&mut archive, &parts[worksheet])?;
-        let has_shared =
-            read_formula_caches_and_blanks(&xml, worksheet, &mut values, &mut formula_caches)?;
+        let has_shared = read_formula_caches(&xml, worksheet, &mut formula_caches, |position| {
+            if !values.contains_key(&position) {
+                unmapped_cells.insert(position, position.1);
+            }
+        })?;
         if has_shared {
             // calamine expands shared references before we can validate their bounds.
             // Read all expressions on this sheet together, leaving group metadata lazy.
@@ -3115,8 +3149,11 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             }
         }
 
-        for (row, column, url) in read_links(bytes, &parts[worksheet])? {
-            let position = (worksheet, row, column);
+        for (bounds, url) in read_links(bytes, &parts[worksheet], worksheet)? {
+            let position = (worksheet, bounds.first_row, bounds.first_column);
+            if bounds.first_row != bounds.last_row || bounds.first_column != bounds.last_column {
+                grouped_links.insert(position, vec![bounds]);
+            }
             let text = match values.get(&position) {
                 Some(CellValue::Text(text)) => Some(text.as_str()),
                 _ => None,
@@ -3142,6 +3179,8 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         merges.extend(read_merges(bytes, worksheet, &parts[worksheet])?);
     }
 
+    // Formulas and hyperlinks were resolved after the XML cell scan.
+    unmapped_cells.retain(|position, _| !values.contains_key(position));
     let (tables, table_metadata) = read_tables(bytes, &parts, &source_styles)?;
     let pivots = read_pivots(bytes, &worksheets, &parts)?;
     let pivot_sources = pivots
@@ -3173,6 +3212,8 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             source_sheet_ids: sheets.sheet_ids,
             strict: sheets.strict,
             source_style_ids,
+            unmapped_cells,
+            grouped_links,
             row_attribute_sources,
             pivots,
             formula_group_source: Some(bytes.to_vec()),
@@ -3703,6 +3744,7 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
                 .values
                 .keys()
                 .chain(state.source_styles.keys())
+                .chain(self.unmapped_cells.keys())
                 .chain(self.clears.iter())
                 .filter(|(sheet, ..)| sheets.contains(sheet))
                 .copied(),
@@ -3727,6 +3769,16 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
             block,
             count,
         )?;
+        self.unmapped_cells = ruxcel_domain::template::repeat_entries(
+            std::mem::take(&mut self.unmapped_cells),
+            block,
+            count,
+        )?;
+        for areas in self.grouped_links.values_mut() {
+            for area in std::mem::take(areas) {
+                areas.extend(block.repeat_bounds(area, count)?);
+            }
+        }
         self.clears =
             ruxcel_domain::template::repeat_set(std::mem::take(&mut self.clears), block, count)?;
         Ok(())
@@ -3745,6 +3797,7 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
         Ok(self
             .patches
             .keys()
+            .chain(self.unmapped_cells.keys())
             .any(|(sheet, row, _)| *sheet == block.sheet && exceeds(*row))
             || self
                 .clears
@@ -3766,11 +3819,26 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
                 .values
                 .iter()
                 .filter(|((sheet, ..), _)| sheets.contains(sheet))
-                .map(|(position, value)| (*position, value.clone())),
+                .map(|(&position, value)| {
+                    // The original hyperlink element covers the repeated group. Only copy
+                    // the visible cell text here, without creating another relationship.
+                    if let CellValue::Link(link) = value {
+                        if self
+                            .grouped_links
+                            .values()
+                            .flatten()
+                            .any(|area| area.contains(position))
+                        {
+                            let text = link.display_text.as_ref().unwrap_or(&link.url);
+                            return (position, CellValue::Text(text.clone()));
+                        }
+                    }
+                    (position, value.clone())
+                }),
         );
         // Styled blanks have an OOXML style ID but no value in the workbook.
         for &position in self.source_style_ids.keys() {
-            if sheets.contains(&position.0) {
+            if sheets.contains(&position.0) && !self.unmapped_cells.contains_key(&position) {
                 self.patches.entry(position).or_insert(CellValue::Blank);
             }
         }
