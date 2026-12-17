@@ -26,7 +26,7 @@ use pyo3::exceptions::{
     PyValueError,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyString, PyType};
+use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyFloat, PyInt, PyString, PyType};
 use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
 use ruxcel_adapters::filesystem::FileSystemStorage;
@@ -3578,7 +3578,8 @@ impl Worksheet {
             }
             "text" => CellValue::Text(value.extract::<String>()?),
             "number" | "money" | "percent" => {
-                CellValue::Number(number_from_python(&value, "write")?)
+                let context = format!("write: {}!{address}", self.name());
+                CellValue::Number(number_from_python(&value, &context)?)
             }
             "boolean" => CellValue::Boolean(value.extract::<bool>()?),
             "blank" if value.is(PyBool::new(value.py(), true)) => CellValue::Blank,
@@ -4098,11 +4099,7 @@ fn cell_value_from_python(
     if let Ok(value) = value.extract::<String>() {
         return Ok(CellValue::Text(value));
     }
-    match number_from_python(value, context) {
-        Ok(number) => Ok(CellValue::Number(number)),
-        Err(error) if error.is_instance_of::<PyValueError>(value.py()) => Err(error),
-        Err(_) => Err(PyTypeError::new_err("write: unsupported batch value")),
-    }
+    number_from_python(value, context).map(CellValue::Number)
 }
 
 fn empty_formula_caches(rows: &[Vec<CellValue>]) -> FormulaCacheRows {
@@ -4905,10 +4902,64 @@ fn enqueue_style_block(
 }
 
 fn number_from_python(value: &Bound<'_, PyAny>, context: &str) -> PyResult<f64> {
+    let py = value.py();
     if value.is_instance_of::<PyBool>() {
-        return Err(PyTypeError::new_err("write: number must not be bool"));
+        return Err(PyTypeError::new_err(format!(
+            "{context}: number must not be bool"
+        )));
     }
-    number_from_text(value.str()?.to_str()?, context)
+
+    // Use the numeric type's own representation before rounding to f64.
+    // A subclass can override both __str__ and __repr__ for display.
+    let text = if value.is_instance_of::<PyInt>() {
+        match PyInt::type_object(py).call_method1("__repr__", (value,)) {
+            Err(error) if error.is_instance_of::<PyValueError>(py) => {
+                return Err(invalid_number(context));
+            }
+            result => result?,
+        }
+    } else if value.is_instance_of::<PyFloat>() {
+        PyFloat::type_object(py).call_method1("__repr__", (value,))?
+    } else {
+        let decimal = PyModule::import(py, "decimal")?.getattr("Decimal")?;
+        if value.is_instance(&decimal)? {
+            if !decimal.call_method1("is_finite", (value,))?.is_truthy()? {
+                return Err(invalid_number(context));
+            }
+            decimal.call_method1("__str__", (value,))?
+        } else if let Some(number) = numpy_number_type(value)? {
+            number.call_method1("__str__", (value,))?
+        } else {
+            return Err(PyTypeError::new_err(format!(
+                "{context}: expected a numeric value"
+            )));
+        }
+    };
+    number_from_text(text.cast::<PyString>()?.to_str()?, context)
+}
+
+fn numpy_number_type<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let modules = PyModule::import(value.py(), "sys")?.getattr("modules")?;
+    let Some(numpy) = modules.cast::<PyDict>()?.get_item("numpy")? else {
+        return Ok(None);
+    };
+    let Ok(number) = numpy.getattr("number") else {
+        return Ok(None);
+    };
+    if !value.is_instance(&number)? {
+        return Ok(None);
+    }
+    let dtype = value.getattr("dtype")?;
+    match dtype.getattr("kind")?.extract::<char>()? {
+        'i' | 'u' | 'f' => Ok(Some(dtype.getattr("type")?)),
+        _ => Ok(None),
+    }
+}
+
+fn invalid_number(context: &str) -> PyErr {
+    PyValueError::new_err(format!(
+        "{context}: number must be finite with at most 15 significant digits"
+    ))
 }
 
 fn number_from_text(value: &str, operation: &str) -> PyResult<f64> {
@@ -4925,9 +4976,7 @@ fn number_from_text(value: &str, operation: &str) -> PyResult<f64> {
     let significant_digits = digits.trim_start_matches('0').trim_end_matches('0').len();
 
     if !number.is_finite() || significant_digits > 15 {
-        return Err(PyValueError::new_err(format!(
-            "{operation}: number must be finite with at most 15 significant digits"
-        )));
+        return Err(invalid_number(operation));
     }
     Ok(number)
 }

@@ -1,5 +1,6 @@
 from array import array
 from datetime import UTC, date, datetime, time
+from decimal import Decimal
 from pathlib import Path
 from typing import assert_type
 
@@ -55,6 +56,14 @@ worksheet.write("B2", percent=None)
 worksheet.write("B3", date=pandas.NA)
 worksheet.write("B4", money=pandas.NaT)
 worksheet.write_row("C1", [None, pandas.NA, pandas.NaT])
+worksheet.write("D1", number=Decimal("1.5"))
+worksheet.write("D2", money=Decimal("19.95"))
+worksheet.write("D3", percent=Decimal("0.25"))
+worksheet.write_row("E1", [Decimal("1.25")])
+worksheet.write_column("E2", [Decimal("1.25")])
+worksheet.write_matrix("E3", [[Decimal("1.25")]])
+worksheet.fill_range("F1:F2", Decimal("1.25"))
+worksheet.range("G1:G2").fill(Decimal("1.25"))
 
 cell = worksheet.cell("A2")
 assert_type(cell, ruxcel.Cell)

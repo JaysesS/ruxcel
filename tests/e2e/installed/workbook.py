@@ -5,6 +5,7 @@ import warnings
 from array import array
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time
+from decimal import Decimal
 from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
@@ -627,19 +628,39 @@ def test_missing_values_require_one_known_alias_or_literal_blank_true() -> None:
         assert current.cell("A1").style.number_format == "0.000"
 
 
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
-def test_nonfinite_numbers_are_rejected_without_writing_blanks(value: float) -> None:
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        pytest.param(Decimal("sNaN"), id="signaling-nan"),
+        pytest.param(Decimal("-NaN1"), id="nan-with-payload"),
+        pytest.param(Decimal("Infinity"), id="decimal-infinity"),
+        pytest.param(Decimal("1.0000000000000001"), id="decimal-precision"),
+        pytest.param(1.234567890123456, id="float-precision"),
+        pytest.param(10**16 + 1, id="integer-precision"),
+        pytest.param(10**4301 + 1, id="integer-string-limit"),
+    ],
+)
+def test_nonfinite_numbers_or_excess_precision_leave_cells_unchanged(
+    opened: bool, value: float | Decimal
+) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
     sheet.write("C8", number=7, style=ruxcel.Style(number_format="0.000"))
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
 
     # Act
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="write: Report!C8: .*finite"):
         sheet.write("C8", number=value)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="write: Report!C8: .*finite"):
         sheet.write("C8", money=value)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="write: Report!C8: .*finite"):
         sheet.write("C8", percent=value)
     with pytest.raises(ValueError, match="write_row: Report!C8: .*finite"):
         sheet.write_row("C8", [None, value])
@@ -647,19 +668,127 @@ def test_nonfinite_numbers_are_rejected_without_writing_blanks(value: float) -> 
         sheet.write_column("C8", [None, value])
     with pytest.raises(ValueError, match="write_matrix: Report!C8: .*finite"):
         sheet.write_matrix("C8", [[None], [value]])
-    with pytest.raises(ValueError, match="write_matrix: Report!C8: .*finite"):
-        sheet.write_matrix("C8", numpy.array([[1.0, value]]))
+    if isinstance(value, float):
+        with pytest.raises(ValueError, match="write_matrix: Report!C8: .*finite"):
+            sheet.write_matrix("C8", numpy.array([[1.0, value]]))
     with pytest.raises(ValueError, match="fill_range: Report!C8:D9: .*finite"):
         sheet.fill_range("C8:D9", value)
     with pytest.raises(ValueError, match=r"Range\.fill: Report!C8:D9: .*finite"):
         sheet.range("C8:D9").fill(value)
+    pending = _number_and_format(sheet.cell("C8"))
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
 
     # Assert
-    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    assert pending == (7, "0.000")
+    assert_package_relationships(data)
+    assert _xml_values_formats_and_bold(data) == {"C8": ("7", "0.000", False)}
     for current in sheet, restored:
         assert _number_and_format(current.cell("C8")) == (7, "0.000")
         for address in ("D8", "C9", "D9"):
             assert current.cell(address).type is ruxcel.CellType.EMPTY
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_numeric_alias_rejects_text_and_bool_without_overwriting_batch(opened: bool) -> None:
+    # Arrange
+    class NumericText:
+        def __str__(self) -> str:
+            return "123"
+
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_row("C3", ["123", True])
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+
+    # Act
+    with pytest.raises(TypeError, match="write: Report!C3"):
+        sheet.write("C3", money="123")  # type: ignore[call-overload]  # text
+    with pytest.raises(TypeError, match="write: Report!C3"):
+        sheet.write("C3", number=NumericText())  # type: ignore[call-overload]  # fake number
+    with pytest.raises(TypeError, match="write: Report!D3"):
+        sheet.write("D3", percent=True)
+    with pytest.raises(TypeError, match="write_row: Report!C3"):
+        sheet.write_row("C3", [0, NumericText()])  # type: ignore[list-item]  # fake number
+    workbook.commit()
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        assert current.cell("C3").type is ruxcel.CellType.TEXT
+        assert current.cell("C3").value == "123"
+        assert current.cell("D3").boolean is True
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_numeric_scalars_keep_values_and_formats_despite_custom_text(opened: bool) -> None:
+    # Arrange
+    class LabelledInt(int):
+        def __str__(self) -> str:
+            return "123"
+
+    class LabelledFloat(float):
+        def __str__(self) -> str:
+            return "123"
+
+    class LabelledDecimal(Decimal):
+        def __str__(self) -> str:
+            return "123"
+
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", number=0)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    expected = {
+        "A1": 123456789012345,
+        "A2": 19.95,
+        "A3": 0.125,
+        "B1": 17,
+        "C1": 0.1,
+        "D1": 1.25,
+        "B2": 1234567890123.45,
+        "C2": 7.5,
+        "D2": -0.75,
+        "C3": 9.5,
+        "D3": 9.5,
+    }
+
+    # Act
+    sheet.write("A1", number=LabelledInt(123456789012345))
+    sheet.write("A2", money=LabelledDecimal("19.9500"))
+    sheet.write("A3", percent=LabelledFloat(0.125))
+    # Optional NumPy scalar classes are outside the stub's built-in numeric types.
+    sheet.write_row(
+        "B1",
+        [numpy.int64(17), numpy.float32(0.1), numpy.float64(1.25)],  # type: ignore[list-item]
+    )
+    sheet.write_column("B2", [Decimal("1234567890123.4500")])
+    sheet.write_matrix("C2", [[Decimal("7.5")]])
+    sheet.fill_range("C3:D3", Decimal("9.50"))
+    sheet.range("D2:D2").fill(Decimal("-0.75"))
+    pending = {address: sheet.cell(address).number for address in expected}
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert pending == expected
+    for current in sheet, restored:
+        assert {address: current.cell(address).number for address in expected} == expected
+        assert current.cell("A2").style.number_format == "$#,##0.00"
+        assert current.cell("A3").style.number_format == "0.00%"
+    assert_package_relationships(data)
+    cells = _xml_values_formats_and_bold(data)
+    assert {address: value for address, (value, _, _) in cells.items()} == {
+        address: str(number) for address, number in expected.items()
+    }
+    assert cells["A2"][1] == "$#,##0.00"
+    assert cells["A3"][1] == "0.00%"
 
 
 def test_worksheet_writes_formula() -> None:

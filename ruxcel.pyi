@@ -2,6 +2,7 @@ from collections.abc import Buffer, Iterable, Mapping
 from datetime import date as _date
 from datetime import datetime as _datetime
 from datetime import time as _time
+from decimal import Decimal
 from enum import Enum
 from os import PathLike
 from typing import Literal, Protocol, Self, overload
@@ -104,7 +105,8 @@ class _PandasNaT(Protocol):
 
 
 type _Missing = None | _PandasNA | _PandasNaT
-type _Scalar = str | int | float | bool | _date | _datetime | Formula | Link | ExcelError | _Missing
+type _Number = int | float | Decimal
+type _Scalar = str | _Number | bool | _date | _datetime | Formula | Link | ExcelError | _Missing
 
 
 class LoadLimits:
@@ -856,7 +858,7 @@ class Worksheet:
         """Fill every cell in an A1 range with the same value.
 
         Raises:
-            ValueError: The range is invalid or exceeds the fill limit.
+            ValueError: The number or range is invalid, or the fill limit is exceeded.
         """
     def cell(self, address: str) -> Cell:
         """Return a cell view at an A1 address; empty cells remain addressable.
@@ -875,16 +877,22 @@ class Worksheet:
         the direct style unless a replacement style is supplied and never apply
         the alias's format. For other values, style.number_format takes precedence.
 
+        The number, money and percent aliases accept int, float and Decimal.
+        Numbers must be finite and have at most 15 significant digits. The same
+        limits apply to batch writes and fills, where strings remain text and
+        bool values remain booleans.
+
         Raises:
-            TypeError: No alias, multiple aliases, or an unknown alias is supplied.
+            TypeError: The alias is missing, ambiguous or unknown, or a numeric
+                alias receives an unsupported type such as str or bool.
             ValueError: The address or value is invalid.
         """
     @overload
-    def write(self, address: str, *, number: float | _Missing, style: Style = ...) -> None: ...
+    def write(self, address: str, *, number: _Number | _Missing, style: Style = ...) -> None: ...
     @overload
-    def write(self, address: str, *, money: float | _Missing, style: Style = ...) -> None: ...
+    def write(self, address: str, *, money: _Number | _Missing, style: Style = ...) -> None: ...
     @overload
-    def write(self, address: str, *, percent: float | _Missing, style: Style = ...) -> None: ...
+    def write(self, address: str, *, percent: _Number | _Missing, style: Style = ...) -> None: ...
     @overload
     def write(self, address: str, *, boolean: bool | _Missing, style: Style = ...) -> None: ...
     @overload
@@ -926,7 +934,7 @@ class Worksheet:
         """Write values downward starting at an A1 cell.
 
         Raises:
-            ValueError: The write exceeds worksheet bounds.
+            ValueError: A number is invalid or the write exceeds worksheet bounds.
         """
     @overload
     def write_matrix(
@@ -941,7 +949,8 @@ class Worksheet:
             The created table when a table specification is supplied; otherwise None.
 
         Raises:
-            ValueError: Rows are ragged, bounds are exceeded, or table data is invalid.
+            ValueError: A number is invalid, rows are ragged, bounds are exceeded,
+                or table data is invalid.
         """
     @overload
     def write_matrix(
@@ -982,7 +991,7 @@ class Range:
         """Fill each cell with one value, subject to the public fill limit.
 
         Raises:
-            ValueError: The range exceeds the fill limit.
+            ValueError: A number is invalid or the range exceeds the fill limit.
         """
     def clear(self) -> None:
         """Clear values and styles in this range.
