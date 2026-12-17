@@ -9,15 +9,6 @@ use zip::ZipArchive;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader as XmlReader;
-use ruxcel_domain::formulas::translate_relative;
-
-fn translate_formula(
-    formula: &str,
-    row_delta: isize,
-    column_delta: isize,
-) -> Result<String, String> {
-    translate_relative(formula, row_delta, column_delta).map_err(|error| error.to_string())
-}
 use ruxcel_domain::limits::cell_position;
 use ruxcel_domain::values::{DateTimeValue, DateValue, LinkData};
 
@@ -76,15 +67,20 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let mut rows = Vec::new();
     let mut next_row = start_row;
     let mut first_row = start_row;
+    let mut path = SheetDataPath::default();
     loop {
         if closed.load(Ordering::Relaxed) {
             return Ok(());
         }
-        match reader
+        let event = reader
             .read_event_into(&mut buffer)
-            .map_err(|error| error.to_string())?
-        {
-            Event::Start(event) => match event.name().as_ref() {
+            .map_err(|error| error.to_string())?;
+        if !path.includes(&event) {
+            buffer.clear();
+            continue;
+        }
+        match event {
+            Event::Start(event) => match event.local_name().as_ref() {
                 b"row" => {
                     row_number = xml_event_attribute(&event, b"r")
                         .and_then(|value| value.parse().ok())
@@ -104,67 +100,48 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                             .and_then(|value| value.parse().ok()),
                         value: String::new(),
                         formula: None,
-                        shared_index: None,
-                        text_target: None,
                     });
                 }
                 b"f" => {
-                    text_target = Some(event.name().as_ref().to_vec());
+                    text_target = Some(event.local_name().as_ref().to_vec());
                     if let Some(cell) = &mut current_cell {
-                        cell.formula.get_or_insert_with(String::new);
-                        cell.shared_index =
-                            xml_event_attribute(&event, b"si").and_then(|value| value.parse().ok());
-                        cell.text_target = text_target.clone();
+                        cell.formula = Some(formula_xml(&event));
                     }
                 }
                 b"v" | b"t" => {
-                    text_target = Some(event.name().as_ref().to_vec());
-                    if let Some(cell) = &mut current_cell {
-                        cell.text_target = text_target.clone();
-                    }
+                    text_target = Some(event.local_name().as_ref().to_vec());
                 }
                 _ => {}
             },
             Event::Text(event) => {
                 if let (Some(cell), Some(target)) = (&mut current_cell, &text_target) {
                     let text = xml_unescape(&String::from_utf8_lossy(event.as_ref()));
-                    if target.as_slice() == b"f" {
-                        cell.formula.get_or_insert_with(String::new).push_str(&text);
-                    } else if target.as_slice() == b"v" || target.as_slice() == b"t" {
-                        cell.value.push_str(&text);
-                    }
+                    cell.push_text(target, &text);
                 }
             }
             Event::CData(event) => {
                 if let (Some(cell), Some(target)) = (&mut current_cell, &text_target) {
                     let text = String::from_utf8_lossy(event.as_ref());
-                    if target.as_slice() == b"f" {
-                        cell.formula.get_or_insert_with(String::new).push_str(&text);
-                    } else if target.as_slice() == b"v" || target.as_slice() == b"t" {
-                        cell.value.push_str(&text);
-                    }
+                    cell.push_text(target, &text);
                 }
             }
-            Event::Empty(event) if event.name().as_ref() == b"f" => {
+            Event::Empty(event) if event.local_name().as_ref() == b"f" => {
                 if let Some(cell) = &mut current_cell {
-                    cell.formula.get_or_insert_with(String::new);
-                    cell.shared_index =
-                        xml_event_attribute(&event, b"si").and_then(|value| value.parse().ok());
+                    cell.formula = Some(formula_xml(&event));
                 }
             }
-            Event::End(event) => match event.name().as_ref() {
+            Event::End(event) => match event.local_name().as_ref() {
                 b"f" | b"v" | b"t" => text_target = None,
                 b"c" => {
                     if let Some(cell) = current_cell.take() {
                         let selected = (start_column..=end_column).contains(&cell.column);
-                        let shared_anchor = cell.shared_index.is_some()
-                            && cell
-                                .formula
-                                .as_ref()
-                                .is_some_and(|formula| !formula.is_empty());
+                        let shared_anchor = cell.formula.as_ref().is_some_and(|formula| {
+                            formula.kind == "shared" && formula.range.is_some()
+                        });
                         if selected || shared_anchor {
                             let value = xml_batch_cell(
                                 cell,
+                                sheet,
                                 &shared_strings,
                                 &date_styles,
                                 date_1904,
@@ -241,9 +218,19 @@ struct XmlCell {
     kind: Option<String>,
     style: Option<usize>,
     value: String,
-    formula: Option<String>,
-    shared_index: Option<usize>,
-    text_target: Option<Vec<u8>>,
+    formula: Option<FormulaXml>,
+}
+
+impl XmlCell {
+    fn push_text(&mut self, target: &[u8], text: &str) {
+        if target == b"f" {
+            if let Some(formula) = &mut self.formula {
+                formula.expression.push_str(text);
+            }
+        } else {
+            self.value.push_str(text);
+        }
+    }
 }
 
 fn flush_batch(
@@ -331,33 +318,32 @@ fn link_batch_cell(link: &str) -> BatchCellData {
 
 fn xml_batch_cell(
     cell: XmlCell,
+    sheet: &str,
     shared_strings: &[String],
     date_styles: &HashMap<usize, bool>,
     date_1904: bool,
-    shared_formulas: &mut HashMap<usize, (usize, usize, String)>,
+    shared_formulas: &mut HashMap<usize, SharedFormulaXml>,
 ) -> Result<(usize, BatchCellData), String> {
     let cached_value = cell
         .formula
         .as_ref()
         .and_then(|_| (!cell.value.is_empty()).then(|| cell.value.clone()));
     if let Some(formula) = cell.formula {
-        let formula = if formula.is_empty() {
-            let (source_row, source_column, source) = shared_formulas
-                .get(&cell.shared_index.ok_or("scan_batches: empty formula")?)
-                .ok_or("scan_batches: shared formula anchor is missing")?;
-            translate_formula(
-                source,
-                cell.row as isize - *source_row as isize,
-                cell.column as isize - *source_column as isize,
-            )?
-        } else if formula.starts_with('=') {
-            formula
+        let formula = if formula.kind == "shared" {
+            let position = (cell.row, cell.column);
+            shared_formula(shared_formulas, position, formula)
+                .and_then(|group| group.expression_at(position))
+                .map_err(|error| {
+                    format!(
+                        "scan_batches: {sheet}!{}: {error}",
+                        cell_reference(cell.row, cell.column)
+                    )
+                })?
+        } else if formula.expression.is_empty() {
+            return Err("scan_batches: empty formula".to_owned());
         } else {
-            format!("={formula}")
+            formula_expression(formula.expression)
         };
-        if let Some(index) = cell.shared_index {
-            shared_formulas.insert(index, (cell.row, cell.column, formula.clone()));
-        }
         return Ok((
             cell.column,
             BatchCellData {

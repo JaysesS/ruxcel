@@ -674,6 +674,12 @@ def test_shared_formula_with_utf8_sheet_name_reads_and_materializes() -> None:
         assert reopened.cell("B1").number == 5
 
 
+def _shared_formula_xml(xml: str, last: str) -> str:
+    return xml.replace("<f>", f'<f t="shared" ref="A1:{last}" si="0">', 1).replace(
+        "<f>0</f>", '<f t="shared" si="0"/>'
+    )
+
+
 def test_shared_formula_translates_only_relative_a1_coordinates() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -694,9 +700,7 @@ def test_shared_formula_translates_only_relative_a1_coordinates() -> None:
     data = _replace_zip_part(
         source.to_bytes(),
         "xl/worksheets/sheet2.xml",
-        lambda xml: xml.replace("<f>", '<f t="shared" ref="A1:B2" si="0">', 1).replace(
-            "<f>0</f>", '<f t="shared" si="0"/>'
-        ),
+        lambda xml: _shared_formula_xml(xml, "B2"),
     )
     config = ruxcel.BatchConfig(end_column="B", batch_size=1)
 
@@ -750,12 +754,87 @@ def _shared_formula_pair(anchor: str, follower: str) -> bytes:
     sheet = source.add_worksheet("Report")
     sheet.write("A1", formula=anchor)
     sheet.write(follower, formula="=0")
-    return _replace_sheet_xml(
-        source.to_bytes(),
-        lambda xml: xml.replace("<f>", f'<f t="shared" ref="A1:{follower}" si="0">', 1).replace(
-            "<f>0</f>", '<f t="shared" si="0"/>'
+    return _replace_sheet_xml(source.to_bytes(), lambda xml: _shared_formula_xml(xml, follower))
+
+
+def test_shared_formula_preserves_3d_sheet_names_and_defined_names() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    source.add_worksheet("Q1").write("B1", number=1)
+    source.add_worksheet("Q2").write("B1", number=2)
+    report.write("B1", number=7)
+    report.write("A1", formula=r"=SUM(Q1:Q2!B1)+\A1+B1")
+    report.write("A2", formula="=0")
+    shared = _replace_sheet_xml(source.to_bytes(), lambda xml: _shared_formula_xml(xml, "A2"))
+    data = _replace_zip_part(
+        shared,
+        "xl/workbook.xml",
+        lambda xml: xml.replace(
+            "</sheets>",
+            r'</sheets><definedNames><definedName name="\A1">'
+            "Report!$B$1</definedName></definedNames>",
         ),
     )
+    config = ruxcel.BatchConfig(end_column="A")
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    follower = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A2")
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        streamed = next(batches).rows[1][0].formula
+    with pytest.raises(ValueError, match="insert_rows"):
+        edited.worksheet("Q1").insert_rows(1)
+    edited.worksheet("Report").write("A1", number=10)
+    output = edited.to_bytes()
+
+    # Assert
+    expected = r"=SUM(Q1:Q2!B2)+\A1+B2"
+    assert follower.value == follower.formula.expression == streamed == expected
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert xml.findtext(".//{*}c[@r='A2']/{*}f") == expected[1:]
+
+
+@pytest.mark.parametrize("prefixed", [False, True], ids=["conditional-format", "prefixed"])
+def test_shared_formula_reads_only_sheet_data_cells(prefixed: bool) -> None:
+    # Arrange
+    data = _shared_formula_pair("=LOG10(C1)", "A2")
+    extension = (
+        '<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" '
+        'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
+        'xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">'
+        '<x14:conditionalFormattings><x14:conditionalFormatting>'
+        '<x14:cfRule type="expression" priority="1"><xm:f>A1&gt;0</xm:f></x14:cfRule>'
+        '<xm:sqref>A1:A2</xm:sqref></x14:conditionalFormatting>'
+        '</x14:conditionalFormattings></ext></extLst>'
+    )
+    data = _replace_sheet_xml(
+        data, lambda xml: xml.replace("</worksheet>", f"{extension}</worksheet>")
+    )
+    if prefixed:
+        data = _replace_sheet_xml(
+            data, lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode")
+        )
+    config = ruxcel.BatchConfig(end_column="A")
+
+    # Act
+    original = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+        streamed = [row[0].formula for batch in batches for row in batch.rows]
+    edited.worksheet("Report").write("A1", number=10)
+    output = edited.to_bytes()
+
+    # Assert
+    assert original.cell("A2").formula.expression == "=LOG10(C2)"
+    assert streamed == ["=LOG10(C1)", "=LOG10(C2)"]
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert xml.findtext(".//{*}c[@r='A2']/{*}f") == "LOG10(C2)"
+    assert xml.findtext(".//{*}cfRule/{*}f") == "A1>0"
 
 
 @pytest.mark.parametrize(
@@ -805,13 +884,56 @@ def test_shared_formula_rejects_shift_outside_worksheet(anchor: str, address: st
     # Arrange
     data = _shared_formula_pair(anchor, address)
     config = ruxcel.BatchConfig(end_column="B")
+    failure = rf"Report!{address}.*shared formula reference moved outside worksheet"
 
     # Act / Assert
-    with pytest.raises(OSError, match="shared formula reference moved outside worksheet"):
+    with pytest.raises(OSError, match=rf"open_read.*{failure}"):
         ruxcel.Workbook.open_read_bytes(data)
     with (
         ruxcel.scan_batches(data, sheet="Report", config=config) as batches,
-        pytest.raises(ValueError, match="shared formula reference moved outside worksheet"),
+        pytest.raises(ValueError, match=rf"scan_batches.*{failure}"),
+    ):
+        list(batches)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "address"),
+    [
+        ('si="0"/>', 'si="1"/>', "A2"),
+        (' si="0"', "", "A1"),
+        (' si="0"/>', "/>", "A2"),
+        ('si="0"/>', 'si="x"/>', "A2"),
+        ('ref="A1:A2"', 'ref="A1"', "A2"),
+        ('ref="A1:A2"', 'ref="A2"', "A1"),
+        ("B1</f>", "</f>", "A1"),
+        ('si="0"/>', 'si="0" ref="A2">B2</f>', "A2"),
+    ],
+    ids=[
+        "orphan",
+        "missing-indices",
+        "missing-follower-index",
+        "invalid-index",
+        "follower-outside-range",
+        "anchor-outside-range",
+        "empty-anchor",
+        "duplicate-anchor",
+    ],
+)
+def test_shared_formula_rejects_invalid_groups(before: str, after: str, address: str) -> None:
+    # Arrange
+    shared = _shared_formula_pair("=B1", "A2")
+    data = _replace_sheet_xml(shared, lambda xml: xml.replace(before, after))
+    config = ruxcel.BatchConfig(end_column="A")
+    failure = rf"Report!{address}.*shared"
+
+    # Act / Assert
+    with pytest.raises(OSError, match=rf"open_read.*{failure}"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match=rf"open_edit.*{failure}"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with (
+        ruxcel.scan_batches(data, sheet="Report", config=config) as batches,
+        pytest.raises(ValueError, match=rf"scan_batches.*{failure}"),
     ):
         list(batches)
 

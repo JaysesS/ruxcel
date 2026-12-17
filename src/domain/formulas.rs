@@ -347,7 +347,7 @@ fn structured_reference_end(bytes: &[u8], start: usize) -> Result<usize, DomainE
 }
 
 fn is_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.') || !byte.is_ascii()
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'\\') || !byte.is_ascii()
 }
 
 fn is_r1c1_reference(text: &str, tables: &[TableData]) -> bool {
@@ -482,7 +482,18 @@ fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&
         if length == 0 {
             return None;
         }
-        &plain[length..]
+        let tail = &plain[length..];
+        // Shared formulas can copy Q1:Q2!B1 without resolving or renaming either sheet.
+        // insert_rows still rejects 3D references.
+        if let Some(last) = tail.strip_prefix(':').filter(|_| worksheets.is_empty()) {
+            let end = last.bytes().take_while(|&byte| is_name_byte(byte)).count();
+            if end == 0 {
+                return None;
+            }
+            &last[end..]
+        } else {
+            tail
+        }
     };
     tail.strip_prefix('!')?;
     let end = formula.len() - tail.len();

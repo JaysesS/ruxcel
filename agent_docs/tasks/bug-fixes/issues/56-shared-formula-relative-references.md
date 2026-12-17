@@ -51,3 +51,30 @@ Blocked by: 30, 32
 - Тот же pytest с `-k 'shared or formula or insert_rows or template_rejects_range or template_checks_references'` — 133 passed, 1 известный отказ 40/41 в `test_worksheet_round_trips_full_direct_style_and_formula_cache` из-за Calibri вместо Arial.
 - `cargo test --manifest-path src/domain/Cargo.toml --locked --offline formulas::` — 8 passed. `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline formula` — 2 passed.
 - `cargo fmt -- --check` для обеих crates и `uv run mypy scripts/*.py` прошли. Отдельный `cargo clippy --all-targets -- -D warnings` для этих crates сообщает о прежних `type_complexity` и `useless_conversion` вне правок.
+
+### Проверка замечаний к `f19c8fc`
+
+До исправления оба пути чтения превращали `SUM(Q1:Q2!B1)+\A1+B1`
+в `SUM(Q2:Q2!B2)+\A2+B2`. Теперь сохраняются обе части 3D-имени и
+defined name `\A1`, сдвигаются только адреса `B1`. После замены anchor
+проверена запись этого выражения в XML. Для 3D-ссылок `insert_rows`
+по-прежнему завершается ValueError.
+
+Воспроизведены отказ открытия из-за `xm:f` в conditional formatting и
+пустой результат `scan_batches` на листе с префиксом пространства имён.
+Чтение выражений, cache и RowBatch теперь учитывает путь
+`worksheet/sheetData/row/c` и локальные имена элементов. После правки
+shared Formula проверена сохранность правила conditional formatting.
+
+Пустой или повторный anchor, отсутствующий либо неверный `si`, участник
+без anchor или за пределами `ref` вызывают ошибку чтения. До исправления
+вместо Formula мог возвращаться числовой cache. Оба пути чтения проверяют
+участников относительно исходного anchor и сообщают операцию, Worksheet
+и адрес при ошибке группы или выходе за границу. Пропуски в разреженных
+группах допустимы.
+
+После пересборки `-k 'shared_formula'` — 24 passed. Выборка
+`-k 'shared or formula or insert_rows or template_rejects_range or template_checks_references or scan_batches'`
+дала 148 passed и тот же известный отказ 40/41. Повторные проверки Rust
+дали 8 и 2 passed. Прошли cargo fmt для domain и adapters, Ruff для
+`tests/e2e/installed/workbook.py` и mypy для `scripts/*.py`.
