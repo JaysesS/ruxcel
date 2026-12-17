@@ -57,9 +57,10 @@
 
 - [57. Проверить границы материализации диапазонов Style при commit и сохранении](issues/57-range-style-materialization.md) — needs-info. Проверены малые книги, для больших архивов ожидается решение Q4.
 
-## Высота строк в шаблонах
+## Высота строк и числовые границы Worksheet
 
 - [58. Переносить высоту пустой строки при повторе строк Template](issues/58-repeating-row-heights.md) — ready-for-agent.
+- [59. Согласовать ошибки числовых границ Worksheet и BatchConfig](issues/59-worksheet-integer-input-errors.md) — ready-for-agent.
 
 ## Решены
 
