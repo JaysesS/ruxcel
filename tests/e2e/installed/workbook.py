@@ -8,7 +8,7 @@ from io import BytesIO
 from pathlib import Path
 from posixpath import dirname, normpath
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -1385,15 +1385,85 @@ def test_template_commits_only_the_snapshot() -> None:
 
     # Assert
     assert report.cell("A2").value == "Ada"
-    assert sheet.cell("A1").value == "{{ root.name }}"
 
     # Act / Assert
     with pytest.raises(ValueError, match="commit"):
         sheet.insert_rows(1)
+    assert sheet.cell("A1").value == "{{ root.name }}"
 
-    report.write_row("A1", ["Name"])
+    fresh = template.render({"name": "Bob"}).worksheet("Data")
+    fresh.write_row("A2", ["Total"])
     with pytest.raises(ValueError, match="commit"):
+        fresh.insert_rows(1)
+    assert fresh.cell("A1").value == "Bob"
+    assert fresh.cell("A2").value == "Total"
+
+
+@pytest.mark.parametrize("format_from", ["above", "below"])
+def test_template_styles_follow_repeated_and_inserted_rows(
+    format_from: Literal["above", "below"],
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    sheet.write_matrix(
+        "A1",
+        [
+            ["Start", 0],
+            ["{{#items}}", None],
+            ["{{ item.name }}", 1],
+            ["Fee", 2],
+            ["{{/items}}", None],
+            ["End", 3],
+        ],
+    )
+    sheet.range("B1:B6").set_style(ruxcel.Style(number_format="0.000"))
+    sheet.range("B2:B2").set_style(ruxcel.Style(number_format="0.00"))
+    sheet.range("B3:B3").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    template = ruxcel.Template.compile(source)
+    items = [{"name": "Ada"}, {"name": "Bob"}, {"name": "Cal"}]
+
+    # Act
+    result = template.render({"items": items})
+    report = result.worksheet("Data")
+    report.insert_rows(3, format_from=format_from)
+    report.write_row("B3", [7])
+    report.write("B5", number=8)
+    data = result.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Data")
+
+    # Assert
+    assert restored.cell("A9").value == "End"
+    assert restored.cell("B3").number == 7
+    assert restored.cell("B5").number == 8
+    bold_rows = {2, 5, 7}
+    if format_from == "above":
+        bold_rows.add(3)
+    for row in range(1, 10):
+        style = restored.cell(f"B{row}").style
+        assert style.number_format == "0.000"
+        assert style.font is not None and style.font.bold == (row in bold_rows)
+    assert_package_relationships(data)
+
+
+def test_template_rejects_moving_a_style_past_the_last_row() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    sheet.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    sheet.range("B1048576:B1048576").set_style(ruxcel.Style(number_format="0.000"))
+    template = ruxcel.Template.compile(source)
+    items = [{"name": "Ada"}] * 3
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="worksheet bounds"):
+        template.render({"items": [*items, {"name": "Bob"}]})
+
+    report = template.render({"items": items}).worksheet("Data")
+    with pytest.raises(ValueError, match="worksheet bounds"):
         report.insert_rows(1)
+    assert report.cell("A1").value == "Ada"
+    assert report.cell("B1048576").style.number_format == "0.000"
 
 
 def test_template_renders_scalar_placeholders() -> None:

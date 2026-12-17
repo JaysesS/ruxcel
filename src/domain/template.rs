@@ -1,3 +1,8 @@
+use crate::limits::MAX_ROWS;
+use crate::operations::BlockBounds;
+use crate::values::CellValue;
+use crate::workbook::WorkbookState;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateBlock {
     pub sheet: usize,
@@ -6,9 +11,57 @@ pub struct TemplateBlock {
     pub name: String,
 }
 
+impl TemplateBlock {
+    /// Map a style rectangle through the removed markers and repeated body.
+    pub fn repeat_bounds(
+        &self,
+        bounds: BlockBounds,
+        count: usize,
+    ) -> Result<Vec<BlockBounds>, String> {
+        if bounds.sheet != self.sheet || bounds.last_row < self.first_row {
+            return Ok(vec![bounds]);
+        }
+        let mut ranges: Vec<BlockBounds> = Vec::new();
+        let mut append = |first_row, last_row| {
+            if let Some(previous) = ranges.last_mut().filter(|b| b.last_row + 1 == first_row) {
+                previous.last_row = last_row;
+            } else {
+                ranges.push(BlockBounds {
+                    first_row,
+                    last_row,
+                    ..bounds
+                });
+            }
+        };
+        if bounds.first_row < self.first_row {
+            append(bounds.first_row, self.first_row - 1);
+        }
 
-use crate::values::CellValue;
-use crate::workbook::WorkbookState;
+        let first = bounds.first_row.max(self.first_row + 1);
+        let last = bounds.last_row.min(self.last_row - 1);
+        let body_rows = self.last_row - self.first_row - 1;
+        if first <= last && count > 0 {
+            if last - first + 1 == body_rows {
+                append(self.first_row, self.first_row + count * body_rows - 1);
+            } else {
+                for index in 0..count {
+                    let offset = index * body_rows;
+                    append(first - 1 + offset, last - 1 + offset);
+                }
+            }
+        }
+
+        if bounds.last_row > self.last_row {
+            let last = shifted_row(self, bounds.last_row, count)?;
+            if last >= MAX_ROWS {
+                return Err("Template: repeating rows exceed worksheet bounds".to_owned());
+            }
+            let first = bounds.first_row.max(self.last_row + 1);
+            append(shifted_row(self, first, count)?, last);
+        }
+        Ok(ranges)
+    }
+}
 
 pub fn find_blocks(state: &WorkbookState) -> Result<Vec<TemplateBlock>, String> {
     let mut markers = state
@@ -95,10 +148,12 @@ pub fn target_rows(
         }
         let body_rows = block.last_row - block.first_row - 1;
         return Ok((0..count)
-            .map(|index| (
-                block.first_row + index * body_rows + row - block.first_row - 1,
-                Some(index),
-            ))
+            .map(|index| {
+                (
+                    block.first_row + index * body_rows + row - block.first_row - 1,
+                    Some(index),
+                )
+            })
             .collect());
     }
     let body_rows = block.last_row - block.first_row - 1;
@@ -162,4 +217,42 @@ pub fn repeat_row_entries<T: Copy>(
         }
     }
     Ok(repeated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TemplateBlock;
+    use crate::operations::BlockBounds;
+
+    #[test]
+    fn repeating_all_styled_rows_keeps_one_rectangle() {
+        let block = TemplateBlock {
+            sheet: 0,
+            first_row: 1,
+            last_row: 4,
+            name: "items".to_owned(),
+        };
+        let style = BlockBounds {
+            sheet: 0,
+            first_row: 0,
+            first_column: 2,
+            last_row: 5,
+            last_column: 8,
+        };
+
+        assert_eq!(
+            block.repeat_bounds(style, 3).unwrap(),
+            [BlockBounds {
+                last_row: 7,
+                ..style
+            }]
+        );
+        assert_eq!(
+            block.repeat_bounds(style, 0).unwrap(),
+            [BlockBounds {
+                last_row: 1,
+                ..style
+            }]
+        );
+    }
 }

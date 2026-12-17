@@ -38,6 +38,7 @@ impl TemplateService {
         workbook: &mut OpenedWorkbook<M>,
         context: &C,
         render_formulas: bool,
+        mut repeat_styles: impl FnMut(&TemplateBlock, usize) -> Result<(), String>,
     ) -> Result<(), C::Error> {
         let mut blocks = find_blocks(&workbook.state).map_err(|error| context.error(error))?;
         let sheets = blocks
@@ -51,7 +52,7 @@ impl TemplateService {
         }
         blocks.sort_by_key(|block| (block.sheet, std::cmp::Reverse(block.first_row)));
         for block in &blocks {
-            Self::render_block(workbook, context, block)?;
+            Self::render_block(workbook, context, block, &mut repeat_styles)?;
         }
         let mut caches = Vec::new();
         for (position, value) in &mut workbook.state.values {
@@ -109,6 +110,7 @@ impl TemplateService {
         workbook: &mut OpenedWorkbook<M>,
         context: &C,
         block: &TemplateBlock,
+        repeat_styles: impl FnOnce(&TemplateBlock, usize) -> Result<(), String>,
     ) -> Result<(), C::Error> {
         let state = &workbook.state;
         let has_formula = state.values.iter().any(|(&(sheet, row, _), value)| matches!(value, CellValue::Formula(formula) if (sheet == block.sheet && row >= block.first_row) || references_rows(formula, sheet, block, &state.worksheets)))
@@ -144,6 +146,7 @@ impl TemplateService {
                 context.error("Template: repeating rows exceed worksheet bounds".to_owned())
             );
         }
+        repeat_styles(block, items.len()).map_err(|error| context.error(error))?;
         let values = std::mem::take(&mut workbook.state.values);
         for ((sheet, row, column), value) in values {
             for (target_row, item) in

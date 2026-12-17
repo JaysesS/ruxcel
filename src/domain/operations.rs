@@ -16,6 +16,21 @@ pub struct BlockBounds {
 }
 
 impl BlockBounds {
+    /// Keep a style rectangle attached to the original and inherited rows.
+    pub fn insert_rows(&mut self, sheet: usize, row: usize, count: usize, format_from: &str) {
+        if self.sheet != sheet {
+            return;
+        }
+        let inherited = format_source_row(row, format_from)
+            .is_some_and(|source| (self.first_row..=self.last_row).contains(&source));
+        if self.first_row >= row && !inherited {
+            self.first_row += count;
+        }
+        if self.last_row >= row || inherited {
+            self.last_row += count;
+        }
+    }
+
     /// Returns the intersection and the disjoint pieces of this block outside it.
     pub fn split_intersection(mut self, range: Self) -> Option<(Self, Vec<Self>)> {
         if self.sheet != range.sheet
@@ -405,6 +420,13 @@ pub fn unmerge(
     Ok(())
 }
 
+fn format_source_row(row: usize, format_from: &str) -> Option<usize> {
+    match format_from {
+        "above" => row.checked_sub(1),
+        _ => Some(row),
+    }
+}
+
 pub fn insert_rows(
     state: &mut WorkbookState,
     sheet: usize,
@@ -492,10 +514,7 @@ pub fn insert_rows(
         .copied()
         .map(shift_position)
         .collect();
-    let source_row = match format_from {
-        "above" => row.checked_sub(1),
-        _ => Some(row),
-    };
+    let source_row = format_source_row(row, format_from);
     if let Some(source_row) = source_row {
         let copied_styles = state
             .styles

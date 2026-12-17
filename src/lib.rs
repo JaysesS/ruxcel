@@ -71,6 +71,24 @@ struct OperationLog {
     style_blocks: Vec<StyleBlock>,
 }
 
+impl OperationLog {
+    fn repeat_styles(
+        &mut self,
+        block: &domain::template::TemplateBlock,
+        count: usize,
+    ) -> Result<(), String> {
+        for style in std::mem::take(&mut self.style_blocks) {
+            for bounds in block.repeat_bounds(style.bounds, count)? {
+                self.style_blocks.push(StyleBlock {
+                    bounds,
+                    operation: style.operation.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
 fn table_key(table: &TableData) -> (usize, String) {
     (table.sheet, table.name.clone())
 }
@@ -157,8 +175,8 @@ struct StyleBlock {
 
 #[derive(Clone)]
 enum StyleBlockOperation {
-    Set(Box<StyleData>),
-    Patch(Box<Style>),
+    Set(Rc<StyleData>),
+    Patch(Rc<Style>),
 }
 
 #[pyclass(skip_from_py_object)]
@@ -1295,7 +1313,8 @@ impl Template {
         render_formulas: bool,
     ) -> Self {
         let mut state = workbook.state.borrow().clone();
-        state.commit();
+        materialize_values(&mut state);
+        state.requires_commit = false;
         Self {
             state,
             render_formulas,
@@ -1303,6 +1322,7 @@ impl Template {
     }
 
     fn render(&self, context: &Bound<'_, PyDict>) -> PyResult<Workbook> {
+        let mut operation_log = self.state.operation_log.clone();
         let mut opened = OpenedWorkbook {
             state: self.state.state.clone(),
             metadata: self.state.ooxml.clone(),
@@ -1311,12 +1331,13 @@ impl Template {
             &mut opened,
             &PythonTemplateContext { context },
             self.render_formulas,
+            |block, count| operation_log.repeat_styles(block, count),
         )?;
         Ok(Workbook {
             state: Rc::new(RefCell::new(WorkbookSession {
                 state: opened.state,
                 ooxml: opened.metadata,
-                operation_log: OperationLog::default(),
+                operation_log,
             })),
         })
     }
@@ -3915,6 +3936,10 @@ fn insert_rows(
             .any(|(clear_sheet, clear_row, _)| {
                 *clear_sheet == sheet && *clear_row >= row && exceeds_bounds(*clear_row)
             })
+        || state.operation_log.style_blocks.iter().any(|style| {
+            let bounds = style.bounds;
+            bounds.sheet == sheet && bounds.last_row >= row && exceeds_bounds(bounds.last_row)
+        })
     {
         return Err(PyValueError::new_err(
             "insert_rows: insertion exceeds worksheet bounds",
@@ -3978,6 +4003,9 @@ fn insert_rows(
     let moved_tables =
         domain::operations::insert_rows(&mut state.state, sheet, row, count, format_from)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    for style in &mut state.operation_log.style_blocks {
+        style.bounds.insert_rows(sheet, row, count, format_from);
+    }
     for key in moved_tables {
         state.ooxml.tables.entry(key).or_default().dirty = true;
     }
@@ -4192,10 +4220,14 @@ fn write_batch(
 }
 
 fn materialize_write_blocks(state: &mut WorkbookSession) {
+    materialize_values(state);
+    materialize_style_blocks(state);
+}
+
+fn materialize_values(state: &mut WorkbookSession) {
     for block in std::mem::take(&mut state.operation_log.write_blocks) {
         materialize_write_block(state, block);
     }
-    materialize_style_blocks(state);
 }
 
 fn materialize_intersecting_write_blocks(
@@ -4496,7 +4528,7 @@ impl Range {
         self.state.borrow().ensure_writable()?;
         let style = style.resolve_full();
         let mut state = self.state.borrow_mut();
-        enqueue_style_block(self, &mut state, StyleBlockOperation::Set(Box::new(style)))
+        enqueue_style_block(self, &mut state, StyleBlockOperation::Set(Rc::new(style)))
     }
 
     fn set_named_style(&self, name: String) -> PyResult<()> {
@@ -4509,7 +4541,7 @@ impl Range {
             .cloned()
             .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
         let mut state = self.state.borrow_mut();
-        enqueue_style_block(self, &mut state, StyleBlockOperation::Set(Box::new(style)))
+        enqueue_style_block(self, &mut state, StyleBlockOperation::Set(Rc::new(style)))
     }
 
     fn patch_style(&self, style: &Style) -> PyResult<()> {
@@ -4521,7 +4553,7 @@ impl Range {
         enqueue_style_block(
             self,
             &mut state,
-            StyleBlockOperation::Patch(Box::new(style.clone())),
+            StyleBlockOperation::Patch(Rc::new(style.clone())),
         )
     }
 }
