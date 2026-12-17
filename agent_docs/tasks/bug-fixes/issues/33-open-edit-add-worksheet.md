@@ -109,3 +109,18 @@ cargo test --manifest-path src/adapters/Cargo.toml --locked --offline -- patches
 126 E2E и 5 Rust-тестов, rustfmt, ruff-check и `mypy scripts/*.py`.
 Отдельная проверка `workbook.py` показала те же 10 ошибок mypy, что и
 на `a497008`. Desktop Excel не проверялся.
+
+### Доработка после ревью `f0977c1`
+
+На `9255424` четыре теста воспроизвели ошибку чтения `_rels/.rels` как
+UTF-8 при добавлении листа. Проверка связей теперь распознаёт UTF-16 LE и BE
+по BOM. В обоих случаях неизменяемая часть сохраняется побайтно, а конфликт
+внутреннего Target с новым листом отклоняется. Поддержка UTF-16 ограничена
+чтением для проверки связей. В B34 для двух случаев
+`test_open_edit_add_worksheet_rejects_dangling_utf16_relationship`
+нужно заменить временный `RuntimeError` на `OSError`.
+
+После пересборки wheel повторены команды из раздела про ревью `66b3feb`.
+Прошли 130 E2E и 5 Rust-тестов, rustfmt, ruff-check и `mypy scripts/*.py`.
+Отдельная проверка `workbook.py` показала те же 10 ошибок mypy, что и на
+`9255424`. Desktop Excel не проверялся.

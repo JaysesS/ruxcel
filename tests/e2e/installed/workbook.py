@@ -799,6 +799,59 @@ def test_open_edit_add_worksheet_with_utf8_bom(part: str) -> None:
     assert reopened.worksheet("Source").cell("C1").link.url == "https://example.com/new"
 
 
+def _with_utf16_package_relationships(encoding: str, relationship: str = "") -> bytes:
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Source").write("A1", text="Original")
+    output = BytesIO()
+    with ZipFile(BytesIO(source.to_bytes())) as before, ZipFile(output, "w") as after:
+        for name in before.namelist():
+            contents = before.read(name)
+            if name == "_rels/.rels":
+                xml = contents.decode().replace("UTF-8", "UTF-16")
+                xml = xml.replace("</Relationships>", relationship + "</Relationships>")
+                contents = ("\ufeff" + xml).encode(encoding)
+            after.writestr(name, contents)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_open_edit_add_worksheet_preserves_utf16_relationships(encoding: str) -> None:
+    # Arrange
+    data = _with_utf16_package_relationships(encoding)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edited.add_worksheet("Extra").write("A1", number=2)
+    saved = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved)
+
+    # Assert
+    assert restored.worksheet("Source").cell("A1").value == "Original"
+    assert restored.worksheet("Extra").cell("A1").number == 2
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(data)) as original, ZipFile(BytesIO(saved)) as result:
+        assert result.read("_rels/.rels") == original.read("_rels/.rels")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_open_edit_add_worksheet_rejects_dangling_utf16_relationship(encoding: str) -> None:
+    # Arrange
+    missing = "xl/worksheets/sheet2.xml"
+    relationship = f'<Relationship Id="rId20" Type="urn:custom" Target="{missing}"/>'
+    data = _with_utf16_package_relationships(encoding, relationship)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    edited.add_worksheet("Extra")
+
+    # Act / Assert
+    with pytest.raises(RuntimeError) as error:
+        edited.to_bytes()
+
+    # Assert
+    assert "_rels/.rels" in str(error.value)
+    assert missing in str(error.value)
+    assert "Extra" in str(error.value)
+
+
 @pytest.mark.parametrize(
     ("source_part", "id_attribute"),
     [

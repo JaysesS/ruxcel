@@ -1,6 +1,7 @@
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::ops::{Deref, Range};
@@ -587,6 +588,27 @@ fn next_internal_relationship<'a>(
     }
 }
 
+// Decode for validation only. Unmodified .rels keep their original bytes.
+fn relationship_xml_for_check(contents: &[u8]) -> Result<Cow<'_, str>, String> {
+    let from_bytes: fn([u8; 2]) -> u16 = match contents {
+        [0xff, 0xfe, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] => u16::from_be_bytes,
+        _ => {
+            return std::str::from_utf8(contents)
+                .map(Cow::Borrowed)
+                .map_err(|error| error.to_string())
+        }
+    };
+    let pairs = contents[2..].chunks_exact(2);
+    if !pairs.remainder().is_empty() {
+        return Err("truncated UTF-16 code unit".to_owned());
+    }
+    char::decode_utf16(pairs.map(|pair| from_bytes([pair[0], pair[1]])))
+        .collect::<Result<String, _>>()
+        .map(Cow::Owned)
+        .map_err(|error| error.to_string())
+}
+
 // A reference without a ZIP entry must not silently acquire a new target.
 fn check_relationship_targets(
     source: &str,
@@ -599,8 +621,8 @@ fn check_relationship_targets(
     }
     // Targets are relative to the owning part, not its _rels directory.
     let base = part_directory(directory);
-    let xml = std::str::from_utf8(contents).map_err(|error| format!("{source}: {error}"))?;
-    let mut reader = NsReader::from_str(xml);
+    let xml = relationship_xml_for_check(contents).map_err(|error| format!("{source}: {error}"))?;
+    let mut reader = NsReader::from_str(&xml);
     while let Some(tag) = next_internal_relationship(&mut reader)? {
         if let Some(target) = event_attribute(&tag, b"Target") {
             check_part_reference(parts, source, &normalize_part(base, &target))?;
