@@ -1,7 +1,7 @@
 # 60. Исключить потерю значения при записи поверх заголовков и итогов Table
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 37, 40, 41, 47
 
 ## What to build
