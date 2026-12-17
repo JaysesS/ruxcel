@@ -1,7 +1,7 @@
 # 50. Сохранить изменённый Style при повторе строк открытой книги
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 40
 
 ## What to build
