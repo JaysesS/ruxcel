@@ -10585,12 +10585,12 @@ def _unlink_styles(data: bytes, *, keep_part: bool) -> bytes:
     return output.getvalue()
 
 
-def _set_style_indices(data: bytes, stale_index: bool) -> bytes:
+def _set_style_indices(data: bytes, index: str | None) -> bytes:
     def set_style_indices(xml: str) -> str:
         root = ElementTree.fromstring(xml)
         for cell in root.findall(".//{*}c"):
-            if stale_index:
-                cell.set("s", "1")
+            if index is not None:
+                cell.set("s", index)
             else:
                 cell.attrib.pop("s", None)
         return ElementTree.tostring(root, encoding="unicode")
@@ -10601,7 +10601,7 @@ def _set_style_indices(data: bytes, stale_index: bool) -> bytes:
 @pytest.mark.parametrize("stale_index", [False, True])
 def test_workbook_without_styles_part(stale_index: bool) -> None:
     # Arrange
-    data = _set_style_indices(_without_styles_part(), stale_index)
+    data = _set_style_indices(_without_styles_part(), "1" if stale_index else None)
     config = ruxcel.BatchConfig(start_row=2, start_column="B", end_column="B")
 
     # Act
@@ -10671,6 +10671,17 @@ def test_add_first_direct_style_without_styles_part(orphan: bool) -> None:
         assert restored.cell("C3").style.number_format == "0.000"
 
 
+def _minimal_styles_part(contents: str, index: str | None = None) -> bytes:
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Sales")
+    sheet.write("B2", number=24)
+    sheet.write("C2", number=13)
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    original = f'\ufeff<styleSheet xmlns="{ns}" xmlns:x="urn:custom" x:keep="yes"{contents}'
+    plain = _set_style_indices(workbook.to_bytes(), index)
+    return _replace_zip_part(plain, "xl/styles.xml", lambda _: original)
+
+
 @pytest.mark.parametrize("stale_index", [False, True])
 @pytest.mark.parametrize(
     "contents",
@@ -10687,15 +10698,8 @@ def test_add_first_direct_style_without_styles_part(orphan: bool) -> None:
 )
 def test_add_first_direct_style_to_minimal_styles_part(contents: str, stale_index: bool) -> None:
     # Arrange
-    workbook = ruxcel.Workbook.new()
-    sheet = workbook.add_worksheet("Sales")
-    sheet.write("B2", number=24)
-    sheet.write("C2", number=13)
-
     ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    original = f'\ufeff<styleSheet xmlns="{ns}" xmlns:x="urn:custom" x:keep="yes"{contents}'
-    plain = _set_style_indices(workbook.to_bytes(), stale_index)
-    data = _replace_zip_part(plain, "xl/styles.xml", lambda _: original)
+    data = _minimal_styles_part(contents, "1" if stale_index else None)
     edited = ruxcel.Workbook.open_edit_bytes(data)
     style = ruxcel.Style(number_format="0.0000", font=ruxcel.Font(bold=True))
 
@@ -10727,6 +10731,155 @@ def test_add_first_direct_style_to_minimal_styles_part(contents: str, stale_inde
     fonts = styles.findall("{*}fonts/{*}font")
     assert fonts[0].find("{*}b") is None
     assert fonts[int(xf.attrib["fontId"])].find("{*}b") is not None
+
+
+@pytest.mark.parametrize(
+    ("font", "fill", "border"),
+    [
+        (
+            "<b/>",
+            '<patternFill patternType="solid"><fgColor rgb="FFFF0000"/></patternFill>',
+            '<left style="thin"/>',
+        ),
+        (
+            '<vertAlign val="superscript"/>',
+            (
+                '<gradientFill><stop position="0"><color rgb="FFFF0000"/></stop>'
+                '<stop position="1"><color rgb="FF00FF00"/></stop></gradientFill>'
+            ),
+            '<vertical style="thin"/>',
+        ),
+    ],
+    ids=["direct", "other-properties"],
+)
+def test_minimal_styles_part_keeps_unused_components_out_of_default_style(
+    font: str, fill: str, border: str
+) -> None:
+    # Arrange
+    data = _minimal_styles_part(
+        f'><fonts count="1"><font>{font}</font></fonts>'
+        f'<fills count="1"><fill>{fill}</fill></fills>'
+        f'<borders count="1"><border>{border}</border></borders></styleSheet>'
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edited.worksheet("Sales").cell("B2").set_style(ruxcel.Style(number_format="0.0000"))
+    saved = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Sales")
+
+    # Assert
+    assert _number_and_format(restored.cell("B2")) == (24, "0.0000")
+    assert _number_and_format(restored.cell("C2")) == (13, "General")
+    for address in "B2", "C2":
+        style = restored.cell(address).style
+        assert style.font is not None and style.font.bold is False
+        assert style.fill is not None and style.fill.pattern is None and style.fill.color is None
+        assert style.border is not None and style.border.left is not None
+        assert style.border.left.style is None
+    styles, xf = _xml_direct_style(saved, "B2")
+    with ZipFile(BytesIO(saved)) as archive:
+        xml = archive.read("xl/styles.xml").decode()
+    assert f"<font>{font}</font>" in xml
+    assert f"<fill>{fill}</fill>" in xml
+    assert f"<border>{border}</border>" in xml
+    default = styles.findall("{*}cellXfs/{*}xf")[0]
+    for field in "fontId", "fillId", "borderId":
+        assert default.attrib[field] != "0"
+        assert xf.attrib[field] != "0"
+
+
+@pytest.mark.parametrize(
+    ("field", "index"),
+    [("numFmtId", 164), ("fontId", 1), ("fillId", 1), ("fillId", 2), ("borderId", 1)],
+)
+def test_minimal_styles_part_reserves_unbound_xf_references(field: str, index: int) -> None:
+    # Arrange
+    data = _minimal_styles_part(
+        f'><cellXfs count="1"><xf {field}="{index}"/></cellXfs></styleSheet>', index="0"
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    style = ruxcel.Style(
+        number_format="yyyy-mm-dd",
+        font=ruxcel.Font(bold=True),
+        fill=ruxcel.Fill(color=ruxcel.Color.hex("#FF0000")),
+        border=ruxcel.Border(left=ruxcel.BorderSide(style="thin")),
+    )
+
+    # Act
+    edited.worksheet("Sales").cell("B2").set_style(style)
+    saved = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Sales")
+
+    # Assert
+    neighbor = restored.cell("C2")
+    assert _number_and_format(neighbor) == (13, "General")
+    assert neighbor.style.font is not None and neighbor.style.font.bold is False
+    assert neighbor.style.fill is not None and neighbor.style.fill.pattern is None
+    assert neighbor.style.border is not None and neighbor.style.border.left is not None
+    assert neighbor.style.border.left.style is None
+    assert restored.cell("B2").style.number_format == "yyyy-mm-dd"
+    styles, original = _xml_direct_style(saved, "C2")
+    assert original is styles.findall("{*}cellXfs/{*}xf")[0]
+    assert original.attrib == {field: str(index)}
+    _, xf = _xml_direct_style(saved, "B2")
+    assert xf.attrib[field] != str(index)
+    font, fill, border = _xml_style_parts(saved, "B2")
+    assert font.find("{*}b") is not None
+    assert fill.find("{*}patternFill/{*}fgColor[@rgb='FFFF0000']") is not None
+    assert border.find("{*}left[@style='thin']") is not None
+
+
+@pytest.mark.parametrize(
+    ("index", "cell_index"),
+    [("0", " 0 "), ("1", None), ("1", " 1 ")],
+    ids=["valid", "stale-row-column", "stale-cell"],
+)
+def test_minimal_styles_part_preserves_only_bound_worksheet_styles(
+    index: str, cell_index: str | None
+) -> None:
+    # Arrange
+    data = _minimal_styles_part('><cellXfs count="1"><xf numFmtId="2"/></cellXfs></styleSheet>')
+
+    def set_style_references(xml: str) -> str:
+        root = ElementTree.fromstring(xml)
+        ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+        (rows,) = root.findall("{*}sheetData")
+        columns = ElementTree.Element(f"{ns}cols")
+        ElementTree.SubElement(columns, f"{ns}col", min="3", max="3", width="12", style=index)
+        root.insert(list(root).index(rows), columns)
+        (row,) = rows.findall("{*}row")
+        row.set("s", index)
+        row.set("customFormat", "1")
+        (cell,) = row.findall("{*}c[@r='C2']")
+        if cell_index is not None:
+            cell.set("s", cell_index)
+        return ElementTree.tostring(root, encoding="unicode")
+
+    edited = ruxcel.Workbook.open_edit_bytes(_replace_sheet_xml(data, set_style_references))
+
+    # Act
+    edited.worksheet("Sales").cell("B2").set_style(ruxcel.Style(number_format="0.0000"))
+    saved = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Sales")
+
+    # Assert
+    assert _number_and_format(restored.cell("B2")) == (24, "0.0000")
+    assert _number_and_format(restored.cell("C2")) == (13, "0.00" if index == "0" else "General")
+    with ZipFile(BytesIO(saved)) as archive:
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    (row,) = sheet.findall("{*}sheetData/{*}row")
+    (cell,) = row.findall("{*}c[@r='C2']")
+    (column,) = sheet.findall("{*}cols/{*}col")
+    assert column.get("width") == "12"
+    if index == "0":
+        assert row.get("s") == column.get("style") == cell.attrib["s"].strip() == "0"
+        assert row.get("customFormat") == "1"
+    else:
+        assert row.get("s") is None
+        assert row.get("customFormat") is None
+        assert column.get("style") is None
+        assert cell.get("s") is None
 
 
 def _assert_styles_part(archive: ZipFile) -> str:
@@ -10920,8 +11073,8 @@ def test_styles_part_accepts_effective_content_type(override: bool) -> None:
         assert archive.read("[Content_Types].xml") == original_archive.read("[Content_Types].xml")
 
 
-@pytest.mark.parametrize("override", [False, True], ids=["default", "override"])
-def test_styles_part_rejects_wrong_content_type(override: bool) -> None:
+@pytest.mark.parametrize("damage", ["default", "override", "duplicate-default", "relative"])
+def test_styles_part_rejects_wrong_content_type(damage: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Sales").write("A1", number=24)
@@ -10929,12 +11082,18 @@ def test_styles_part_rejects_wrong_content_type(override: bool) -> None:
     def damage_type(xml: str) -> str:
         root = ElementTree.fromstring(xml)
         (item,) = root.findall("{*}Override[@PartName='/xl/styles.xml']")
-        if override:
-            (default,) = root.findall("{*}Default[@Extension='xml']")
+        (default,) = root.findall("{*}Default[@Extension='xml']")
+        if damage == "override":
             default.set("ContentType", item.attrib["ContentType"])
             item.set("ContentType", item.attrib["ContentType"].replace("styles", "worksheet"))
+        elif damage == "relative":
+            item.set("PartName", "xl/styles.xml")
         else:
             root.remove(item)
+            if damage == "duplicate-default":
+                ElementTree.SubElement(
+                    root, default.tag, Extension="XML", ContentType=item.attrib["ContentType"]
+                )
         return ElementTree.tostring(root, encoding="unicode")
 
     data = _replace_zip_part(workbook.to_bytes(), "[Content_Types].xml", damage_type)

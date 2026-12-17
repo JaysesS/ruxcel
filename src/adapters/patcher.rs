@@ -259,7 +259,9 @@ pub fn patch_xlsx(
         let had_bom = contents.starts_with(UTF8_BOM);
         if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
             let mut xml = xml_for_patch(contents)?;
-            if unbound_styles {
+            // Row and column styles are not in the cell style map. Check them
+            // against the old cellXfs before assigning any new indices.
+            if unbound_styles || styles_xml.is_some() {
                 remove_unbound_style_indices(&mut xml, source_style_count)?;
             }
             let mut source_links = worksheet_hyperlink_ids(&xml)?;
@@ -1278,33 +1280,6 @@ fn default_styles_xml(strict: bool) -> String {
     )
 }
 
-// Index zero is the implicit default for cells without an explicit style.
-fn ensure_style_defaults(xml: &mut String, source: Option<&SourceXfs>) -> Result<(), String> {
-    if source.is_none_or(|xfs| !xfs.has_fonts) {
-        xml_append_to_section(xml, "fonts", style_font_xml(&default_font()))?;
-    }
-    if source.is_none_or(|xfs| !xfs.has_fills) {
-        for pattern in ["none", "gray125"] {
-            xml_append_to_section(
-                xml,
-                "fills",
-                format!(r#"<fill><patternFill patternType="{pattern}"/></fill>"#),
-            )?;
-        }
-    }
-    if source.is_none_or(|xfs| !xfs.has_borders) {
-        xml_append_to_section(xml, "borders", style_border_xml(&default_border()))?;
-    }
-    if source.is_some_and(|xfs| xfs.records.is_empty()) {
-        xml_append_to_section(
-            xml,
-            "cellXfs",
-            r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>"#.to_owned(),
-        )?;
-    }
-    Ok(())
-}
-
 pub(crate) fn patch_xlsx_styles(
     origin: &[u8],
     direct_styles: &DirectStyles,
@@ -1333,15 +1308,59 @@ pub(crate) fn patch_xlsx_styles(
             }
         }
     };
-    if metadata.is_some() {
-        ensure_style_defaults(&mut xml, source_xfs)?;
+    let mut fonts = StylePartIds::new(
+        "fonts",
+        source_xfs.map(|x| &x.fonts),
+        style_font_xml(&default_font()),
+    );
+    let mut fills = StylePartIds::new(
+        "fills",
+        source_xfs.map(|x| &x.fills),
+        style_fill_xml(&default_fill()),
+    );
+    let mut borders = StylePartIds::new(
+        "borders",
+        source_xfs.map(|x| &x.borders),
+        style_border_xml(&default_border()),
+    );
+    if metadata.is_none() {
+        // Only the writer guarantees a plain fill and border at index zero.
+        // Its first font can carry a theme color.
+        fills.values.insert(fills.default.clone(), 0);
+        borders.values.insert(borders.default.clone(), 0);
+    } else {
+        if fonts.components.count == 0 {
+            fonts.ensure_default(&mut xml)?;
+        }
+        if fills.components.count == 0 {
+            fills.ensure_default(&mut xml)?;
+            fills.id(
+                &mut xml,
+                r#"<fill><patternFill patternType="gray125"/></fill>"#.to_owned(),
+            )?;
+        }
+        if borders.components.count == 0 {
+            borders.ensure_default(&mut xml)?;
+        }
+        if source_xfs.is_some_and(|xfs| xfs.records.is_empty()) {
+            let font = fonts.ensure_default(&mut xml)?;
+            let fill = fills.ensure_default(&mut xml)?;
+            let border = borders.ensure_default(&mut xml)?;
+            xml_append_to_section(
+                &mut xml,
+                "cellXfs",
+                format!(
+                    r#"<xf numFmtId="0" fontId="{font}" fillId="{fill}" borderId="{border}"/>"#
+                ),
+            )?;
+        }
     }
     let mut formats = HashMap::new();
     let source_formats = read_number_formats(&xml)?;
-    let mut available_formats = (164..=u32::MAX).filter(|id| !source_formats.contains_key(id));
-    let mut fonts = HashMap::new();
-    let mut fills = HashMap::new();
-    let mut borders = HashMap::new();
+    let mut available_formats = (164..=u32::MAX).filter(|id| {
+        !source_formats.contains_key(id)
+            && source_xfs.is_none_or(|xfs| !xfs.referenced_formats.contains(id))
+    });
     let mut styles = HashMap::new();
     let mut positions = direct_styles.iter().collect::<Vec<_>>();
     positions.sort_by_key(|(position, _)| **position);
@@ -1384,41 +1403,19 @@ pub(crate) fn patch_xlsx_styles(
                 .insert("applyNumberFormat".to_owned(), "1".to_owned());
         }
         if source.is_none_or(|s| s.font_changed) {
-            // Font zero can carry a theme color even when direct color was reset.
-            let font = style_part_id(
-                &mut xml,
-                "fonts",
-                &mut fonts,
-                &style.font,
-                None,
-                style_font_xml,
-            )?;
+            let font = fonts.id(&mut xml, style_font_xml(&style.font))?;
             xf.attributes.insert("fontId".to_owned(), font.to_string());
             xf.attributes.insert("applyFont".to_owned(), "1".to_owned());
         }
         if source.is_none_or(|s| s.fill_changed) {
-            let fill = style_part_id(
-                &mut xml,
-                "fills",
-                &mut fills,
-                &style.fill,
-                Some(&default_fill()),
-                style_fill_xml,
-            )?;
+            let fill = fills.id(&mut xml, style_fill_xml(&style.fill))?;
             xf.attributes.insert("fillId".to_owned(), fill.to_string());
             if source.is_some() {
                 xf.attributes.insert("applyFill".to_owned(), "1".to_owned());
             }
         }
         if source.is_none_or(|s| s.border_changed) {
-            let border = style_part_id(
-                &mut xml,
-                "borders",
-                &mut borders,
-                &style.border,
-                Some(&default_border()),
-                style_border_xml,
-            )?;
+            let border = borders.id(&mut xml, style_border_xml(&style.border))?;
             xf.attributes
                 .insert("borderId".to_owned(), border.to_string());
             if source.is_some() {
@@ -1450,24 +1447,43 @@ pub(crate) fn patch_xlsx_styles(
     Ok((style_ids, Some(xml)))
 }
 
-fn style_part_id<T: std::fmt::Debug + PartialEq>(
-    xml: &mut String,
-    section: &str,
-    values: &mut HashMap<String, usize>,
-    value: &T,
-    default: Option<&T>,
-    serialize: fn(&T) -> String,
-) -> Result<usize, String> {
-    if Some(value) == default {
-        return Ok(0);
+struct StylePartIds {
+    section: &'static str,
+    components: StyleComponents,
+    default: String,
+    values: HashMap<String, usize>,
+}
+
+impl StylePartIds {
+    fn new(section: &'static str, source: Option<&StyleComponents>, default: String) -> Self {
+        Self {
+            section,
+            components: source.cloned().unwrap_or_default(),
+            default,
+            values: HashMap::new(),
+        }
     }
-    let key = format!("{value:?}");
-    if let Some(id) = values.get(&key) {
-        return Ok(*id);
+
+    fn ensure_default(&mut self, xml: &mut String) -> Result<usize, String> {
+        self.id(xml, self.default.clone())
     }
-    let id = xml_append_to_section(xml, section, serialize(value))?;
-    values.insert(key, id);
-    Ok(id)
+
+    fn id(&mut self, xml: &mut String, value: String) -> Result<usize, String> {
+        if let Some(id) = self.values.get(&value) {
+            return Ok(*id);
+        }
+        // An existing xf with a missing component reads as the default. Preserve
+        // that result only at slots we actually reach, even for very large IDs.
+        while value != self.default && self.components.unbound.contains(&self.components.count) {
+            let id = xml_append_to_section(xml, self.section, self.default.clone())?;
+            self.values.entry(self.default.clone()).or_insert(id);
+            self.components.count = id + 1;
+        }
+        let id = xml_append_to_section(xml, self.section, value.clone())?;
+        self.components.count = id + 1;
+        self.values.insert(value, id);
+        Ok(id)
+    }
 }
 
 fn style_color_xml(tag: &str, color: &Option<String>, source: &Option<SourceColor>) -> String {

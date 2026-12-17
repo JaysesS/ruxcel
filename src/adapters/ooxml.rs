@@ -2065,22 +2065,24 @@ fn validate_styles_content_type(
             b"Default" => {
                 if event_attribute(&tag, b"Extension").is_some_and(|value| {
                     extension.is_some_and(|ext| value.eq_ignore_ascii_case(ext))
-                }) {
-                    by_extension = Some(is_styles);
+                }) && by_extension.replace(is_styles).is_some()
+                {
+                    return Err("duplicate styles content type default".to_owned());
                 }
             }
             b"Override" => {
-                let part = event_attribute(&tag, b"PartName")
-                    .map(|name| normalize_part("", &name))
-                    .unwrap_or_default();
+                let name = event_attribute(&tag, b"PartName").unwrap_or_default();
+                let part = normalize_part("", &name);
+                let linked = styles_part.is_some_and(|path| path.eq_ignore_ascii_case(&part));
+                if (linked || is_styles) && !name.starts_with('/') {
+                    return Err(format!("invalid styles content type PartName: {name}"));
+                }
                 if is_styles && !package_parts.contains(&part.to_ascii_lowercase()) {
                     return Err(format!(
                         "[Content_Types].xml references missing styles part {part}"
                     ));
                 }
-                if styles_part.is_some_and(|path| path.eq_ignore_ascii_case(&part))
-                    && by_name.replace(is_styles).is_some()
-                {
+                if linked && by_name.replace(is_styles).is_some() {
                     return Err(format!("duplicate styles content type: {part}"));
                 }
             }
@@ -2218,7 +2220,7 @@ pub fn read_cell_style_ids(bytes: &[u8], parts: &[String]) -> Result<CellStyleId
                 continue;
             };
             let Some(style_id) =
-                event_attribute(&tag, b"s").and_then(|value| value.parse::<usize>().ok())
+                event_attribute(&tag, b"s").and_then(|value| value.trim().parse::<usize>().ok())
             else {
                 continue;
             };
@@ -2419,15 +2421,37 @@ pub(crate) struct SourceXf {
 }
 
 #[derive(Clone, Default)]
+pub(crate) struct StyleComponents {
+    pub count: usize,
+    pub unbound: HashSet<usize>,
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct SourceXfs {
     pub records: Vec<SourceXf>,
     pub base_count: Option<usize>,
-    pub has_fonts: bool,
-    pub has_fills: bool,
-    pub has_borders: bool,
+    pub referenced_formats: HashSet<u32>,
+    pub fonts: StyleComponents,
+    pub fills: StyleComponents,
+    pub borders: StyleComponents,
 }
 
 impl SourceXfs {
+    fn reserve_references(&mut self, xf: &StyleElement<'_>) {
+        if let Some(id) = xf.index(b"numFmtId").and_then(|id| u32::try_from(id).ok()) {
+            self.referenced_formats.insert(id);
+        }
+        for (attr, parts) in [
+            (b"fontId".as_slice(), &mut self.fonts),
+            (b"fillId", &mut self.fills),
+            (b"borderId", &mut self.borders),
+        ] {
+            if let Some(id) = xf.index(attr).filter(|id| *id >= parts.count) {
+                parts.unbound.insert(id);
+            }
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
         for xf in &self.records {
             let Some(value) = xf.attributes.get("xfId") else {
@@ -2497,22 +2521,25 @@ fn read_style_definitions(
         match section.local_name().as_ref() {
             b"fonts" => {
                 fonts = read_style_records(&mut reader, b"font", |item| read_font(item, &colors))?;
-                source.has_fonts = !fonts.is_empty();
+                source.fonts.count = fonts.len();
             }
             b"fills" => {
                 fills = read_style_records(&mut reader, b"fill", |item| read_fill(item, &colors))?;
-                source.has_fills = !fills.is_empty();
+                source.fills.count = fills.len();
             }
             b"borders" => {
                 borders =
                     read_style_records(&mut reader, b"border", |item| read_border(item, &colors))?;
-                source.has_borders = !borders.is_empty();
+                source.borders.count = borders.len();
             }
             b"cellStyleXfs" => {
-                source.base_count = Some(read_style_records(&mut reader, b"xf", |_| ())?.len());
+                let base =
+                    read_style_records(&mut reader, b"xf", |item| source.reserve_references(item))?;
+                source.base_count = Some(base.len());
             }
             b"cellXfs" => {
                 let styles = read_style_records(&mut reader, b"xf", |item| {
+                    source.reserve_references(item);
                     let id = source.records.len();
                     source.records.push(SourceXf {
                         attributes: item.attributes(),

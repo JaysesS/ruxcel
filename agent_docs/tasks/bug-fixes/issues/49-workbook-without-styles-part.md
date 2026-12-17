@@ -74,3 +74,28 @@ Override для отсутствующей части стилей отклон�
 С выборкой `-k 'styles_part or worksheet_relationship or worksheet_identity or open_edit_add_worksheet or depth_limit or load_limit or shared_strings or workbook_packages or content_type'` — 122 passed.
 Прошли Rust-тест `reads_style_parts_without_python`, cargo fmt для adapters,
 корневой Clippy и ruff-check. Диагностика mypy для workbook.py совпадает с исходной.
+
+### Сохранность исходных стилей при добавлении первого Style
+
+На `a6a3eba` новая ячейка получала чужую заливку или границу из записи 0.
+При ссылке исходного `xf` на отсутствующий `numFmtId="164"` формат даты для B2
+превращал число 13 в соседней C2 в дату. Воспроизведены и подмены шрифта,
+заливки и границы, включая присвоение соседу `gray125`.
+
+Патчер сохраняет исходные записи на своих местах. Для прямого стиля
+по умолчанию в открытой книге он добавляет собственные компоненты при первом
+использовании. Так в новый стиль не попадают свойства вне публичного Style,
+например градиент. Ссылки из `cellXfs` и `cellStyleXfs` резервируют номера
+форматов. При добавлении шрифтов, заливок и границ патчер заполняет стандартным
+значением только те незанятые позиции со старыми ссылками, до которых дошла
+запись. Перед расширением `cellXfs` проверяются индексы ячеек, строк и столбцов.
+Существующие индексы, в том числе с пробелами, сохраняются.
+
+При открытии отклоняются повторные Default для расширения styles part
+без учёта регистра и относительный PartName в Override стилей.
+
+После пересборки `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k styles_part` — 45 passed.
+С выборкой `-k 'style or source_xf or worksheet_relationship or open_edit_add_worksheet or date_1904 or workbook_packages or content_type or number_format or font or direct_alignment'` — 262 passed.
+Прошли Rust-тест `reads_style_parts_without_python`, cargo fmt для adapters,
+корневой Clippy и штатный ruff-check. Диагностика mypy для workbook.py совпадает
+с исходной.
