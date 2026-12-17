@@ -1,7 +1,7 @@
 # 35. Неуспешная запись Excel Table оставляет часть данных
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
