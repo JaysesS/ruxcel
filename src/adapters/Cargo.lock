@@ -210,6 +210,8 @@ name = "ruxcel-adapters"
 version = "0.1.0"
 dependencies = [
  "calamine",
+ "crc32fast",
+ "flate2",
  "quick-xml 0.37.5",
  "rust_xlsxwriter",
  "ruxcel-application",

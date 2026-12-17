@@ -17,6 +17,7 @@ use crate::patcher::{
 };
 
 use calamine::{DataRef, Reader, Xlsx};
+use flate2::{Decompress, FlushDecompress, Status};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader as XmlReader};
@@ -42,7 +43,7 @@ use ruxcel_domain::workbook::{
 };
 use std::io::{BufReader, Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
-use zip::{ZipArchive, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub struct OoxmlCodec;
 
@@ -1721,6 +1722,52 @@ fn xml_name(name: &[u8], expected: &[u8]) -> bool {
     name.rsplit(|byte| *byte == b':').next() == Some(expected)
 }
 
+// ZIP readers can read ahead past the final DEFLATE block. Count only the input
+// consumed by the inflater and check the CRC of the bytes it actually produced.
+fn validate_deflate(
+    compressed: &[u8],
+    expected_crc: u32,
+    remaining: u64,
+    max_ratio: u64,
+) -> Result<u64, String> {
+    let mut inflater = Decompress::new(false);
+    let mut crc = crc32fast::Hasher::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let input = inflater.total_in();
+        let output = inflater.total_out();
+        let status = inflater
+            .decompress(
+                &compressed[input as usize..],
+                &mut buffer,
+                FlushDecompress::None,
+            )
+            .map_err(|error| format!("invalid XLSX: {error}"))?;
+        let produced = (inflater.total_out() - output) as usize;
+        if inflater.total_out() > remaining {
+            return Err("XLSX exceeds uncompressed size limit".to_owned());
+        }
+        let compressed_size = if status == Status::StreamEnd {
+            inflater.total_in()
+        } else {
+            compressed.len() as u64
+        };
+        if inflater.total_out() > compressed_size.saturating_mul(max_ratio) {
+            return Err("XLSX exceeds compression ratio limit".to_owned());
+        }
+        crc.update(&buffer[..produced]);
+        if status == Status::StreamEnd {
+            if inflater.total_in() != compressed.len() as u64 || crc.finalize() != expected_crc {
+                return Err("invalid XLSX: incorrect DEFLATE size or CRC".to_owned());
+            }
+            return Ok(inflater.total_out());
+        }
+        if produced == 0 && inflater.total_in() == input {
+            return Err("invalid XLSX: incomplete DEFLATE stream".to_owned());
+        }
+    }
+}
+
 pub fn validate_load_limits(
     bytes: &[u8],
     max_compressed_bytes: u64,
@@ -1733,50 +1780,59 @@ pub fn validate_load_limits(
     }
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|error| format!("invalid XLSX: {error}"))?;
-    let mut uncompressed = 0_u64;
+    let mut remaining = max_uncompressed_bytes;
     for index in 0..archive.len() {
-        let mut file = archive
+        let file = archive
             .by_index(index)
             .map_err(|error| format!("invalid XLSX: {error}"))?;
         let part_limit = file.compressed_size().saturating_mul(max_compression_ratio);
         if file.size() > part_limit {
             return Err("XLSX exceeds compression ratio limit".to_owned());
         }
-        let previous_parts = uncompressed;
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let read = file
-                .read(&mut buffer)
-                .map_err(|error| format!("invalid XLSX: {error}"))?;
-            if read == 0 {
-                break;
-            }
-            uncompressed = uncompressed
-                .checked_add(read as u64)
-                .ok_or_else(|| "XLSX exceeds uncompressed size limit".to_owned())?;
-            if uncompressed > max_uncompressed_bytes {
-                return Err("XLSX exceeds uncompressed size limit".to_owned());
-            }
-            if uncompressed - previous_parts > part_limit {
-                return Err("XLSX exceeds compression ratio limit".to_owned());
-            }
+        let size = file.size();
+        let actual = if file.compression() == CompressionMethod::Deflated {
+            let start =
+                usize::try_from(file.data_start()).map_err(|_| "invalid XLSX: data offset")?;
+            let len =
+                usize::try_from(file.compressed_size()).map_err(|_| "invalid XLSX: part size")?;
+            let compressed = bytes
+                .get(start..)
+                .and_then(|data| data.get(..len))
+                .ok_or("invalid XLSX: truncated ZIP entry")?;
+            validate_deflate(compressed, file.crc32(), remaining, max_compression_ratio)?
+        } else {
+            std::io::copy(
+                &mut file.take(remaining.saturating_add(1)),
+                &mut std::io::sink(),
+            )
+            .map_err(|error| format!("invalid XLSX: {error}"))?
+        };
+        remaining = remaining
+            .checked_sub(actual)
+            .ok_or("XLSX exceeds uncompressed size limit")?;
+        if actual != size {
+            return Err("invalid XLSX: incorrect uncompressed size".to_owned());
         }
     }
-    let mut archive =
-        ZipArchive::new(Cursor::new(bytes)).map_err(|error| format!("invalid XLSX: {error}"))?;
-    let xml_part = |name: &str| {
-        name.rsplit_once('.').is_some_and(|(_, ext)| {
-            ext.eq_ignore_ascii_case("xml") || ext.eq_ignore_ascii_case("rels")
-        })
-    };
+    // Validate the parts used to resolve content types and relationships first.
     let mut other_parts = Vec::new();
     for index in 0..archive.len() {
         let file = archive
             .by_index(index)
             .map_err(|error| format!("invalid XLSX: {error}"))?;
-        if file.name().eq_ignore_ascii_case("_rels/.rels") {
+        let name = file.name().to_ascii_lowercase();
+        if name == "_rels/.rels" {
             validate_package_relationship_depth(file, max_xml_depth)?;
-        } else if xml_part(file.name()) {
+        } else if matches!(
+            name.as_str(),
+            "[content_types].xml"
+                | "xl/workbook.xml"
+                | "xl/theme/theme1.xml"
+                | "xl/styles.xml"
+                | "xl/sharedstrings.xml"
+        ) || (name.ends_with(".rels")
+            && part_directory(&name).rsplit('/').next() == Some("_rels"))
+        {
             validate_xml_depth(file, max_xml_depth)?;
         } else if !file.is_dir() {
             other_parts.push(file.name().to_owned());
@@ -1799,14 +1855,51 @@ pub fn validate_load_limits(
     Ok(())
 }
 
-// The reader follows these relationships even if the package mislabels the part.
+// Check the targets of known XML relationships even if their MIME type is wrong.
+fn related_xml_target(tag: &BytesStart<'_>) -> Option<String> {
+    if !matches!(
+        event_attribute(tag, b"TargetMode").as_deref(),
+        None | Some("Internal")
+    ) {
+        return None;
+    }
+    let kind = event_attribute(tag, b"Type")?;
+    let (namespace, name) = kind.trim().rsplit_once('/')?;
+    if !matches!(
+        namespace,
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships"
+    ) {
+        return None;
+    }
+    match name {
+        "worksheet"
+        | "styles"
+        | "sharedStrings"
+        | "theme"
+        | "table"
+        | "drawing"
+        | "vmlDrawing"
+        | "pivotTable"
+        | "pivotCacheDefinition"
+        | "pivotCacheRecords"
+        | "comments"
+        | "chartsheet"
+        | "externalLink"
+        | "connections"
+        | "calcChain" => event_attribute(tag, b"Target"),
+        _ => None,
+    }
+}
+
 fn related_xml_parts<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     sheets: WorkbookSheets,
 ) -> Result<HashSet<String>, String> {
     let mut parts = HashSet::new();
-    for sheet in &sheets.parts {
-        let Ok(xml) = zip_text(archive, &part_relationship_part(sheet)?) else {
+    for source in std::iter::once("xl/workbook.xml").chain(sheets.parts.iter().map(String::as_str))
+    {
+        let Ok(xml) = zip_text(archive, &part_relationship_part(source)?) else {
             continue;
         };
         let mut reader = NsReader::from_str(&xml);
@@ -1815,8 +1908,10 @@ fn related_xml_parts<R: Read + std::io::Seek>(
                 Event::Start(tag) | Event::Empty(tag)
                     if tag.local_name().as_ref() == b"Relationship" =>
                 {
-                    if let Some(target) = table_relationship_target(&tag) {
-                        parts.insert(normalize_part(part_directory(sheet), &target));
+                    if let Some(target) = related_xml_target(&tag) {
+                        parts.insert(
+                            normalize_part(part_directory(source), &target).to_ascii_lowercase(),
+                        );
                     }
                 }
                 Event::Eof => break,
@@ -1824,8 +1919,13 @@ fn related_xml_parts<R: Read + std::io::Seek>(
             }
         }
     }
-    parts.extend(sheets.parts);
-    parts.extend(sheets.styles_part);
+    parts.extend(
+        sheets
+            .parts
+            .into_iter()
+            .chain(sheets.styles_part)
+            .map(|name| name.to_ascii_lowercase()),
+    );
     Ok(parts)
 }
 
@@ -1834,7 +1934,7 @@ fn additional_xml_parts(
     mut parts: Vec<String>,
     related: &HashSet<String>,
 ) -> Result<Vec<String>, String> {
-    let mut defaults = HashSet::new();
+    let mut defaults = HashMap::new();
     let mut overrides = HashMap::new();
     let mut reader = NsReader::from_str(xml);
     loop {
@@ -1843,40 +1943,50 @@ fn additional_xml_parts(
             Event::Eof => break,
             _ => continue,
         };
-        let is_xml = event_attribute(&tag, b"ContentType").is_some_and(|mime| {
+        let (entries, key) = match tag.local_name().as_ref() {
+            b"Default" => (&mut defaults, event_attribute(&tag, b"Extension")),
+            b"Override" => (
+                &mut overrides,
+                event_attribute(&tag, b"PartName").map(|name| normalize_part("", &name)),
+            ),
+            _ => continue,
+        };
+        let Some(key) = key else { continue };
+        let is_xml = event_attribute(&tag, b"ContentType").map(|mime| {
             let mime = mime
                 .split(';')
                 .next()
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
-            mime.ends_with("+xml") || matches!(mime.as_str(), "application/xml" | "text/xml")
+            mime.ends_with("+xml")
+                || matches!(
+                    mime.as_str(),
+                    "application/xml"
+                        | "text/xml"
+                        | "application/vnd.openxmlformats-officedocument.vmldrawing"
+                )
         });
-        match tag.local_name().as_ref() {
-            b"Default" if is_xml => {
-                if let Some(ext) = event_attribute(&tag, b"Extension") {
-                    defaults.insert(ext.to_ascii_lowercase());
-                }
-            }
-            b"Override" => {
-                if let Some(name) = event_attribute(&tag, b"PartName") {
-                    overrides.insert(normalize_part("", &name).to_ascii_lowercase(), is_xml);
-                }
-            }
-            _ => {}
+        if entries.insert(key.to_ascii_lowercase(), is_xml).is_some() {
+            return Err(format!("duplicate content type: {key}"));
         }
     }
     parts.retain(|name| {
-        if related.contains(name) {
+        let name = name.to_ascii_lowercase();
+        if related.contains(&name) {
             return true;
         }
-        let name = name.to_ascii_lowercase();
-        overrides.get(&name).copied().unwrap_or_else(|| {
-            name.rsplit('/')
-                .next()
-                .and_then(|base| base.rsplit_once('.'))
-                .is_some_and(|(_, ext)| defaults.contains(ext))
-        })
+        let ext = name
+            .rsplit('/')
+            .next()
+            .and_then(|base| base.rsplit_once('.'))
+            .map(|(_, ext)| ext);
+        overrides
+            .get(&name)
+            .or_else(|| ext.and_then(|key| defaults.get(key)))
+            .copied()
+            .flatten()
+            .unwrap_or(matches!(ext, Some("xml" | "vml" | "rels")))
     });
     Ok(parts)
 }

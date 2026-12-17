@@ -11648,9 +11648,9 @@ def test_open_load_limits(
 
     # Act
     opened = open_workbook(source, ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(**limits)))
+    workbook = opened.render({}) if operation == "open_template" else opened
 
     # Assert
-    workbook = opened.render({}) if operation == "open_template" else opened
     assert workbook.worksheet("Sales").cell("B2").value == "Original"
 
     # Act / Assert
@@ -11684,6 +11684,60 @@ def test_open_load_limits_count_actual_part_bytes() -> None:
         ruxcel.Workbook.open_read_bytes(package, size)
     with pytest.raises(OSError, match="^open_read: XLSX exceeds compression ratio limit$"):
         ruxcel.Workbook.open_read_bytes(package, ratio)
+
+
+@pytest.mark.parametrize("operation", ["open_read", "open_edit", "open_template"])
+def test_load_limits_reject_inflated_compressed_size(operation: str) -> None:
+    # Arrange
+    data = bytearray(_load_limit_package(extra_byte=True))
+    with ZipFile(BytesIO(data)) as archive:
+        payload = archive.getinfo("payload.bin")
+        assert payload.file_size == 10 * payload.compress_size + 1
+    # Count one byte after the DEFLATE stream in both ZIP headers.
+    for offset in (payload.header_offset + 18, data.rindex(b"PK\x01\x02") + 20):
+        data[offset : offset + 4] = (payload.compress_size + 1).to_bytes(4, "little")
+    options = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_compression_ratio=10))
+    open_workbook = getattr(ruxcel.Workbook, f"{operation}_bytes")
+
+    # Act / Assert
+    with pytest.raises(OSError, match=rf"^{operation}: XLSX exceeds compression ratio limit$"):
+        open_workbook(bytes(data), options)
+
+
+def test_load_limits_check_deflate_crc() -> None:
+    # Arrange
+    data = bytearray(_load_limit_package())
+    with ZipFile(BytesIO(data)) as archive:
+        payload = archive.getinfo("payload.bin")
+    for offset in (payload.header_offset + 14, data.rindex(b"PK\x01\x02") + 16):
+        data[offset] ^= 1
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^open_read: invalid XLSX: .*CRC"):
+        ruxcel.Workbook.open_read_bytes(bytes(data))
+
+
+def test_load_limits_accept_deflate_with_data_descriptors() -> None:
+    # Arrange
+    class NonSeekableOutput(BytesIO):
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            raise OSError("not seekable")
+
+    output = NonSeekableOutput()
+    with ZipFile(BytesIO(_load_limit_package())) as source, ZipFile(
+        output, "w", compression=ZIP_DEFLATED
+    ) as archive:
+        for name in source.namelist():
+            archive.writestr(name, source.read(name))
+    data = output.getvalue()
+    with ZipFile(BytesIO(data)) as saved:
+        assert all(part.flag_bits & 8 for part in saved.infolist())
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(data)
+
+    # Assert
+    assert opened.worksheet("Sales").cell("B2").value == "Original"
 
 
 @pytest.mark.parametrize(
@@ -11720,6 +11774,150 @@ def test_depth_limit_follows_xml_content_type(declaration: str) -> None:
     # Act / Assert
     with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
         ruxcel.Workbook.open_read_bytes(output.getvalue(), lower)
+
+
+@pytest.mark.parametrize("operation", ["open_read", "open_edit", "open_template"])
+def test_vml_depth_limit(operation: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("A1", number=1)
+    vml = (
+        '<xml xmlns:v="urn:schemas-microsoft-com:vml">'
+        + "<v:group>" * 15
+        + "<v:shape/>"
+        + "</v:group>" * 15
+        + "</xml>"
+    )
+    declaration = (
+        '<Default Extension="vml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>'
+    )
+    data = _replace_zip_part(
+        workbook.to_bytes(),
+        "[Content_Types].xml",
+        lambda xml: xml.replace("</Types>", declaration + "</Types>"),
+    )
+    data = _replace_sheet_xml(
+        data, lambda xml: xml.replace("</worksheet>", '<legacyDrawing r:id="rId1"/></worksheet>')
+    )
+    output = BytesIO(data)
+    with ZipFile(output, "a") as archive:
+        archive.writestr("xl/drawings/vmlDrawing1.vml", vml)
+        archive.writestr(
+            _REPORT_RELS,
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Target="../drawings/vmlDrawing1.vml" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing"/>'
+            "</Relationships>",
+        )
+    open_workbook = getattr(ruxcel.Workbook, f"{operation}_bytes")
+    exact = ruxcel.OpenOptions(False, ruxcel.LoadLimits(max_xml_depth=17))
+    lower = ruxcel.OpenOptions(False, ruxcel.LoadLimits(max_xml_depth=16))
+
+    # Act
+    opened = open_workbook(output.getvalue(), exact)
+    restored = opened.render({}) if operation == "open_template" else opened
+
+    # Assert
+    assert restored.worksheet("Sales").cell("A1").number == 1
+
+    # Act / Assert
+    with pytest.raises(OSError, match=rf"^{operation}: XML exceeds nesting depth limit$"):
+        open_workbook(output.getvalue(), lower)
+
+
+def _with_binary_override(part: str, contents: bytes, relationship_type: str | None) -> bytes:
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Sales").write("A1", number=1)
+    declaration = f'<Override PartName="/{part}" ContentType="application/octet-stream"/>'
+    data = _replace_zip_part(
+        workbook.to_bytes(),
+        "[Content_Types].xml",
+        lambda xml: xml.replace("</Types>", declaration + "</Types>"),
+    )
+    if relationship_type:
+        relationship = (
+            f'<Relationship Id="rIdCustom" Target="/{part}" Type="{relationship_type}"/>'
+        )
+        data = _replace_zip_part(
+            data,
+            "xl/_rels/workbook.xml.rels",
+            lambda xml: xml.replace("</Relationships>", relationship + "</Relationships>"),
+        )
+    output = BytesIO(data)
+    with ZipFile(output, "a") as archive:
+        archive.writestr(part, contents)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("operation", ["open_read", "open_edit", "open_template"])
+@pytest.mark.parametrize("relationship", [None, "urn:custom"])
+@pytest.mark.parametrize("name", ["raw.XML", "raw.RELS", "raw.VML"])
+def test_depth_limit_ignores_binary_part_with_xml_extension(
+    operation: str, relationship: str | None, name: str
+) -> None:
+    # Arrange
+    data = _with_binary_override(name, b"\x00\xff<", relationship)
+    open_workbook = getattr(ruxcel.Workbook, f"{operation}_bytes")
+
+    # Act
+    opened = open_workbook(data)
+    restored = opened.render({}) if operation == "open_template" else opened
+
+    # Assert
+    assert restored.worksheet("Sales").cell("A1").number == 1
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [
+        (
+            '<Default Extension="dat" ContentType="application/xml"/>'
+            '<Default Extension="DAT" ContentType="application/octet-stream"/>'
+        ),
+        '<Override PartName="/CUSTOM.dat" ContentType="application/xml"/>',
+    ],
+    ids=["default", "override"],
+)
+def test_load_limits_reject_duplicate_content_types(duplicate: str) -> None:
+    # Arrange
+    data = _replace_zip_part(
+        _with_binary_override("custom.dat", b"<a/>", None),
+        "[Content_Types].xml",
+        lambda xml: xml.replace("</Types>", duplicate + "</Types>"),
+    )
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^open_read: .*duplicate content type"):
+        ruxcel.Workbook.open_read_bytes(data)
+
+
+@pytest.mark.parametrize("operation", ["open_read", "open_edit", "open_template"])
+@pytest.mark.parametrize("target", ["foo.dat", "FOO.dat"])
+def test_shared_strings_depth_limit_overrides_binary_type(operation: str, target: str) -> None:
+    # Arrange
+    data = _with_binary_override(
+        "xl/foo.dat",
+        ("<sst>" + _depth_17_extension() + "</sst>").encode(),
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings",
+    )
+    data = _replace_zip_part(
+        data, "xl/_rels/workbook.xml.rels", lambda xml: xml.replace("foo.dat", target)
+    )
+    open_workbook = getattr(ruxcel.Workbook, f"{operation}_bytes")
+    exact = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=17))
+    lower = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=16))
+
+    # Act
+    opened = open_workbook(data, exact)
+    restored = opened.render({}) if operation == "open_template" else opened
+
+    # Assert
+    assert restored.worksheet("Sales").cell("A1").number == 1
+
+    # Act / Assert
+    with pytest.raises(OSError, match=rf"^{operation}: XML exceeds nesting depth limit$"):
+        open_workbook(data, lower)
 
 
 def test_table_depth_limit_follows_relationship_despite_binary_content_type() -> None:

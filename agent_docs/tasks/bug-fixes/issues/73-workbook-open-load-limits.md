@@ -47,10 +47,24 @@ dangling relationship. Имена операций добавляют bindings. 
 обновлены контекст ошибок и документация в extension и stub. Значения по
 умолчанию и поведение `scan_batches` сохранены.
 
+При повторной проверке `747f5bd` обнаружен обратный случай. Если в обоих
+заголовках ZIP объявить сжатый размер 7 вместо 6, часть размером 61 байт
+проходила при пределе 10:1. Теперь адаптер проверяет завершение DEFLATE,
+фактически потреблённые и распакованные байты и CRC. Прямые зависимости
+`flate2` и `crc32fast` используют уже зафиксированные версии. Проверены
+обычные ZIP и архив с data descriptors.
+
+Проверка глубины охватывает VML и известные внутренние связи Workbook и
+Worksheet, включая sharedStrings с нестандартным путём и ошибочным бинарным MIME.
+Способ чтения значений sharedStrings сохранён. Для произвольных частей явно
+заданный бинарный Override имеет приоритет над Default и расширением, включая
+`raw.XML`, `raw.RELS` и `raw.VML`. Дубликаты Default и Override с разным
+регистром отклоняются. Отдельно проверены приоритеты и дубликаты типов styles.
+
 Проверки после `bash target/ruxcel-rebuild.sh` на CPython 3.14
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'load_limit or depth_limit or utf16 or invalid_integer or batch_config_scans_last_row or table_rejects_invalid_relationship or styles_part_rejects_wrong_content_type'` — 168 passed. Включены точные пределы и снижение каждого из четырёх пределов на единицу для read, edit и template из bytes и path.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'load_limit or depth_limit or utf16 or invalid_integer or batch_config_scans_last_row or table_rejects_invalid_relationship or styles_part or duplicate_default or duplicate_styles or dangling or package_relationships'` — 256 passed. Включены точные пределы и снижение каждого из четырёх пределов на единицу для read, edit и template из bytes и path.
 - `cargo test --lib --locked --offline reads_text_cell` — 1 passed.
-- `cargo test --manifest-path src/application/Cargo.toml --locked --offline workbook_service` — 3 passed.
-- `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline filesystem` — 5 passed.
+- `cargo test --manifest-path src/application/Cargo.toml --locked --offline workbook_service` — 4 passed.
+- `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline` — 21 passed.
 - Для корневого crate, application и adapters прошли `cargo fmt -- --check` и `cargo clippy --locked --offline --all-targets -- -D warnings`. Прошли `ruff-check` для установленного e2e и stub, `mypy ruxcel.pyi` и `scripts/check_api_docstrings.py`.
