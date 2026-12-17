@@ -1430,6 +1430,9 @@ fn render_template_text_with_item(
     let mut output = String::new();
     let mut remaining = text.as_str();
     while let Some(start) = remaining.find("{{") {
+        if remaining[..start].contains("}}") {
+            return Err(PyValueError::new_err("Template: malformed placeholder"));
+        }
         output.push_str(&remaining[..start]);
         let after = &remaining[start + 2..];
         let end = after

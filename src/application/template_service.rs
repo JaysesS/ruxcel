@@ -51,44 +51,40 @@ impl TemplateService {
         }
         blocks.sort_by_key(|block| (block.sheet, std::cmp::Reverse(block.first_row)));
         for block in &blocks {
-            Self::render_block(workbook, context, block, &mut repeat_styles)?;
+            Self::validate_formulas(workbook, context, block)?;
         }
         for (position, value) in &mut workbook.state.values {
-            let CellValue::Text(text) = value else {
-                continue;
-            };
-            let rendered = context.render_text(text, None)?;
-            if matches!(rendered, CellValue::Formula(_)) {
-                if let Some(cache) = context.formula_cache(text)? {
-                    workbook.state.formula_caches.insert(*position, cache);
+            let (rendered, patch_origin) = match value {
+                CellValue::Text(text) => {
+                    // Render block bodies only when their item is available.
+                    if blocks.iter().any(|block| {
+                        block.sheet == position.0
+                            && (block.first_row..=block.last_row).contains(&position.1)
+                    }) {
+                        continue;
+                    }
+                    let rendered = context.render_text(text, None)?;
+                    if matches!(rendered, CellValue::Formula(_)) {
+                        if let Some(cache) = context.formula_cache(text)? {
+                            workbook.state.formula_caches.insert(*position, cache);
+                        }
+                    }
+                    (rendered, text.contains("{{") || text.contains("}}"))
                 }
-            }
-            if workbook.metadata.has_origin() && text.contains("{{") {
+                CellValue::Formula(formula)
+                    if render_formulas && (formula.contains("{{") || formula.contains("}}")) =>
+                {
+                    (CellValue::Formula(context.render_formula(formula)?), true)
+                }
+                _ => continue,
+            };
+            if workbook.metadata.has_origin() && patch_origin {
                 workbook.metadata.insert_patch(*position, rendered.clone());
             }
             *value = rendered;
         }
-        if render_formulas {
-            let formulas = workbook
-                .state
-                .values
-                .iter()
-                .filter_map(|(position, value)| match value {
-                    CellValue::Formula(formula)
-                        if formula.contains("{{") || formula.contains("}}") =>
-                    {
-                        Some((*position, context.render_formula(formula)))
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            for (position, formula) in formulas {
-                let value = CellValue::Formula(formula?);
-                workbook.state.values.insert(position, value.clone());
-                if workbook.metadata.has_origin() {
-                    workbook.metadata.insert_patch(position, value);
-                }
-            }
+        for block in &blocks {
+            Self::render_block(workbook, context, block, &mut repeat_styles)?;
         }
         // A typed replacement or a formula placeholder can introduce a new reference.
         for block in &blocks {
@@ -139,7 +135,6 @@ impl TemplateService {
         block: &TemplateBlock,
         repeat_styles: impl FnOnce(&TemplateBlock, usize) -> Result<(), String>,
     ) -> Result<(), C::Error> {
-        Self::validate_formulas(workbook, context, block)?;
         let state = &workbook.state;
         if state.merges.iter().any(|merge| {
             merge.sheet == block.sheet

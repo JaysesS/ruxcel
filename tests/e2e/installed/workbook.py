@@ -3,7 +3,7 @@ import subprocess
 import sys
 import warnings
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from importlib.metadata import version
@@ -11,7 +11,7 @@ from io import BytesIO
 from pathlib import Path
 from posixpath import dirname, join, normpath
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 from zipfile import ZipFile
@@ -5165,14 +5165,165 @@ def _report_template(
     return ruxcel.Template.compile(source, render_formulas=render_formulas)
 
 
+@pytest.fixture(params=[None, "NA", "NaT"])
+def missing_scalar(request: pytest.FixtureRequest) -> Hashable | None:
+    if request.param is None:
+        return None
+    sentinel: Hashable = getattr(pytest.importorskip("pandas"), request.param)
+    return sentinel
+
+
+class _TemplateCell(NamedTuple):
+    kind: ruxcel.CellType
+    value: str
+    number_format: str | None = "General"
+    bold: bool | None = False
+    expression: str | None = None
+    cache: str | float | bool | ruxcel.ExcelError | None = None
+
+
+def _report_round_trip(
+    rendered: ruxcel.Workbook,
+    *addresses: str,
+) -> tuple[bytes, tuple[dict[str, _TemplateCell], ...]]:
+    def snapshot(report: ruxcel.Worksheet) -> dict[str, _TemplateCell]:
+        cells = {}
+        for address in addresses:
+            cell = report.cell(address)
+            style = cell.style
+            formula = cell.formula if cell.type is ruxcel.CellType.FORMULA else None
+            cells[address] = _TemplateCell(
+                cell.type,
+                cell.value,
+                style.number_format,
+                style.font.bold if style.font is not None else None,
+                formula.expression if formula is not None else None,
+                formula.cached_value if formula is not None else None,
+            )
+        return cells
+
+    pending = snapshot(rendered.worksheet("Report"))
+    rendered.commit()
+    committed = snapshot(rendered.worksheet("Report"))
+    data = rendered.to_bytes()
+    restored = snapshot(ruxcel.Workbook.open_read_bytes(data).worksheet("Report"))
+    return data, (pending, committed, restored)
+
+
+def _xml_report_text(data: bytes) -> dict[str, str | None]:
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        strings = ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
+    text = {}
+    for cell in xml.findall(".//{*}c"):
+        if cell.get("t") == "s":
+            text[cell.attrib["r"]] = strings[int(cell.findtext("{*}v", ""))].findtext("{*}t")
+        elif cell.get("t") == "inlineStr":
+            text[cell.attrib["r"]] = cell.findtext("{*}is/{*}t")
+    return text
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
-@pytest.mark.parametrize("sentinel", [None, "NA", "NaT"])
-def test_template_missing_scalar_preserves_blank_and_formula_style(
+def test_template_rejects_unescaped_closing_braces_between_placeholders(
     opened: bool,
-    sentinel: str | None,
+    missing_scalar: Hashable | None,
 ) -> None:
     # Arrange
-    missing = None if sentinel is None else getattr(pytest.importorskip("pandas"), sentinel)
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("A1", text="{{ root.x }} and }} {{ root.y }}")
+    malformed = _report_template(source, opened)
+    sheet.write("A1", text="{{ root.x }} and }}}} {{ root.y }}")
+    sheet.write("B1", text="a}}}}b")
+    escaped = _report_template(source, opened)
+    context = {"x": missing_scalar, "y": 7}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="malformed placeholder"):
+        malformed.render(context)
+
+    # Act
+    data, stages = _report_round_trip(escaped.render(context), "A1", "B1")
+
+    # Assert
+    for cells in stages:
+        assert cells["A1"] == _TemplateCell(ruxcel.CellType.TEXT, " and }} 7")
+        assert cells["B1"] == _TemplateCell(ruxcel.CellType.TEXT, "a}}b")
+    assert_package_relationships(data)
+    assert _xml_report_text(data) == {"A1": " and }} 7", "B1": "a}}b"}
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_template_repeating_rows_keep_literal_placeholder_text(
+    opened: bool,
+    missing_scalar: Hashable | None,
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    style = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
+    sheet.write("A1", text="{{#rows}}")
+    sheet.write("A2", text="{{ item.x }}{{ item.y }}", style=style)
+    sheet.write("B2", text="{{ item.y }}")
+    sheet.write("A3", text="{{/rows}}")
+    sheet.write("A4", text="{{ root.n }}")
+    template = _report_template(source, opened)
+    rows = [{"x": missing_scalar, "y": "{{ root.n }}"}, {"x": "item ", "y": "{{ root.n }}"}]
+
+    # Act
+    rendered = template.render({"rows": rows, "n": 7})
+    data, stages = _report_round_trip(rendered, "A1", "B1", "A2", "B2", "A3")
+
+    # Assert
+    for cells in stages:
+        assert cells["A1"] == _TemplateCell(ruxcel.CellType.TEXT, "{{ root.n }}", "0.000", True)
+        assert cells["A2"] == _TemplateCell(
+            ruxcel.CellType.TEXT, "item {{ root.n }}", "0.000", True
+        )
+        assert cells["B1"] == cells["B2"] == _TemplateCell(ruxcel.CellType.TEXT, "{{ root.n }}")
+        assert cells["A3"] == _TemplateCell(ruxcel.CellType.NUMBER, "7")
+    assert_package_relationships(data)
+    assert _xml_report_text(data) == {
+        "A1": "{{ root.n }}",
+        "A2": "item {{ root.n }}",
+        "B1": "{{ root.n }}",
+        "B2": "{{ root.n }}",
+    }
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_template_renders_only_original_formula_placeholders(opened: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("A1", text="{{ root.total }}")
+    sheet.write("B1", formula="=LEN({{ root.n }})")
+    template = _report_template(source, opened, render_formulas=True)
+    total = ruxcel.Formula('=LEN("{{ root.n }}")', 12)
+
+    # Act
+    rendered = template.render({"total": total, "n": None})
+    data, stages = _report_round_trip(rendered, "A1", "B1")
+
+    # Assert
+    for cells in stages:
+        assert cells["A1"].expression == '=LEN("{{ root.n }}")'
+        assert cells["A1"].cache == 12
+        assert cells["B1"].expression == '=LEN("")'
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert xml.findtext(".//{*}c[@r='A1']/{*}f") == 'LEN("{{ root.n }}")'
+    assert xml.findtext(".//{*}c[@r='A1']/{*}v") == "12"
+    assert xml.findtext(".//{*}c[@r='B1']/{*}f") == 'LEN("")'
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_template_missing_scalar_preserves_blank_and_formula_style(
+    opened: bool,
+    missing_scalar: Hashable | None,
+) -> None:
+    # Arrange
     source = ruxcel.Workbook.new()
     sheet = source.add_worksheet("Report")
     style = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
@@ -5181,23 +5332,16 @@ def test_template_missing_scalar_preserves_blank_and_formula_style(
     template = _report_template(source, opened, render_formulas=True)
 
     # Act
-    rendered = template.render({"value": missing})
-    report = rendered.worksheet("Report")
-    pending = report.cell("A1"), report.cell("B1")
-    rendered.commit()
-    committed = report.cell("A1"), report.cell("B1")
-    data = rendered.to_bytes()
-    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    rendered = template.render({"value": missing_scalar})
+    data, stages = _report_round_trip(rendered, "A1", "B1")
     dated = template.render({"value": date(2024, 1, 2)}).worksheet("Report")
 
     # Assert
-    for blank, formula in pending, committed, (restored.cell("A1"), restored.cell("B1")):
-        assert blank.type is ruxcel.CellType.EMPTY
-        assert blank.value == ""
-        assert formula.formula.expression == '=LEN("")'
-        for cell in blank, formula:
-            assert cell.style.number_format == "0.000"
-            assert cell.style.font is not None and cell.style.font.bold is True
+    for cells in stages:
+        assert cells["A1"] == _TemplateCell(ruxcel.CellType.EMPTY, "", "0.000", True)
+        assert cells["B1"] == _TemplateCell(
+            ruxcel.CellType.FORMULA, '=LEN("")', "0.000", True, '=LEN("")'
+        )
     assert dated.cell("A1").date == date(2024, 1, 2)
     assert dated.cell("B1").formula.expression == '=LEN("2024-01-02")'
     assert sheet.cell("A1").value == "{{ root.value }}"
@@ -5213,10 +5357,11 @@ def test_template_missing_scalar_preserves_blank_and_formula_style(
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
-@pytest.mark.parametrize("sentinel", [None, "NA", "NaT"])
-def test_template_missing_scalar_in_repeating_rows(opened: bool, sentinel: str | None) -> None:
+def test_template_missing_scalar_in_repeating_rows(
+    opened: bool,
+    missing_scalar: Hashable | None,
+) -> None:
     # Arrange
-    missing = None if sentinel is None else getattr(pytest.importorskip("pandas"), sentinel)
     source = ruxcel.Workbook.new()
     sheet = source.add_worksheet("Report")
     style = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
@@ -5225,44 +5370,32 @@ def test_template_missing_scalar_in_repeating_rows(opened: bool, sentinel: str |
     sheet.write("B2", text="[{{ item.value }}]", style=style)
     sheet.write("A3", text="{{/rows}}")
     template = _report_template(source, opened)
+    rows = [{"value": missing_scalar}, {"value": "<NA>"}, {"value": "NaT"}]
 
     # Act
-    rendered = template.render({"rows": [{"value": missing}, {"value": "<NA>"}, {"value": "NaT"}]})
-    report = rendered.worksheet("Report")
-    data = rendered.to_bytes()
-    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    rendered = template.render({"rows": rows})
+    data, stages = _report_round_trip(rendered, "A1", "B1", "A2", "B2", "A3", "B3")
 
     # Assert
-    for current in report, restored:
-        assert current.cell("A1").type is ruxcel.CellType.EMPTY
-        assert current.cell("B1").value == "[]"
-        assert current.cell("B1").style.number_format == "0.000"
-        font = current.cell("B1").style.font
-        assert font is not None and font.bold is True
-        assert current.cell("A2").value == "<NA>"
-        assert current.cell("B2").value == "[<NA>]"
-        assert current.cell("A3").value == "NaT"
-        assert current.cell("B3").value == "[NaT]"
+    expected = {"B1": "[]", "A2": "<NA>", "B2": "[<NA>]", "A3": "NaT", "B3": "[NaT]"}
+    for cells in stages:
+        assert cells["A1"] == _TemplateCell(ruxcel.CellType.EMPTY, "", "0.000", True)
+        for address, text in expected.items():
+            assert cells[address] == _TemplateCell(ruxcel.CellType.TEXT, text, "0.000", True)
     assert_package_relationships(data)
-    cells = _xml_values_formats_and_bold(data)
-    assert cells["A1"] == (None, "0.000", True)
-    assert cells["B1"][1:] == ("0.000", True)
-    with ZipFile(BytesIO(data)) as archive:
-        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-        cell = xml.find(".//{*}c[@r='B1']")
-        assert cell is not None
-        if cell.get("t") == "s":
-            strings = ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
-            assert strings[int(cell.findtext("{*}v", ""))].findtext("{*}t") == "[]"
-        else:
-            assert cell.findtext("{*}is/{*}t") == "[]"
+    assert _xml_report_text(data) == expected
+    styles = _xml_values_formats_and_bold(data)
+    assert styles["A1"] == (None, "0.000", True)
+    for address in expected:
+        assert styles[address][1:] == ("0.000", True)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
-@pytest.mark.parametrize("sentinel", [None, "NA", "NaT"])
-def test_template_interpolates_multiple_scalars(opened: bool, sentinel: str | None) -> None:
+def test_template_interpolates_multiple_scalars(
+    opened: bool,
+    missing_scalar: Hashable | None,
+) -> None:
     # Arrange
-    missing = None if sentinel is None else getattr(pytest.importorskip("pandas"), sentinel)
     source = ruxcel.Workbook.new()
     sheet = source.add_worksheet("Report")
     sheet.write("A1", text="{{ root.x }} and {{ root.y }}")
@@ -5273,28 +5406,38 @@ def test_template_interpolates_multiple_scalars(opened: bool, sentinel: str | No
 
     # Act / Assert
     with pytest.raises(ValueError, match="missing path"):
-        template.render({"x": missing, "total": total})
+        template.render({"x": missing_scalar, "total": total})
 
     # Act
-    leading = template.render({"x": missing, "y": 7, "total": total})
-    trailing = template.render({"x": 7, "y": missing, "total": total})
-    complete = template.render({"x": date(2024, 1, 2), "y": True, "total": total})
+    addresses = ("A1", "A2", "A3")
+    leading = _report_round_trip(
+        template.render({"x": missing_scalar, "y": 7, "total": total}), *addresses
+    )
+    trailing = _report_round_trip(
+        template.render({"x": 7, "y": missing_scalar, "total": total}), *addresses
+    )
+    complete = _report_round_trip(
+        template.render({"x": date(2024, 1, 2), "y": True, "total": total}), *addresses
+    )
 
     # Assert
-    for rendered, separated, adjacent in (
+    for (data, stages), separated, adjacent in (
         (leading, " and 7", "7"),
         (trailing, "7 and ", "7"),
         (complete, "2024-01-02 and TRUE", "2024-01-02TRUE"),
     ):
-        data = rendered.to_bytes()
+        for cells in stages:
+            assert cells["A1"] == _TemplateCell(ruxcel.CellType.TEXT, separated)
+            assert cells["A2"] == _TemplateCell(ruxcel.CellType.TEXT, adjacent)
+            assert cells["A3"] == _TemplateCell(
+                ruxcel.CellType.FORMULA, "=3+4", expression="=3+4", cache=7
+            )
         assert_package_relationships(data)
-        for book in rendered, ruxcel.Workbook.open_read_bytes(data):
-            report = book.worksheet("Report")
-            assert report.cell("A1").value == separated
-            assert report.cell("A2").type is ruxcel.CellType.TEXT
-            assert report.cell("A2").value == adjacent
-            assert report.cell("A3").formula.expression == "=3+4"
-            assert report.cell("A3").formula.cached_value == 7
+        assert _xml_report_text(data) == {"A1": separated, "A2": adjacent}
+        with ZipFile(BytesIO(data)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert xml.findtext(".//{*}c[@r='A3']/{*}f") == "3+4"
+        assert xml.findtext(".//{*}c[@r='A3']/{*}v") == "7"
 
 
 def test_template_opens_from_bytes_and_renders_formula_placeholders() -> None:
