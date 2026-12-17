@@ -4059,8 +4059,11 @@ def test_open_edit_clear_then_write_on_empty_sheet(prefixed: bool) -> None:
     assert cell.findtext("m:is/m:t", namespaces=namespaces) == "replacement"
 
 
-@pytest.mark.parametrize("prefixed", [False, True], ids=["default", "prefixed"])
-def test_open_edit_clear_removes_only_source_hyperlink_relationships(prefixed: bool) -> None:
+@pytest.mark.parametrize(
+    "variant",
+    ["default", "prefixed-sheet", "paired", "single-quotes", "prefixed-rels", "large-id"],
+)
+def test_open_edit_clear_removes_only_source_hyperlink_relationships(variant: str) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     report = source.add_worksheet("Report")
@@ -4068,21 +4071,31 @@ def test_open_edit_clear_removes_only_source_hyperlink_relationships(prefixed: b
     report.write("A1", link="https://old.example.com")
     source.add_worksheet("Other").write("A1", link="https://other.example.com")
     part = "xl/worksheets/_rels/sheet1.xml.rels"
+    image_id = "rId18446744073709551615" if variant == "large-id" else "image"
     image = (
-        '<Relationship Id="rId9" Target="https://example.com/image.png" TargetMode="External" '
+        f'<Relationship Id="{image_id}" Target="https://example.com/image.png" '
+        'TargetMode="External" '
         'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"/>'
     )
-    data = _replace_zip_part(
-        source.to_bytes(),
-        part,
-        lambda xml: xml.replace("</Relationships>", f"{image}</Relationships>"),
-    )
-    if prefixed:
+
+    def vary_relationships(xml: str) -> str:
+        if variant == "paired":
+            xml = xml.replace("/>", "></Relationship>")
+        elif variant == "single-quotes":
+            xml = xml.replace('Id="rId1"', "Id='rId1'")
+        xml = xml.replace("</Relationships>", f"{image}</Relationships>")
+        if variant == "prefixed-rels":
+            return _prefixed_sheet(xml)
+        return xml
+
+    data = _replace_zip_part(source.to_bytes(), part, vary_relationships)
+    if variant == "prefixed-sheet":
         data = _replace_sheet_xml(data, _prefixed_sheet)
     edited = ruxcel.Workbook.open_edit_bytes(data)
     sheet = edited.worksheet("Report")
 
     # Act
+    initial = sheet.cell("A1").link.url
     sheet.clear()
     sheet.write("B1", number=1)
     cleared = edited.to_bytes()
@@ -4090,14 +4103,17 @@ def test_open_edit_clear_removes_only_source_hyperlink_relationships(prefixed: b
     replaced = edited.to_bytes()
 
     # Assert
+    assert initial == "https://old.example.com"
     for output, new_link in ((cleared, False), (replaced, True)):
         assert_package_relationships(output)
         with ZipFile(BytesIO(output)) as archive:
             xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
             relationships = ElementTree.fromstring(archive.read(part))
         assert xml.find("{*}cols") is None
+        package = "http://schemas.openxmlformats.org/package/2006/relationships"
+        assert all(item.tag == f"{{{package}}}Relationship" for item in relationships)
         targets = {item.attrib["Id"]: item.attrib["Target"] for item in relationships}
-        assert targets.pop("rId9") == "https://example.com/image.png"
+        assert targets.pop(image_id) == "https://example.com/image.png"
         book = ruxcel.Workbook.open_read_bytes(output)
         assert book.worksheet("Report").cell("A1").type is ruxcel.CellType.EMPTY
         assert book.worksheet("Report").cell("B1").number == 1
@@ -4151,6 +4167,47 @@ def test_open_edit_writes_column_width_on_prefixed_sheet(clear: bool) -> None:
     )
     assert cols[-1].tag == f"{main}col"
     assert float(cols[-1].attrib["width"]) == 12
+
+
+@pytest.mark.parametrize("last", [1, 4], ids=["adjacent", "inside-span"])
+def test_open_edit_width_preserves_hidden_and_styled_columns(last: int) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    source.add_worksheet("Other").write("A1", number=7, style=ruxcel.Style(number_format="0.000"))
+    columns = f'<cols><col min="1" max="{last}" width="20" hidden="1" style="1"/></cols>'
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: _prefixed_sheet(xml.replace("<sheetData/>", f"{columns}<sheetData/>")),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = edited.worksheet("Report")
+
+    # Act
+    sheet.set_column_width("B", 12)
+    sheet.write("B1", number=42)
+    output = edited.to_bytes()
+    report = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(output)
+    assert report.cell("B1").number == 42
+    assert report.column_width("A") == 20
+    assert report.column_width("B") == 12
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    cols = xml.findall(f"{main}cols/{main}col")
+    spans = [(col.get("min"), col.get("max")) for col in cols]
+    expected = [("1", "1"), ("2", "2")]
+    if last == 4:
+        expected.append(("3", "4"))
+    assert spans == expected
+    for col in cols:
+        original = int(col.attrib["min"]) <= last
+        assert col.get("hidden") == ("1" if original else None)
+        assert col.get("style") == ("1" if original else None)
+        assert col.get("width") == ("12" if col.get("min") == "2" else "20")
 
 
 @pytest.mark.parametrize("self_closing", [True, False], ids=["self-closing", "paired"])

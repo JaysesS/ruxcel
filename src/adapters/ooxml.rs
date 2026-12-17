@@ -262,11 +262,19 @@ pub fn replace_xml_attribute(tag: &str, name: &str, value: &str) -> String {
 }
 
 pub fn relationship_target(xml: &str, id: &str) -> Option<String> {
-    xml.split("<Relationship ").find_map(|tag| {
-        (xml_attribute(tag, "Id").as_deref() == Some(id))
-            .then(|| xml_attribute(tag, "Target"))
-            .flatten()
-    })
+    let mut reader = NsReader::from_str(xml);
+    loop {
+        match next_relationship_tag(&mut reader).ok()?.1 {
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"Relationship"
+                    && event_attribute(&tag, b"Id").as_deref() == Some(id) =>
+            {
+                return event_attribute(&tag, b"Target");
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
 }
 
 pub fn xml_attribute(tag: &str, name: &str) -> Option<String> {
@@ -637,28 +645,69 @@ pub fn read_links(bytes: &[u8], sheet_part: &str) -> Result<Vec<(usize, usize, S
         })
         .unwrap_or_default();
     let mut links = Vec::new();
-    let mut remaining = xml.as_str();
-    while let Some(start) = remaining.find("<hyperlink ") {
-        remaining = &remaining[start..];
-        let Some(end) = remaining.find('>') else {
-            break;
+    let mut reader = NsReader::from_str(&xml);
+    while let Some((tag, id)) = next_worksheet_hyperlink(&mut reader)? {
+        let Some(reference) = event_attribute(&tag, b"ref") else {
+            continue;
         };
-        let tag = &remaining[..=end];
-        if let Some(reference) = xml_attribute(tag, "ref") {
-            let target = xml_attribute(tag, "location").or_else(|| {
-                xml_attribute(tag, "r:id").and_then(|id| relationship_target(&relationships, &id))
-            });
-            if let Some(target) = target {
-                if let Ok((row, column)) = ruxcel_domain::limits::cell_position(
-                    reference.split(':').next().unwrap_or_default(),
-                ) {
-                    links.push((row, column, target));
-                }
+        let target = event_attribute(&tag, b"location")
+            .or_else(|| relationship_target(&relationships, id.as_deref()?));
+        if let Some(target) = target {
+            if let Ok((row, column)) =
+                cell_position(reference.split(':').next().unwrap_or_default())
+            {
+                links.push((row, column, target));
             }
         }
-        remaining = &remaining[end + 1..];
     }
     Ok(links)
+}
+
+pub(crate) fn next_worksheet_hyperlink<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+) -> Result<Option<(BytesStart<'a>, Option<String>)>, String> {
+    loop {
+        let (_, event) = next_spreadsheet_tag(reader, |name| {
+            matches!(name, b"worksheet" | b"hyperlinks" | b"hyperlink")
+        })?;
+        let tag = match event {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"hyperlink" => {
+                tag
+            }
+            Event::Eof => return Ok(None),
+            _ => continue,
+        };
+        let mut id = None;
+        for attribute in tag.attributes() {
+            let attribute = attribute.map_err(|error| error.to_string())?;
+            let (namespace, name) = reader.resolve_attribute(attribute.key);
+            let relationship = match namespace {
+                ResolveResult::Bound(uri) => matches!(
+                    uri.as_ref(),
+                    b"http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                        | b"http://purl.oclc.org/ooxml/officeDocument/relationships"
+                ),
+                ResolveResult::Unknown(_) => attribute.key.as_ref() == b"r:id",
+                ResolveResult::Unbound => false,
+            };
+            if name.as_ref() == b"id" && relationship {
+                id = Some(
+                    attribute
+                        .decode_and_unescape_value(reader.decoder())
+                        .map_err(|error| error.to_string())?
+                        .into_owned(),
+                );
+                break;
+            }
+        }
+        return Ok(Some((tag, id)));
+    }
+}
+
+pub(crate) fn column_span(tag: &BytesStart<'_>) -> Option<(usize, usize)> {
+    let min = event_attribute(tag, b"min")?.parse::<usize>().ok()?;
+    let max = event_attribute(tag, b"max")?.parse::<usize>().ok()?;
+    (min > 0 && min <= max && max <= ruxcel_domain::limits::MAX_COLUMNS).then_some((min, max))
 }
 
 pub(crate) fn parse_column_widths(xml: &str) -> Vec<(usize, f64)> {
@@ -676,16 +725,12 @@ pub(crate) fn parse_column_widths(xml: &str) -> Vec<(usize, f64)> {
             Event::Eof => break,
             _ => continue,
         };
-        let (Some(min), Some(max), Some(width)) = (
-            event_attribute(&tag, b"min").and_then(|value| value.parse::<usize>().ok()),
-            event_attribute(&tag, b"max").and_then(|value| value.parse::<usize>().ok()),
+        let (Some((min, max)), Some(width)) = (
+            column_span(&tag),
             event_attribute(&tag, b"width").and_then(|value| value.parse::<f64>().ok()),
         ) else {
             continue;
         };
-        if min == 0 || max > ruxcel_domain::limits::MAX_COLUMNS {
-            continue;
-        }
         columns.extend((min..=max).map(|column| (column - 1, width)));
     }
     columns
@@ -840,21 +885,42 @@ pub(crate) fn next_spreadsheet_tag<'a>(
     reader: &mut NsReader<&'a [u8]>,
     include: impl Fn(&[u8]) -> bool,
 ) -> Result<(usize, Event<'a>), String> {
+    next_xml_tag(
+        reader,
+        &[
+            b"http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+            b"http://purl.oclc.org/ooxml/spreadsheetml/main",
+        ],
+        include,
+    )
+}
+
+pub(crate) fn next_relationship_tag<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+) -> Result<(usize, Event<'a>), String> {
+    next_xml_tag(
+        reader,
+        &[b"http://schemas.openxmlformats.org/package/2006/relationships"],
+        |name| matches!(name, b"Relationships" | b"Relationship"),
+    )
+}
+
+fn next_xml_tag<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+    namespaces: &[&[u8]],
+    include: impl Fn(&[u8]) -> bool,
+) -> Result<(usize, Event<'a>), String> {
     loop {
         let start = reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|error| error.to_string())?;
         match &event {
             Event::Start(tag) | Event::Empty(tag) => {
-                let spreadsheet = match reader.resolve_element(tag.name()).0 {
-                    ResolveResult::Bound(uri) => matches!(
-                        uri.as_ref(),
-                        b"http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-                            | b"http://purl.oclc.org/ooxml/spreadsheetml/main"
-                    ),
+                let matches_namespace = match reader.resolve_element(tag.name()).0 {
+                    ResolveResult::Bound(uri) => namespaces.contains(&uri.as_ref()),
                     ResolveResult::Unbound => true,
                     ResolveResult::Unknown(_) => false,
                 };
-                if spreadsheet && include(tag.local_name().as_ref()) {
+                if matches_namespace && include(tag.local_name().as_ref()) {
                     return Ok((start, event));
                 }
                 if matches!(event, Event::Start(_)) {

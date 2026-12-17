@@ -323,12 +323,15 @@ pub fn patch_xlsx(
                 };
                 if state.ooxml.clear_sheets.contains(&worksheet) {
                     let sheet = zip_text(&mut archive, &sheet_parts[worksheet])?;
-                    remove_relationship_ids(&mut relationships, &worksheet_hyperlink_ids(&sheet)?)?;
-                    remove_table_relationships(&mut relationships)?;
-                    remove_pivot_relationships(&mut relationships)?;
+                    let mut reader = NsReader::from_str(&sheet);
+                    let mut links = HashSet::new();
+                    while let Some((_, id)) = next_worksheet_hyperlink(&mut reader)? {
+                        links.extend(id);
+                    }
+                    remove_worksheet_relationships(&mut relationships, &links, true)?;
                 }
                 if let Some(ids) = deleted_table_relationships.get(&worksheet) {
-                    remove_relationship_ids(&mut relationships, ids)?;
+                    remove_worksheet_relationships(&mut relationships, ids, false)?;
                 }
                 add_table_relationships(
                     &mut relationships,
@@ -579,13 +582,7 @@ fn new_table_parts(
             )
             .unwrap_or_default(),
         };
-        let next = relationships
-            .split("<Relationship ")
-            .filter_map(|relationship| xml_attribute(relationship, "Id"))
-            .filter_map(|id| id.strip_prefix("rId")?.parse::<usize>().ok())
-            .max()
-            .unwrap_or(0);
-        relationship_ids.insert(sheet, next);
+        relationship_ids.insert(sheet, available_relationship_ids(&relationships)?);
     }
     let mut table_ids = names
         .iter()
@@ -619,13 +616,13 @@ fn new_table_parts(
         table_ids.insert(id);
         let relationship_id = relationship_ids
             .get_mut(&table.sheet)
+            .and_then(Iterator::next)
             .ok_or_else(|| "invalid table worksheet".to_owned())?;
-        *relationship_id += 1;
         parts.push(TablePart {
             table: table.clone(),
             target: relative_part(&sheet_parts[table.sheet], &part)?,
             part,
-            relationship_id: format!("rId{relationship_id}"),
+            relationship_id,
             id,
         });
         number += 1;
@@ -704,84 +701,69 @@ fn add_table_relationships<'a>(
     xml: &mut String,
     parts: impl Iterator<Item = &'a TablePart>,
 ) -> Result<(), String> {
-    let end = xml
-        .rfind("</Relationships>")
-        .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
     for part in parts {
-        xml.insert_str(
-            end,
+        append_relationship(
+            xml,
             &format!(
-                "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/table\" Target=\"{}\"/>",
+                r#"Id="{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="{}""#,
                 part.relationship_id, part.target
             ),
-        );
+        )?;
     }
     Ok(())
 }
 
-fn remove_table_relationships(xml: &mut String) -> Result<(), String> {
-    let mut cursor = 0;
-    while let Some(offset) = xml[cursor..].find("<Relationship ") {
-        let start = cursor + offset;
-        let end = xml[start..]
-            .find('>')
-            .map(|end| start + end + 1)
-            .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
-        if xml_attribute(&xml[start..end], "Type").is_some_and(|kind| kind.ends_with("/table")) {
-            xml.replace_range(start..end, "");
-        } else {
-            cursor = end;
+fn available_relationship_ids(xml: &str) -> Result<impl Iterator<Item = String>, String> {
+    let mut reader = NsReader::from_str(xml);
+    let mut used = HashSet::new();
+    loop {
+        match next_relationship_tag(&mut reader)?.1 {
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"Relationship" =>
+            {
+                used.extend(event_attribute(&tag, b"Id"));
+            }
+            Event::Eof => break,
+            _ => {}
         }
     }
-    Ok(())
+    Ok((1..=usize::MAX)
+        .map(|id| format!("rId{id}"))
+        .filter(move |id| !used.contains(id)))
 }
 
-fn worksheet_hyperlink_ids(xml: &str) -> Result<HashSet<String>, String> {
-    let mut ids = HashSet::new();
+fn remove_worksheet_relationships(
+    xml: &mut String,
+    ids: &HashSet<String>,
+    clear: bool,
+) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
+    let mut removed = Vec::new();
     loop {
-        let (_, event) = next_spreadsheet_tag(&mut reader, |name| {
-            matches!(name, b"worksheet" | b"hyperlinks" | b"hyperlink")
-        })?;
-        let tag = match event {
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"hyperlink" => {
+        let (start, event) = next_relationship_tag(&mut reader)?;
+        let tag = match &event {
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"Relationship" =>
+            {
                 tag
             }
-            Event::Eof => return Ok(ids),
+            Event::Eof => break,
             _ => continue,
         };
-        for attribute in tag.attributes() {
-            let attribute = attribute.map_err(|error| error.to_string())?;
-            let (namespace, name) = reader.resolve_attribute(attribute.key);
-            if name.as_ref() == b"id"
-                && matches!(namespace, ResolveResult::Bound(uri) if matches!(uri.as_ref(),
-                    b"http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-                    | b"http://purl.oclc.org/ooxml/officeDocument/relationships"))
-            {
-                ids.insert(
-                    attribute
-                        .decode_and_unescape_value(reader.decoder())
-                        .map_err(|error| error.to_string())?
-                        .into_owned(),
-                );
-            }
+        let clear_part = clear
+            && event_attribute(tag, b"Type")
+                .is_some_and(|kind| kind.ends_with("/table") || kind.ends_with("/pivotTable"));
+        if matches!(event, Event::Start(_)) {
+            reader
+                .read_to_end(tag.name())
+                .map_err(|error| error.to_string())?;
+        }
+        if clear_part || event_attribute(tag, b"Id").is_some_and(|id| ids.contains(&id)) {
+            removed.push(start..reader.buffer_position() as usize);
         }
     }
-}
-
-fn remove_relationship_ids(xml: &mut String, ids: &HashSet<String>) -> Result<(), String> {
-    let mut cursor = 0;
-    while let Some(offset) = xml[cursor..].find("<Relationship ") {
-        let start = cursor + offset;
-        let end = xml[start..]
-            .find('>')
-            .map(|end| start + end + 1)
-            .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
-        if xml_attribute(&xml[start..end], "Id").is_some_and(|id| ids.contains(&id)) {
-            xml.replace_range(start..end, "");
-        } else {
-            cursor = end;
-        }
+    for range in removed.into_iter().rev() {
+        xml.replace_range(range, "");
     }
     Ok(())
 }
@@ -817,24 +799,6 @@ fn remove_table_parts(xml: &mut String, ids: &HashSet<String>) -> Result<(), Str
     } else {
         let tag = replace_xml_attribute(&xml[start..tag_end], "count", &count.to_string());
         xml.replace_range(start..tag_end, &tag);
-    }
-    Ok(())
-}
-
-fn remove_pivot_relationships(xml: &mut String) -> Result<(), String> {
-    let mut cursor = 0;
-    while let Some(offset) = xml[cursor..].find("<Relationship ") {
-        let start = cursor + offset;
-        let end = xml[start..]
-            .find('>')
-            .map(|end| start + end + 1)
-            .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
-        if xml_attribute(&xml[start..end], "Type").is_some_and(|kind| kind.ends_with("/pivotTable"))
-        {
-            xml.replace_range(start..end, "");
-        } else {
-            cursor = end;
-        }
     }
     Ok(())
 }
@@ -919,20 +883,15 @@ fn patch_xlsx_links(
         } else {
             relationships = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>".to_owned();
         }
-        let mut next_id = relationships
-            .split("<Relationship ")
-            .filter_map(|relationship| xml_attribute(relationship, "Id"))
-            .filter_map(|id| id.strip_prefix("rId")?.parse::<usize>().ok())
-            .max()
-            .unwrap_or(0)
-            + 1;
+        let mut available = available_relationship_ids(&relationships)?;
         for (position, target) in group {
-            let id = format!("rId{next_id}");
-            next_id += 1;
+            let id = available
+                .next()
+                .ok_or_else(|| "no available relationship ID".to_owned())?;
             append_relationship(
                 &mut relationships,
                 &format!(
-                    "<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>",
+                    r#"Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{}" TargetMode="External""#,
                     xml_escape_attribute(&target.url)
                 ),
             )?;
@@ -943,11 +902,26 @@ fn patch_xlsx_links(
     Ok((ids, parts))
 }
 
-fn append_relationship(xml: &mut String, relationship: &str) -> Result<(), String> {
-    let end = xml
-        .find("</Relationships>")
-        .ok_or_else(|| "invalid worksheet relationships".to_owned())?;
-    xml.insert_str(end, relationship);
+fn append_relationship(xml: &mut String, attributes: &str) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    let (_, root) = next_relationship_tag(&mut reader)?;
+    let tag = match &root {
+        Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"Relationships" => {
+            tag
+        }
+        _ => return Err("invalid worksheet relationships".to_owned()),
+    };
+    let namespace = namespace_attribute(&reader, tag)?;
+    let child = format!("<Relationship {attributes}{namespace}/>");
+    if matches!(root, Event::Empty(_)) {
+        let end = reader.buffer_position() as usize;
+        xml.replace_range(end - 2..end, &expand_empty(tag, &child));
+    } else {
+        let content = reader
+            .read_to_end(tag.name())
+            .map_err(|error| error.to_string())?;
+        xml.insert_str(content.end as usize, &child);
+    }
     Ok(())
 }
 
@@ -1731,14 +1705,21 @@ fn remove_merge_interior_cells(
 
 fn patch_layout(xml: &mut String, worksheet: usize, state: &PatchState<'_>) -> Result<(), String> {
     let clear = state.ooxml.clear_sheets.contains(&worksheet);
-    let columns = state
+    let mut columns = state
         .column_widths
         .iter()
         .filter(|((sheet, _), _)| *sheet == worksheet)
         .map(|((_, column), width)| (*column, *width))
         .collect::<BTreeMap<_, _>>();
-    if !columns.is_empty() && (clear || columns != parse_column_widths(xml).into_iter().collect()) {
-        patch_columns(xml, columns)?;
+    if !clear && !columns.is_empty() {
+        for (index, width) in parse_column_widths(xml) {
+            if columns.get(&index) == Some(&width) {
+                columns.remove(&index);
+            }
+        }
+    }
+    for (index, width) in columns {
+        patch_column(xml, index + 1, width)?;
     }
     for ((_, row), height) in state
         .row_heights
@@ -1756,41 +1737,95 @@ fn patch_layout(xml: &mut String, worksheet: usize, state: &PatchState<'_>) -> R
     )
 }
 
-fn patch_columns(xml: &mut String, columns: BTreeMap<usize, f64>) -> Result<(), String> {
+fn patch_column(xml: &mut String, column: usize, width: f64) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
+    let new_column = |namespace: &str| {
+        format!(
+            r#"<col{namespace} min="{column}" max="{column}" width="{width}" customWidth="1"/>"#
+        )
+    };
+    let mut namespace = String::new();
     loop {
         let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
-            matches!(name, b"worksheet" | b"cols" | b"sheetData")
+            matches!(name, b"worksheet" | b"cols" | b"col" | b"sheetData")
         })?;
         let tag = match &event {
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() != b"worksheet" => {
-                tag
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::End(tag) if tag.local_name().as_ref() == b"cols" => {
+                xml.insert_str(start, &new_column(&namespace));
+                return Ok(());
             }
             Event::Eof => return Err("missing sheet data".to_owned()),
             _ => continue,
         };
-        let namespace = namespace_attribute(&reader, tag)?;
-        let end = if tag.local_name().as_ref() == b"cols" {
-            if matches!(event, Event::Start(_)) {
-                reader
-                    .read_to_end(tag.name())
-                    .map_err(|error| error.to_string())?;
+        let empty = matches!(event, Event::Empty(_));
+        match tag.local_name().as_ref() {
+            b"cols" => {
+                namespace = namespace_attribute(&reader, tag)?;
+                if empty {
+                    let end = reader.buffer_position() as usize;
+                    xml.replace_range(end - 2..end, &expand_empty(tag, &new_column(&namespace)));
+                    return Ok(());
+                }
             }
-            reader.buffer_position() as usize
-        } else {
-            start
-        };
-        let mut replacement = format!("<cols{namespace}>");
-        for (index, width) in columns {
-            let column = index + 1;
-            replacement.push_str(&format!(
-                r#"<col min="{column}" max="{column}" width="{width}" customWidth="1"/>"#
-            ));
+            b"sheetData" => {
+                let namespace = namespace_attribute(&reader, tag)?;
+                let replacement = format!("<cols{namespace}>{}</cols>", new_column(""));
+                xml.insert_str(start, &replacement);
+                return Ok(());
+            }
+            b"col" => {
+                let Some((min, max)) = column_span(tag) else {
+                    continue;
+                };
+                if column < min {
+                    xml.insert_str(start, &new_column(&namespace));
+                    return Ok(());
+                }
+                if column <= max {
+                    let replacement = column_width_xml(tag, min, max, column, width)?;
+                    if !empty {
+                        reader
+                            .read_to_end(tag.name())
+                            .map_err(|error| error.to_string())?;
+                    }
+                    xml.replace_range(start..reader.buffer_position() as usize, &replacement);
+                    return Ok(());
+                }
+            }
+            _ => {}
         }
-        replacement.push_str("</cols>");
-        xml.replace_range(start..end, &replacement);
-        return Ok(());
     }
+}
+
+fn column_width_xml(
+    tag: &BytesStart<'_>,
+    min: usize,
+    max: usize,
+    column: usize,
+    width: f64,
+) -> Result<String, String> {
+    let mut xml = String::new();
+    if min < column {
+        let left = tag_with_attributes(tag, &[("max", &(column - 1).to_string())])?;
+        xml.push_str(&format!("<{left}/>"));
+    }
+    let index = column.to_string();
+    let changed = tag_with_attributes(
+        tag,
+        &[
+            ("min", &index),
+            ("max", &index),
+            ("width", &width.to_string()),
+            ("customWidth", "1"),
+        ],
+    )?;
+    xml.push_str(&format!("<{changed}/>"));
+    if column < max {
+        let right = tag_with_attributes(tag, &[("min", &(column + 1).to_string())])?;
+        xml.push_str(&format!("<{right}/>"));
+    }
+    Ok(xml)
 }
 
 fn frozen_pane_xml(panes: Option<(usize, usize)>, prefix: &str) -> String {

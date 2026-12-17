@@ -87,3 +87,20 @@ hyperlinks и связь со старым URL. Даже без префикса
 команда `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'open_edit or layout or prefixed or freeze_panes or shared_formula or hyperlink or column_width'`
 дала 160 passed. Повторены 4 Rust-теста из предыдущей проверки, cargo fmt
 и cargo clippy. У mypy те же 10 ошибок вне правок, что на `da98b5f`.
+
+### Доработка после ревью 47b58ec
+
+На `1269513` воспроизведены повреждение .rels с парным тегом Relationship,
+потеря ссылки при одинарных кавычках у Id, ошибки при префиксе и предельном
+номере rId. Чтение и очистка учитывают QName и границы всего элемента.
+Для новой связи выбирается свободный Id. Проверены сохранность связи
+с изображением, ссылки другого листа и чтение новой ссылки после очистки.
+
+Изменение ширины B теряло hidden и style у A. Теперь патчер меняет только
+нужную колонку, при необходимости разделяя исходный диапазон. Проверены
+соседняя колонка и изменение внутри A:D по XML и после повторного открытия.
+
+После пересборки `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'open_edit or layout or prefixed or freeze_panes or shared_formula or hyperlink or column_width or pivot or delete_table'`
+дал 174 passed. Команда `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline --lib -- layout zero_row reads_style_parts hyperlinks relationship`
+дала 5 passed. Прошли cargo fmt и cargo clippy корневого crate с `-D warnings`.
+У mypy те же 10 ошибок в workbook.py вне доработки.
