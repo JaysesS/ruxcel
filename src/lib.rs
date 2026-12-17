@@ -176,6 +176,7 @@ struct StyleBlock {
 
 #[derive(Clone)]
 enum StyleBlockOperation {
+    Source(Rc<StyleData>, usize),
     Set(Rc<StyleData>),
     Patch(Rc<Style>),
 }
@@ -3958,19 +3959,13 @@ fn insert_rows(
     let insertion =
         domain::operations::insert_rows(&mut state.state, sheet, row, count, format_from)
             .map_err(|error| error.to_string())?;
-    domain::operations::insert_style_rows(
+    let mut inherited_ids = domain::operations::insert_style_rows(
         &mut state.ooxml.source_style_ids,
         sheet,
         row,
         count,
         format_from,
     );
-    // XML row shifts move existing cells, but inherited source styles need new blank cells.
-    for &position @ (style_sheet, style_row, _) in state.ooxml.source_style_ids.keys() {
-        if style_sheet == sheet && (row..row + count).contains(&style_row) {
-            patches.insert(position, CellValue::Blank);
-        }
-    }
     for position in insertion.changed_formulas {
         let Some(value) = state.values.get(&position).cloned() else {
             continue;
@@ -3986,6 +3981,26 @@ fn insert_rows(
     for style in &mut state.operation_log.style_blocks {
         style.bounds.insert_rows(sheet, row, count, format_from);
     }
+    // Inherit the effective base style before applying any pending patches.
+    let mut inherited = insertion.inherited_source_styles;
+    for (column, style) in insertion.inherited_styles {
+        inherited_ids.remove(&column);
+        inherited.insert(column, style);
+    }
+    let blocks = inherited.into_iter().map(|(column, style)| StyleBlock {
+        bounds: BlockBounds {
+            sheet,
+            first_row: row,
+            last_row: row + count - 1,
+            first_column: column,
+            last_column: column,
+        },
+        operation: match inherited_ids.get(&column) {
+            Some(&id) => StyleBlockOperation::Source(Rc::new(style), id),
+            None => StyleBlockOperation::Set(Rc::new(style)),
+        },
+    });
+    state.operation_log.style_blocks.splice(0..0, blocks);
     for key in insertion.moved_tables {
         state.ooxml.tables.entry(key).or_default().dirty = true;
     }
@@ -4336,6 +4351,16 @@ fn materialize_style_block(state: &mut WorkbookSession, block: StyleBlock) {
         for column in bounds.first_column..=bounds.last_column {
             let position = (bounds.sheet, row, column);
             let style = match &block.operation {
+                StyleBlockOperation::Source(style, id) => {
+                    state.source_styles.insert(position, (**style).clone());
+                    state.ooxml.source_style_ids.insert(position, *id);
+                    state
+                        .ooxml
+                        .patches
+                        .entry(position)
+                        .or_insert(CellValue::Blank);
+                    continue;
+                }
                 StyleBlockOperation::Set(style) => (**style).clone(),
                 StyleBlockOperation::Patch(patch) => patch.apply_to(
                     state
@@ -5061,6 +5086,38 @@ mod tests {
         let mut state = WorkbookState::empty(HashMap::new(), WorkbookDefaultsData::default());
         state.worksheets = worksheets;
         WorkbookSession::new(state)
+    }
+
+    #[test]
+    fn inserting_rows_defers_inherited_styles_until_read() {
+        let mut state = state_with_worksheets(vec!["Report".to_owned()]);
+        for column in 0..2 {
+            state
+                .source_styles
+                .insert((0, 1, column), super::default_style());
+            state.ooxml.source_style_ids.insert((0, 1, column), 5);
+        }
+        let mut edited = super::default_style();
+        edited.font.bold = true;
+        state.styles.insert((0, 1, 1), edited);
+
+        super::insert_rows(&mut state, 0, 1, 3, "below").unwrap();
+
+        assert_eq!(state.styles.len(), 1);
+        assert_eq!(state.source_styles.len(), 2);
+        assert_eq!(state.ooxml.source_style_ids.len(), 2);
+        assert!(state.ooxml.patches.is_empty());
+        assert_eq!(state.operation_log.style_blocks.len(), 2);
+        super::materialize_intersecting_style_blocks(&mut state, 0, 2, 0, 2, 0);
+        assert_eq!(state.ooxml.source_style_ids[&(0, 2, 0)], 5);
+        assert_eq!(state.ooxml.patches.len(), 1);
+        assert_eq!(state.source_styles.len(), 3);
+        assert_eq!(state.styles.len(), 1);
+        state.commit();
+        for row in 1..=4 {
+            assert!(state.styles[&(0, row, 1)].font.bold);
+            assert_eq!(state.ooxml.source_style_ids[&(0, row, 0)], 5);
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use super::error::DomainError;
 use super::formulas::shift_rows;
 use super::limits::{validate_range, MAX_COLUMNS, MAX_ROWS};
+use super::styles::StyleData;
 use super::values::{CellValue, FormulaCacheRows};
 use super::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
 
@@ -429,20 +430,20 @@ fn format_source_row(row: usize, format_from: &str) -> Option<usize> {
     }
 }
 
+/// Shift existing cells and return the inherited row once, keyed by column.
 pub fn insert_style_rows<T: Clone>(
     styles: &mut HashMap<Position, T>,
     sheet: usize,
     row: usize,
     count: usize,
     format_from: &str,
-) {
+) -> HashMap<usize, T> {
     let source_row = format_source_row(row, format_from);
+    let mut inherited = HashMap::new();
     for ((style_sheet, mut style_row, column), style) in std::mem::take(styles) {
         if style_sheet == sheet {
             if Some(style_row) == source_row {
-                for inserted in row..row + count {
-                    styles.insert((sheet, inserted, column), style.clone());
-                }
+                inherited.insert(column, style.clone());
             }
             if style_row >= row {
                 style_row += count;
@@ -450,6 +451,7 @@ pub fn insert_style_rows<T: Clone>(
         }
         styles.insert((style_sheet, style_row, column), style);
     }
+    inherited
 }
 
 pub fn table_totals_source_row(table: &TableData, header_shift: usize) -> Option<usize> {
@@ -476,6 +478,8 @@ pub fn validate_table_totals(
 pub struct RowInsertion {
     pub moved_tables: Vec<(usize, String)>,
     pub changed_formulas: HashSet<Position>,
+    pub inherited_styles: HashMap<usize, StyleData>,
+    pub inherited_source_styles: HashMap<usize, StyleData>,
 }
 
 pub fn insert_rows(
@@ -646,14 +650,20 @@ pub fn insert_rows(
         }
     }
     state.values = values;
-    insert_style_rows(&mut state.styles, sheet, row, count, format_from);
-    insert_style_rows(&mut state.source_styles, sheet, row, count, format_from);
     state.formula_caches = formula_caches;
     state.formula_cache_absent = formula_cache_absent;
     state.row_heights = row_heights;
     Ok(RowInsertion {
         moved_tables,
         changed_formulas,
+        inherited_styles: insert_style_rows(&mut state.styles, sheet, row, count, format_from),
+        inherited_source_styles: insert_style_rows(
+            &mut state.source_styles,
+            sheet,
+            row,
+            count,
+            format_from,
+        ),
     })
 }
 

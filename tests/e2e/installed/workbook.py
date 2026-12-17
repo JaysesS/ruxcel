@@ -1013,6 +1013,7 @@ def test_open_edit_insert_rows_inherits_direct_style_and_height(
         assert _number_and_format(moved) == (20, "0.0000")
         assert moved.style.font is not None and moved.style.font.bold is False
     for output in outputs:
+        assert_package_relationships(output)
         assert _xml_values_formats_and_bold(output) == {
             "A1": ("10", "0.000", True),
             "A2": (None, number_format, bold),
@@ -1051,6 +1052,7 @@ def test_open_edit_insert_rows_preserves_source_and_patched_styles_after_commit(
         assert result.cell("A5").number == 7
         assert result.cell("B5").formula.expression == "=A5"
         assert _number_and_format(result.cell("B8")) == (9, "0.00000")
+    assert_package_relationships(output)
     cells = _xml_values_formats_and_bold(output)
     assert cells["A2"] == (None, "0.0", True)
     assert cells["A3"] == cells["A4"] == (None, "0.000", True)
@@ -1071,7 +1073,9 @@ def test_open_edit_insert_rows_rejects_moving_styled_blank_past_last_row() -> No
     # Act / Assert
     with pytest.raises(ValueError, match=r"worksheet bounds.*Report!1"):
         report.insert_rows(1)
-    restored = ruxcel.Workbook.open_read_bytes(edited.to_bytes())
+    output = edited.to_bytes()
+    assert_package_relationships(output)
+    restored = ruxcel.Workbook.open_read_bytes(output)
     for result in report, restored.worksheet("Report"):
         assert result.cell("A1048576").type is ruxcel.CellType.EMPTY
         assert result.cell("A1048576").style.number_format == "0.000"
@@ -2348,6 +2352,28 @@ def test_excel_table_name_reuse_keeps_old_handles_invalid(opened: bool, clear_sh
     assert_package_relationships(result)
 
 
+def test_open_edit_add_table_inherits_source_style_without_losing_header() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    header = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
+    report.write("A1", text="Summary", style=header)
+    report.write("A2", number=7, style=ruxcel.Style(number_format="0.0000"))
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    sheet = edited.worksheet("Report")
+
+    # Act
+    sheet.add_table("A2:A2", ruxcel.TableSpec(headers=["Count"], name="Stats"))
+    output = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    assert restored.table("Stats").top_left.value == "Count"
+    assert _number_and_format(restored.cell("A3")) == (7, "0.0000")
+    assert_package_relationships(output)
+    assert _xml_values_formats_and_bold(output)["A2"][1:] == ("0.000", True)
+
+
 def test_add_table_with_headers_shifts_existing_table() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -2869,7 +2895,36 @@ def test_template_insert_rows_keeps_patched_source_style(commit: bool) -> None:
         assert cell.value == "Ada"
         assert cell.style.font is not None and cell.style.font.bold is True
         assert cell.style.number_format == "0.000"
+    assert_package_relationships(output)
     assert _xml_values_formats_and_bold(output)["A3"][1:] == ("0.000", True)
+
+
+def test_template_insert_rows_applies_pending_patch_after_inheriting_edited_style() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A2", number=7, style=ruxcel.Style(number_format="0.0000"))
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    sheet = edited.worksheet("Report")
+    sheet.cell("A2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    sheet.range("A2:A2").patch_style(ruxcel.Style(number_format="0.000"))
+    rendered = ruxcel.Template.compile(edited).render({})
+    result = rendered.worksheet("Report")
+
+    # Act
+    result.insert_rows(2, count=2, format_from="below")
+    immediate = result.cell("A2").style
+    output = rendered.to_bytes()
+
+    # Assert
+    assert immediate.font is not None and immediate.font.bold is True
+    assert immediate.number_format == "0.000"
+    assert_package_relationships(output)
+    assert _xml_values_formats_and_bold(output) == {
+        "A2": (None, "0.000", True),
+        "A3": (None, "0.000", True),
+        "A4": ("7", "0.000", True),
+    }
 
 
 @pytest.mark.parametrize("format_from", ["above", "below"])

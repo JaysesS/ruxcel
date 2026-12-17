@@ -2,7 +2,7 @@
 
 Type: task
 Status: claimed
-Blocked by: none
+Blocked by: 44, 50
 
 ## What to build
 
@@ -38,6 +38,14 @@ Template, выполнить render и вставить строку перед 
 commit перед компиляцией пропадает жирный шрифт, с commit он сохраняется.
 Проверить обе ветви до и после сохранения.
 
+Остатки из ревью `2b8bf17` вынесены в зависимости приёмки.
+В [44](44-self-closing-sheet-data.md) при префиксе у `sheetData` не удаётся
+добавить A2, при префиксе у `row` нарушается порядок строк, а при атрибуте
+`r` в конце тега высоты могут дублировать строки. В
+[50](50-repeating-style-precedence.md) после сокращения блока Template
+B8 переезжает в B6, но следующая вставка наследует прежний стиль в B9.
+У нижней границы устаревшие координаты могут вызвать ложный отказ.
+
 ## Answer
 
 На `1b137a9` оба варианта `format_from` оставляли A3 с форматом
@@ -45,18 +53,28 @@ commit перед компиляцией пропадает жирный шри�
 Без `commit()` в примере из [29](29-template-pending-writes.md) A3 теряла
 жирный шрифт при применении отложенного patch.
 
-Вставка теперь сдвигает и копирует исходные и изменённые стили вместе
-с исходными ссылками на `cellXfs`. При сохранении в XML вставленных строк
-создаются пустые ячейки с унаследованными ссылками. Пустая ячейка со стилем
-в последней строке также блокирует выход за границу до любых изменений.
+Вставка сдвигает исходные стили, ссылки на `cellXfs` и явные изменения.
+Пустая ячейка со стилем в последней строке блокирует выход за границу до
+изменений. После ревью наследование хранится одним StyleBlock на оформленный
+столбец. Явный стиль имеет приоритет над исходным, затем применяются
+отложенные patch. При чтении одной ячейки разворачивается только её стиль.
+При commit и сохранении блоки материализуются как обычные Range styles.
+Исходный стиль сохраняет ссылку на `cellXfs`, в том числе у пустой ячейки.
 
-После `bash target/ruxcel-rebuild.sh` все 6 новых случаев прошли.
+На `c172db8` вставка трёх строк сразу размножала один изменённый стиль до
+четырёх записей. Теперь в примере с двумя столбцами вставка меняет адреса
+исходных записей и добавляет два блока.
+Числовые лимиты не вводились, большие объёмы не запускались.
+
+После `bash target/ruxcel-rebuild.sh` все 8 случаев B38 прошли.
 Проверены оба направления наследования, высоты, два сохранения и повторное
-открытие, XML обоих листов, следующая вставка после `commit()`, отказ на
+открытие, XML обоих листов, связи пакета, заголовок Table, приоритет
+отложенного patch, следующая вставка после `commit()`, отказ на
 границе и Template с явным `commit()` и без него. В обеих ветвях A3
 содержит `Ada`, жирный шрифт и формат `0.000` до и после сохранения.
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or template_styles_follow_repeated_and_inserted_rows or template_rejects_moving_a_style or overlapping_fills_preserve_last_write_and_style'` — 75 passed.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or template_styles_follow_repeated_and_inserted_rows or template_rejects_moving_a_style or overlapping_fills_preserve_last_write_and_style or add_table_inherits or add_table_with_headers or template_snapshots_batch_writes_and_styles'` — 84 passed.
+- `cargo test --lib --offline --locked inserting_rows_defers_inherited_styles_until_read` — 1 passed.
 - `cargo test --manifest-path src/domain/Cargo.toml --locked --offline operations::tests::inserting_rows` — 2 passed.
-- Проверки `cargo fmt` для корня и domain, `cargo clippy --locked --offline --lib -- -D warnings` в корне и `uv run mypy scripts/*.py` прошли.
+- Проверки `cargo fmt` для корня и domain, `cargo clippy --locked --offline --all-targets -- -D warnings` в корне и `uv run mypy scripts/*.py` прошли.
 - Дополнительный запуск mypy на исключённом из проверки `workbook.py` показал те же 10 ошибок, что на `1b137a9`. Отдельный строгий Clippy для domain указал на существующий `type_complexity` в `materialize_write_block`.
