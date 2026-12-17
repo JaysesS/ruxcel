@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 29
+Blocked by: none
 
 ## What to build
 
@@ -22,3 +22,9 @@ Blocked by: 29
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+После `571df45` отложенный Style переносится вместе с интервалом. Явный
+`commit()` по-прежнему выявляет прежнюю ошибку приоритета. Исправление
+доступно независимо от итоговой приёмки [29](29-template-pending-writes.md).
+Проверить также, что прямой стиль удалённого маркера не наследуется ячейкой
+тела на его старой позиции после `patch_style`.

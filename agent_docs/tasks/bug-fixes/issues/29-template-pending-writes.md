@@ -2,7 +2,7 @@
 
 Type: task
 Status: claimed
-Blocked by: none
+Blocked by: 38, 50
 
 ## What to build
 
@@ -30,6 +30,11 @@ Template, скомпилированный без явного commit, вклю�
   включая значения, стили и сохранность исходного пакета после round-trip.
 
 ## Comments
+
+Повторное ревью `571df45` подтвердило отложенную обработку Style. Итоговую
+проверку эквивалентности явного и неявного commit провести после исправления
+переноса исходных стилей при [вставке строк](38-insert-source-style.md) и
+[повторе строк](50-repeating-style-precedence.md) в открытой книге.
 
 ## Answer
 
