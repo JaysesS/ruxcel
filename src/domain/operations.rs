@@ -310,6 +310,25 @@ pub fn clear_range(
     Ok(change)
 }
 
+pub fn freeze_panes(
+    state: &mut WorkbookState,
+    sheet: usize,
+    rows: usize,
+    columns: usize,
+) -> Result<(), DomainError> {
+    if rows >= MAX_ROWS || columns >= MAX_COLUMNS {
+        return Err(DomainError::new(
+            "freeze_panes: rows or columns exceed worksheet bounds",
+        ));
+    }
+    if (rows, columns) == (0, 0) {
+        state.freeze_panes.remove(&sheet);
+    } else {
+        state.freeze_panes.insert(sheet, (rows, columns));
+    }
+    Ok(())
+}
+
 pub fn clear_worksheet(
     state: &mut WorkbookState,
     sheet: usize,
@@ -771,6 +790,18 @@ mod tests {
         let mut state = WorkbookState::empty(Default::default(), WorkbookDefaults::default());
         state.worksheets.push("Sheet1".to_owned());
         state
+    }
+
+    #[test]
+    fn freeze_panes_keeps_the_previous_split_on_error_and_resets_on_zero_counts() {
+        let mut state = state();
+        super::freeze_panes(&mut state, 0, 1, 2).unwrap();
+        assert!(super::freeze_panes(&mut state, 0, 1_048_576, 0).is_err());
+        assert!(super::freeze_panes(&mut state, 0, 0, 16_384).is_err());
+        assert_eq!(state.freeze_panes.get(&0), Some(&(1, 2)));
+
+        super::freeze_panes(&mut state, 0, 0, 0).unwrap();
+        assert!(!state.freeze_panes.contains_key(&0));
     }
 
     #[test]

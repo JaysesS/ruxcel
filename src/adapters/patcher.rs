@@ -280,14 +280,7 @@ pub fn patch_xlsx(
             {
                 remove_cell(&mut xml, &cell_reference(row, column))?;
             }
-            patch_layout(
-                &mut xml,
-                worksheet,
-                &state.column_widths,
-                &state.row_heights,
-                &state.freeze_panes,
-                state.ooxml.clear_sheets.contains(&worksheet),
-            )?;
+            patch_layout(&mut xml, worksheet, &state)?;
             remove_merge_interior_cells(&mut xml, worksheet, &state.merges)?;
             patch_merges(&mut xml, worksheet, &state.merges);
             if let Some(ids) = deleted_table_relationships.get(&worksheet) {
@@ -1736,15 +1729,10 @@ fn remove_merge_interior_cells(
     Ok(())
 }
 
-fn patch_layout(
-    xml: &mut String,
-    worksheet: usize,
-    column_widths: &HashMap<(usize, usize), f64>,
-    row_heights: &HashMap<(usize, usize), f64>,
-    freeze_panes: &HashMap<usize, (usize, usize)>,
-    clear: bool,
-) -> Result<(), String> {
-    let columns = column_widths
+fn patch_layout(xml: &mut String, worksheet: usize, state: &PatchState<'_>) -> Result<(), String> {
+    let clear = state.ooxml.clear_sheets.contains(&worksheet);
+    let columns = state
+        .column_widths
         .iter()
         .filter(|((sheet, _), _)| *sheet == worksheet)
         .map(|((_, column), width)| (*column, *width))
@@ -1752,13 +1740,20 @@ fn patch_layout(
     if !columns.is_empty() && (clear || columns != parse_column_widths(xml).into_iter().collect()) {
         patch_columns(xml, columns)?;
     }
-    for ((_, row), height) in row_heights
+    for ((_, row), height) in state
+        .row_heights
         .iter()
         .filter(|((sheet, _), _)| *sheet == worksheet)
     {
         patch_row(xml, row + 1, RowEdit::Height(*height))?;
     }
-    patch_freeze_panes(xml, freeze_panes.get(&worksheet).copied(), clear)
+    // Explicit edits replace even a split window with identical coordinates.
+    let replace_pane = clear || state.ooxml.changed_panes.contains(&worksheet);
+    patch_freeze_panes(
+        xml,
+        state.freeze_panes.get(&worksheet).copied(),
+        replace_pane,
+    )
 }
 
 fn patch_columns(xml: &mut String, columns: BTreeMap<usize, f64>) -> Result<(), String> {
@@ -1798,7 +1793,7 @@ fn patch_columns(xml: &mut String, columns: BTreeMap<usize, f64>) -> Result<(), 
     }
 }
 
-fn frozen_pane_xml(panes: Option<(usize, usize)>, namespace: &str) -> String {
+fn frozen_pane_xml(panes: Option<(usize, usize)>, prefix: &str) -> String {
     let Some((rows, columns)) = panes else {
         return String::new();
     };
@@ -1808,7 +1803,7 @@ fn frozen_pane_xml(panes: Option<(usize, usize)>, namespace: &str) -> String {
         (_, 0) => "bottomLeft",
         _ => "bottomRight",
     };
-    let mut pane = format!("<pane{namespace}");
+    let mut pane = format!("<{prefix}pane");
     if columns > 0 {
         pane.push_str(&format!(r#" xSplit="{columns}""#));
     }
@@ -1825,26 +1820,28 @@ fn frozen_pane_xml(panes: Option<(usize, usize)>, namespace: &str) -> String {
 fn patch_freeze_panes(
     xml: &mut String,
     panes: Option<(usize, usize)>,
-    clear: bool,
+    replace_pane: bool,
 ) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
     let view = primary_sheet_view(&mut reader)?;
-    let namespace = namespace_attribute(&reader, &view.tag)?;
-    let existing = view.tag.local_name().as_ref() == b"sheetView";
-    let mut replacement = frozen_pane_xml(panes, if existing { &namespace } else { "" });
+    // At a missing view's insertion point the reader may already be in a sibling's namespace.
+    let prefix = view
+        .tag
+        .name()
+        .prefix()
+        .map(|name| format!("{}:", String::from_utf8_lossy(name.as_ref())))
+        .unwrap_or_default();
+    let mut replacement = frozen_pane_xml(panes, &prefix);
     let mut removed = Vec::new();
-    if !existing {
+    if view.tag.local_name().as_ref() != b"sheetView" {
         if replacement.is_empty() {
             return Ok(());
         }
-        let pane = replacement;
-        replacement = if view.tag.local_name().as_ref() == b"sheetViews" {
-            format!(r#"<sheetView{namespace} workbookViewId="0">{pane}</sheetView>"#)
-        } else {
-            format!(
-                r#"<sheetViews{namespace}><sheetView workbookViewId="0">{pane}</sheetView></sheetViews>"#
-            )
-        };
+        replacement =
+            format!(r#"<{prefix}sheetView workbookViewId="0">{replacement}</{prefix}sheetView>"#);
+        if view.tag.local_name().as_ref() == b"worksheet" {
+            replacement = format!("<{prefix}sheetViews>{replacement}</{prefix}sheetViews>");
+        }
     } else if !view.empty {
         loop {
             let (start, child) =
@@ -1856,7 +1853,7 @@ fn patch_freeze_panes(
                 _ => continue,
             };
             let remove = if tag.local_name().as_ref() == b"pane" {
-                if !clear && frozen_pane_counts(tag) == panes {
+                if !replace_pane && frozen_pane_counts(tag) == panes {
                     return Ok(());
                 }
                 true

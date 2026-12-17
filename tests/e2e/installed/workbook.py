@@ -4803,7 +4803,11 @@ def _with_second_workbook_view(data: bytes) -> bytes:
 
 
 @pytest.mark.parametrize("paired", [False, True], ids=["self-closing", "paired"])
-def test_open_edit_freezes_split_at_same_coordinates_only_on_request(paired: bool) -> None:
+@pytest.mark.parametrize("state", ["split", "frozenSplit"])
+def test_open_edit_freezes_split_at_same_coordinates_only_on_request(
+    paired: bool,
+    state: str,
+) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").freeze_panes(1, 1)
@@ -4812,7 +4816,7 @@ def test_open_edit_freezes_split_at_same_coordinates_only_on_request(paired: boo
         source.to_bytes(),
         lambda xml: xml.replace(
             'topLeftCell="B2" activePane="bottomRight" state="frozen"/>',
-            f'state="split"{ending}',
+            f'state="{state}"{ending}',
         ),
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -4824,6 +4828,8 @@ def test_open_edit_freezes_split_at_same_coordinates_only_on_request(paired: boo
     first = workbook.to_bytes()
     workbook.commit()
     second = workbook.to_bytes()
+    sheet.freeze_panes(0, 0)
+    cleared = workbook.to_bytes(), workbook.to_bytes()
 
     # Assert
     for output in (first, second):
@@ -4839,10 +4845,18 @@ def test_open_edit_freezes_split_at_same_coordinates_only_on_request(paired: boo
         assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() == (1, 1)
     original = _sheet_views(data)
     (split,) = original.findall("{*}sheetView/{*}pane")
-    assert split.get("state") == "split"
+    assert split.get("state") == state
+    expected = (1, 1) if state == "frozenSplit" else None
     for output in unchanged:
         assert_package_relationships(output)
         assert ElementTree.tostring(_sheet_views(output)) == ElementTree.tostring(original)
+        reopened = ruxcel.Workbook.open_read_bytes(output)
+        assert reopened.worksheet("Report").frozen_panes() == expected
+    for output in cleared:
+        assert_package_relationships(output)
+        views = _sheet_views(output)
+        assert views.find(".//{*}pane") is None
+        assert views.find(".//{*}selection[@pane]") is None
         assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() is None
 
 
@@ -4912,7 +4926,8 @@ def test_open_edit_places_freeze_panes_inside_sheet_view(
 
 
 @pytest.mark.parametrize("prefixed", [False, True], ids=["default", "prefixed"])
-def test_freeze_panes_preserves_other_workbook_view(prefixed: bool) -> None:
+@pytest.mark.parametrize("view_id", ["0", "00", " 0 "], ids=["zero", "padded", "spaces"])
+def test_freeze_panes_preserves_other_workbook_view(prefixed: bool, view_id: str) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").freeze_panes(1, 1)
@@ -4924,6 +4939,8 @@ def test_freeze_panes_preserves_other_workbook_view(prefixed: bool) -> None:
     data = _replace_sheet_xml(
         data,
         lambda xml: xml.replace("<sheetViews>", f"<sheetViews>{secondary}")
+        .replace('workbookViewId="0"', f'workbookViewId="{view_id}"')
+        .replace('xSplit="1" ySplit="1"', 'xSplit=" 1 " ySplit=" 1 "')
         .replace('topLeftCell="B2"', 'topLeftCell="D7"')
         .replace('activePane="bottomRight"', 'activePane="topRight"'),
     )
@@ -4938,6 +4955,8 @@ def test_freeze_panes_preserves_other_workbook_view(prefixed: bool) -> None:
     unchanged = workbook.to_bytes(), workbook.to_bytes()
     report.freeze_panes(0, 2)
     changed = workbook.to_bytes(), workbook.to_bytes()
+    report.freeze_panes(0, 0)
+    unfrozen = workbook.to_bytes()
     report.clear()
     cleared = workbook.to_bytes()
 
@@ -4946,11 +4965,16 @@ def test_freeze_panes_preserves_other_workbook_view(prefixed: bool) -> None:
     for output in unchanged:
         assert_package_relationships(output)
         assert ElementTree.tostring(_sheet_views(output)) == ElementTree.tostring(original)
-    for output, counts in ((changed[0], (0, 2)), (changed[1], (0, 2)), (cleared, None)):
+    for output, counts in (
+        (changed[0], (0, 2)),
+        (changed[1], (0, 2)),
+        (unfrozen, None),
+        (cleared, None),
+    ):
         assert_package_relationships(output)
         other, primary = _sheet_views(output)
         assert ElementTree.tostring(other) == ElementTree.tostring(original[0])
-        assert primary.get("workbookViewId") == "0"
+        assert primary.get("workbookViewId") == view_id
         assert len(primary.findall("{*}pane")) == (0 if counts is None else 1)
         assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() == counts
 
@@ -4995,6 +5019,42 @@ def test_freeze_panes_inserts_before_selection_and_sheet_format(variant: str) ->
         assert primary[0] is pane
         assert primary[1].get("activeCell") == "B1"
     assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() == (1, 0)
+
+
+@pytest.mark.parametrize("prefixed", [False, True], ids=["unset-default", "rebound-prefix"])
+def test_freeze_panes_uses_worksheet_namespace_for_missing_views(prefixed: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    prefix = "x:" if prefixed else ""
+    declaration = "xmlns:x" if prefixed else "xmlns"
+    shadow = "urn:other" if prefixed else ""
+    sheet = (
+        f'<{prefix}worksheet {declaration}="{main}">'
+        f'<m:sheetFormatPr xmlns:m="{main}" {declaration}="{shadow}" defaultRowHeight="15"/>'
+        f"<{prefix}sheetData/></{prefix}worksheet>"
+    )
+    data = _replace_sheet_xml(source.to_bytes(), lambda _: sheet)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    unchanged = workbook.to_bytes()
+    workbook.worksheet("Report").freeze_panes(1, 2)
+    first = workbook.to_bytes()
+    second = workbook.to_bytes()
+
+    # Assert
+    assert_package_relationships(unchanged)
+    with ZipFile(BytesIO(unchanged)) as archive:
+        original = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert original.find("{*}sheetViews") is None
+    for output in (first, second):
+        assert_package_relationships(output)
+        views = _sheet_views(output)
+        (pane,) = views.findall(f"{{{main}}}sheetView/{{{main}}}pane")
+        assert pane.get("topLeftCell") == "C2"
+        assert ruxcel.Workbook.open_read_bytes(output).worksheet("Report").frozen_panes() == (1, 2)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])

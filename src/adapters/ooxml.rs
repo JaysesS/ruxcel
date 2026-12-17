@@ -110,6 +110,7 @@ pub struct OoxmlMetadata {
     pub row_insertions: Vec<(usize, usize, usize)>,
     pub clears: HashSet<(usize, usize, usize)>,
     pub clear_sheets: HashSet<usize>,
+    pub changed_panes: HashSet<usize>,
     pub tables: HashMap<(usize, String), TableMetadata>,
     pub deleted_tables: Vec<DeletedTable>,
     pub template_clears: HashSet<(usize, usize, usize)>,
@@ -783,7 +784,10 @@ pub(crate) fn primary_sheet_view<'a>(
             }
             b"sheetView" => {
                 // Use the primary workbook window even when a secondary one appears first.
-                if event_attribute(&location.tag, b"workbookViewId").as_deref() == Some("0") {
+                if event_attribute(&location.tag, b"workbookViewId")
+                    .and_then(|id| id.trim().parse::<u32>().ok())
+                    == Some(0)
+                {
                     return Ok(location);
                 }
                 if !empty {
@@ -814,7 +818,7 @@ pub(crate) fn frozen_pane_counts(tag: &BytesStart<'_>) -> Option<(usize, usize)>
     }
     let split = |name| {
         event_attribute(tag, name)
-            .and_then(|value| value.parse::<f64>().ok())
+            .and_then(|value| value.trim().parse::<f64>().ok())
             .unwrap_or_default() as usize
     };
     Some((split(b"ySplit"), split(b"xSplit")))

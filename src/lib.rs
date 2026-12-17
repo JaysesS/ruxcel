@@ -2887,15 +2887,10 @@ impl Worksheet {
     fn freeze_panes(&self, rows: usize, columns: usize) -> PyResult<()> {
         let mut state = self.state.borrow_mut();
         state.ensure_writable()?;
-        if rows >= domain::limits::MAX_ROWS || columns >= domain::limits::MAX_COLUMNS {
-            return Err(PyValueError::new_err(
-                "freeze_panes: rows or columns exceed worksheet bounds",
-            ));
-        }
-        if (rows, columns) == (0, 0) {
-            state.freeze_panes.remove(&self.index);
-        } else {
-            state.freeze_panes.insert(self.index, (rows, columns));
+        domain::operations::freeze_panes(&mut state.state, self.index, rows, columns)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        if state.ooxml.origin.is_some() {
+            state.ooxml.changed_panes.insert(self.index);
         }
         Ok(())
     }
