@@ -36,3 +36,16 @@ target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k '
 ```
 
 Прошли `cargo fmt -- --check`, `cargo check --locked --offline --manifest-path src/adapters/Cargo.toml`, корневой `cargo clippy --locked --offline --lib -- -D warnings`, hook `ruff-check` и `mypy scripts/*.py`. Вне штатной конфигурации отдельный Clippy адаптера с `-D warnings` сообщает о трёх прежних замечаниях в `ooxml.rs` на строках 2561, 2899 и 2955. Прямой вызов mypy для исключённого из проверки `workbook.py` даёт те же 29 ошибок, что на `544cf20`.
+
+### Доработка после ревью — объединения
+
+На `174bbd0` два теста воспроизвели потерю содержимого Formula и появление лишнего объединения при записи в соседнюю ячейку. Поиск подстрок принимал текст CDATA за `mergeCells`, `mergeCell` или место вставки. Теперь чтение и правка обходят дочерние элементы Worksheet в пространстве имён листа. Границы замены задаёт XML-парсер, новый блок создаётся с префиксом листа перед последующими элементами. Отдельно воспроизведено и исправлено смешение тегов без пространства имён с тегами листа с префиксом.
+
+Проверены выражение и cache после двух сохранений, добавление и удаление реального объединения рядом с CDATA, порядок XML, вложенные и посторонние элементы. После пересборки прошли 175 тестов Python и 2 теста Rust.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'merge or worksheet_cdata or shared_formula or shared_string or spreadsheet_text_decodes or formula_decodes or formula_cache or inline_text or open_sparse_worksheet_round_trip or hyperlink'
+cargo test --manifest-path src/adapters/Cargo.toml --locked --offline merge
+```
+
+Форматирование Rust, проверка сборки адаптера, корневой Clippy, `ruff-check` и `mypy scripts/*.py` прошли. Список замечаний mypy при отдельной проверке `workbook.py` совпал с `174bbd0`.

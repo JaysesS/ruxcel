@@ -639,7 +639,7 @@ fn finalize_worksheets(
             if let Some(state) = state {
                 write_worksheet_metadata(&mut xml, sheet - 1, state, &style_ids)?;
             }
-            patch_merges(&mut xml, sheet - 1, merges);
+            patch_merges(&mut xml, sheet - 1, merges)?;
             contents = xml.into_bytes();
         } else if let Some((sheet, refs)) = empty_fragments.get(&name) {
             let xml = zip_text(&mut archive, sheet)?;
@@ -753,34 +753,92 @@ fn restore_empty_fragments(
     Ok(output)
 }
 
-pub fn patch_merges(xml: &mut String, worksheet: usize, merges: &[ruxcel_domain::workbook::Merge]) {
-    if let Some(start) = xml.find("<mergeCells") {
-        if let Some(end) = xml[start..].find("</mergeCells>") {
-            xml.replace_range(start..start + end + "</mergeCells>".len(), "");
-        }
-    }
-    let merges = merges
+// next_spreadsheet_tag also accepts unqualified test workbooks. Do not mix
+// unqualified elements with a worksheet in a bound namespace.
+fn spreadsheet_namespace(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>) -> Option<&'static [u8]> {
+    let ResolveResult::Bound(uri) = reader.resolve_element(tag.name()).0 else {
+        return None;
+    };
+    SPREADSHEET_NAMESPACES
         .iter()
-        .filter(|merge| merge.sheet == worksheet)
-        .map(|merge| {
-            format!(
-                "<mergeCell ref=\"{}:{}\"/>",
-                cell_reference(merge.first_row, merge.first_column),
-                cell_reference(merge.last_row, merge.last_column)
-            )
-        })
-        .collect::<String>();
-    if !merges.is_empty() {
-        let merge_cells = format!(
-            "<mergeCells count=\"{}\">{merges}</mergeCells>",
-            merges.matches("<mergeCell ").count()
-        );
-        if let Some(start) = xml.find("<hyperlinks") {
-            xml.insert_str(start, &merge_cells);
-        } else if let Some(start) = xml.find("</worksheet>") {
-            xml.insert_str(start, &merge_cells);
+        .copied()
+        .find(|ns| *ns == uri.as_ref())
+}
+
+// Skip sheetData and extensions as entire subtrees. Their text can contain
+// markup that must never be treated as a direct worksheet child.
+fn worksheet_section<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+    section: &[u8],
+    follows: impl Fn(&[u8]) -> bool,
+) -> Result<(String, usize, Event<'a>), String> {
+    let (_, Event::Start(root)) = next_spreadsheet_tag(reader, |name| name == b"worksheet")? else {
+        return Err("invalid worksheet".to_owned());
+    };
+    let namespace = spreadsheet_namespace(reader, &root);
+    let prefix = root
+        .name()
+        .prefix()
+        .map(|name| format!("{}:", String::from_utf8_lossy(name.as_ref())))
+        .unwrap_or_default();
+    let mut insertion = None;
+    loop {
+        let (start, event) = next_spreadsheet_tag(reader, |name| name == section || follows(name))?;
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                if spreadsheet_namespace(reader, tag) == namespace {
+                    if tag.local_name().as_ref() == section {
+                        return Ok((prefix, start, event));
+                    }
+                    insertion.get_or_insert(start);
+                }
+                if matches!(event, Event::Start(_)) {
+                    reader
+                        .read_to_end(tag.name())
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            Event::End(_) => return Ok((prefix, insertion.unwrap_or(start), event)),
+            _ => return Err("incomplete worksheet".to_owned()),
         }
     }
+}
+
+pub fn patch_merges(
+    xml: &mut String,
+    worksheet: usize,
+    merges: &[ruxcel_domain::workbook::Merge],
+) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    let (prefix, start, event) = worksheet_section(&mut reader, b"mergeCells", |name| {
+        matches!(
+            name,
+            b"phoneticPr" | b"conditionalFormatting" | b"dataValidations" | b"hyperlinks"
+        ) || crate::patcher::follows_hyperlinks(name)
+    })?;
+    let end = match event {
+        Event::Start(tag) => {
+            reader
+                .read_to_end(tag.name())
+                .map_err(|error| error.to_string())?;
+            reader.buffer_position() as usize
+        }
+        Event::Empty(_) => reader.buffer_position() as usize,
+        _ => start,
+    };
+    let mut cells = String::new();
+    let mut count = 0;
+    for merge in merges.iter().filter(|merge| merge.sheet == worksheet) {
+        let first = cell_reference(merge.first_row, merge.first_column);
+        let last = cell_reference(merge.last_row, merge.last_column);
+        cells.push_str(&format!(r#"<{prefix}mergeCell ref="{first}:{last}"/>"#));
+        count += 1;
+    }
+    if count > 0 {
+        cells = format!(r#"<{prefix}mergeCells count="{count}">{cells}</{prefix}mergeCells>"#);
+    }
+    xml.replace_range(start..end, &cells);
+    Ok(())
 }
 
 pub fn read_merges(
@@ -795,24 +853,46 @@ pub fn read_merges(
     let mut xml = String::new();
     file.read_to_string(&mut xml)
         .map_err(|error| error.to_string())?;
-    Ok(parse_merges(&xml, worksheet))
+    parse_merges(&xml, worksheet)
 }
 
-pub fn parse_merges(xml: &str, worksheet: usize) -> Vec<ruxcel_domain::workbook::Merge> {
-    xml.split("<mergeCell ")
-        .skip(1)
-        .filter_map(|tag| xml_attribute(tag, "ref"))
-        .filter_map(|range| ruxcel_domain::limits::cell_range(&range).ok())
-        .map(
-            |(first_row, first_column, last_row, last_column)| ruxcel_domain::workbook::Merge {
+pub fn parse_merges(
+    xml: &str,
+    worksheet: usize,
+) -> Result<Vec<ruxcel_domain::workbook::Merge>, String> {
+    let mut reader = NsReader::from_str(xml);
+    let mut merges = Vec::new();
+    let (_, _, Event::Start(parent)) = worksheet_section(&mut reader, b"mergeCells", |_| false)?
+    else {
+        return Ok(merges);
+    };
+    let namespace = spreadsheet_namespace(&reader, &parent);
+    loop {
+        let (_, event) = next_spreadsheet_tag(&mut reader, |name| name == b"mergeCell")?;
+        let tag = match &event {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::End(_) => break,
+            _ => return Err("incomplete mergeCells".to_owned()),
+        };
+        let range = event_attribute(tag, b"ref")
+            .filter(|_| spreadsheet_namespace(&reader, tag) == namespace)
+            .and_then(|range| cell_range(&range).ok());
+        if let Some((first_row, first_column, last_row, last_column)) = range {
+            merges.push(ruxcel_domain::workbook::Merge {
                 sheet: worksheet,
                 first_row,
                 first_column,
                 last_row,
                 last_column,
-            },
-        )
-        .collect()
+            });
+        }
+        if matches!(event, Event::Start(_)) {
+            reader
+                .read_to_end(tag.name())
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(merges)
 }
 
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
@@ -2733,10 +2813,10 @@ mod tests {
 
     #[test]
     fn parses_merge_ranges_without_python() {
-        let merges = parse_merges(
-            "<mergeCells><mergeCell ref=\"A1:B2\"/><mergeCell ref=\"C3:D3\"/></mergeCells>",
-            1,
-        );
+        let xml = r#"<worksheet><sheetData/><mergeCells>
+            <mergeCell ref="A1:B2"/><mergeCell ref="C3:D3"/>
+            </mergeCells></worksheet>"#;
+        let merges = parse_merges(xml, 1).unwrap();
         assert_eq!(merges.len(), 2);
         assert_eq!(
             (merges[0].sheet, merges[0].last_row, merges[1].first_column),

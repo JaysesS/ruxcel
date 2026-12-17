@@ -391,7 +391,7 @@ pub fn patch_xlsx(
                 patch_row(&mut xml, row + 1, RowEdit::Attributes(&values))?;
             }
             patch_layout(&mut xml, worksheet, &state)?;
-            patch_merges(&mut xml, worksheet, &state.merges);
+            patch_merges(&mut xml, worksheet, &state.merges)?;
             if let Some(ids) = deleted_table_relationships.get(&worksheet) {
                 remove_table_parts(&mut xml, ids)?;
             }
@@ -1991,7 +1991,7 @@ fn insert_xml_rows(
 }
 
 // CT_Worksheet places hyperlinks before print settings and the remaining optional parts.
-fn follows_hyperlinks(name: &[u8]) -> bool {
+pub(crate) fn follows_hyperlinks(name: &[u8]) -> bool {
     matches!(
         name,
         b"printOptions"

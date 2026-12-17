@@ -1260,6 +1260,114 @@ def test_read_worksheet_cdata(tmp_path: Path, expression: str, number: str) -> N
         assert batch_row[5].cached_value == expected
 
 
+def _worksheet_with_cdata_formula(text: str) -> bytes:
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", number=1)
+    literal = text.replace('"', '""')
+    cell = f'<c r="B1" t="str"><f><![CDATA["{literal}"]]></f><v><![CDATA[{text}]]></v></c>'
+    return _replace_sheet_xml(
+        workbook.to_bytes(), lambda xml: xml.replace("</row>", cell + "</row>")
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["<mergeCells></mergeCells>", '<mergeCells><mergeCell ref="E1:F1"/></mergeCells>'],
+    ids=["empty", "range"],
+)
+def test_worksheet_cdata_never_creates_merges(text: str) -> None:
+    # Arrange
+    data = _worksheet_with_cdata_formula(text)
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+    expression = '="' + text.replace('"', '""') + '"'
+
+    # Act
+    edit.worksheet("Report").write("C1", number=7)
+    saved = edit.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for output in (saved, repeated):
+        assert_package_relationships(output)
+        with ZipFile(BytesIO(output)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert xml.find("{*}mergeCells") is None
+        assert xml.findtext(".//{*}c[@r='B1']/{*}f") == expression[1:]
+        assert xml.findtext(".//{*}c[@r='B1']/{*}v") == text
+        sheet = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+        assert sheet.cell("B1").formula.expression == expression
+        assert sheet.cell("B1").formula.cached_value == text
+        assert sheet.cell("C1").number == 7
+
+
+@pytest.mark.parametrize("text", ["<hyperlinks/>", "</worksheet>"])
+def test_worksheet_cdata_survives_merge_and_unmerge(text: str) -> None:
+    # Arrange
+    data = _worksheet_with_cdata_formula(text)
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+    main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+    # Act
+    edit.worksheet("Report").merge("E1:F1")
+    merged = edit.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(merged)
+    reopened.worksheet("Report").unmerge("E1:F1")
+    unmerged = reopened.to_bytes()
+
+    # Assert
+    for package, has_merge in ((merged, True), (unmerged, False)):
+        assert_package_relationships(package)
+        with ZipFile(BytesIO(package)) as archive:
+            xml = archive.read("xl/worksheets/sheet1.xml")
+        assert f'<f><![CDATA["{text}"]]></f><v><![CDATA[{text}]]></v>'.encode() in xml
+        root = ElementTree.fromstring(xml)
+        if has_merge:
+            tags = [element.tag for element in root]
+            assert tags.index(main + "sheetData") < tags.index(main + "mergeCells")
+            assert tags.index(main + "mergeCells") < tags.index(main + "pageMargins")
+            (merge,) = root.findall(f"{main}mergeCells/{main}mergeCell")
+            assert merge.get("ref") == "E1:F1"
+        else:
+            assert root.find(main + "mergeCells") is None
+
+
+def test_worksheet_merges_ignore_foreign_and_nested_elements() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    foreign = (
+        '<x:mergeCells><x:mergeCell ref="A1:B1"/></x:mergeCells>'
+        '<mergeCells><mergeCell ref="A2:B2"/></mergeCells>'
+    )
+    nested = (
+        '<m:extLst><m:ext uri="abc"><m:mergeCells><m:mergeCell ref="C1:D1"/>'
+        "</m:mergeCells></m:ext></m:extLst>"
+    )
+    xml = (
+        f'<m:worksheet xmlns:m="{main}" xmlns:x="urn:other"><m:sheetData/>{foreign}'
+        '<m:mergeCells count="1"><m:mergeCell ref="E1:F1"></m:mergeCell></m:mergeCells>'
+        f"{nested}</m:worksheet>"
+    )
+    data = _replace_sheet_xml(workbook.to_bytes(), lambda _: xml)
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edit.worksheet("Report").merge("G1:H1")
+    saved = edit.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        output = archive.read("xl/worksheets/sheet1.xml")
+    assert foreign.encode() in output
+    assert nested.encode() in output
+    (merges,) = ElementTree.fromstring(output).findall(f"{{{main}}}mergeCells")
+    assert merges.get("count") == "2"
+    references = [cell.get("ref") for cell in merges.findall(f"{{{main}}}mergeCell")]
+    assert references == ["E1:F1", "G1:H1"]
+
+
 def test_edit_preserves_worksheet_cdata_and_shared_formula() -> None:
     # Arrange
     anchor = "C<![CDATA[1+]]>1</f><v>1<![CDATA[3]]></v>"
