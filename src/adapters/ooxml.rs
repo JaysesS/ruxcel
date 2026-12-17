@@ -1084,7 +1084,10 @@ impl SheetDataPath {
                 self.matched = self.matched.min(self.depth);
                 included
             }
-            Event::Empty(_) => self.matched == 4 && self.depth == 4,
+            Event::Empty(tag) => {
+                self.matched == self.depth
+                    && (self.depth == 4 || (self.depth == 3 && tag.local_name().as_ref() == b"c"))
+            }
             Event::Eof => true,
             _ => self.matched >= 4 && self.depth == self.matched + 1,
         }
@@ -1220,9 +1223,10 @@ fn formula_expression(mut expression: String) -> String {
     expression
 }
 
-fn read_formula_caches(
+fn read_formula_caches_and_blanks(
     xml: &str,
     sheet: usize,
+    values: &mut HashMap<(usize, usize, usize), CellValue>,
     caches: &mut HashMap<(usize, usize, usize), CachedValue>,
 ) -> Result<bool, String> {
     let mut has_shared = false;
@@ -1230,6 +1234,7 @@ fn read_formula_caches(
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
     let mut cell = None;
+    let mut unstyled_blank = None;
     let mut formula = false;
     let mut has_value = false;
     let mut in_value = false;
@@ -1239,18 +1244,33 @@ fn read_formula_caches(
         let event = reader
             .read_event_into(&mut buffer)
             .map_err(|error| error.to_string())?;
+        if matches!(event, Event::Start(_) | Event::Empty(_)) {
+            unstyled_blank = None;
+        }
         if !path.includes(&event) {
             buffer.clear();
             continue;
         }
         match event {
+            // Calamine omits explicit blanks. Styled blanks already have a source style ID.
+            Event::Empty(event)
+                if xml_name(event.name().as_ref(), b"c")
+                    && event_attribute(&event, b"s").is_none() =>
+            {
+                if let Some((row, column)) =
+                    event_attribute(&event, b"r").and_then(|value| cell_position(&value).ok())
+                {
+                    values.insert((sheet, row, column), CellValue::Blank);
+                }
+            }
             Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
                 let reference = event_attribute(&event, b"r")
                     .ok_or_else(|| "formula cache: cell has no reference".to_owned())?;
-                cell = Some((
-                    cell_position(&reference).map_err(|error| error.to_string())?,
-                    event_attribute(&event, b"t"),
-                ));
+                let position = cell_position(&reference).map_err(|error| error.to_string())?;
+                if event_attribute(&event, b"s").is_none() {
+                    unstyled_blank = Some((sheet, position.0, position.1));
+                }
+                cell = Some((position, event_attribute(&event, b"t")));
                 formula = false;
                 has_value = false;
                 in_value = false;
@@ -1275,6 +1295,9 @@ fn read_formula_caches(
             }
             Event::End(event) if xml_name(event.name().as_ref(), b"v") => in_value = false,
             Event::End(event) if xml_name(event.name().as_ref(), b"c") => {
+                if let Some(position) = unstyled_blank.take() {
+                    values.insert(position, CellValue::Blank);
+                }
                 if formula && has_value {
                     let ((row, column), kind) = cell.as_ref().expect("cell is set");
                     let value = match kind.as_deref() {
@@ -2973,7 +2996,8 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         }
 
         let xml = zip_text(&mut archive, &parts[worksheet])?;
-        let has_shared = read_formula_caches(&xml, worksheet, &mut formula_caches)?;
+        let has_shared =
+            read_formula_caches_and_blanks(&xml, worksheet, &mut values, &mut formula_caches)?;
         if has_shared {
             // calamine expands shared references before we can validate their bounds.
             // Read all expressions on this sheet together, leaving group metadata lazy.

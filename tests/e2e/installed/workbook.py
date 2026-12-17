@@ -1635,6 +1635,7 @@ def _with_pivot_package(
 
 
 def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
+    # Arrange
     source = ruxcel.Workbook.new()
     worksheet = source.add_worksheet("Report")
     worksheet.write("A1", formula="=SEQUENCE(2)")
@@ -1649,24 +1650,72 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
     )
     workbook = ruxcel.Workbook.open_edit_bytes(array)
     sheet = workbook.worksheet("Report")
+
+    # Act / Assert
     with pytest.raises(ValueError):
         sheet.write("A2", number=3)
+    with pytest.raises(ValueError, match="array formula"):
+        sheet.range("A2:B3").clear()
+    assert sheet.cell("A2").number == 2
+
+    # Act
     sheet.range("A1:A2").clear()
     reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
-    assert reopened.worksheet("Report").cell("A1").type is ruxcel.CellType.EMPTY
 
+    # Assert
+    for current in sheet, reopened.worksheet("Report"):
+        assert current.cell("A1").type is ruxcel.CellType.EMPTY
+        assert current.cell("A2").type is ruxcel.CellType.EMPTY
+
+    # Arrange
     spill = _replace_sheet_xml(
         source_bytes,
         lambda xml: xml.replace('ref="A1"', 'ref="A1:A2"'),
     )
     workbook = ruxcel.Workbook.open_edit_bytes(spill)
     sheet = workbook.worksheet("Report")
+
+    # Act / Assert
     with pytest.raises(ValueError):
         sheet.write("A2", number=3)
+
+    # Act
     sheet.cell("A1").clear()
+
+    # Assert
     assert ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report").cell(
         "A1"
     ).type is ruxcel.CellType.EMPTY
+
+
+def test_clear_spill_anchor_keeps_styles_outside_range() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("A1", formula="=SEQUENCE(3)")
+    sheet.write("A3", number=3, style=ruxcel.Style(number_format="0.000"))
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('ref="A1"', 'ref="A1:A3"')
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    report = workbook.worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="spill formula"):
+        report.range("A2:A3").clear()
+    assert _number_and_format(report.cell("A3")) == (3, "0.000")
+
+    # Act
+    report.range("A1:A1").clear()
+    output = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    for current in report, restored:
+        assert current.cell("A1").type is ruxcel.CellType.EMPTY
+        assert current.cell("A3").type is ruxcel.CellType.EMPTY
+        assert current.cell("A3").style.number_format == "0.000"
+    assert _xml_values_formats_and_bold(output) == {"A3": (None, "0.000", False)}
 
 
 def test_editing_shared_formula_materializes_the_group() -> None:
@@ -1803,6 +1852,26 @@ def _shared_formula_pair(anchor: str, follower: str) -> bytes:
     sheet.write("A1", formula=anchor)
     sheet.write(follower, formula="=0")
     return _replace_sheet_xml(source.to_bytes(), lambda xml: _shared_formula_xml(xml, follower))
+
+
+def test_range_clear_keeps_shared_formula_outside_range() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.open_edit_bytes(_shared_formula_pair("=C1+1", "A4"))
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.range("A1:B3").clear()
+    output = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        assert current.cell("A1").type is ruxcel.CellType.EMPTY
+        assert current.cell("A4").formula.expression == "=C4+1"
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert xml.find(".//{*}f[@t='shared']") is None
+    assert xml.findtext(".//{*}c[@r='A4']/{*}f") == "C4+1"
 
 
 @pytest.mark.parametrize("tag", ["other:sheet", "sheet"])
@@ -2556,6 +2625,76 @@ def test_open_edit_insert_rows_preserves_source_and_patched_styles_after_commit(
     assert cells["B5"][1] == "0.0000"
 
 
+@pytest.mark.parametrize("by_range", [False, True], ids=["cell", "range"])
+def test_clear_empty_last_row_allows_insertions(by_range: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+
+    # Act
+    if by_range:
+        report.range("B1048576:C1048576").clear()
+    else:
+        report.cell("B1048576").clear()
+    workbook.commit()
+    report.insert_rows(1)
+    workbook.commit()
+    report.insert_rows(1)
+    data = workbook.to_bytes()
+
+    # Assert
+    assert _rows_with_heights(data, {}) == {}
+
+
+@pytest.mark.parametrize("by_range", [False, True], ids=["cell", "range"])
+@pytest.mark.parametrize("other_link", [False, True], ids=["last-link", "keep-link"])
+def test_clear_last_row_frees_space_for_insertions(by_range: bool, other_link: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    style = ruxcel.Style(number_format="0.000")
+    sheet.write("B1048574", number=7, style=style)
+    if other_link:
+        sheet.write("C1048574", link="https://keep.example.com")
+    sheet.write("B1048576", number=4, style=style)
+    sheet.write("C1048576", link="https://old.example.com")
+    workbook = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    report = workbook.worksheet("Report")
+
+    # Act
+    if by_range:
+        report.range("B1048576:C1048576").clear()
+    else:
+        report.cell("B1048576").clear()
+        report.cell("C1048576").clear()
+    workbook.commit()
+    report.insert_rows(1)
+    workbook.commit()
+    report.insert_rows(1)
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    for current in report, restored:
+        assert _number_and_format(current.cell("B1048576")) == (7, "0.000")
+        if other_link:
+            assert current.cell("C1048576").link.url == "https://keep.example.com"
+        else:
+            assert current.cell("C1048576").type is ruxcel.CellType.EMPTY
+    assert list(_rows_with_heights(data, {})) == [1_048_576]
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        links = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    expected_cells = ["B1048576", "C1048576"] if other_link else ["B1048576"]
+    assert [cell.get("r") for cell in xml.findall(".//{*}c")] == expected_cells
+    if other_link:
+        assert [link.get("ref") for link in xml.findall(".//{*}hyperlink")] == ["C1048576"]
+        assert [item.get("Target") for item in links] == ["https://keep.example.com"]
+    else:
+        assert xml.find("{*}hyperlinks") is None
+        assert len(links) == 0
+
+
 def test_open_edit_insert_rows_rejects_moving_styled_blank_past_last_row() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -3005,6 +3144,75 @@ def test_insert_rows_reports_invalid_position() -> None:
     # Act / Assert
     with pytest.raises(ValueError, match=r"insert_rows.*Data!1048577"):
         data.insert_rows(1_048_577)
+
+
+def _workbook_with_table_totals(opened: bool) -> ruxcel.Workbook:
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_matrix(
+        "B2",
+        [["Name", "Sum"], ["X", 5]],
+        table=ruxcel.TableSpec(name="Items", header_first_row=True, totals={"Sum": "sum"}),
+    )
+    sheet.write("A3", text="neighbor")
+    workbook.commit()
+    return ruxcel.Workbook.open_edit_bytes(workbook.to_bytes()) if opened else workbook
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    "address", ["B2", "B4", "C4", "C2:C3", "B4:B4", "C3:C4", "A3:B3", "C3:D3"]
+)
+def test_clear_rejects_table_header_totals_and_crossing_body(opened: bool, address: str) -> None:
+    # Arrange
+    workbook = _workbook_with_table_totals(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.range("B4:C4").set_style(ruxcel.Style(number_format="0.000"))
+    target = sheet.range(address) if ":" in address else sheet.cell(address)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"clear.*Table.*Report!{address}"):
+        target.clear()
+
+    # Assert
+    data = workbook.to_bytes()
+    assert_package_relationships(data)
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    for current in sheet, restored:
+        assert current.table("Items").spec.range == "B2:C4"
+        assert current.cell("A3").value == "neighbor"
+        assert current.cell("B2").value == "Name"
+        assert current.cell("C2").value == "Sum"
+        assert current.cell("B3").value == "X"
+        assert current.cell("C3").number == 5
+        assert current.cell("B4").style.number_format == "0.000"
+        assert current.cell("C4").style.number_format == "0.000"
+    assert restored.cell("C4").formula.expression == "=SUBTOTAL(109,[Sum])"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_clear_beside_table_and_inside_body_preserves_table(opened: bool) -> None:
+    # Arrange
+    workbook = _workbook_with_table_totals(opened)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.range("A2:A4").clear()
+    sheet.range("C3:C3").clear()
+    sheet.cell("B3").clear()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(data)
+    for current in sheet, restored:
+        assert current.table("Items").spec.range == "B2:C4"
+        assert current.table("Items").spec.totals == {"Sum": "sum"}
+        assert current.cell("B2").value == "Name"
+        assert current.cell("C2").value == "Sum"
+        for address in ("A3", "B3", "C3"):
+            assert current.cell(address).type is ruxcel.CellType.EMPTY
+    assert restored.cell("C4").formula.expression == "=SUBTOTAL(109,[Sum])"
 
 
 def test_excel_table_round_trip() -> None:
@@ -5184,6 +5392,24 @@ def _workbook_with_hidden_last_row() -> ruxcel.Workbook:
     return ruxcel.Workbook.open_edit_bytes(sparse)
 
 
+def test_clear_preserves_last_row_attributes_and_bounds() -> None:
+    # Arrange
+    workbook = _workbook_with_hidden_last_row()
+    sheet = workbook.worksheet("Report")
+    sheet.write("B1048576", number=4)
+
+    # Act
+    sheet.range("A1048576:B1048576").clear()
+    workbook.commit()
+
+    # Assert
+    with pytest.raises(ValueError, match="worksheet bounds"):
+        sheet.insert_rows(1)
+    row = _rows_with_heights(workbook.to_bytes(), {})[1_048_576]
+    assert row.get("hidden") == "1"
+    assert row.find("{*}c") is None
+
+
 def test_template_rejects_moving_hidden_row_past_last_row() -> None:
     # Arrange
     edited = _workbook_with_hidden_last_row()
@@ -6194,6 +6420,84 @@ def test_styled_blanks_survive_save(opened: bool, commit: bool) -> None:
             assert cell.type is ruxcel.CellType.EMPTY
             assert cell.style.number_format == "0.00"
             assert cell.style.font is not None and cell.style.font.bold is True
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("area", ["B2:D5", "B2:H12"])
+def test_range_clear_sparse_values_styles_and_links(opened: bool, area: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    style = ruxcel.Style(number_format="0.000")
+    sheet.set_row_height(3, 25)
+    sheet.write("C3", link="https://old.example.com")
+    sheet.write("D4", blank=True, style=style)
+    sheet.write("B5", formula=ruxcel.Formula("=1+1", 2), style=style)
+    sheet.write("I6", link="https://keep.example.com")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    sheet.write("C3", text="patched")
+    sheet.range("A2:C2").set_style(style)
+    sheet.range("A2:B3").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    sheet.write_row("A4", [7, 8])
+
+    # Act
+    sheet.range(area).clear()
+
+    # Assert
+    for address in ("B2", "C2", "B3", "C3", "B4", "D4", "B5"):
+        cell = sheet.cell(address)
+        assert cell.type is ruxcel.CellType.EMPTY
+        assert cell.style.number_format == "General"
+        assert cell.style.font is not None and cell.style.font.bold is False
+
+    # Act
+    sheet.write("B5", formula="=3")
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        assert current.row_height(3) == 25
+        assert current.cell("A4").number == 7
+        assert current.cell("B5").formula.expression == "=3"
+        assert not current.cell("B5").formula.has_cached_value
+        assert current.cell("B5").style.number_format == "General"
+        assert current.cell("I6").link.url == "https://keep.example.com"
+        for address in ("B2", "C2", "B3", "C3", "B4", "D4"):
+            assert current.cell(address).type is ruxcel.CellType.EMPTY
+    assert_package_relationships(data)
+    cells = _xml_values_formats_and_bold(data)
+    assert set(cells) == {"A2", "A3", "A4", "B5", "I6"}
+    assert cells["A2"] == (None, "0.000", True)
+    assert cells["A3"] == (None, None, True)
+    with ZipFile(BytesIO(data)) as archive:
+        links = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    assert [item.get("Target") for item in links] == ["https://keep.example.com"]
+
+
+def test_range_clear_removes_explicit_blank_cells_from_source_xml() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    rows = (
+        '<sheetData><row r="2" hidden="1"><c r="B2"/><c r="C2"></c>'
+        '<c r="D2"/></row></sheetData>'
+    )
+    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.range("B2:C2").clear()
+    output = workbook.to_bytes()
+
+    # Assert
+    row = _rows_with_heights(output, {})[2]
+    assert row.get("hidden") == "1"
+    assert [cell.get("r") for cell in row.findall("{*}c")] == ["D2"]
 
 
 @pytest.mark.parametrize("clear_range", [False, True], ids=["clear-cell", "clear-range"])

@@ -263,22 +263,19 @@ pub fn patch_xlsx(
                 .filter(|(sheet, ..)| *sheet == worksheet);
             let mut remaining: usize = insertions.clone().map(|(_, _, count)| count).sum();
             for &(_, row, count) in insertions {
-                // A shortened template can free the last row, even if it had
-                // only a height and no cell to clear. The rendered rows have
-                // already passed bounds checks. All remaining inserts precede
-                // the discarded source row.
+                // Live cells and row attributes already passed bounds checks.
+                // A clear or shortened template can free the last source row.
+                // All remaining inserts precede that discarded row.
                 insert_xml_rows(&mut xml, row, count, |old_row, column| {
                     if old_row < MAX_ROWS - count {
                         return false;
                     }
-                    match column {
-                        None => repeated,
-                        Some(column) => state.ooxml.template_clears.contains(&(
-                            worksheet,
-                            old_row + remaining,
-                            column,
-                        )),
-                    }
+                    let Some(column) = column else {
+                        return true;
+                    };
+                    let position = (worksheet, old_row + remaining, column);
+                    state.ooxml.template_clears.contains(&position)
+                        || state.ooxml.clears.contains(&position)
                 })?;
                 remaining -= count;
             }
@@ -1969,7 +1966,8 @@ fn remove_hyperlink(xml: &mut String, reference: &str) -> Result<(), String> {
                 tag
             }
             Event::End(tag) if tag.local_name().as_ref() == b"hyperlinks" => {
-                if let Some(start) = container.filter(|_| !kept && !removed.is_empty()) {
+                // A row insertion may already have discarded the last cleared link.
+                if let Some(start) = container.filter(|_| !kept) {
                     xml.replace_range(start..reader.buffer_position() as usize, "");
                     return Ok(());
                 }

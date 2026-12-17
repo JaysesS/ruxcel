@@ -19,6 +19,26 @@ pub struct BlockBounds {
 }
 
 impl BlockBounds {
+    pub fn contains(&self, (sheet, row, column): Position) -> bool {
+        self.sheet == sheet
+            && (self.first_row..=self.last_row).contains(&row)
+            && (self.first_column..=self.last_column).contains(&column)
+    }
+
+    fn intersects_table(&self, table: &TableData) -> bool {
+        self.sheet == table.sheet
+            && self.first_row <= table.last_row
+            && table.first_row <= self.last_row
+            && self.first_column <= table.last_column
+            && table.first_column <= self.last_column
+    }
+
+    pub fn intersects_table_header_or_totals(&self, table: &TableData) -> bool {
+        self.intersects_table(table)
+            && (self.first_row <= table.first_row
+                || (table.totals.is_some() && self.last_row >= table.last_row))
+    }
+
     /// Keep a style rectangle attached to the original and inherited rows.
     pub fn insert_rows(&mut self, sheet: usize, row: usize, count: usize, format_from: &str) {
         if self.sheet != sheet {
@@ -284,31 +304,54 @@ pub fn prepare_write_range(
 
 pub fn clear_range(
     state: &mut WorkbookState,
-    sheet: usize,
-    first_row: usize,
-    first_column: usize,
-    last_row: usize,
-    last_column: usize,
+    range: BlockBounds,
+    removed: impl FnMut(Position),
 ) -> Result<FormulaGroupChange, DomainError> {
+    if state.tables.iter().any(|table| {
+        range.intersects_table_header_or_totals(table)
+            || (range.intersects_table(table)
+                && (range.first_column < table.first_column
+                    || range.last_column > table.last_column
+                    || range.last_row > table.last_row))
+    }) {
+        return Err(DomainError::new(
+            "cannot clear a Table header, totals row or boundary",
+        ));
+    }
     let change = apply_formula_group_change(
         state,
-        sheet,
-        first_row,
-        first_column,
-        last_row,
-        last_column,
+        range.sheet,
+        range.first_row,
+        range.first_column,
+        range.last_row,
+        range.last_column,
         true,
     )?;
-    for row in first_row..=last_row {
-        for column in first_column..=last_column {
-            let position = (sheet, row, column);
-            state.values.remove(&position);
-            state.formula_caches.remove(&position);
-            state.styles.remove(&position);
-            state.source_styles.remove(&position);
-        }
-    }
+    clear_values(state, |position| range.contains(position), removed);
+    state
+        .styles
+        .retain(|&position, _| !range.contains(position));
+    state
+        .source_styles
+        .retain(|&position, _| !range.contains(position));
     Ok(change)
+}
+
+fn clear_values(
+    state: &mut WorkbookState,
+    matches: impl Fn(Position) -> bool,
+    mut removed: impl FnMut(Position),
+) {
+    state.values.retain(|&position, _| {
+        if matches(position) {
+            removed(position);
+            return false;
+        }
+        true
+    });
+    state
+        .formula_caches
+        .retain(|&position, _| !matches(position));
 }
 
 pub fn freeze_panes(
@@ -714,16 +757,19 @@ fn apply_formula_group_change(
                     .extend(members.iter().map(|&(row, column)| (sheet, row, column)));
             }
             FormulaGroupKind::Spill => {
-                for row in group.first_row..=group.last_row {
-                    for column in group.first_column..=group.last_column {
-                        if (row, column) != group.anchor {
-                            let position = (sheet, row, column);
-                            state.values.remove(&position);
-                            state.formula_caches.remove(&position);
-                            change.cleared_spills.push(position);
-                        }
-                    }
-                }
+                let spill = BlockBounds {
+                    sheet,
+                    first_row: group.first_row,
+                    first_column: group.first_column,
+                    last_row: group.last_row,
+                    last_column: group.last_column,
+                };
+                let anchor = (sheet, group.anchor.0, group.anchor.1);
+                clear_values(
+                    state,
+                    |position| position != anchor && spill.contains(position),
+                    |position| change.cleared_spills.push(position),
+                );
             }
             FormulaGroupKind::Array => {}
         }
@@ -808,6 +854,49 @@ mod tests {
         };
         assert!(validate_formula_group_change(&[group.clone()], 0, 1, 2, 2, 3, true).is_ok());
         assert!(validate_formula_group_change(&[group], 0, 1, 2, 1, 2, true).is_err());
+    }
+
+    #[test]
+    fn clear_reports_only_stored_cells_in_sparse_ranges_and_spills() {
+        for last in [2, 8] {
+            for spill in [false, true] {
+                let mut state = state();
+                state
+                    .values
+                    .insert((0, 0, 0), CellValue::Formula("=SEQUENCE(3)".into()));
+                state.values.insert((0, 2, 0), CellValue::Number(3.0));
+                state.values.insert((0, 9, 0), CellValue::Number(10.0));
+                if spill {
+                    state.formula_groups.push(FormulaGroup {
+                        sheet: 0,
+                        first_row: 0,
+                        first_column: 0,
+                        last_row: last,
+                        last_column: last,
+                        anchor: (0, 0),
+                        kind: FormulaGroupKind::Spill,
+                    });
+                }
+                let end = if spill { 0 } else { last };
+                let range = super::BlockBounds {
+                    sheet: 0,
+                    first_row: 0,
+                    first_column: 0,
+                    last_row: end,
+                    last_column: end,
+                };
+                let mut removed = Vec::new();
+
+                let change =
+                    clear_range(&mut state, range, |position| removed.push(position)).unwrap();
+                removed.extend(change.cleared_spills);
+                removed.sort_unstable();
+
+                assert_eq!(removed, [(0, 0, 0), (0, 2, 0)]);
+                assert_eq!(state.values.len(), 1);
+                assert!(state.values.contains_key(&(0, 9, 0)));
+            }
+        }
     }
 
     #[test]
@@ -919,7 +1008,14 @@ mod tests {
         .unwrap();
         assert!(state.values.contains_key(&(0, 0, 0)));
         assert!(!state.values.contains_key(&(0, 0, 1)));
-        clear_range(&mut state, 0, 0, 0, 0, 0).unwrap();
+        let anchor = super::BlockBounds {
+            sheet: 0,
+            first_row: 0,
+            first_column: 0,
+            last_row: 0,
+            last_column: 0,
+        };
+        clear_range(&mut state, anchor, |_| {}).unwrap();
         assert!(!state.values.contains_key(&(0, 0, 0)));
     }
 

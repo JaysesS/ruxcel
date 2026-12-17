@@ -1,7 +1,7 @@
 # 37. Range.clear обходит и запоминает даже пустые координаты
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -26,11 +26,11 @@ Blocked by: none
 
 ## Acceptance criteria
 
-- [ ] Устранить безусловный обход и накопление записи на каждую пустую
+- [x] Устранить безусловный обход и накопление записи на каждую пустую
   координату. Предпочтителен разреженный путь без нового публичного лимита.
-- [ ] Учесть явные Blank, исходные и отложенные стили, Formula groups, links,
+- [x] Учесть явные Blank, исходные и отложенные стили, Formula groups, links,
   предыдущие patches, ограничения Table и последующую запись в очищенную Cell.
-- [ ] Проверить новую и открытую Workbook до и после сохранения. Пустые
+- [x] Проверить новую и открытую Workbook до и после сохранения. Пустые
   позиции не требуют создания новых XML-ячеек. Не подменять очистку диапазона
   вызовом `Worksheet.clear`, который меняет layout и Tables.
 
@@ -39,3 +39,26 @@ Blocked by: none
 Проверка на `0505895` с доработкой [50](50-repeating-style-precedence.md) в процессе. В пустой новой Workbook `sheet.range("B1048576:C1048576").clear()` или `sheet.cell("B1048576").clear()` и затем `commit()` дают ложный `ValueError` при `insert_rows(1)`. Без очистки вставка проходит. То же после очистки единственных оформленного числа B1048576 и Link C1048576 в открытой книге. Удалённые элементы не должны ограничивать вставку. Сверить две вставки с commit, недопустимые строки, c и hyperlink в XML, отсутствие потерь в соседях. Учесть механизм удаления исходных ячеек в 50.
 
 При диагностике [60](60-protect-table-headers-totals.md) на `dd51496` воспроизведён дефект границ. После `write_matrix('B2', [['Name', 'Sum'], ['X', 5]], table=TableSpec(name='Items', header_first_row=True, totals={'Sum':'sum'}))` и commit вызов `range('C3:C4').clear()` проходит, хотя затрагивает итоги, а `range('A2:A4').clear()` блокируется вне Table. Проверить прямоугольное пересечение, ограничение на всю строку итогов и заголовки для Range.clear и Cell.clear, неизменность значений после отказа. Учесть пересечение границы тела из [спецификации](../../excel-engine/spec.md#implementation-decisions). Для защиты от перезаписи в 60 понадобится такое же определение строк Table.
+
+## Answer
+
+На `a96a90e` два прохода по прямоугольнику регистрировали удаление даже
+отсутствующих ячеек. Оба варианта очистки пустой последней строки приводили
+к `ValueError` при вставке. Для spill 3 × 3 узкий Rust-тест получил девять
+удалений при двух сохранённых значениях. Воспроизведены и ошибки границ Table.
+
+`Range.clear` и `Cell.clear` обрабатывают сохранённые значения, кэш Formula,
+стили и правки. Пересекающиеся WriteBlock материализуются по ADR 7, из
+отложенных стилей вырезается очищенная область. Reader учитывает явные Blank
+без стиля. Удалённые ячейки и ссылки не мешают двум вставкам с commit,
+атрибуты строк сохраняются. Проверка Table защищает header, всю строку
+итогов и границы тела. Проверены array, shared и spill, в том числе
+сохранение стиля результата spill за пределами очистки.
+
+Проверки на новой и открытой Workbook включают `B2:D5` и `B2:H12` с
+одинаковыми данными, повторную запись, bytes round-trip и ZIP/XML. Целый
+лист и измерения не запускались.
+
+- `bash target/ruxcel-rebuild.sh`, затем `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'clear or formula_groups or styled_blank or removes_cell_hyperlink or template_shrinking_rows or template_moves_empty_last_row or overlapping or formula_cache or shared_formula or merge_keeps or hidden_row'` — 146 passed.
+- `cargo test --manifest-path src/domain/Cargo.toml --locked --offline operations::tests` — 12 passed.
+- `cargo fmt -- --check`, `rustfmt --edition 2021 --check src/{domain/operations,adapters/patcher,adapters/ooxml}.rs`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `ruff-check` прошли.

@@ -3938,13 +3938,6 @@ fn insert_rows(
         })
         || state
             .ooxml
-            .clears
-            .iter()
-            .any(|(clear_sheet, clear_row, _)| {
-                *clear_sheet == sheet && *clear_row >= row && exceeds_bounds(*clear_row)
-            })
-        || state
-            .ooxml
             .row_attribute_sources
             .keys()
             .any(|&(index, source_row)| {
@@ -4353,6 +4346,14 @@ fn materialize_intersecting_style_blocks(
         last_row,
         last_column,
     };
+    take_intersecting_styles(state, range, materialize_style_block);
+}
+
+fn take_intersecting_styles(
+    state: &mut WorkbookSession,
+    range: BlockBounds,
+    mut consume: impl FnMut(&mut WorkbookSession, StyleBlock),
+) {
     let blocks = std::mem::take(&mut state.operation_log.style_blocks);
     for block in blocks {
         let pending = &mut state.operation_log.style_blocks;
@@ -4365,7 +4366,7 @@ fn materialize_intersecting_style_blocks(
             bounds,
             operation: block.operation.clone(),
         }));
-        materialize_style_block(
+        consume(
             state,
             StyleBlock {
                 bounds: intersection,
@@ -4441,8 +4442,13 @@ fn record_formula_group_change(
         }
     }
     for position in change.cleared_spills {
-        state.ooxml.patches.remove(&position);
-        state.ooxml.clears.insert(position);
+        // Only the anchor is cleared. Its results lose their values, not their styles.
+        if state.ooxml.source_style_ids.contains_key(&position) {
+            state.ooxml.patches.insert(position, CellValue::Blank);
+        } else {
+            state.ooxml.patches.remove(&position);
+            state.ooxml.clears.insert(position);
+        }
     }
 }
 
@@ -4455,6 +4461,51 @@ fn write_cell_value(
     state.values.insert(position, value.clone());
     state.ooxml.patches.insert(position, value);
     state.ooxml.clears.remove(&position);
+}
+
+fn clear_cells(state: &mut WorkbookSession, range: BlockBounds, operation: &str) -> PyResult<()> {
+    state.ensure_formula_groups()?;
+    materialize_intersecting_values(
+        state,
+        range.sheet,
+        range.first_row,
+        range.first_column,
+        range.last_row,
+        range.last_column,
+    );
+    let metadata = &mut state.ooxml;
+    let change = domain::operations::clear_range(&mut state.state, range, |position| {
+        if metadata.origin.is_some() {
+            metadata.clears.insert(position);
+        }
+    })
+    .map_err(|error| {
+        let sheet = &state.state.worksheets[range.sheet];
+        let first = cell_reference(range.first_row, range.first_column);
+        let address = if operation == "Range.clear" {
+            format!(
+                "{first}:{}",
+                cell_reference(range.last_row, range.last_column)
+            )
+        } else {
+            first
+        };
+        PyValueError::new_err(format!("{operation}: {error} ({sheet}!{address})"))
+    })?;
+    // Styled blanks can have a source cell even without a value.
+    metadata.source_style_ids.retain(|&position, _| {
+        if range.contains(position) {
+            metadata.clears.insert(position);
+            return false;
+        }
+        true
+    });
+    metadata
+        .patches
+        .retain(|&position, _| !range.contains(position));
+    record_formula_group_change(state, change);
+    take_intersecting_styles(state, range, |_, _| {});
+    Ok(())
 }
 
 #[pymethods]
@@ -4529,47 +4580,17 @@ impl Range {
     fn clear(&self) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
-        materialize_intersecting_write_blocks(
+        clear_cells(
             &mut state,
-            self.sheet,
-            self.first_row,
-            self.first_column,
-            self.last_row,
-            self.last_column,
-        );
-        if state.tables.iter().any(|table| {
-            table.sheet == self.sheet
-                && table.first_row <= self.last_row
-                && self.first_row <= table.last_row
-                && (self.first_row <= table.first_row
-                    || self.last_row > table.last_row
-                    || self.first_column < table.first_column
-                    || self.last_column > table.last_column)
-        }) {
-            return Err(PyValueError::new_err(
-                "Range.clear: cannot clear a Table header or boundary",
-            ));
-        }
-        state.ensure_formula_groups()?;
-        let change = domain::operations::clear_range(
-            &mut state.state,
-            self.sheet,
-            self.first_row,
-            self.first_column,
-            self.last_row,
-            self.last_column,
+            BlockBounds {
+                sheet: self.sheet,
+                first_row: self.first_row,
+                first_column: self.first_column,
+                last_row: self.last_row,
+                last_column: self.last_column,
+            },
+            "Range.clear",
         )
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        record_formula_group_change(&mut state, change);
-        for row in self.first_row..=self.last_row {
-            for column in self.first_column..=self.last_column {
-                let position = (self.sheet, row, column);
-                state.ooxml.patches.remove(&position);
-                state.ooxml.source_style_ids.remove(&position);
-                state.ooxml.clears.insert(position);
-            }
-        }
-        Ok(())
     }
 
     fn set_style(&self, style: &Style) -> PyResult<()> {
@@ -4967,15 +4988,17 @@ impl Cell {
         self.state.borrow().ensure_writable()?;
         let (sheet, row, column) = self.position;
         let mut state = self.state.borrow_mut();
-        materialize_intersecting_write_blocks(&mut state, sheet, row, column, row, column);
-        state.ensure_formula_groups()?;
-        let change =
-            domain::operations::clear_range(&mut state.state, sheet, row, column, row, column)
-                .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        record_formula_group_change(&mut state, change);
-        state.ooxml.patches.remove(&self.position);
-        state.ooxml.source_style_ids.remove(&self.position);
-        state.ooxml.clears.insert(self.position);
+        clear_cells(
+            &mut state,
+            BlockBounds {
+                sheet,
+                first_row: row,
+                first_column: column,
+                last_row: row,
+                last_column: column,
+            },
+            "Cell.clear",
+        )?;
         state.merges.retain(|merge| {
             merge.sheet != sheet
                 || row < merge.first_row
