@@ -44,7 +44,7 @@
 ## Дополнительные сценарии из ревью создания Table
 
 - [51. Проверять уникальность заголовков Excel Table до записи](issues/51-table-header-uniqueness.md) — resolved. Проверены ширина, непустые имена и уникальность заголовков с учётом регистра Unicode (`fb4b6ec`).
-- [52. Требовать commit перед сдвигом данных через add_table](issues/52-add-table-commit.md) — ready-for-agent.
+- [52. Требовать commit перед сдвигом данных через add_table](issues/52-add-table-commit.md) — resolved. Вставка заголовка и сортировка требуют commit при отложенных записях, включая записи на других листах. Проверены отказы до и после сериализации (`d81bd82`).
 - [53. Согласовать сохранение Excel Table без строк данных](issues/53-table-without-body.md) — needs-info. Вопрос Q3 требует решения владельца.
 - [54. Проверять строку итогов до применения ExcelTable.apply_spec](issues/54-apply-spec-totals-bounds.md) — resolved. Проверены границы и занятость итогов, сохранность данных, ссылки на диапазоны, array и spill (`339fa03`).
 
