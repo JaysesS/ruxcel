@@ -1,7 +1,7 @@
 # 31. Сохранить межлистовые ссылки после вставки в открытой книге
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 56
 
 ## What to build
