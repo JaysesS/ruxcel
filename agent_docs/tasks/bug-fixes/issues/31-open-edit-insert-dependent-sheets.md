@@ -49,6 +49,13 @@ Blocked by: 56
 Финальную проверку раскрытия ссылок внутри исходной shared Formula провести
 после [56](56-shared-formula-relative-references.md).
 
+Второй раунд `dcdbaa8`. В XML полностью префиксного Worksheet без
+пространства имён по умолчанию замена `m:c` на `c` лишает c, f и v
+пространства SpreadsheetML. Сверить элементы в XML по полному QName.
+При сдвиге hyperlink с `ref="A2" location="Other!A1" tooltip='Say "yes"'`
+замена кавычек вокруг tooltip порождает невалидный XML. Сохранить экранирование
+всех прочих атрибутов при обновлении ссылки.
+
 ## Answer
 
 На установленной сборке до исправления `Other!A1` сразу после вставки
@@ -91,5 +98,21 @@ shared и array Formula, отказ при выходе ссылки за гра
 - `cargo test --offline --locked --manifest-path src/domain/Cargo.toml inserting_rows` — 2 passed.
 - `cargo test --offline --locked --manifest-path src/adapters/Cargo.toml reads_shared_formula_groups_without_python` — 1 passed.
 - `cargo fmt -- --check` в корне, domain и adapters, `cargo clippy --locked --offline --all-targets -- -D warnings`, `uv run mypy scripts/*.py` — без ошибок.
+
+### После ревью dcdbaa8
+
+На сборке `d3dd15d` подтверждены оба замечания. В полностью префиксном
+Worksheet заменённые ячейки лишались пространства имён. Теперь патчер
+разрешает префикс исходной ячейки и задаёт её пространство имён по умолчанию
+для замены. В XML сверены полные QName элементов `c`, `f`, `v`, `is` и `t`.
+
+При переносе hyperlink на A3 двойные кавычки в `tooltip` нарушали XML.
+Патчер экранирует их и сохраняет существующие XML-сущности в атрибутах.
+Проверены `location`, `tooltip`, `display`, relationships и повторное открытие.
+
+После `bash target/ruxcel-rebuild.sh` прошли 114 тестов по той же выборке
+`insert_rows or formula_group or shared_formula or formula_preserves_cached_value_states or open_edit`,
+из них 13 по `open_edit_insert_rows`. Прошли `cargo fmt --manifest-path src/adapters/Cargo.toml -- --check`,
+`cargo clippy --locked --offline --all-targets -- -D warnings` и `uv run mypy scripts/*.py`.
 
 Финальная проверка перевода относительных ссылок остаётся за [56](56-shared-formula-relative-references.md).

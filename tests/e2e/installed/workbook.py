@@ -1016,6 +1016,78 @@ def test_open_edit_insert_rows_updates_prefixed_dependent_cell_once(tag: str) ->
         assert reopened.worksheet("Other").cell(address).formula.cached_value == 7
 
 
+def test_open_edit_insert_rows_keeps_namespace_on_fully_prefixed_sheet() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A2", number=7)
+    source.add_worksheet("Other")
+    namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    data = _replace_zip_part(
+        source.to_bytes(),
+        "xl/worksheets/sheet2.xml",
+        lambda _: (
+            f'<m:worksheet xmlns:m="{namespace}"><m:sheetData><m:row r="1">'
+            '<m:c r="A1"><m:f>Report!A2</m:f><m:v>7</m:v></m:c>'
+            '<m:c r="B1"><m:v>1</m:v></m:c>'
+            "</m:row></m:sheetData></m:worksheet>"
+        ),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edited.worksheet("Report").insert_rows(2)
+    edited.worksheet("Other").write("B1", text="updated")
+    output = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output).worksheet("Other")
+
+    # Assert
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        namespaces = {"m": namespace}
+        row = xml.find("m:sheetData/m:row", namespaces)
+        assert row is not None
+        assert [cell.tag for cell in row] == [f"{{{namespace}}}c", f"{{{namespace}}}c"]
+        assert row.findtext("m:c[@r='A1']/m:f", namespaces=namespaces) == "Report!A3"
+        assert row.findtext("m:c[@r='A1']/m:v", namespaces=namespaces) == "7"
+        assert row.findtext("m:c[@r='B1']/m:is/m:t", namespaces=namespaces) == "updated"
+    assert reopened.cell("A1").formula.expression == "=Report!A3"
+    assert reopened.cell("A1").formula.cached_value == 7
+    assert reopened.cell("B1").value == "updated"
+
+
+def test_open_edit_insert_rows_preserves_quoted_hyperlink_attributes() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A2", text="Details")
+    source.add_worksheet("Other").write("A1", number=7)
+    links = (
+        '<hyperlinks><hyperlink ref="A2" location="Other!A1" '
+        """tooltip='Say "yes"' display="A &amp; B&#xA;&quot;C&quot;"/></hyperlinks>"""
+    )
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace("</sheetData>", f"</sheetData>{links}"),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edited.worksheet("Report").insert_rows(2)
+    output = edited.to_bytes()
+
+    # Assert
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        (link,) = xml.findall(".//{*}hyperlink")
+        assert link.attrib["ref"] == "A3"
+        assert link.attrib["location"] == "Other!A1"
+        assert link.attrib["tooltip"] == 'Say "yes"'
+        assert link.attrib["display"] == 'A & B\n"C"'
+    reopened = ruxcel.Workbook.open_read_bytes(output)
+    assert reopened.worksheet("Report").cell("A3").link.url == "Other!A1"
+
+
 def test_open_edit_insert_rows_rejection_keeps_previous_formula_changes() -> None:
     # Arrange
     source = ruxcel.Workbook.new()

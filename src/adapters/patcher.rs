@@ -1,8 +1,9 @@
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::name::ResolveResult;
+use quick_xml::{NsReader, Reader};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -72,7 +73,8 @@ pub fn patch_xlsx(
         style_id: usize,
         date_1904: bool,
     ) -> Result<(), String> {
-        if let Some((start, _, _)) = find_cell(xml, reference)? {
+        if let Some(cell) = find_cell(xml, reference)? {
+            let start = cell.range.start;
             let end = start
                 + xml[start..]
                     .find('>')
@@ -1190,6 +1192,12 @@ fn tag_with_reference(tag: &BytesStart<'_>, key: &str, value: &str) -> Result<St
         let attribute = attribute.map_err(|error| error.to_string())?;
         if attribute.key.as_ref() == key.as_bytes() {
             updated.push_attribute((key, value));
+        } else if attribute.value.contains(&b'"') {
+            // Raw XML values retain their entities, but push_attribute uses double quotes.
+            let escaped = std::str::from_utf8(&attribute.value)
+                .map_err(|error| error.to_string())?
+                .replace('"', "&quot;");
+            updated.push_attribute((attribute.key.as_ref(), escaped.as_bytes()));
         } else {
             updated.push_attribute(attribute);
         }
@@ -1205,8 +1213,9 @@ fn patch_array_formula(
     let first = cell_reference(group.first_row, group.first_column);
     let last = cell_reference(group.last_row, group.last_column);
     let invalid = || format!("invalid array formula at {first}");
-    let (start, end, _) = find_cell(xml, &first)?.ok_or_else(invalid)?;
-    let mut reader = Reader::from_str(&xml[start..end]);
+    let cell = find_cell(xml, &first)?.ok_or_else(invalid)?;
+    let start = cell.range.start;
+    let mut reader = Reader::from_str(&xml[cell.range]);
     loop {
         let tag = start + reader.buffer_position() as usize;
         match reader.read_event().map_err(|error| error.to_string())? {
@@ -1244,31 +1253,31 @@ fn patch_cell(
 ) -> Result<(), String> {
     let existing = find_cell(xml, reference)?;
     let style = style_id
-        .map(|style| format!(" s=\"{style}\""))
-        .or_else(|| {
-            existing
-                .as_ref()
-                .and_then(|(_, _, style)| style.as_ref())
-                .map(|style| format!(" s=\"{style}\""))
-        })
-        .unwrap_or_default();
+        .map(|id| id.to_string())
+        .or_else(|| existing.as_ref().and_then(|cell| cell.style.clone()));
+    let mut attributes = format!("r=\"{reference}\"");
+    if let Some(style) = &style {
+        attributes.push_str(&format!(" s=\"{style}\""));
+    }
+    if let Some(namespace) = existing.as_ref().and_then(|cell| cell.namespace.as_ref()) {
+        attributes.push_str(&format!(" xmlns=\"{}\"", xml_escape_attribute(namespace)));
+    }
     let replacement = match value {
         CellValue::Text(value) => format!(
-            "<c r=\"{reference}\"{style} t=\"inlineStr\"><is>{}</is></c>",
+            "<c {attributes} t=\"inlineStr\"><is>{}</is></c>",
             inline_text(value)
         ),
-        CellValue::Number(value) => format!("<c r=\"{reference}\"{style}><v>{value}</v></c>"),
-        CellValue::Boolean(value) => format!(
-            "<c r=\"{reference}\"{style} t=\"b\"><v>{}</v></c>",
-            usize::from(*value)
-        ),
-        CellValue::Blank => format!("<c r=\"{reference}\"{style}/>"),
+        CellValue::Number(value) => format!("<c {attributes}><v>{value}</v></c>"),
+        CellValue::Boolean(value) => {
+            format!("<c {attributes} t=\"b\"><v>{}</v></c>", usize::from(*value))
+        }
+        CellValue::Blank => format!("<c {attributes}/>"),
         CellValue::Date(value) => format!(
-            "<c r=\"{reference}\"{style}><v>{}</v></c>",
+            "<c {attributes}><v>{}</v></c>",
             date_to_serial(value, date_1904)
         ),
         CellValue::DateTime(value) => format!(
-            "<c r=\"{reference}\"{style}><v>{}</v></c>",
+            "<c {attributes}><v>{}</v></c>",
             datetime_to_serial(value, date_1904)
         ),
         CellValue::Formula(value) => {
@@ -1285,28 +1294,34 @@ fn patch_cell(
                 None => ("", "<v>0</v>".to_owned()),
             };
             format!(
-                "<c r=\"{reference}\"{style}{kind}><f>{}</f>{cache}</c>",
+                "<c {attributes}{kind}><f>{}</f>{cache}</c>",
                 xml_escape(value.trim_start_matches('='))
             )
         }
         CellValue::Link(value) => format!(
-            "<c r=\"{reference}\"{style} t=\"inlineStr\"><is>{}</is></c>",
+            "<c {attributes} t=\"inlineStr\"><is>{}</is></c>",
             inline_text(value.display_text.as_deref().unwrap_or(&value.url))
         ),
         CellValue::Error(value) => {
-            format!("<c r=\"{reference}\"{style} t=\"e\"><v>{value}</v></c>")
+            format!("<c {attributes} t=\"e\"><v>{value}</v></c>")
         }
     };
-    if let Some((start, end, _)) = existing {
-        xml.replace_range(start..end, &replacement);
-    } else if !matches!(value, CellValue::Blank) || !style.is_empty() {
+    if let Some(cell) = existing {
+        xml.replace_range(cell.range, &replacement);
+    } else if !matches!(value, CellValue::Blank) || style.is_some() {
         insert_cell(xml, reference, &replacement)?;
     }
     Ok(())
 }
 
-fn find_cell(xml: &str, reference: &str) -> Result<Option<(usize, usize, Option<String>)>, String> {
-    let mut reader = Reader::from_str(xml);
+struct XmlCell {
+    range: Range<usize>,
+    style: Option<String>,
+    namespace: Option<String>,
+}
+
+fn find_cell(xml: &str, reference: &str) -> Result<Option<XmlCell>, String> {
+    let mut reader = NsReader::from_str(xml);
     loop {
         let start = reader.buffer_position() as usize;
         let (tag, empty) = match reader.read_event().map_err(|error| error.to_string())? {
@@ -1320,16 +1335,27 @@ fn find_cell(xml: &str, reference: &str) -> Result<Option<(usize, usize, Option<
         {
             continue;
         }
+        // The replacement uses unprefixed tags, including the cell's children.
+        let namespace = if tag.name().prefix().is_some() {
+            match reader.resolve_element(tag.name()).0 {
+                ResolveResult::Bound(uri) => {
+                    Some(String::from_utf8_lossy(uri.as_ref()).into_owned())
+                }
+                _ => return Err(format!("unbound cell namespace at {reference}")),
+            }
+        } else {
+            event_attribute(&tag, b"xmlns")
+        };
         if !empty {
             reader
                 .read_to_end(tag.name())
                 .map_err(|error| error.to_string())?;
         }
-        return Ok(Some((
-            start,
-            reader.buffer_position() as usize,
-            event_attribute(&tag, b"s"),
-        )));
+        return Ok(Some(XmlCell {
+            range: start..reader.buffer_position() as usize,
+            style: event_attribute(&tag, b"s"),
+            namespace,
+        }));
     }
 }
 
@@ -1662,10 +1688,10 @@ fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
 }
 
 fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
-    let Some((start, end, _)) = find_cell(xml, reference)? else {
+    let Some(cell) = find_cell(xml, reference)? else {
         return Ok(());
     };
-    xml.replace_range(start..end, "");
+    xml.replace_range(cell.range, "");
     Ok(())
 }
 
