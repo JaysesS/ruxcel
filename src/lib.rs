@@ -4925,12 +4925,10 @@ fn number_from_python(value: &Bound<'_, PyAny>, context: &str) -> PyResult<f64> 
         PyFloat::type_object(py).call_method1("__repr__", (value,))?
     } else {
         let decimal = PyModule::import(py, "decimal")?.getattr("Decimal")?;
-        if value.is_instance(&decimal)? {
-            if !decimal.call_method1("is_finite", (value,))?.is_truthy()? {
-                return Err(invalid_number(context));
-            }
-            decimal.call_method1("__str__", (value,))?
-        } else if let Some(number) = numpy_number_type(value)? {
+        let value_type = value.get_type();
+        if value_type.is_subclass(&decimal)? {
+            return number_from_decimal(value, &decimal, context);
+        } else if let Some(number) = numpy_number_type(&value_type)? {
             number.call_method1("__str__", (value,))?
         } else {
             return Err(PyTypeError::new_err(format!(
@@ -4941,18 +4939,43 @@ fn number_from_python(value: &Bound<'_, PyAny>, context: &str) -> PyResult<f64> 
     number_from_text(text.cast::<PyString>()?.to_str()?, context)
 }
 
-fn numpy_number_type<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let modules = PyModule::import(value.py(), "sys")?.getattr("modules")?;
+fn number_from_decimal(
+    value: &Bound<'_, PyAny>,
+    decimal: &Bound<'_, PyAny>,
+    context: &str,
+) -> PyResult<f64> {
+    if !decimal.call_method1("is_finite", (value,))?.is_truthy()? {
+        return Err(invalid_number(context));
+    }
+    let text = decimal.call_method1("__str__", (value,))?;
+    let number = number_from_text(text.cast::<PyString>()?.to_str()?, context)?;
+    // Only normal f64 values guarantee 15 decimal digits on a round trip.
+    if number == 0.0 || number.is_subnormal() {
+        let restored = decimal.call1((format!("{number:e}"),))?;
+        if !decimal
+            .call_method1("__eq__", (value, restored))?
+            .is_truthy()?
+        {
+            return Err(PyValueError::new_err(format!(
+                "{context}: Decimal loses significant digits at finite precision"
+            )));
+        }
+    }
+    Ok(number)
+}
+
+fn numpy_number_type<'py>(value_type: &Bound<'py, PyType>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let modules = PyModule::import(value_type.py(), "sys")?.getattr("modules")?;
     let Some(numpy) = modules.cast::<PyDict>()?.get_item("numpy")? else {
         return Ok(None);
     };
     let Ok(number) = numpy.getattr("number") else {
         return Ok(None);
     };
-    if !value.is_instance(&number)? {
+    if !value_type.is_subclass(&number)? {
         return Ok(None);
     }
-    let dtype = value.getattr("dtype")?;
+    let dtype = numpy.call_method1("dtype", (value_type,))?;
     match dtype.getattr("kind")?.extract::<char>()? {
         'i' | 'u' | 'f' => Ok(Some(dtype.getattr("type")?)),
         _ => Ok(None),

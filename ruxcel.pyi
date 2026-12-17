@@ -878,9 +878,10 @@ class Worksheet:
         the alias's format. For other values, style.number_format takes precedence.
 
         The number, money and percent aliases accept int, float and Decimal.
-        Numbers must be finite and have at most 15 significant digits. The same
-        limits apply to batch writes and fills, where strings remain text and
-        bool values remain booleans.
+        Numbers must be finite and have at most 15 significant digits.
+        A nonzero Decimal that would round to zero or lose significant digits
+        as a subnormal float raises ValueError. The same limits apply to batch
+        writes and fills, where strings remain text and bool values remain booleans.
 
         Raises:
             TypeError: The alias is missing, ambiguous or unknown, or a numeric

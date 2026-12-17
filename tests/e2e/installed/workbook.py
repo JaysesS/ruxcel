@@ -639,6 +639,9 @@ def test_missing_values_require_one_known_alias_or_literal_blank_true() -> None:
         pytest.param(Decimal("-NaN1"), id="nan-with-payload"),
         pytest.param(Decimal("Infinity"), id="decimal-infinity"),
         pytest.param(Decimal("1.0000000000000001"), id="decimal-precision"),
+        pytest.param(Decimal("1e-500"), id="decimal-underflow"),
+        pytest.param(Decimal("-1e-100000000"), id="decimal-large-exponent"),
+        pytest.param(Decimal("1.23456789012345e-321"), id="decimal-subnormal-loss"),
         pytest.param(1.234567890123456, id="float-precision"),
         pytest.param(10**16 + 1, id="integer-precision"),
         pytest.param(10**4301 + 1, id="integer-string-limit"),
@@ -691,6 +694,41 @@ def test_nonfinite_numbers_or_excess_precision_leave_cells_unchanged(
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_numeric_scalars_preserve_representable_small_decimals_and_zero(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", number=7)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    values = {
+        "A1": Decimal("1.23456789012345e-307"),
+        "B1": Decimal("1.00e-321"),
+        "C1": Decimal("-5e-324"),
+        "D1": Decimal("0e100000000"),
+        "E1": Decimal("-0e-100000000"),
+    }
+
+    # Act
+    sheet.write("A1", number=values["A1"])
+    sheet.write_row("B1", [values[address] for address in ("B1", "C1", "D1", "E1")])
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(data)
+    cells = _xml_values_formats_and_bold(data)
+    for address, expected in values.items():
+        number = cells[address][0]
+        assert number is not None
+        assert Decimal(number) == expected
+        for current in sheet, restored:
+            assert current.cell(address).number == float(expected)
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 def test_numeric_alias_rejects_text_and_bool_without_overwriting_batch(opened: bool) -> None:
     # Arrange
     class NumericText:
@@ -723,6 +761,32 @@ def test_numeric_alias_rejects_text_and_bool_without_overwriting_batch(opened: b
         assert current.cell("D3").boolean is True
 
 
+@pytest.mark.parametrize("numeric_type", [Decimal, numpy.float32])
+def test_numeric_alias_rejects_text_with_spoofed_class(
+    numeric_type: type[Decimal] | type[numpy.float32],
+) -> None:
+    # Arrange
+    class FakeNumber(str):
+        __class__ = numeric_type  # type: ignore[assignment]  # spoofed type
+
+        class dtype:
+            kind = "f"
+            type = str
+
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("C3", number=7)
+
+    # Act
+    with pytest.raises(TypeError, match="write: Report!C3"):
+        sheet.write("C3", money=FakeNumber("123"))  # type: ignore[call-overload]  # text
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        assert _number_and_format(current.cell("C3")) == (7, "General")
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 def test_numeric_scalars_keep_values_and_formats_despite_custom_text(opened: bool) -> None:
     # Arrange
@@ -738,6 +802,11 @@ def test_numeric_scalars_keep_values_and_formats_despite_custom_text(opened: boo
         def __str__(self) -> str:
             return "123"
 
+    class LabelledScalar(numpy.float32):
+        class dtype:
+            kind = "f"
+            type = LabelledFloat
+
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
     sheet.write("A1", number=0)
@@ -751,6 +820,7 @@ def test_numeric_scalars_keep_values_and_formats_despite_custom_text(opened: boo
         "B1": 17,
         "C1": 0.1,
         "D1": 1.25,
+        "E1": 7,
         "B2": 1234567890123.45,
         "C2": 7.5,
         "D2": -0.75,
@@ -765,7 +835,12 @@ def test_numeric_scalars_keep_values_and_formats_despite_custom_text(opened: boo
     # Optional NumPy scalar classes are outside the stub's built-in numeric types.
     sheet.write_row(
         "B1",
-        [numpy.int64(17), numpy.float32(0.1), numpy.float64(1.25)],  # type: ignore[list-item]
+        [
+            numpy.int64(17),  # type: ignore[list-item]
+            numpy.float32(0.1),  # type: ignore[list-item]
+            numpy.float64(1.25),
+            LabelledScalar(7),  # type: ignore[list-item]
+        ],
     )
     sheet.write_column("B2", [Decimal("1234567890123.4500")])
     sheet.write_matrix("C2", [[Decimal("7.5")]])
