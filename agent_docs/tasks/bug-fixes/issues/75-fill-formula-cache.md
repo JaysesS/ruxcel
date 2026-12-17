@@ -1,7 +1,7 @@
 # 75. Поддержать Formula и её cache при заполнении диапазона
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 17, 28, 41
 
 ## What to build

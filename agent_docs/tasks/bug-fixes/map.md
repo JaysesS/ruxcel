@@ -109,7 +109,7 @@
 
 - [73. Проверять LoadLimits до материализации Workbook](issues/73-workbook-open-load-limits.md) — resolved. Проверены размер, степень сжатия, глубина XML по типам и связям и ошибки для read, edit и template из path и bytes. Контракт потока остаётся в Engine 48 (`cac84fd`).
 - [74. Завершать итерацию BatchScanner сразу после close](issues/74-closed-batch-scanner.md) — resolved. Проверены исчерпание очереди и сохранность выданных строк после закрытия, поздняя ошибка остаётся видна открытому потоку (`947618e`).
-- [75. Поддержать Formula и её cache при заполнении диапазона](issues/75-fill-formula-cache.md) — ready-for-agent.
+- [75. Поддержать Formula и её cache при заполнении диапазона](issues/75-fill-formula-cache.md) — resolved. Оба метода заполнения сохраняют выражение и cache. Проверены пересечения, защищённые ячейки и связи XLSX (`cbd1119`).
 - [76. Указывать операцию и координаты в ошибках адресов и размеров](issues/76-worksheet-address-error-context.md) — ready-for-agent.
 - [77. Запрашивать пересчёт формул после edit и render](issues/77-edited-formula-recalculation.md) — ready-for-agent.
 - [78. Предупреждать о неподдерживаемых частях при каждом способе открытия](issues/78-workbook-open-warnings.md) — ready-for-agent.
