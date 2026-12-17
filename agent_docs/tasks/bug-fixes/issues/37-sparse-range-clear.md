@@ -1,7 +1,7 @@
 # 37. Range.clear обходит и запоминает даже пустые координаты
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
