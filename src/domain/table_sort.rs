@@ -87,7 +87,7 @@ pub fn prepare_table_sort<'table, 'cell>(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let body_last_row = table.last_row - usize::from(table.totals.is_some());
-    let mut rows = (table.first_row + 1..=body_last_row)
+    let mut rows = (table.first_body_row()..=body_last_row)
         .map(|row| {
             let keys = sort_keys
                 .iter()
@@ -164,7 +164,7 @@ pub fn apply_table_sort(state: &mut WorkbookState, sort: &TableSort<'_>) {
             .map(|row| state.formula_caches.remove(&(table.sheet, *row, column)))
             .collect::<Vec<_>>();
         for (index, _) in rows.iter().enumerate() {
-            let position = (table.sheet, table.first_row + 1 + index, column);
+            let position = (table.sheet, table.first_body_row() + index, column);
             if let Some(value) = values[index].clone() {
                 state.values.insert(position, value);
             }
@@ -200,6 +200,7 @@ mod tests {
             first_column: 0,
             last_row: 3,
             last_column: 1,
+            has_header_row: true,
             headers: vec!["Rank".to_owned(), "Note".to_owned()],
             name: "Sales".to_owned(),
             style: None,

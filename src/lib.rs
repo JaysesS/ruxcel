@@ -1287,9 +1287,10 @@ impl ExcelTable {
         );
         if updated.totals.is_some() {
             state.validate_table_totals(&updated, updated.last_row, Some(&current), &target)?;
-        } else if current.first_row != updated.first_row
-            || current.first_column != updated.first_column
-            || current.headers != updated.headers
+        } else if updated.has_header_row
+            && (current.first_row != updated.first_row
+                || current.first_column != updated.first_column
+                || current.headers != updated.headers)
         {
             state.ensure_formula_groups()?;
         }
@@ -3010,6 +3011,7 @@ impl Worksheet {
                 first_column: column,
                 last_row: row + rows.len() - 1 + usize::from(spec.totals.is_some()),
                 last_column: column + width - 1,
+                has_header_row: true,
                 headers,
                 name: spec.name.unwrap_or_default(),
                 style: spec.style,
@@ -3206,6 +3208,7 @@ impl Worksheet {
                 first_column,
                 last_row,
                 last_column,
+                has_header_row: true,
                 headers,
                 name: spec.name.clone().unwrap_or_default(),
                 style: spec.style.clone(),
@@ -4473,7 +4476,7 @@ fn apply_table_column_formats(
         if current.column_formats.contains_key(header)
             && !updated.column_formats.contains_key(header)
         {
-            for row in current.first_row + 1..=current.last_row {
+            for row in current.first_body_row()..=current.last_row {
                 let position = (current.sheet, row, current.first_column + offset);
                 let number_format = state.source_styles.get(&position).map_or_else(
                     || default_style().number_format,
@@ -4495,7 +4498,7 @@ fn apply_table_column_formats(
         let Some(format) = updated.column_formats.get(header) else {
             continue;
         };
-        for row in updated.first_row + 1..=updated.last_row {
+        for row in updated.first_body_row()..=updated.last_row {
             let position = (updated.sheet, row, updated.first_column + offset);
             let style = state
                 .styles

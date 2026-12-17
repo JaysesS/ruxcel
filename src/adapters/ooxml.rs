@@ -201,7 +201,7 @@ impl ruxcel_application::table_sort_service::TableSortMetadata for OoxmlMetadata
             return;
         }
         let last_row = table.last_row - usize::from(table.totals.is_some());
-        for row in table.first_row + 1..=last_row {
+        for row in table.first_body_row()..=last_row {
             for column in table.first_column..=table.last_column {
                 let position = (table.sheet, row, column);
                 state.styles.entry(position).or_insert_with(default_style);
@@ -2839,6 +2839,11 @@ pub fn read_tables(
             };
             let (first_row, first_column, last_row, last_column) =
                 cell_range(&range).map_err(|error| error.to_string())?;
+            let has_header_row = tags
+                .root
+                .attr(b"headerRowCount")
+                .and_then(|count| count.trim().parse::<u32>().ok())
+                != Some(0);
             let columns = tags
                 .columns
                 .iter()
@@ -2866,11 +2871,27 @@ pub fn read_tables(
                         .collect()
                 });
             let body_end = last_row + 1 - usize::from(totals.is_some());
-            let column_formats = headers
+            let mut table = TableData {
+                id: Default::default(),
+                sheet,
+                first_row,
+                first_column,
+                last_row,
+                last_column,
+                has_header_row,
+                headers,
+                name,
+                style: tags.style.as_ref().and_then(|tag| tag.attr(b"name")),
+                totals,
+                column_formats: HashMap::new(),
+                sort_by: Vec::new(),
+            };
+            table.column_formats = table
+                .headers
                 .iter()
                 .enumerate()
                 .filter_map(|(offset, header)| {
-                    let formats = (first_row + 1..body_end)
+                    let formats = (table.first_body_row()..body_end)
                         .filter_map(|row| source_styles.get(&(sheet, row, first_column + offset)))
                         .map(|style| style.number_format.as_str())
                         .collect::<HashSet<_>>();
@@ -2880,20 +2901,6 @@ pub fn read_tables(
                         .map(|format| (header.clone(), format))
                 })
                 .collect();
-            let table = TableData {
-                id: Default::default(),
-                sheet,
-                first_row,
-                first_column,
-                last_row,
-                last_column,
-                headers,
-                name,
-                style: tags.style.as_ref().and_then(|tag| tag.attr(b"name")),
-                totals,
-                column_formats,
-                sort_by: Vec::new(),
-            };
             metadata.insert(
                 (table.sheet, table.name.clone()),
                 TableMetadata {
@@ -2952,6 +2959,7 @@ mod tests {
             first_column: 0,
             last_row: 2,
             last_column: 1,
+            has_header_row: true,
             headers: vec!["Name".to_owned(), "Count".to_owned()],
             name: "Sales".to_owned(),
             style: Some("TableStyleLight1".to_owned()),

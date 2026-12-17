@@ -597,6 +597,9 @@ class ExcelTable:
         a blank cell or a former total of this table. Other occupied cells
         cannot become headers. Existing table headers can be renamed.
 
+        If an opened table has no header row, its first row contains data.
+        Renaming columns updates their metadata without creating a header row.
+
         Raises:
             ValueError: The new specification conflicts with table bounds or data.
         """

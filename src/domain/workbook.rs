@@ -95,6 +95,7 @@ pub struct TableData {
     pub first_column: usize,
     pub last_row: usize,
     pub last_column: usize,
+    pub has_header_row: bool,
     pub headers: Vec<String>,
     pub name: String,
     pub style: Option<String>,
@@ -104,6 +105,10 @@ pub struct TableData {
 }
 
 impl TableData {
+    pub fn first_body_row(&self) -> usize {
+        self.first_row + usize::from(self.has_header_row)
+    }
+
     pub fn total_at(&self, row: usize, column: usize) -> Option<&str> {
         if row != self.last_row {
             return None;

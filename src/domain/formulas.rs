@@ -40,7 +40,7 @@ fn subtotal_reference(table: &TableData, column: usize, header: &str) -> String 
         let letters = column_letters(column + 1, false);
         return format!(
             "{letters}{}:{letters}{}",
-            table.first_row + 2,
+            table.first_body_row() + 1,
             table.last_row
         );
     }

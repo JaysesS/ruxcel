@@ -62,3 +62,23 @@ cargo test --offline --locked --manifest-path src/domain/Cargo.toml operations::
 
 Прошли 12 тестов операций домена, проверки `cargo fmt` и Clippy для корневого
 crate и домена, Ruff, `mypy ruxcel.pyi` и `scripts/check_api_docstrings.py`.
+
+### Проверка после ревью 2197b71
+
+При `headerRowCount="0"` первая строка открытой Table относится к данным.
+На `2197b71` запись и очистка этой строки завершались ошибкой, сортировка
+пропускала её, а перенос Table мог создать заголовок поверх данных.
+Теперь `TableData` учитывает наличие физического заголовка при определении
+начала тела. Переименование колонок меняет только метаданные такой Table.
+Патчер сохраняет отсутствие `autoFilter`. При ошибках записи в merge и
+выхода за границы листа метод и адрес выводятся один раз.
+
+На пересобранном extension прошли 9 дополнительных сценариев
+(`-k 'without_header_row or test_write_reports_operation_and_address_once'`).
+В выборке выше с добавлением `or test_write_reports_operation_and_address_once`
+прошли 339 тестов. Прошли 27 тестов домена, тест адаптера
+`writes_and_updates_table_xml`, `cargo fmt`, Ruff, mypy и проверка docstrings.
+Clippy с `-D warnings` прошёл для корневого crate и домена. Отдельный запуск
+для adapters выявил три прежних предупреждения из `d511204b` в
+`src/adapters/ooxml.rs` — `type_complexity` в сигнатуре `read_tables` и два
+`useless_conversion` при работе с Pivot. Эти строки не изменены.

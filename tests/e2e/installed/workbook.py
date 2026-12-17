@@ -4459,6 +4459,178 @@ def _workbook_with_table_totals(opened: bool) -> ruxcel.Workbook:
     return ruxcel.Workbook.open_edit_bytes(workbook.to_bytes()) if opened else workbook
 
 
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [
+        ("write", "write: Report!B2: cannot write to a non-anchor merged cell"),
+        ("write_column", "write_column: Report!C1048576: range exceeds worksheet bounds"),
+    ],
+    ids=["merged_cell", "column_overflow"],
+)
+def test_write_reports_operation_and_address_once(operation: str, expected: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.merge("A2:B2")
+
+    # Act
+    with pytest.raises(ValueError) as error:
+        if operation == "write":
+            sheet.write("B2", number=1)
+        else:
+            sheet.write_column("C1048576", [1, 2])
+
+    # Assert
+    assert str(error.value) == expected
+
+
+def _open_table_without_header_row() -> ruxcel.Workbook:
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write_matrix(
+        "A1", [[5], [6], [7]], table=ruxcel.TableSpec(name="Items", headers=["Value"])
+    )
+    sheet.cell("A2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    data = _replace_zip_part(
+        source.to_bytes(),
+        "xl/tables/table1.xml",
+        lambda xml: xml.replace('<autoFilter ref="A1:A4"/>', "").replace(
+            'ref="A1:A4"', 'ref="A2:A4" headerRowCount="0"'
+        ),
+    )
+    return ruxcel.Workbook.open_edit_bytes(data)
+
+
+def _assert_no_header_or_filter(parts: dict[str, bytes]) -> ElementTree.Element:
+    definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    assert definition.get("headerRowCount") == "0"
+    assert definition.find("{*}autoFilter") is None
+    return definition
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [("write", ["100", "6", "7"]), ("cell", ["", "6", "7"]), ("range", ["", "", "7"])],
+    ids=["write", "clear_cell", "clear_range"],
+)
+def test_table_without_header_row_accepts_body_edits(operation: str, expected: list[str]) -> None:
+    # Arrange
+    workbook = _open_table_without_header_row()
+    sheet = workbook.worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="boundary"):
+        sheet.range("A1:A2").clear()
+
+    # Act
+    if operation == "write":
+        sheet.write("A2", number=100)
+    elif operation == "cell":
+        sheet.cell("A2").clear()
+    else:
+        sheet.range("A2:A3").clear()
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.cell("A1").value == "Value"
+        assert [current.cell(f"A{row}").value for row in (2, 3, 4)] == expected
+        assert current.table("Items").spec.headers == ["Value"]
+    _assert_no_header_or_filter(_table_parts(saved))
+
+
+@pytest.mark.parametrize("target", ["A2:A4", "B2:B4"], ids=["rename", "move"])
+def test_apply_spec_preserves_table_without_header_row(target: str) -> None:
+    # Arrange
+    workbook = _open_table_without_header_row()
+    sheet = workbook.worksheet("Report")
+    sheet.write("B3", number=8)
+    table = sheet.table("Items")
+    spec = table.spec
+    spec.range = target
+    spec.headers = ["Units"]
+    spec.style = "TableStyleDark2"
+
+    # Act
+    table.apply_spec(spec)
+    pending = table.top_left.value
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert pending == ("5" if target == "A2:A4" else "")
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.table("Items").spec.range == target
+        assert current.table("Items").spec.headers == ["Units"]
+        assert current.table("Items").spec.style == "TableStyleDark2"
+        assert current.cell("A2").number == 5
+        assert current.cell("B2").type is ruxcel.CellType.EMPTY
+        assert current.cell("B3").number == 8
+    parts = _table_parts(saved)
+    assert _table_parts(workbook.to_bytes()) == parts
+    definition = _assert_no_header_or_filter(parts)
+    assert definition.get("ref") == target
+    assert definition.find(".//{*}tableColumn[@name='Units']") is not None
+
+
+def test_sort_table_without_header_row_includes_first_value_and_style() -> None:
+    # Arrange
+    workbook = _open_table_without_header_row()
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Items")
+    spec = table.spec
+    spec.sort_by = [ruxcel.SortKey("Value", descending=True)]
+    spec.column_formats = {"Value": "0.000"}
+
+    # Act
+    table.apply_spec(spec)
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        cells = [current.cell(f"A{row}") for row in (2, 3, 4)]
+        assert [cell.number for cell in cells] == [7, 6, 5]
+        assert [cell.style.font.bold for cell in cells] == [False, False, True]
+        assert all(cell.style.number_format == "0.000" for cell in cells)
+    parts = _table_parts(saved)
+    worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert worksheet.findtext(".//{*}c[@r='A2']/{*}v") == "7"
+    _assert_no_header_or_filter(parts)
+
+
+def test_table_without_header_row_includes_first_value_in_totals() -> None:
+    # Arrange
+    workbook = _open_table_without_header_row()
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Items")
+    spec = table.spec
+    spec.headers = ["Qty\rUSD"]
+    spec.totals = {"Qty\rUSD": "sum"}
+
+    # Act
+    table.apply_spec(spec)
+    workbook.commit()
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="totals row"):
+        sheet.write("A5", number=10)
+
+    # Act
+    saved = workbook.to_bytes()
+
+    # Assert
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.cell("A2").number == 5
+        assert current.cell("A5").formula.expression == "=SUBTOTAL(109,A2:A4)"
+    parts = _table_parts(saved)
+    definition = _assert_no_header_or_filter(parts)
+    assert definition.get("totalsRowCount") == "1"
+    xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert xml.findtext(".//{*}c[@r='A5']/{*}f") == "SUBTOTAL(109,A2:A4)"
+
+
 def _assert_items_header_and_totals(sheet: ruxcel.Worksheet, address: str) -> None:
     assert sheet.cell("C2").value == "Sum"
     assert sheet.cell("C4").formula.expression == "=SUBTOTAL(109,[Sum])"

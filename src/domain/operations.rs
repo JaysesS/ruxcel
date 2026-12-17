@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::error::DomainError;
 use super::formulas::shift_rows;
-use super::limits::{validate_range, MAX_COLUMNS, MAX_ROWS};
+use super::limits::{validate_range, validate_range_bounds, MAX_COLUMNS, MAX_ROWS};
 use super::styles::StyleData;
 use super::values::{CellValue, FormulaCache, FormulaCacheRows};
 use super::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
@@ -35,7 +35,7 @@ impl BlockBounds {
 
     pub fn intersects_table_header_or_totals(&self, table: &TableData) -> bool {
         self.intersects_table(table)
-            && (self.first_row <= table.first_row
+            && ((table.has_header_row && self.first_row <= table.first_row)
                 || (table.totals.is_some() && self.last_row >= table.last_row))
     }
 
@@ -276,7 +276,7 @@ pub fn prepare_write_range(
     last_row: usize,
     last_column: usize,
 ) -> Result<FormulaGroupChange, DomainError> {
-    validate_range("write", first_row, first_column, last_row, last_column)?;
+    validate_range_bounds(first_row, first_column, last_row, last_column)?;
     let range = BlockBounds {
         sheet,
         first_row,
@@ -303,9 +303,7 @@ pub fn prepare_write_range(
                 && first_column == last_column
                 && (first_row, first_column) == (merge.first_row, merge.first_column))
     }) {
-        return Err(DomainError::new(
-            "write: cannot write to a non-anchor merged cell",
-        ));
+        return Err(DomainError::new("cannot write to a non-anchor merged cell"));
     }
     apply_formula_group_change(
         state,
@@ -326,7 +324,8 @@ pub fn clear_range(
     if state.tables.iter().any(|table| {
         range.intersects_table_header_or_totals(table)
             || (range.intersects_table(table)
-                && (range.first_column < table.first_column
+                && (range.first_row < table.first_row
+                    || range.first_column < table.first_column
                     || range.last_column > table.last_column
                     || range.last_row > table.last_row))
     }) {
@@ -564,6 +563,9 @@ pub fn prepare_table_headers(
     groups: &[FormulaGroup],
     value_at: impl Fn(Position) -> Option<CellValue>,
 ) -> Result<Vec<(Position, CellValue)>, DomainError> {
+    if !updated.has_header_row {
+        return Ok(Vec::new());
+    }
     let row = updated.first_row;
     let mut writes = Vec::new();
     for (offset, header) in updated.headers.iter().enumerate() {

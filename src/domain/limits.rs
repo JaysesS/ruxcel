@@ -10,14 +10,22 @@ pub fn validate_range(
     last_row: usize,
     last_column: usize,
 ) -> Result<(), DomainError> {
+    validate_range_bounds(first_row, first_column, last_row, last_column)
+        .map_err(|error| DomainError::new(format!("{operation}: {error}")))
+}
+
+pub(crate) fn validate_range_bounds(
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) -> Result<(), DomainError> {
     if first_row > last_row
         || first_column > last_column
         || last_row >= MAX_ROWS
         || last_column >= MAX_COLUMNS
     {
-        return Err(DomainError::new(format!(
-            "{operation}: range exceeds worksheet bounds"
-        )));
+        return Err(DomainError::new("range exceeds worksheet bounds"));
     }
     Ok(())
 }

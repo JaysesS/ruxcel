@@ -132,7 +132,7 @@ impl<'a> TableXml<'a> {
                 filter.opening(),
                 tag_with_attributes(&filter.tag, &[("ref", &reference)])?,
             ));
-        } else {
+        } else if table.has_header_row {
             let end = self.root.span.end;
             edits.push((
                 end..end,
