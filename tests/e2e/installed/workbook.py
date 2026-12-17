@@ -1083,6 +1083,10 @@ def test_open_edit_insert_rows_updates_ooxml() -> None:
         "=SUM(Data!$B$0:B4)",
         "=SUM(Report!A1:$B$1048577)",
         "=SUM(A1:$B$0)",
+        "=SUM(Data!1:7)",
+        "=SUM(Data!$A:$B)",
+        "=SUM($4:$4)",
+        "=SUM(A:B)",
         "=[source.xlsx]Data!A2",
         "='[source.xlsx]Data'!A2",
         "=Data:Report!A2",
@@ -2652,8 +2656,29 @@ def _workbook_with_repeating_rows(sheet: str) -> ruxcel.Workbook:
         ("Data", '=INDIRECT("Other!A1")+SUM(Data!A1:A7)'),
         ("Data", "=IFERROR(#N/A,Data!A4)"),
         ("Data", "=Итого+Data!A4"),
+        ("Data", "=SUM(Data!1:7)"),
+        ("Data", "=SUM(Data!$4:$4)"),
+        ("Data", "=SUM(Data!$A:$B)"),
+        ("Data", "=SUM('Data'!$7 : 'Data'!5)"),
+        ("Лист", "=SUM('лист'!A1:A7)"),
+        ("Data", "=SUM([1]Other!A1:A7,Data!A1:A7)"),
     ],
-    ids=["cover", "partial", "first", "last", "quoted-reverse", "indirect", "error", "unicode"],
+    ids=[
+        "cover",
+        "partial",
+        "first",
+        "last",
+        "quoted-reverse",
+        "indirect",
+        "error",
+        "unicode",
+        "whole-rows",
+        "whole-row",
+        "whole-columns",
+        "whole-rows-reverse",
+        "quoted-case",
+        "after-external",
+    ],
 )
 def test_template_rejects_range_across_repeating_rows(
     opened: bool,
@@ -2668,7 +2693,7 @@ def test_template_rejects_range_across_repeating_rows(
     template = ruxcel.Template.compile(source)
 
     # Act / Assert
-    with pytest.raises(ValueError, match="formula"):
+    with pytest.raises(ValueError, match=rf"Template\.render.*{sheet}!3:5.*formula"):
         template.render({"items": [{"name": "Ada"}, {"name": "Lin"}]})
     with pytest.raises(ValueError, match="formula"):
         template.render({"items": []})
@@ -2680,6 +2705,43 @@ def test_template_rejects_range_across_repeating_rows(
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("render_formulas", [False, True], ids=["typed", "formula-placeholder"])
+def test_template_checks_references_after_substitution(opened: bool, render_formulas: bool) -> None:
+    # Arrange
+    source = _workbook_with_repeating_rows("Data")
+    other = source.worksheet("Other")
+    safe: str | ruxcel.Formula
+    if render_formulas:
+        other.write("C1", formula="=SUM({{ root.formula }})")
+        unsafe = ruxcel.Formula("Data!A1:A7")
+        safe = "Data!A1:A7"
+    else:
+        other.write("C1", text="{{ root.formula }}")
+        unsafe = ruxcel.Formula("=SUM(Data!A1:A7)")
+        safe = ruxcel.Formula('=SUM("Data!A1:A7")')
+    if opened:
+        source = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    template = ruxcel.Template.compile(source, render_formulas=render_formulas)
+    items = [{"name": "Ada"}, {"name": "Lin"}]
+
+    # Act
+    with pytest.raises(ValueError, match=r"Template\.render.*Data!3:5.*formula"):
+        template.render({"items": items, "formula": unsafe})
+    rendered = template.render({"items": items, "formula": safe})
+    output = rendered.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    assert rendered.worksheet("Other").cell("C1").formula.expression == '=SUM("Data!A1:A7")'
+    assert reopened.worksheet("Other").cell("C1").formula.expression == '=SUM("Data!A1:A7")'
+    assert reopened.worksheet("Data").cell("A4").value == "Lin"
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+    assert xml.findtext(".//{*}c[@r='C1']/{*}f") == 'SUM("Data!A1:A7")'
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize(
     "formula",
     [
@@ -2687,8 +2749,23 @@ def test_template_rejects_range_across_repeating_rows(
         "=SUM(A1:A2,Data!$A6:A$7)",
         '="Literal ""Data!A1:A7"" A4"&INDIRECT("Data!A4")',
         "=SUM(Items[[#Data],[Q4]],Items[Объём])",
+        "=SUM(Data!$1:2,6:$7)",
+        "=SUM(Other!$4:4,Other!A:$B)",
+        "=SUM([1]Data!A1:A7)",
+        "=SUM('[Another.xlsx]Other'!A1:A7)",
+        "=SUM('[Another.xlsx]Data'!$A:$B,[1]Data!1:7)",
     ],
-    ids=["other-sheet", "disjoint", "literal", "table-headers"],
+    ids=[
+        "other-sheet",
+        "disjoint",
+        "literal",
+        "table-headers",
+        "adjacent",
+        "other-axes",
+        "external",
+        "external-quoted",
+        "external-axes",
+    ],
 )
 def test_template_preserves_formula_outside_repeating_rows(opened: bool, formula: str) -> None:
     # Arrange

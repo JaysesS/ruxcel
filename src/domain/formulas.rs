@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use unicase::UniCase;
+
 use super::error::DomainError;
 use super::limits::{MAX_COLUMNS, MAX_ROWS};
 use super::template::TemplateBlock;
@@ -30,10 +32,15 @@ pub fn references_rows(
         if reference.sheet.unwrap_or(local_sheet) != worksheets[block.sheet] {
             continue;
         }
-        let Some(first) = row_index(reference.first) else {
-            continue;
+        let (first, last) = match reference.rows {
+            ReferenceRows::Cells { first, last } => {
+                let Some(first) = row_index(first) else {
+                    continue;
+                };
+                (first, last.and_then(row_index).unwrap_or(first))
+            }
+            ReferenceRows::Whole { first, last } => (first, last),
         };
-        let last = reference.last.and_then(row_index).unwrap_or(first);
         if first.min(last) <= block.last_row && first.max(last) >= block.first_row {
             return true;
         }
@@ -61,7 +68,12 @@ pub fn shift_rows(
         ReferenceUse::InsertRows,
     )? {
         let sheet = reference.sheet.unwrap_or(formula_sheet);
-        for digits in std::iter::once(reference.first).chain(reference.last) {
+        let ReferenceRows::Cells { first, last } = reference.rows else {
+            return Err(DomainError::new(
+                "insert_rows: unsupported whole row or column range",
+            ));
+        };
+        for digits in std::iter::once(first).chain(last) {
             output.push_str(&formula[copied..digits.start]);
             copied = digits.end;
             let number = &formula[digits];
@@ -91,11 +103,22 @@ fn worksheet_row(digits: &str) -> Option<usize> {
         .filter(|row| (1..=MAX_ROWS).contains(row))
 }
 
-// Byte ranges of the row digits. Both ends of a range share its sheet qualifier.
 struct A1Reference<'a> {
     sheet: Option<&'a str>,
-    first: Range<usize>,
-    last: Option<Range<usize>>,
+    rows: ReferenceRows,
+}
+
+enum ReferenceRows {
+    // Byte ranges of the row numbers, needed when rewriting cell references.
+    Cells {
+        first: Range<usize>,
+        last: Option<Range<usize>>,
+    },
+    // Whole rows and columns are inspected by Template but cannot be shifted.
+    Whole {
+        first: usize,
+        last: usize,
+    },
 }
 
 enum ReferenceUse<'a> {
@@ -116,6 +139,12 @@ fn next_reference<'a>(
         let rest = &formula[index..];
         // Advance on unsupported tokens too, always to a UTF-8 boundary.
         *cursor += rest.chars().next().unwrap().len_utf8();
+        let name_start = index == 0 || !is_name_byte(bytes[index - 1]);
+        let qualifier = if name_start {
+            worksheet_prefix(rest, worksheets)
+        } else {
+            None
+        };
         match bytes[index] {
             b'"' => {
                 // Doubled quotes close one literal segment and immediately open the next.
@@ -126,7 +155,7 @@ fn next_reference<'a>(
                 *cursor = index + end + 2;
                 continue;
             }
-            b'[' => {
+            b'[' if qualifier.is_none() => {
                 *cursor = structured_reference_end(bytes, index)?;
                 continue;
             }
@@ -138,7 +167,6 @@ fn next_reference<'a>(
             _ => {}
         }
 
-        let name_start = index == 0 || !is_name_byte(bytes[index - 1]);
         if (name_start || bytes[index - 1] == b'.')
             && rest
                 .split_at_checked("INDIRECT".len())
@@ -151,11 +179,22 @@ fn next_reference<'a>(
             ));
         }
         if name_start {
-            let sheet = worksheet_prefix(rest, worksheets).map(|(prefix, sheet)| {
+            let sheet = qualifier.map(|(prefix, sheet)| {
                 index += prefix.len();
                 *cursor = index;
                 sheet
             });
+            if matches!(usage, ReferenceUse::InsertRows)
+                && sheet.is_some_and(|name| name.contains('['))
+            {
+                return Err(DomainError::new(
+                    "insert_rows: external workbook references are not supported",
+                ));
+            }
+            let first_sheet = match usage {
+                ReferenceUse::Template(local) => sheet.or(Some(local)),
+                ReferenceUse::InsertRows => sheet,
+            };
             if let Some(first) = a1_reference(bytes, index) {
                 let suffix = formula[first.end..].trim_start();
                 // A bare name outside the grid can refer to an entire Excel Table.
@@ -172,21 +211,28 @@ fn next_reference<'a>(
                     continue;
                 }
                 let last = if let Some(after_colon) = suffix.strip_prefix(':') {
-                    let endpoint = after_colon.trim_start();
+                    let last =
+                        range_endpoint(after_colon, first_sheet, worksheets).and_then(|endpoint| {
+                            a1_reference(bytes, formula.len() - endpoint.len())
+                                .ok_or_else(|| DomainError::new("insert_rows: invalid A1 range"))
+                        });
                     match usage {
-                        ReferenceUse::InsertRows => {
-                            Some(range_end(formula, endpoint, sheet, worksheets)?)
-                        }
+                        ReferenceUse::InsertRows => Some(last?),
                         // Inspect endpoints independently when they do not form one A1 range.
-                        ReferenceUse::Template(local) => {
-                            range_end(formula, endpoint, sheet.or(Some(local)), worksheets).ok()
-                        }
+                        ReferenceUse::Template(_) => last.ok(),
                     }
                 } else {
                     None
                 };
                 *cursor = last.as_ref().unwrap_or(&first).end;
-                return Ok(Some(A1Reference { sheet, first, last }));
+                return Ok(Some(A1Reference {
+                    sheet,
+                    rows: ReferenceRows::Cells { first, last },
+                }));
+            }
+            if let Some((rows, end)) = whole_range(formula, index, first_sheet, worksheets) {
+                *cursor = end;
+                return Ok(Some(A1Reference { sheet, rows }));
             }
             if sheet.is_some() {
                 return Err(DomainError::new(
@@ -204,21 +250,56 @@ fn next_reference<'a>(
     Ok(None)
 }
 
-fn range_end(
+fn whole_range(
     formula: &str,
-    endpoint: &str,
+    start: usize,
     sheet: Option<&str>,
     worksheets: &[String],
-) -> Result<Range<usize>, DomainError> {
-    let mut start = formula.len() - endpoint.len();
+) -> Option<(ReferenceRows, usize)> {
+    fn axis(text: &str) -> (&str, &str) {
+        let text = text.strip_prefix('$').unwrap_or(text);
+        text.split_at(text.bytes().take_while(u8::is_ascii_alphanumeric).count())
+    }
+
+    let (first, suffix) = axis(&formula[start..]);
+    let endpoint =
+        range_endpoint(suffix.trim_start().strip_prefix(':')?, sheet, worksheets).ok()?;
+    let (last, tail) = axis(endpoint);
+    if first.is_empty()
+        || last.is_empty()
+        || tail
+            .as_bytes()
+            .first()
+            .is_some_and(|&byte| is_name_byte(byte) || matches!(byte, b'$' | b'(' | b'['))
+    {
+        return None;
+    }
+    let (first, last) = if let Some(row) = worksheet_row(first) {
+        (row - 1, worksheet_row(last)? - 1)
+    } else {
+        letters_to_column(&first.to_ascii_uppercase()).ok()?;
+        letters_to_column(&last.to_ascii_uppercase()).ok()?;
+        (0, MAX_ROWS - 1)
+    };
+    Some((
+        ReferenceRows::Whole { first, last },
+        formula.len() - tail.len(),
+    ))
+}
+
+fn range_endpoint<'a>(
+    after_colon: &'a str,
+    sheet: Option<&str>,
+    worksheets: &[String],
+) -> Result<&'a str, DomainError> {
+    let endpoint = after_colon.trim_start();
     if let Some((prefix, last_sheet)) = worksheet_prefix(endpoint, worksheets) {
         if sheet != Some(last_sheet) {
             return Err(DomainError::new("insert_rows: unsupported 3D range"));
         }
-        start += prefix.len();
+        return Ok(&endpoint[prefix.len()..]);
     }
-    a1_reference(formula.as_bytes(), start)
-        .ok_or_else(|| DomainError::new("insert_rows: invalid A1 range"))
+    Ok(endpoint)
 }
 
 fn structured_reference_end(bytes: &[u8], start: usize) -> Result<usize, DomainError> {
@@ -399,19 +480,45 @@ fn cell_reference(row: usize, column: usize) -> String {
 }
 
 fn worksheet_prefix<'a>(formula: &'a str, worksheets: &'a [String]) -> Option<(&'a str, &'a str)> {
-    worksheets.iter().find_map(|worksheet| {
-        let expected = if formula.starts_with('\'') {
-            format!("'{}'!", worksheet.replace('\'', "''"))
-        } else if worksheet.bytes().all(is_name_byte) {
-            format!("{worksheet}!")
-        } else {
-            return None;
+    let tail = if let Some(mut quoted) = formula.strip_prefix('\'') {
+        loop {
+            let (_, rest) = quoted.split_once('\'')?;
+            if let Some(next) = rest.strip_prefix('\'') {
+                quoted = next;
+            } else {
+                break rest;
+            }
+        }
+    } else {
+        let plain = match formula.strip_prefix('[') {
+            Some(book) => book.split_once(']')?.1,
+            None => formula,
         };
-        formula
-            .get(..expected.len())
-            .filter(|prefix| prefix.eq_ignore_ascii_case(&expected))
-            .map(|prefix| (prefix, worksheet.as_str()))
-    })
+        let length = plain.bytes().take_while(|&byte| is_name_byte(byte)).count();
+        if length == 0 {
+            return None;
+        }
+        &plain[length..]
+    };
+    tail.strip_prefix('!')?;
+    let end = formula.len() - tail.len();
+    let prefix = &formula[..=end];
+    let raw = &formula[..end];
+    // Keep an external qualifier intact so its range cannot match a local Worksheet.
+    if raw.contains('[') && raw.contains(']') {
+        return Some((prefix, raw));
+    }
+    let unquoted;
+    let name = if raw.starts_with('\'') {
+        unquoted = raw[1..raw.len() - 1].replace("''", "'");
+        unquoted.as_str()
+    } else {
+        raw
+    };
+    worksheets
+        .iter()
+        .find(|worksheet| UniCase::unicode(worksheet.as_str()) == UniCase::unicode(name))
+        .map(|worksheet| (prefix, worksheet.as_str()))
 }
 
 fn a1_reference(bytes: &[u8], start: usize) -> Option<Range<usize>> {

@@ -100,17 +100,20 @@ impl TemplateService {
                 }
             }
         }
+        // A typed replacement or a formula placeholder can introduce a new reference.
+        for block in &blocks {
+            Self::validate_formulas(workbook, context, block)?;
+        }
         if workbook.metadata.has_origin() {
             workbook.metadata.finish_template(&workbook.state, &sheets);
         }
         Ok(())
     }
 
-    fn render_block<M: TemplateMetadata, C: TemplateContext>(
-        workbook: &mut OpenedWorkbook<M>,
+    fn validate_formulas<M: TemplateMetadata, C: TemplateContext>(
+        workbook: &OpenedWorkbook<M>,
         context: &C,
         block: &TemplateBlock,
-        repeat_styles: impl FnOnce(&TemplateBlock, usize) -> Result<(), String>,
     ) -> Result<(), C::Error> {
         let state = &workbook.state;
         let conflicts = |sheet, row, formula: &str| {
@@ -124,6 +127,30 @@ impl TemplateService {
             .formula_patches()
             .into_iter()
             .any(|((sheet, row, _), formula)| conflicts(sheet, row, &formula));
+        if has_formula
+            || state
+                .formula_groups
+                .iter()
+                .any(|group| group.sheet == block.sheet && group.last_row >= block.first_row)
+        {
+            return Err(context.error(format!(
+                "Template.render: {}!{}:{} repeating rows conflict with a formula",
+                state.worksheets[block.sheet],
+                block.first_row + 1,
+                block.last_row + 1,
+            )));
+        }
+        Ok(())
+    }
+
+    fn render_block<M: TemplateMetadata, C: TemplateContext>(
+        workbook: &mut OpenedWorkbook<M>,
+        context: &C,
+        block: &TemplateBlock,
+        repeat_styles: impl FnOnce(&TemplateBlock, usize) -> Result<(), String>,
+    ) -> Result<(), C::Error> {
+        Self::validate_formulas(workbook, context, block)?;
+        let state = &workbook.state;
         if state.merges.iter().any(|merge| {
             merge.sheet == block.sheet
                 && merge.first_row <= block.last_row
@@ -132,12 +159,7 @@ impl TemplateService {
             table.sheet == block.sheet
                 && table.first_row <= block.last_row
                 && block.first_row <= table.last_row
-        }) || state
-            .formula_groups
-            .iter()
-            .any(|group| group.sheet == block.sheet && group.last_row >= block.first_row)
-            || has_formula
-        {
+        }) {
             return Err(context.error(
                 "Template: repeating rows cannot intersect merge, table, or formula".to_owned(),
             ));
