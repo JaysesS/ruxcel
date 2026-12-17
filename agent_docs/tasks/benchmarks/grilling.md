@@ -66,6 +66,16 @@
 Table при чтении. Поддержка создания Table без данных потребует подтверждения
 в desktop Excel. [Вопрос Q3 и проверенные сценарии](../bug-fixes/issues/53-table-without-body.md#q3-excel-table-без-строк-данных).
 
+### L4
+
+❓ **Большие части XLSX.** Использовать ZIP64 при выходе за границы
+классического ZIP, если подтверждена совместимость обеих ветвей записи
+с desktop Excel?
+
+➡️ **Да, при подтверждённой совместимости.** Альтернатива — контролируемая
+ошибка сохранения с прежним файлом и неизменной Workbook. Новый лимит Style
+до измерений не вводить. [Расчёт и вопрос Q4](../bug-fixes/issues/57-range-style-materialization.md#q4-поведение-при-выходе-xlsx-за-границы-классического-zip).
+
 ### P5
 
 ❓ **3. Когда начинать измерения.** Использовать последовательность
@@ -229,6 +239,7 @@ python-calamine и fastexcel. Если основной риск — сохра�
 | --- | --- | --- |
 | L1, L2 | [Engine 48](../excel-engine/issues/48-streaming-load-contract.md) | Реализация 49 и матрица 50 |
 | L3 | [Bug fixes 53](../bug-fixes/issues/53-table-without-body.md) | Правило для Table без строк данных и проверки 46, 50 |
+| L4 | [Bug fixes 57](../bug-fixes/issues/57-range-style-materialization.md) | Выбор формата для крупных частей и приёмка совместимости |
 | P1–P6 | [Benchmarks 03](issues/03-pair-protocol.md) | Правила W1 и порядок выполнения 04–08 |
 | S1 | [Benchmarks 01](issues/01-write-benchmark-method.md) | Формат хранения и повторное использование результатов |
 | M1, Z1 | [Benchmarks 02](issues/02-multisheet-io-benchmark-method.md) и [Optimization 03](../optimization/issues/03-zip-compression-policy.md) | I5 и выбор политики после baseline |
