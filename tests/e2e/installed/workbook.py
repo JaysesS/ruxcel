@@ -5114,9 +5114,13 @@ def test_excel_table_apply_spec_rejects_occupied_totals_row(
     assert table.spec.totals is None
     assert sheet.cell("A2").style.number_format == "General"
     assert sheet.cell("A3").formula.cached_value == 7
+
+    # Act
     workbook.commit()
     saved = workbook.to_bytes()
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
     assert restored.table("Stock").spec.range == original_range
     assert restored.cell("A3").formula.expression == "=3+4"
     assert restored.cell("A3").formula.cached_value == 7
@@ -5127,6 +5131,131 @@ def test_excel_table_apply_spec_rejects_occupied_totals_row(
     worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert worksheet.findtext(".//{*}c[@r='A3']/{*}f") == "3+4"
     assert worksheet.findtext(".//{*}c[@r='A3']/{*}v") == "7"
+
+
+def _open_group_across_b3(source: ruxcel.Workbook, kind: str) -> ruxcel.Workbook:
+    sheet = source.worksheet("Report")
+    if kind == "link":
+        sheet.write("A3", link="https://example.com")
+    else:
+        sheet.write("A3", formula="=SEQUENCE(1,2)")
+
+    def extend_group(xml: str) -> str:
+        if kind == "array":
+            xml = xml.replace('<c r="A3" cm="1">', '<c r="A3">')
+        return xml.replace('ref="A3"', 'ref="A3:B3"')
+
+    data = _replace_sheet_xml(source.to_bytes(), extend_group)
+    xml = ElementTree.fromstring(_table_parts(data)["xl/worksheets/sheet1.xml"])
+    assert xml.find(".//{*}c[@r='B3']") is None
+    assert xml.find(".//*[@ref='A3:B3']") is not None
+    return ruxcel.Workbook.open_edit_bytes(data)
+
+
+@pytest.mark.parametrize(
+    ("operation", "context"),
+    [
+        ("apply_spec", "ExcelTable.apply_spec: Report!B1:B3:"),
+        ("add_table", "add_table: Report!B1:B2:"),
+        ("add_with_headers", "add_table: Report!B2:B2:"),
+        ("matrix", "write_matrix: Report!B1:"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [("link", "totals row is occupied"), ("array", "array formula"), ("spill", "spill formula")],
+)
+def test_excel_table_rejects_totals_over_grouped_cell(
+    operation: str, context: str, kind: str, reason: str
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    if operation == "apply_spec":
+        report.write_matrix("B1", [[1]], table=ruxcel.TableSpec(headers=["Value"], name="Stock"))
+    else:
+        report.write_matrix("B1", [["Value"], [1]])
+    workbook = _open_group_across_b3(source, kind)
+    sheet = workbook.worksheet("Report")
+    before = _table_parts(workbook.to_bytes())
+    if operation == "apply_spec":
+        spec = sheet.table("Stock").spec
+    elif operation == "add_table":
+        spec = ruxcel.TableSpec(header_first_row=True)
+    else:
+        spec = ruxcel.TableSpec(headers=["Value"])
+    spec.totals = {"Value": "sum"}
+
+    # Act
+    with pytest.raises(ValueError, match=reason) as error:
+        if operation == "apply_spec":
+            sheet.table("Stock").apply_spec(spec)
+        elif operation == "matrix":
+            sheet.write_matrix("B1", [[2]], table=spec)
+        else:
+            sheet.add_table("B2:B2" if operation == "add_with_headers" else "B1:B2", spec)
+
+    # Assert
+    assert str(error.value).startswith(context)
+    ranges = ["B1:B2"] if operation == "apply_spec" else []
+    assert [table.spec.range for table in sheet.tables()] == ranges
+    assert sheet.cell("B2").number == 1
+
+    # Act
+    workbook.commit()
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert _table_parts(saved) == before
+    for current in sheet, restored:
+        if kind == "link":
+            assert current.cell("B3").link.url == "https://example.com"
+        else:
+            assert current.cell("A3").formula.expression.endswith("SEQUENCE(1,2)")
+            assert current.cell("B3").type is ruxcel.CellType.EMPTY
+
+
+@pytest.mark.parametrize("kind", ["link", "array", "spill"])
+def test_apply_spec_preserves_group_beside_existing_totals(kind: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write_matrix(
+        "B1",
+        [[1, 2]],
+        table=ruxcel.TableSpec(headers=["Value", "Count"], name="Stock", totals={"Count": "sum"}),
+    )
+    workbook = _open_group_across_b3(source, kind)
+    table = workbook.worksheet("Report").table("Stock")
+    spec = table.spec
+    spec.style = "TableStyleDark2"
+
+    # Act
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert restored.table("Stock").spec.style == "TableStyleDark2"
+    assert restored.cell("C3").formula.expression == "=SUBTOTAL(109,[Count])"
+    before = _table_parts(saved)
+    xml = ElementTree.fromstring(before["xl/worksheets/sheet1.xml"])
+    assert xml.find(".//*[@ref='A3:B3']") is not None
+    assert xml.find(".//{*}c[@r='B3']") is None
+
+    # Arrange
+    spec = table.spec
+    spec.totals = {"Value": "sum", "Count": "sum"}
+
+    # Act
+    with pytest.raises(ValueError, match="ExcelTable.apply_spec: Report!B1:C3:"):
+        table.apply_spec(spec)
+    workbook.commit()
+    result = workbook.to_bytes()
+
+    # Assert
+    assert table.spec.totals == {"Count": "sum"}
+    assert _table_parts(result) == before
 
 
 def _stock_with_totals(opened: bool) -> ruxcel.Workbook:
@@ -5172,10 +5301,14 @@ def test_excel_table_apply_spec_rejects_moving_totals_onto_data(
     assert table.spec.headers == ["Item", "Value"]
     assert table.spec.totals == {"Value": "sum"}
     assert sheet.cell(occupied).number == 7
+
+    # Act
     workbook.commit()
     saved = workbook.to_bytes()
-    assert _table_parts(saved) == before
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert _table_parts(saved) == before
     assert restored.cell(occupied).number == 7
     assert restored.cell("B3").formula.expression == "=SUBTOTAL(109,[Value])"
 
@@ -5335,8 +5468,13 @@ def test_excel_table_apply_spec_rejects_invalid_totals_range(
     assert str(error.value).startswith(f"ExcelTable.apply_spec: Report!{target}:")
     assert table.spec.range == ("A1:A3" if existing else "A1:A2")
     assert table.spec.totals == existing
+
+    # Act
     workbook.commit()
-    assert _table_parts(workbook.to_bytes()) == before
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert _table_parts(saved) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])

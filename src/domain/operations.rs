@@ -543,37 +543,37 @@ pub fn table_totals_source_row(table: &TableData, header_shift: usize) -> Option
 }
 
 pub fn validate_table_totals(
-    state: &WorkbookState,
     table: &TableData,
     source_row: usize,
     current: Option<&TableData>,
+    groups: &[FormulaGroup],
+    value_at: impl Fn(Position) -> Option<CellValue>,
 ) -> Result<(), DomainError> {
     let existing_totals = current.filter(|old| old.totals.is_some() && old.last_row == source_row);
-    let has_total = |table: &TableData, column: usize| {
-        let Some(totals) = &table.totals else {
-            return false;
-        };
-        table
-            .headers
-            .get(column - table.first_column)
-            .is_some_and(|header| totals.contains_key(header))
-    };
-    if (table.first_column..=table.last_column).any(|column| {
-        if matches!(
-            state.values.get(&(table.sheet, source_row, column)),
+    for column in table.first_column..=table.last_column {
+        // Inside the old totals row only a newly assigned function can replace other data.
+        if existing_totals.is_some_and(|old| {
+            (old.first_column..=old.last_column).contains(&column)
+                && (table.total_at(table.last_row, column).is_none()
+                    || old.total_at(source_row, column).is_some())
+        }) {
+            continue;
+        }
+        validate_formula_group_change(
+            groups,
+            table.sheet,
+            source_row,
+            column,
+            source_row,
+            column,
+            false,
+        )?;
+        if !matches!(
+            value_at((table.sheet, source_row, column)),
             None | Some(CellValue::Blank)
         ) {
-            return false;
+            return Err(DomainError::new("totals row is occupied"));
         }
-        let Some(old) =
-            existing_totals.filter(|old| (old.first_column..=old.last_column).contains(&column))
-        else {
-            return true;
-        };
-        // Inside the old totals row only a newly assigned function can replace other data.
-        has_total(table, column) && !has_total(old, column)
-    }) {
-        return Err(DomainError::new("totals row is occupied"));
     }
     Ok(())
 }

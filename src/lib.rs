@@ -1280,21 +1280,13 @@ impl ExcelTable {
             updated.last_row,
             updated.last_column,
         );
-        let invalid_table = |error| {
-            PyValueError::new_err(format!(
-                "ExcelTable.apply_spec: {}!{}: {error}",
-                state.worksheets[updated.sheet],
-                cell_range_reference(&updated)
-            ))
-        };
+        let target = format!(
+            "ExcelTable.apply_spec: {}!{}",
+            state.worksheets[updated.sheet],
+            cell_range_reference(&updated)
+        );
         if updated.totals.is_some() {
-            domain::operations::validate_table_totals(
-                &state,
-                &updated,
-                updated.last_row,
-                Some(&current),
-            )
-            .map_err(invalid_table)?;
+            state.validate_table_totals(&updated, updated.last_row, Some(&current), &target)?;
         }
         let sort = prepare_table_sort(&updated, |row, col| {
             // After a resize the old totals row can become part of the sorted body.
@@ -1305,7 +1297,7 @@ impl ExcelTable {
                     !matches!(value, CellValue::Formula(_)) || current.total_at(row, col).is_none()
                 })
         })
-        .map_err(invalid_table)?;
+        .map_err(|error| PyValueError::new_err(format!("{target}: {error}")))?;
         remove_obsolete_totals(&mut state, &current, &updated);
         sort_table_rows(&mut state, &sort);
         apply_table_column_formats(&mut state, &current, &updated);
@@ -2890,6 +2882,24 @@ impl WorkbookSession {
             .map_err(|error| PyTypeError::new_err(error.to_string()))
     }
 
+    fn validate_table_totals(
+        &mut self,
+        table: &TableData,
+        source_row: usize,
+        current: Option<&TableData>,
+        context: &str,
+    ) -> PyResult<()> {
+        self.ensure_formula_groups()?;
+        domain::operations::validate_table_totals(
+            table,
+            source_row,
+            current,
+            &self.formula_groups,
+            |position| self.ooxml.cell_value(self, position),
+        )
+        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))
+    }
+
     fn validate_formula_group_change(
         &self,
         sheet: usize,
@@ -4371,8 +4381,7 @@ fn prepare_table(
             row,
             table.last_column,
         );
-        domain::operations::validate_table_totals(state, &table, row, None)
-            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        state.validate_table_totals(&table, row, None, context)?;
     }
     Ok(table)
 }

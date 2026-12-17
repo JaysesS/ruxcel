@@ -49,6 +49,19 @@ Domain теперь учитывает прежние итоги при вычи
 - Та же команда с `-k 'table or sort or pivot'` — 224 passed. Дополнительно через Python API воспроизведены и проверены исходное число 7, сужение и отложенный `fill` в обеих книгах.
 - `cargo test --manifest-path src/domain/Cargo.toml --locked --offline operations` — 12 passed. Прошли `cargo fmt -- --check`, `rustfmt --check` для domain, `cargo clippy --locked --offline --all-targets -- -D warnings`, `ruff-check` и `mypy scripts/*.py`.
 
-Для [47](47-edited-table-totals.md) подтверждён смежный сценарий.
-В открытой книге удаление исходных итогов оставляет прежнюю Formula
-в A3. При повторном включении итогов в той же сессии эта ячейка занята.
+В [47](47-edited-table-totals.md) исправлено удаление исходной Formula
+в открытой книге (`8db6d55`). Проверен цикл `sum → None → max` в той же
+сессии. A3 становится пустой, повторное включение записывает
+`SUBTOTAL(104,[Value])` в A3, в том числе в XML и после повторного открытия.
+
+После ревью воспроизведены пропуски проверки занятой B3 без отдельной
+XML-ячейки. Диапазон `A3:B3` может содержать общую ссылку, array или spill
+Formula. Для `apply_spec` и создания Table теперь учитываются логическое
+значение ячейки и группы Formula в исходных координатах до сдвига
+заголовком. Смена стиля при неизменных итогах не затрагивает группу.
+После очистки ссылки или группы в той же сессии итоги можно добавить.
+
+Повторные проверки на установленном wheel
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'rejects_totals_over_grouped_cell or apply_spec_preserves_group_beside_existing_totals or open_edit_apply_spec_removes_and_restores_table_totals'` — 16 passed. Включены оба варианта `add_table`, `write_matrix`, `apply_spec`, сверка XML до и после отказа и повторное открытие.
+- Та же команда с `-k 'table or sort or pivot or formula_groups or spill or range_hyperlink or apply_spec'` — 260 passed. Повторно прошли 12 тестов domain operations, форматирование, Clippy, Ruff и mypy.
