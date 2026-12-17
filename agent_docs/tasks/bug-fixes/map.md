@@ -22,7 +22,7 @@
 - [33. Новый Worksheet в открытой Workbook не попадает в XLSX](issues/33-open-edit-add-worksheet.md) — resolved. Новые листы, parts, связи и content types проверены при повторном сохранении, включая коллизии имён и ID (`63381c2`).
 - [34. save и to_bytes возвращают RuntimeError вместо ошибок контракта](issues/34-save-exceptions.md) — ready-for-agent.
 - [35. Неуспешная запись Excel Table оставляет часть данных](issues/35-atomic-table-write.md) — resolved. Границы, сдвиг соседней Table, итоги и ключи сортировки проверяются до записи (`fda84dc`).
-- [36. Потоковое чтение теряет пустой строковый cache Formula](issues/36-stream-empty-formula-cache.md) — ready-for-agent.
+- [36. Потоковое чтение теряет пустой строковый cache Formula](issues/36-stream-empty-formula-cache.md) — resolved. Проверены пять состояний cache при обычном и потоковом чтении, shared Formula и оба режима metadata (`0d9790f`).
 - [37. Range.clear обходит и запоминает даже пустые координаты](issues/37-sparse-range-clear.md) — ready-for-agent.
 - [38. Сохранить прямой Style при вставке строк в открытой книге](issues/38-insert-source-style.md) — resolved. После 44 и 50 проверены обе стороны наследования, сохранность высот и повторные вставки у границы листа (`ecb664a`).
 

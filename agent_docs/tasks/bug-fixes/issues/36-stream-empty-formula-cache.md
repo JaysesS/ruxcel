@@ -1,7 +1,7 @@
 # 36. Потоковое чтение теряет пустой строковый cache Formula
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
