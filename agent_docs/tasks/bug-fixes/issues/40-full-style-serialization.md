@@ -1,7 +1,7 @@
 # 40. Сохранить полный прямой Style и оформление пустых ячеек
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
