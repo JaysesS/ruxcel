@@ -104,3 +104,20 @@ hyperlinks и связь со старым URL. Даже без префикса
 дал 174 passed. Команда `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline --lib -- layout zero_row reads_style_parts hyperlinks relationship`
 дала 5 passed. Прошли cargo fmt и cargo clippy корневого crate с `-D warnings`.
 У mypy те же 10 ошибок в workbook.py вне доработки.
+
+### Доработка после ревью 723c4ed
+
+На `e247f31` восемь проверок воспроизвели возврат старого Link после
+`Cell.clear()` или записи числа и повреждение XML при парном hyperlink.
+Удаление учитывает QName и полный диапазон элемента. Вместе с последней
+ссылкой исчезает контейнер hyperlinks. Старый Id удаляется из .rels, только
+если на итоговом листе его больше не используют. Когда .rels расположен
+в ZIP раньше листа, при записи эти две части меняются местами.
+
+После пересборки `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'open_edit or layout or prefixed or freeze_panes or shared_formula or hyperlink or column_width or pivot or delete_table or link or template_shrinking_rows or opened_template_repeats'`
+дал 191 passed, включая девять новых вариантов с проверкой XML, ссылок
+соседних ячеек и общего Id. Дополнительно проверены два сохранения после
+вставки строки и удаления двух из трёх ссылок для обоих вариантов записи.
+`cargo test --manifest-path src/adapters/Cargo.toml --locked --offline --lib -- hyperlinks relationship`
+дал 2 passed. Прошли cargo fmt и cargo clippy корневого crate с `-D warnings`.
+У mypy те же 10 ошибок в workbook.py, что на `e247f31`.

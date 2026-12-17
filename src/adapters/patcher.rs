@@ -158,13 +158,26 @@ pub fn patch_xlsx(
         .map(|index| {
             archive
                 .by_index(index)
-                .map(|file| file.name().to_owned())
+                .map(|file| (file.name().to_owned(), index))
                 .map_err(|error| error.to_string())
         })
-        .collect::<Result<HashSet<_>, _>>()?;
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    // The final sheet determines which source hyperlink IDs are still in use.
+    let mut order = (0..archive.len()).collect::<Vec<_>>();
+    for (part, &worksheet) in &relationship_indexes {
+        if let (Some(&rels), Some(&sheet)) = (
+            origin_names.get(part),
+            origin_names.get(&sheet_parts[worksheet]),
+        ) {
+            if rels < sheet {
+                order.swap(rels, sheet);
+            }
+        }
+    }
+    let mut removed_links = HashMap::new();
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let mut written_link_relationships = HashSet::new();
-    for index in 0..archive.len() {
+    for index in order {
         let (name, mut contents) = {
             let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
             let name = file.name().to_owned();
@@ -178,6 +191,7 @@ pub fn patch_xlsx(
         }
         if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
             let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            let mut source_links = worksheet_hyperlink_ids(&xml)?;
             let insertions = state
                 .ooxml
                 .row_insertions
@@ -212,7 +226,6 @@ pub fn patch_xlsx(
                 .filter(|(index, ..)| *index == worksheet)
             {
                 remove_cell(&mut xml, &cell_reference(row, column))?;
-                remove_hyperlink(&mut xml, &cell_reference(row, column))?;
             }
             for (&(_, row, column), value) in state
                 .ooxml
@@ -292,6 +305,13 @@ pub fn patch_xlsx(
                     .iter()
                     .filter(|part| part.table.sheet == worksheet),
             )?;
+            if !source_links.is_empty() {
+                let current_links = worksheet_hyperlink_ids(&xml)?;
+                source_links.retain(|id| !current_links.contains(id));
+                if !source_links.is_empty() {
+                    removed_links.insert(worksheet, source_links);
+                }
+            }
             contents = xml.into_bytes();
         } else if name == "[Content_Types].xml"
             && (!cleared_table_parts.is_empty()
@@ -312,7 +332,10 @@ pub fn patch_xlsx(
                 contents = styles_xml.as_bytes().to_vec();
             }
         } else if let Some(&worksheet) = relationship_indexes.get(&name) {
-            if state.ooxml.clear_sheets.contains(&worksheet)
+            let clear = state.ooxml.clear_sheets.contains(&worksheet);
+            let links = removed_links.remove(&worksheet).unwrap_or_default();
+            if clear
+                || !links.is_empty()
                 || link_relationships.contains_key(&worksheet)
                 || table_parts.iter().any(|part| part.table.sheet == worksheet)
                 || deleted_table_relationships.contains_key(&worksheet)
@@ -321,14 +344,8 @@ pub fn patch_xlsx(
                     Some(relationships) => relationships.clone(),
                     None => String::from_utf8(contents).map_err(|error| error.to_string())?,
                 };
-                if state.ooxml.clear_sheets.contains(&worksheet) {
-                    let sheet = zip_text(&mut archive, &sheet_parts[worksheet])?;
-                    let mut reader = NsReader::from_str(&sheet);
-                    let mut links = HashSet::new();
-                    while let Some((_, id)) = next_worksheet_hyperlink(&mut reader)? {
-                        links.extend(id);
-                    }
-                    remove_worksheet_relationships(&mut relationships, &links, true)?;
+                if clear || !links.is_empty() {
+                    remove_worksheet_relationships(&mut relationships, &links, clear)?;
                 }
                 if let Some(ids) = deleted_table_relationships.get(&worksheet) {
                     remove_worksheet_relationships(&mut relationships, ids, false)?;
@@ -398,7 +415,7 @@ pub fn patch_xlsx(
     for (sheet, sheet_part) in sheet_parts.iter().enumerate() {
         let relationship =
             worksheet_relationship_part(sheet_part).map_err(|error| error.to_string())?;
-        if !origin_names.contains(&relationship)
+        if !origin_names.contains_key(&relationship)
             && (link_relationships.contains_key(&sheet)
                 || table_parts.iter().any(|part| part.table.sheet == sheet))
         {
@@ -1641,16 +1658,56 @@ fn patch_hyperlink(xml: &mut String, reference: &str, link: &str) -> Result<(), 
     Ok(())
 }
 
+fn worksheet_hyperlink_ids(xml: &str) -> Result<HashSet<String>, String> {
+    let mut reader = NsReader::from_str(xml);
+    let mut links = HashSet::new();
+    while let Some((_, id)) = next_worksheet_hyperlink(&mut reader)? {
+        links.extend(id);
+    }
+    Ok(links)
+}
+
 fn remove_hyperlink(xml: &mut String, reference: &str) -> Result<(), String> {
-    let marker = format!("<hyperlink ref=\"{reference}\"");
-    let Some(start) = xml.find(&marker) else {
-        return Ok(());
-    };
-    let end = xml[start..]
-        .find('>')
-        .map(|end| start + end + 1)
-        .ok_or_else(|| "invalid hyperlink".to_owned())?;
-    xml.replace_range(start..end, "");
+    let mut reader = NsReader::from_str(xml);
+    let mut container = None;
+    let mut removed = Vec::new();
+    let mut kept = false;
+    loop {
+        let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
+            matches!(name, b"worksheet" | b"hyperlinks" | b"hyperlink")
+        })?;
+        let tag = match &event {
+            Event::Start(tag) if tag.local_name().as_ref() == b"hyperlinks" => {
+                container = Some(start);
+                continue;
+            }
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"hyperlink" => {
+                tag
+            }
+            Event::End(tag) if tag.local_name().as_ref() == b"hyperlinks" => {
+                if let Some(start) = container.filter(|_| !kept && !removed.is_empty()) {
+                    xml.replace_range(start..reader.buffer_position() as usize, "");
+                    return Ok(());
+                }
+                break;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        if event_attribute(tag, b"ref").as_deref() != Some(reference) {
+            kept = true;
+            continue;
+        }
+        if matches!(event, Event::Start(_)) {
+            reader
+                .read_to_end(tag.name())
+                .map_err(|error| error.to_string())?;
+        }
+        removed.push(start..reader.buffer_position() as usize);
+    }
+    for range in removed.into_iter().rev() {
+        xml.replace_range(range, "");
+    }
     Ok(())
 }
 
@@ -1693,7 +1750,6 @@ fn remove_merge_interior_cells(
             .any(|merge| is_merge_interior(merge, worksheet, row, column))
         {
             remove_cell(xml, &reference)?;
-            remove_hyperlink(xml, &reference)?;
         }
     }
     Ok(())
@@ -1965,11 +2021,10 @@ fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
 }
 
 fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
-    let Some(cell) = find_cell(xml, reference)? else {
-        return Ok(());
-    };
-    xml.replace_range(cell.range, "");
-    Ok(())
+    if let Some(cell) = find_cell(xml, reference)? {
+        xml.replace_range(cell.range, "");
+    }
+    remove_hyperlink(xml, reference)
 }
 
 fn remove_xml_element(xml: &mut String, start_marker: &str, end_marker: &str) {

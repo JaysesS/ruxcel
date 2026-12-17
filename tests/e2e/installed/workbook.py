@@ -4270,6 +4270,95 @@ def test_open_edit_clear_then_write_on_empty_sheet(prefixed: bool) -> None:
     assert cell.findtext("m:is/m:t", namespaces=namespaces) == "replacement"
 
 
+@pytest.mark.parametrize("clear", [False, True], ids=["overwrite", "cell-clear"])
+@pytest.mark.parametrize("variant", ["prefixed", "paired"])
+@pytest.mark.parametrize("neighbor", [False, True], ids=["last", "with-neighbor"])
+def test_open_edit_removes_cell_hyperlink(clear: bool, variant: str, neighbor: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A1", link="https://old.example.com")
+    if neighbor:
+        report.write("B1", link="https://neighbor.example.com")
+    rels = "xl/worksheets/_rels/sheet1.xml.rels"
+    data = source.to_bytes()
+    if variant == "prefixed":
+        data = _replace_sheet_xml(data, _prefixed_sheet)
+        reordered = BytesIO()
+        with ZipFile(BytesIO(data)) as original, ZipFile(reordered, "w") as result:
+            for name in sorted(original.namelist(), key=lambda name: name != rels):
+                result.writestr(name, original.read(name))
+        data = reordered.getvalue()
+    else:
+        data = _replace_sheet_xml(
+            data,
+            lambda xml: xml.replace('r:id="rId1"/>', 'r:id="rId1"></hyperlink>'),
+        )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = edited.worksheet("Report")
+    initial = sheet.cell("A1").link.url
+
+    # Act
+    if clear:
+        sheet.cell("A1").clear()
+    else:
+        sheet.write("A1", number=5)
+    output = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    assert initial == "https://old.example.com"
+    assert_package_relationships(output)
+    expected_type = ruxcel.CellType.EMPTY if clear else ruxcel.CellType.NUMBER
+    for current in sheet, reopened:
+        assert current.cell("A1").type is expected_type
+        if not clear:
+            assert current.cell("A1").number == 5
+        if neighbor:
+            assert current.cell("B1").link.url == "https://neighbor.example.com"
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        relationships = ElementTree.fromstring(archive.read(rels))
+    expected_urls = ["https://neighbor.example.com"] if neighbor else []
+    assert [item.get("Target") for item in relationships] == expected_urls
+    if neighbor:
+        (link,) = xml.findall("{*}hyperlinks/{*}hyperlink")
+        assert link.get("ref") == "B1"
+    else:
+        assert xml.find("{*}hyperlinks") is None
+
+
+def test_open_edit_keeps_hyperlink_relationship_shared_with_neighbor() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A1", link="https://shared.example.com")
+    report.write("B1", text="neighbor")
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace(
+            "</hyperlinks>", '<hyperlink ref="B1" r:id="rId1"/></hyperlinks>'
+        ),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edited.worksheet("Report").cell("A1").clear()
+    output = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(output)
+    assert reopened.cell("A1").type is ruxcel.CellType.EMPTY
+    assert reopened.cell("B1").link.url == "https://shared.example.com"
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        rels = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    (link,) = xml.findall("{*}hyperlinks/{*}hyperlink")
+    assert link.get("ref") == "B1"
+    assert [item.get("Target") for item in rels] == ["https://shared.example.com"]
+
+
 @pytest.mark.parametrize(
     "variant",
     ["default", "prefixed-sheet", "paired", "single-quotes", "prefixed-rels", "large-id"],
