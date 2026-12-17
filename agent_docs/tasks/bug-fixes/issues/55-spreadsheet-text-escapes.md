@@ -1,7 +1,7 @@
 # 55. Сохранить возврат каретки и буквальные коды Excel в тексте
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 39
 
 ## What to build

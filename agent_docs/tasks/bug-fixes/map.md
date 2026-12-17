@@ -50,7 +50,7 @@
 
 ## Текст и shared Formula в SpreadsheetML
 
-- [55. Сохранить возврат каретки и буквальные коды Excel в тексте](issues/55-spreadsheet-text-escapes.md) — ready-for-agent.
+- [55. Сохранить возврат каретки и буквальные коды Excel в тексте](issues/55-spreadsheet-text-escapes.md) — resolved. Проверены однократное преобразование текста, сохранность выражений и итогов, экранирование Template и XML (`ad6f3ff`).
 - [56. Сохранить функции и имена при раскрытии shared Formula](issues/56-shared-formula-relative-references.md) — resolved. Проверено раскрытие ссылок и сохранность shared Formula, включая посторонние элементы с именем sheet после 46 (`0505895`).
 
 ## Границы больших диапазонов
