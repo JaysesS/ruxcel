@@ -591,7 +591,11 @@ class ExcelTable:
     def top_left(self) -> Cell:
         """Return the cell at the table's upper-left corner."""
     def apply_spec(self, spec: TableSpec) -> None:
-        """Update table settings while preserving its worksheet attachment.
+        """Update the table, including its headers and totals, atomically.
+
+        Resizing does not move cells. A new header can reuse matching text,
+        a blank cell or a former total of this table. Other occupied cells
+        cannot become headers. Existing table headers can be renamed.
 
         Raises:
             ValueError: The new specification conflicts with table bounds or data.
@@ -858,7 +862,8 @@ class Worksheet:
         """Fill every cell in an A1 range with the same value.
 
         Raises:
-            ValueError: The number or range is invalid, or the fill limit is exceeded.
+            ValueError: The number or range is invalid, the fill limit is exceeded,
+                or the range intersects a table header or totals row.
         """
     def cell(self, address: str) -> Cell:
         """Return a cell view at an A1 address; empty cells remain addressable.
@@ -883,10 +888,14 @@ class Worksheet:
         as a subnormal float raises ValueError. The same limits apply to batch
         writes and fills, where strings remain text and bool values remain booleans.
 
+        Use ExcelTable.apply_spec to change table headers or totals. Direct
+        styles can still be set on those rows through Cell or Range.
+
         Raises:
             TypeError: The alias is missing, ambiguous or unknown, or a numeric
                 alias receives an unsupported type such as str or bool.
-            ValueError: The address or value is invalid.
+            ValueError: The address or value is invalid, or the cell belongs
+                to a table header or totals row.
         """
     @overload
     def write(self, address: str, *, number: _Number | _Missing, style: Style = ...) -> None: ...
@@ -929,13 +938,15 @@ class Worksheet:
         None, pandas.NA and pandas.NaT write blanks and preserve direct styles.
 
         Raises:
-            ValueError: A number is invalid or the write exceeds worksheet bounds.
+            ValueError: A number is invalid, the write exceeds worksheet bounds,
+                or it intersects a table header or totals row.
         """
     def write_column(self, address: str, values: Iterable[_Scalar]) -> None:
         """Write values downward starting at an A1 cell.
 
         Raises:
-            ValueError: A number is invalid or the write exceeds worksheet bounds.
+            ValueError: A number is invalid, the write exceeds worksheet bounds,
+                or it intersects a table header or totals row.
         """
     @overload
     def write_matrix(
@@ -960,7 +971,11 @@ class Worksheet:
         values: Iterable[Iterable[_Scalar]] | Buffer,
         table: None = None,
     ) -> None:
-        """Write matrix data without creating an Excel table."""
+        """Write matrix data without creating an Excel table.
+
+        Raises:
+            ValueError: The matrix intersects a table header or totals row.
+        """
     @overload
     def write_dataframe(
         self, address: str, values: _DataFrame, table: TableSpec
@@ -978,7 +993,11 @@ class Worksheet:
     def write_dataframe(
         self, address: str, values: _DataFrame, table: None = None
     ) -> None:
-        """Write dataframe data without creating an Excel table."""
+        """Write dataframe data without creating an Excel table.
+
+        Raises:
+            ValueError: The frame intersects a table header or totals row.
+        """
 
 
 class Range:
@@ -992,13 +1011,15 @@ class Range:
         """Fill each cell with one value, subject to the public fill limit.
 
         Raises:
-            ValueError: A number is invalid or the range exceeds the fill limit.
+            ValueError: A number is invalid, the range exceeds the fill limit,
+                or it intersects a table header or totals row.
         """
     def clear(self) -> None:
         """Clear values and styles in this range.
 
         Raises:
-            ValueError: The range includes a Table header or boundary.
+            ValueError: The range includes a table header or totals row,
+                or crosses a table boundary.
         """
     def set_style(self, style: Style) -> None:
         """Replace the style of every cell in this range."""
@@ -1094,4 +1115,8 @@ class Cell:
             KeyError: The style name is not registered.
         """
     def clear(self) -> None:
-        """Clear this cell's value and style, removing any merge containing it."""
+        """Clear this cell's value and style, removing any merge containing it.
+
+        Raises:
+            ValueError: The cell belongs to a table header or totals row.
+        """

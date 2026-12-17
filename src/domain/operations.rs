@@ -277,6 +277,22 @@ pub fn prepare_write_range(
     last_column: usize,
 ) -> Result<FormulaGroupChange, DomainError> {
     validate_range("write", first_row, first_column, last_row, last_column)?;
+    let range = BlockBounds {
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+    };
+    if state
+        .tables
+        .iter()
+        .any(|table| range.intersects_table_header_or_totals(table))
+    {
+        return Err(DomainError::new(
+            "use ExcelTable.apply_spec to change a Table header or totals row",
+        ));
+    }
     if state.merges.iter().any(|merge| {
         merge.sheet == sheet
             && first_row <= merge.last_row
@@ -540,6 +556,40 @@ pub fn updated_table_last_row(
 pub fn table_totals_source_row(table: &TableData, header_shift: usize) -> Option<usize> {
     // An inserted header pushes the row below the original body into the totals row.
     table.totals.as_ref().map(|_| table.last_row - header_shift)
+}
+
+pub fn prepare_table_headers(
+    current: &TableData,
+    updated: &TableData,
+    groups: &[FormulaGroup],
+    value_at: impl Fn(Position) -> Option<CellValue>,
+) -> Result<Vec<(Position, CellValue)>, DomainError> {
+    let row = updated.first_row;
+    let mut writes = Vec::new();
+    for (offset, header) in updated.headers.iter().enumerate() {
+        let column = updated.first_column + offset;
+        let position = (updated.sheet, row, column);
+        let previous = if row == current.first_row {
+            column
+                .checked_sub(current.first_column)
+                .and_then(|index| current.headers.get(index))
+        } else {
+            None
+        };
+        if previous == Some(header) {
+            continue;
+        }
+        validate_formula_group_change(groups, updated.sheet, row, column, row, column, false)?;
+        match value_at(position) {
+            Some(CellValue::Text(text)) if text == *header => continue,
+            None | Some(CellValue::Blank) => {}
+            Some(CellValue::Text(text)) if previous == Some(&text) => {}
+            Some(CellValue::Formula(_)) if current.total_at(row, column).is_some() => {}
+            _ => return Err(DomainError::new("header row is occupied")),
+        }
+        writes.push((position, CellValue::Text(header.clone())));
+    }
+    Ok(writes)
 }
 
 pub fn validate_table_totals(

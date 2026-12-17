@@ -4459,6 +4459,159 @@ def _workbook_with_table_totals(opened: bool) -> ruxcel.Workbook:
     return ruxcel.Workbook.open_edit_bytes(workbook.to_bytes()) if opened else workbook
 
 
+def _assert_items_header_and_totals(sheet: ruxcel.Worksheet, address: str) -> None:
+    assert sheet.cell("C2").value == "Sum"
+    assert sheet.cell("C4").formula.expression == "=SUBTOTAL(109,[Sum])"
+    assert not sheet.cell("C4").formula.has_cached_value
+    assert sheet.cell("B4").type is ruxcel.CellType.EMPTY
+    assert sheet.cell(address).style.number_format == "0.000"
+    assert sheet.table("Items").spec.headers == ["Name", "Sum"]
+    assert sheet.table("Items").spec.totals == {"Sum": "sum"}
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("address", ["C2", "C4", "B4"], ids=["header", "total", "empty_total"])
+def test_write_rejects_table_header_and_totals(opened: bool, address: str) -> None:
+    # Arrange
+    workbook = _workbook_with_table_totals(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.range("B2:C4").set_style(ruxcel.Style(number_format="0.000"))
+    before = _table_parts(workbook.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"write: Report!{address}.*Table"):
+        if address == "C4":
+            sheet.write(address, formula=ruxcel.Formula('="foo"', "foo"))
+        else:
+            sheet.write(address, text="Other", style=ruxcel.Style.default())
+
+    # Assert
+    _assert_items_header_and_totals(sheet, address)
+
+    # Act
+    workbook.commit()
+    saved = workbook.to_bytes()
+    repeated = workbook.to_bytes()
+
+    # Assert
+    _assert_items_header_and_totals(sheet, address)
+    restored = ruxcel.Workbook.open_read_bytes(repeated).worksheet("Report")
+    _assert_items_header_and_totals(restored, address)
+    parts = _table_parts(saved)
+    assert parts == _table_parts(repeated) == before
+    xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert xml.findtext(".//{*}c[@r='C4']/{*}f") == "SUBTOTAL(109,[Sum])"
+    assert xml.find(".//{*}c[@r='C4']/{*}v") is None
+    table = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    assert table.find(".//{*}tableColumn[@name='Sum'][@totalsRowFunction='sum']") is not None
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("operation", "address"),
+    [
+        ("write_row", "A2"),
+        ("write_column", "C3"),
+        ("write_matrix", "A3"),
+        ("write_dataframe", "A2"),
+        ("fill_range", "A2:C3"),
+        ("Range.fill", "A3:C4"),
+    ],
+)
+def test_batch_rejects_table_header_and_totals(opened: bool, operation: str, address: str) -> None:
+    # Arrange
+    workbook = _workbook_with_table_totals(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.write_column("A2", ["top", "middle", "bottom"])
+    before = _table_parts(workbook.to_bytes())
+    if operation == "write_dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table({"Code": [1], "Price": [2]})
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"{operation}: Report!{address}.*Table"):
+        if operation == "write_row":
+            sheet.write_row(address, [1, 2])
+        elif operation == "write_column":
+            sheet.write_column(address, [1, 2])
+        elif operation == "write_matrix":
+            sheet.write_matrix(address, [[1, 2], [3, 4]])
+        elif operation == "write_dataframe":
+            sheet.write_dataframe(address, frame)
+        elif operation == "fill_range":
+            sheet.fill_range(address, 1)
+        else:
+            sheet.range(address).fill(1)
+
+    # Assert
+    assert [sheet.cell(f"A{row}").value for row in (2, 3, 4)] == ["top", "middle", "bottom"]
+    assert sheet.cell("B2").value == "Name"
+    assert sheet.cell("B3").value == "X"
+    assert sheet.cell("C3").number == 5
+    assert sheet.cell("B4").type is ruxcel.CellType.EMPTY
+    assert sheet.cell("C4").formula.expression == "=SUBTOTAL(109,[Sum])"
+
+    # Act
+    workbook.commit()
+
+    # Assert
+    assert _table_parts(workbook.to_bytes()) == before
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_empty_batch_preserves_table_header_and_totals(opened: bool) -> None:
+    # Arrange
+    workbook = _workbook_with_table_totals(opened)
+    sheet = workbook.worksheet("Report")
+    before = _table_parts(workbook.to_bytes())
+
+    # Act
+    sheet.write_row("B2", [])
+    sheet.write_column("C4", [])
+    sheet.write_matrix("C3", [[], []])
+    workbook.commit()
+
+    # Assert
+    assert _table_parts(workbook.to_bytes()) == before
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="worksheet bounds"):
+        sheet.write_matrix("B1048576", [[], []])
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_write_table_body_and_released_totals(opened: bool) -> None:
+    # Arrange
+    workbook = _workbook_with_table_totals(opened)
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Items")
+    spec = table.spec
+    spec.headers = ["Code", "Price"]
+    spec.totals = None
+
+    # Act
+    sheet.cell("C2").patch_style(ruxcel.Style(number_format="0.000"))
+    sheet.write("C3", formula=ruxcel.Formula("=3+4", 7))
+    table.apply_spec(spec)
+    sheet.write_row("A3", ["outside", "Y"])
+    sheet.fill_range("B4:C4", 8)
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.table("Items").spec.range == "B2:C3"
+        assert current.table("Items").spec.totals is None
+        assert current.cell("C2").value == "Price"
+        assert current.cell("C2").style.number_format == "0.000"
+        assert current.cell("A3").value == "outside"
+        assert current.cell("B3").value == "Y"
+        assert current.cell("C3").formula.expression == "=3+4"
+        assert current.cell("C3").formula.cached_value == 7
+        assert current.cell("B4").number == current.cell("C4").number == 8
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize(
     "address", ["B2", "B4", "C4", "C2:C3", "B4:B4", "C3:C4", "A3:B3", "C3:D3"]
@@ -5232,6 +5385,105 @@ def test_excel_table_apply_spec_rejects_occupied_totals_row(
     assert worksheet.findtext(".//{*}c[@r='A3']/{*}v") == "7"
 
 
+def _sales_with_totals(opened: bool) -> ruxcel.Workbook:
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_matrix(
+        "A1", [[5]], table=ruxcel.TableSpec(name="Sales", headers=["One"], totals={"One": "sum"})
+    )
+    sheet.write_row("A4", [4, 7])
+    workbook.commit()
+    return ruxcel.Workbook.open_edit_bytes(workbook.to_bytes()) if opened else workbook
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("column", ["A", "B"], ids=["old_total", "blank"])
+def test_apply_spec_places_header_on_resized_table(opened: bool, column: str) -> None:
+    # Arrange
+    workbook = _sales_with_totals(opened)
+    sheet = workbook.worksheet("Report")
+    header = f"{column}3"
+    total = f"{column}5"
+    sheet.cell(header).set_style(ruxcel.Style(number_format="0.000"))
+    table = sheet.table("Sales")
+    spec = table.spec
+    spec.range = f"{header}:{total}"
+
+    # Act
+    table.apply_spec(spec)
+    pending = table.top_left.value
+    workbook.commit()
+    saved = workbook.to_bytes()
+    repeated = workbook.to_bytes()
+
+    # Assert
+    assert pending == "One"
+    restored = ruxcel.Workbook.open_read_bytes(repeated).worksheet("Report")
+    for current in sheet, restored:
+        assert current.table("Sales").spec.range == spec.range
+        assert current.table("Sales").spec.headers == ["One"]
+        assert current.cell(header).value == "One"
+        assert current.cell(header).style.number_format == "0.000"
+        assert current.cell("A1").value == "One"
+        assert current.cell("A2").number == 5
+        assert current.cell("A4").number == 4
+        assert current.cell("B4").number == 7
+        assert current.cell(total).formula.expression == "=SUBTOTAL(109,[One])"
+    parts = _table_parts(saved)
+    assert _table_parts(repeated) == parts
+    assert _xml_report_text(saved)[header] == "One"
+    xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert xml.find(".//{*}c[@r='A3']/{*}f") is None
+    assert xml.findtext(f".//{{*}}c[@r='{total}']/{{*}}f") == "SUBTOTAL(109,[One])"
+    definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    assert definition.get("ref") == spec.range
+    assert definition.find(".//{*}tableColumn[@name='One'][@totalsRowFunction='sum']") is not None
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("target", "headers"),
+    [
+        ("B3:B5", ["One"]),
+        ("B3:B5", ["Two"]),
+        ("A3:B5", ["One", "Two"]),
+        ("A2:A5", ["One"]),
+    ],
+    ids=["same_name", "renamed", "last_conflicts", "body"],
+)
+def test_apply_spec_rejects_occupied_header(opened: bool, target: str, headers: list[str]) -> None:
+    # Arrange
+    workbook = _sales_with_totals(opened)
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Sales")
+    sheet.write_matrix("B3", [["Another"]])
+    before = _table_parts(workbook.to_bytes())
+    spec = table.spec
+    spec.range = target
+    spec.name = "Moved"
+    spec.headers = headers
+    spec.totals = {headers[0]: "max"}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"ExcelTable.apply_spec: Report!{target}: header"):
+        table.apply_spec(spec)
+
+    # Assert
+    assert table.name == "Sales"
+    assert table.spec.range == "A1:A3"
+    assert table.spec.headers == ["One"]
+    assert table.spec.totals == {"One": "sum"}
+    assert sheet.cell("A2").number == 5
+    assert sheet.cell("A3").formula.expression == "=SUBTOTAL(109,[One])"
+    assert sheet.cell("B3").value == "Another"
+
+    # Act
+    workbook.commit()
+
+    # Assert
+    assert _table_parts(workbook.to_bytes()) == before
+
+
 def _open_group_across_b3(source: ruxcel.Workbook, kind: str) -> ruxcel.Workbook:
     sheet = source.worksheet("Report")
     if kind == "link":
@@ -5249,6 +5501,33 @@ def _open_group_across_b3(source: ruxcel.Workbook, kind: str) -> ruxcel.Workbook
     assert xml.find(".//{*}c[@r='B3']") is None
     assert xml.find(".//*[@ref='A3:B3']") is not None
     return ruxcel.Workbook.open_edit_bytes(data)
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [("link", "header row is occupied"), ("array", "array formula"), ("spill", "spill formula")],
+)
+def test_apply_spec_rejects_header_over_grouped_cell(kind: str, reason: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write_matrix("B1", [[1]], table=ruxcel.TableSpec(headers=["Value"], name="Stock"))
+    sheet.write("B4", number=4)
+    workbook = _open_group_across_b3(source, kind)
+    before = _table_parts(workbook.to_bytes())
+    table = workbook.worksheet("Report").table("Stock")
+    spec = table.spec
+    spec.range = "B3:B4"
+    spec.headers = ["Amount"]
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"ExcelTable.apply_spec: Report!B3:B4: .*{reason}"):
+        table.apply_spec(spec)
+
+    # Assert
+    assert table.spec.range == "B1:B2"
+    assert table.top_left.value == "Value"
+    assert _table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize(
