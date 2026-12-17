@@ -10961,6 +10961,23 @@ def _minimal_styles_part(contents: str, index: str | None = None) -> bytes:
     return _replace_zip_part(plain, "xl/styles.xml", lambda _: original)
 
 
+def test_scan_batches_reads_styles_part_index_with_whitespace() -> None:
+    # Arrange
+    data = _minimal_styles_part(
+        '><cellXfs count="1"><xf numFmtId="14"/></cellXfs></styleSheet>', index=" 0 "
+    )
+    config = ruxcel.BatchConfig(start_row=2, start_column="C", end_column="C")
+
+    # Act
+    cell = ruxcel.Workbook.open_read_bytes(data).worksheet("Sales").cell("C2")
+    with ruxcel.scan_batches(data, sheet="Sales", config=config) as batches:
+        streamed = next(batches).rows[0][0]
+
+    # Assert
+    assert cell.type is streamed.type is ruxcel.CellType.DATE
+    assert cell.date == streamed.date == date(1900, 1, 13)
+
+
 @pytest.mark.parametrize("stale_index", [False, True])
 @pytest.mark.parametrize(
     "contents",
@@ -11379,6 +11396,20 @@ def test_styles_part_rejects_wrong_content_type(damage: str) -> None:
 
     # Act / Assert
     _assert_invalid_styles_package(data, "styles content type")
+
+
+def test_workbook_without_styles_part_rejects_duplicate_default() -> None:
+    # Arrange
+    def duplicate_default(xml: str) -> str:
+        root = ElementTree.fromstring(xml)
+        (default,) = root.findall("{*}Default[@Extension='xml']")
+        ElementTree.SubElement(root, default.tag, Extension="XML", ContentType="application/xml")
+        return ElementTree.tostring(root, encoding="unicode")
+
+    data = _replace_zip_part(_without_styles_part(), "[Content_Types].xml", duplicate_default)
+
+    # Act / Assert
+    _assert_invalid_styles_package(data, "duplicate styles content type default")
 
 
 @pytest.mark.parametrize("moved", [False, True], ids=["removed", "renamed"])

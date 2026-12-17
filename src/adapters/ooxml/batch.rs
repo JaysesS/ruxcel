@@ -192,7 +192,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                         column,
                         kind: xml_event_attribute(&event, b"t"),
                         style: xml_event_attribute(&event, b"s")
-                            .and_then(|value| value.parse().ok()),
+                            .and_then(|value| value.trim().parse().ok()),
                         value: None,
                         formula: None,
                     });

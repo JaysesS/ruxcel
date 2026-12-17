@@ -2046,8 +2046,11 @@ fn validate_styles_content_type(
     styles_part: Option<&str>,
     package_parts: &HashSet<String>,
 ) -> Result<(), String> {
+    // The first direct style may add STYLES_PART to a workbook without one.
     let extension = styles_part
-        .and_then(|part| part.rsplit('/').next())
+        .unwrap_or(STYLES_PART)
+        .rsplit('/')
+        .next()
         .and_then(|name| name.rsplit_once('.'))
         .map(|(_, ext)| ext);
     let mut reader = NsReader::from_str(xml);

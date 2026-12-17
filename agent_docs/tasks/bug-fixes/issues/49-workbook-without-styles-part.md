@@ -99,3 +99,19 @@ Override для отсутствующей части стилей отклон�
 Прошли Rust-тест `reads_style_parts_without_python`, cargo fmt для adapters,
 корневой Clippy и штатный ruff-check. Диагностика mypy для workbook.py совпадает
 с исходной.
+
+### Потоковое чтение и тип содержимого будущей части стилей
+
+На `2197b71` при `s=" 0 "` и `numFmtId="14"` обычное чтение возвращало дату,
+а `scan_batches` — число. Теперь оба режима учитывают пробелы вокруг индекса
+и возвращают 13 января 1900 года для исходного значения 13.
+
+Книга без связи со стилями и с двумя Default для `xml` и `XML` открывалась,
+но после записи первого Style результат уже не открывался. Теперь при открытии
+проверяются дубли Default для расширения будущей части стилей. Наличие самой
+части для этого не требуется.
+
+После пересборки `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k styles_part` — 47 passed.
+С выборкой `-k 'styles_part or content_type or scan_batches or number_formats'` — 76 passed.
+Прошли Rust-тест `reads_style_parts_without_python`, cargo fmt для adapters,
+корневой Clippy и штатный ruff-check. Диагностика mypy для workbook.py совпадает с исходной.
