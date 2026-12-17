@@ -1,3 +1,5 @@
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::Reader;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::ops::Deref;
@@ -7,7 +9,7 @@ use zip::{ZipArchive, ZipWriter};
 use ruxcel_domain::limits::{cell_position, cell_range};
 use ruxcel_domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData};
 use ruxcel_domain::values::{CachedValue, CellValue, LinkData};
-use ruxcel_domain::workbook::{Merge, TableData, WorkbookState};
+use ruxcel_domain::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
 
 use crate::ooxml::*;
 
@@ -199,30 +201,6 @@ pub fn patch_xlsx(
                 remove_xml_element(&mut xml, "<tableParts", "</tableParts>");
                 remove_xml_element(&mut xml, "<pivotTableParts", "</pivotTableParts>");
             }
-            if state
-                .ooxml
-                .row_insertions
-                .iter()
-                .any(|(sheet, ..)| *sheet == worksheet)
-            {
-                for (&(_, row, column), value) in
-                    state.values.iter().filter(|((sheet, ..), value)| {
-                        *sheet == worksheet && matches!(value, CellValue::Formula(_))
-                    })
-                {
-                    patch_cell(
-                        &mut xml,
-                        &cell_reference(row, column),
-                        value,
-                        style_ids.get(&(worksheet, row, column)).copied(),
-                        state.date_1904,
-                        state.formula_caches.get(&(worksheet, row, column)),
-                        state
-                            .formula_cache_absent
-                            .contains(&(worksheet, row, column)),
-                    )?;
-                }
-            }
             for &(_, row, column) in state
                 .ooxml
                 .template_clears
@@ -238,6 +216,16 @@ pub fn patch_xlsx(
                 .iter()
                 .filter(|((index, ..), _)| *index == worksheet)
             {
+                if let CellValue::Formula(expression) = value {
+                    if let Some(group) = state.formula_groups.iter().find(|group| {
+                        group.sheet == worksheet
+                            && group.anchor == (row, column)
+                            && group.kind != FormulaGroupKind::Shared
+                    }) {
+                        patch_array_formula(&mut xml, group, expression)?;
+                        continue;
+                    }
+                }
                 patch_cell(
                     &mut xml,
                     &cell_reference(row, column),
@@ -1193,6 +1181,50 @@ fn xml_append_to_section(xml: &mut String, section: &str, child: &str) -> Result
         .ok_or_else(|| format!("invalid styles.xml: missing {section} end"))?;
     xml.insert_str(end, child);
     Ok(())
+}
+
+fn patch_array_formula(
+    xml: &mut String,
+    group: &FormulaGroup,
+    expression: &str,
+) -> Result<(), String> {
+    let first = cell_reference(group.first_row, group.first_column);
+    let last = cell_reference(group.last_row, group.last_column);
+    let invalid = || format!("invalid array formula at {first}");
+    let (start, end, _) = find_cell(xml, &first)?.ok_or_else(invalid)?;
+    let mut reader = Reader::from_str(&xml[start..end]);
+    loop {
+        let tag = start + reader.buffer_position() as usize;
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(event) if event.name().as_ref() == b"f" => {
+                let mut formula = BytesStart::new("f");
+                for attribute in event.attributes() {
+                    let attribute = attribute.map_err(|error| error.to_string())?;
+                    if attribute.key.as_ref() != b"ref" {
+                        formula.push_attribute(attribute);
+                    }
+                }
+                let range = if first == last {
+                    first
+                } else {
+                    format!("{first}:{last}")
+                };
+                formula.push_attribute(("ref", range.as_str()));
+                let text = reader
+                    .read_to_end(event.name())
+                    .map_err(|error| error.to_string())?;
+                let replacement = format!(
+                    "<{}>{}",
+                    String::from_utf8_lossy(&formula),
+                    xml_escape(expression.trim_start_matches('='))
+                );
+                xml.replace_range(tag..start + text.end as usize, &replacement);
+                return Ok(());
+            }
+            Event::Eof => return Err(invalid()),
+            _ => {}
+        }
+    }
 }
 
 fn patch_cell(

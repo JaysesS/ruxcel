@@ -1,7 +1,7 @@
 # 31. Сохранить межлистовые ссылки после вставки в открытой книге
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -23,9 +23,32 @@ Blocked by: none
 
 ## Acceptance criteria
 
-- [ ] Сразу после вставки, в XML и после двух сохранений `Other!A1` ссылается
+- [x] Сразу после вставки, в XML и после двух сохранений `Other!A1` ссылается
   на `Report!A3`. Независимая Formula на третьем листе не меняется.
-- [ ] Проверить одновременные исходные и изменённые Formula, повторную вставку
+- [x] Проверить одновременные исходные и изменённые Formula, повторную вставку
   с commit, отказ без частичных правок и отсутствие dangling relationships.
 
 ## Comments
+
+## Answer
+
+На установленной сборке до исправления `Other!A1` сразу после вставки
+содержала `=Report!A3`, но в XML и после открытия оставалась `=Report!A2`.
+Патчер обновлял исходные Formula только на листе вставки.
+
+Теперь domain возвращает координаты изменённых Formula всех листов.
+После успешной вставки Workbook переносит итоговые значения в patches,
+сохраняя и отсутствие cache. Затронутая shared group разворачивается
+в отдельные Formula. У array и spill сохраняются атрибуты группы.
+Отдельный тест domain проверяет разреженную группу без записи в пропуски.
+
+Пять новых installed E2E проверяют оба сохранения, независимый третий лист,
+исходную, изменённую и новую Formula, cache, повторную вставку с `commit()`,
+shared и array Formula, отказ при выходе ссылки за границу листа. Для каждого
+результата проверены XML, relationships и повторное открытие.
+
+После `bash target/ruxcel-rebuild.sh` на CPython 3.14 прошли проверки
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or formula_group or shared_formula or formula_preserves_cached_value_states'` — 46 passed.
+- `cargo test --offline --locked --manifest-path src/domain/Cargo.toml inserting_rows` — 2 passed.
+- `cargo fmt -- --check` в корне, domain и adapters, `cargo clippy --locked --offline --all-targets -- -D warnings`, `uv run mypy scripts/*.py` — без ошибок.

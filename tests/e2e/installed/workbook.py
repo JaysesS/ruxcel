@@ -785,6 +785,179 @@ def test_insert_rows_preserves_whole_table_reference_outside_a1_grid(name: str) 
         assert xml.findtext(".//{*}c[@r='A1']/{*}f") == expected[1:]
 
 
+def test_open_edit_insert_rows_preserves_dependent_formula_across_saves() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A2", number=7)
+    source.add_worksheet("Other").write("A1", formula=ruxcel.Formula("=Report!A2", 7))
+    source.add_worksheet("Independent").write("A1", formula=ruxcel.Formula("=A2+1", 1))
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+
+    # Act
+    edited.worksheet("Report").insert_rows(2)
+    shifted = edited.worksheet("Other").cell("A1").formula
+    independent = edited.worksheet("Independent").cell("A1").formula
+    outputs = edited.to_bytes(), edited.to_bytes()
+
+    # Assert
+    assert shifted.expression == "=Report!A3"
+    assert shifted.cached_value == 7
+    assert independent.expression == "=A2+1"
+    assert independent.cached_value == 1
+    for output in outputs:
+        assert_package_relationships(output)
+        with ZipFile(BytesIO(output)) as archive:
+            other = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+            third = ElementTree.fromstring(archive.read("xl/worksheets/sheet3.xml"))
+            assert other.findtext(".//{*}c[@r='A1']/{*}f") == "Report!A3"
+            assert other.findtext(".//{*}c[@r='A1']/{*}v") == "7"
+            assert third.findtext(".//{*}c[@r='A1']/{*}f") == "A2+1"
+        reopened = ruxcel.Workbook.open_read_bytes(output)
+        assert reopened.worksheet("Report").cell("A3").number == 7
+        assert reopened.worksheet("Other").cell("A1").formula.expression == "=Report!A3"
+        assert reopened.worksheet("Other").cell("A1").formula.cached_value == 7
+        assert reopened.worksheet("Independent").cell("A1").formula.expression == "=A2+1"
+        assert reopened.worksheet("Independent").cell("A1").formula.cached_value == 1
+
+
+def test_open_edit_insert_rows_shifts_original_and_edited_formulas_after_commit() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A2", number=7)
+    other = source.add_worksheet("Other")
+    other.write("A1", formula=ruxcel.Formula("=Report!A2", 7))
+    other.write("B1", formula="=1")
+    data = _replace_zip_part(
+        source.to_bytes(),
+        "xl/worksheets/sheet2.xml",
+        lambda xml: xml.replace("<f>Report!A2</f><v>7</v>", "<f>Report!A2</f>"),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    report = edited.worksheet("Report")
+    dependent = edited.worksheet("Other")
+    dependent.write("B1", formula=ruxcel.Formula("=Report!$A$2>0", True))
+    edited.commit()
+
+    # Act
+    report.insert_rows(2)
+    dependent.write("C1", formula=ruxcel.Formula("=Report!A3+1", 8))
+    edited.commit()
+    report.insert_rows(3)
+    output = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    for sheet in dependent, reopened.worksheet("Other"):
+        assert sheet.cell("A1").formula.expression == "=Report!A4"
+        assert sheet.cell("A1").formula.has_cached_value is False
+        assert sheet.cell("B1").formula.expression == "=Report!$A$4>0"
+        assert sheet.cell("B1").formula.cached_value is True
+        assert sheet.cell("C1").formula.expression == "=Report!A4+1"
+        assert sheet.cell("C1").formula.cached_value == 8
+    assert reopened.worksheet("Report").cell("A4").number == 7
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        assert xml.findtext(".//{*}c[@r='A1']/{*}f") == "Report!A4"
+        assert xml.find(".//{*}c[@r='A1']/{*}v") is None
+        assert xml.findtext(".//{*}c[@r='B1']/{*}f") == "Report!$A$4>0"
+        assert xml.findtext(".//{*}c[@r='C1']/{*}f") == "Report!A4+1"
+
+
+def test_open_edit_insert_rows_shifts_only_dependent_shared_formula_follower() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A2", number=7)
+    other = source.add_worksheet("Other")
+    other.write("A1", formula="=Report!A1")
+    other.write("A2", formula=ruxcel.Formula("=Report!A2", 7))
+    data = _replace_zip_part(
+        source.to_bytes(),
+        "xl/worksheets/sheet2.xml",
+        lambda xml: xml.replace(
+            "<f>Report!A1</f>", '<f t="shared" ref="A1:A2" si="0">Report!A1</f>'
+        ).replace("<f>Report!A2</f>", '<f t="shared" si="0"/>'),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edited.worksheet("Report").insert_rows(2)
+    output = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output)
+
+    # Assert
+    for book in edited, reopened:
+        sheet = book.worksheet("Other")
+        assert sheet.cell("A1").formula.expression == "=Report!A1"
+        assert sheet.cell("A2").formula.expression == "=Report!A3"
+        assert sheet.cell("A2").formula.cached_value == 7
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        assert xml.find(".//{*}f[@t='shared']") is None
+        assert xml.findtext(".//{*}c[@r='A2']/{*}f") == "Report!A3"
+
+
+def test_open_edit_insert_rows_preserves_dependent_array_formula() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A2", number=7)
+    other = source.add_worksheet("Other")
+    other.write("A1", formula="=Report!A2:A3")
+    other.write("A2", number=0)
+    data = _replace_zip_part(
+        source.to_bytes(),
+        "xl/worksheets/sheet2.xml",
+        lambda xml: xml.replace(
+            "<f>Report!A2:A3</f>", "<f ref='A1:A2' t='array' ca='1'>Report!A2:A3</f>"
+        ),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edited.worksheet("Report").insert_rows(2)
+    output = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(output)
+
+    # Assert
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        assert xml.findtext(".//{*}f[@t='array'][@ref='A1:A2'][@ca='1']") == "Report!A3:A4"
+    assert reopened.worksheet("Other").cell("A1").formula.expression == "=Report!A3:A4"
+    with pytest.raises(ValueError):
+        reopened.worksheet("Other").write("A2", number=1)
+
+
+def test_open_edit_insert_rows_rejection_keeps_previous_formula_changes() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A2", number=7)
+    source.add_worksheet("Other").write("A1", formula="=Report!A2")
+    source.add_worksheet("Limit").write("A1", formula="=Report!A1048575")
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    report = edited.worksheet("Report")
+    report.insert_rows(2)
+    edited.worksheet("Other").write("B1", formula="=Report!A3+1")
+    edited.commit()
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"insert_rows.*Report!2"):
+        report.insert_rows(2)
+
+    output = edited.to_bytes()
+    for book in edited, ruxcel.Workbook.open_read_bytes(output):
+        assert book.worksheet("Report").cell("A3").number == 7
+        assert book.worksheet("Other").cell("A1").formula.expression == "=Report!A3"
+        assert book.worksheet("Other").cell("B1").formula.expression == "=Report!A3+1"
+        assert book.worksheet("Limit").cell("A1").formula.expression == "=Report!A1048576"
+    assert_package_relationships(output)
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        assert xml.findtext(".//{*}c[@r='A1']/{*}f") == "Report!A3"
+        assert xml.findtext(".//{*}c[@r='B1']/{*}f") == "Report!A3+1"
+
+
 def test_open_edit_insert_rows_updates_ooxml() -> None:
     # Arrange
     source = ruxcel.Workbook.new()

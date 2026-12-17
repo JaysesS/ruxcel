@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::error::DomainError;
 use super::formulas::shift_rows;
 use super::limits::{validate_range, MAX_COLUMNS, MAX_ROWS};
@@ -448,13 +450,18 @@ pub fn validate_table_totals(
     Ok(())
 }
 
+pub struct RowInsertion {
+    pub moved_tables: Vec<(usize, String)>,
+    pub changed_formulas: HashSet<Position>,
+}
+
 pub fn insert_rows(
     state: &mut WorkbookState,
     sheet: usize,
     row: usize,
     count: usize,
     format_from: &str,
-) -> Result<Vec<(usize, String)>, DomainError> {
+) -> Result<RowInsertion, DomainError> {
     let exceeds_bounds = |value_row: usize| value_row >= MAX_ROWS - count;
     if state.values.keys().any(|(value_sheet, value_row, _)| {
         *value_sheet == sheet && *value_row >= row && exceeds_bounds(*value_row)
@@ -509,20 +516,28 @@ pub fn insert_rows(
     };
     let target_sheet = state.worksheets[sheet].clone();
     let mut values = std::collections::HashMap::new();
+    let mut changed_formulas = HashSet::new();
     for (&position, value) in &state.values {
+        let destination = shift_position(position);
         let value = match value {
-            CellValue::Formula(formula) => CellValue::Formula(shift_rows(
-                formula,
-                &state.worksheets[position.0],
-                &target_sheet,
-                row,
-                count,
-                &state.worksheets,
-                &state.tables,
-            )?),
+            CellValue::Formula(formula) => {
+                let shifted = shift_rows(
+                    formula,
+                    &state.worksheets[position.0],
+                    &target_sheet,
+                    row,
+                    count,
+                    &state.worksheets,
+                    &state.tables,
+                )?;
+                if shifted != *formula {
+                    changed_formulas.insert(destination);
+                }
+                CellValue::Formula(shifted)
+            }
             value => value.clone(),
         };
-        values.insert(shift_position(position), value);
+        values.insert(destination, value);
     }
     let mut styles = std::collections::HashMap::new();
     for (&position, style) in &state.styles {
@@ -593,13 +608,28 @@ pub fn insert_rows(
         .filter(|table| table.sheet == sheet && table.first_row >= row)
         .map(|table| (table.sheet, table.name.clone()))
         .collect();
-    for group in &mut state.formula_groups {
+    state.formula_groups.retain_mut(|group| {
         if group.sheet == sheet && group.first_row >= row {
             group.first_row += count;
             group.last_row += count;
             group.anchor.0 += count;
+            let anchor = (sheet, group.anchor.0, group.anchor.1);
+            if matches!(values.get(&anchor), Some(CellValue::Formula(_))) {
+                changed_formulas.insert(anchor);
+            }
         }
-    }
+        // A shared anchor cannot represent a shift that affects only some followers.
+        let contains = |&(index, row, column): &Position| {
+            index == group.sheet && intersects(group, row, column, row, column)
+        };
+        if group.kind == FormulaGroupKind::Shared && changed_formulas.iter().any(contains) {
+            changed_formulas.extend(values.iter().filter_map(|(position, value)| {
+                (contains(position) && matches!(value, CellValue::Formula(_))).then_some(*position)
+            }));
+            return false;
+        }
+        true
+    });
     if let Some((rows, _)) = state.freeze_panes.get_mut(&sheet) {
         if *rows >= row {
             *rows += count;
@@ -610,7 +640,10 @@ pub fn insert_rows(
     state.formula_caches = formula_caches;
     state.formula_cache_absent = formula_cache_absent;
     state.row_heights = row_heights;
-    Ok(moved_tables)
+    Ok(RowInsertion {
+        moved_tables,
+        changed_formulas,
+    })
 }
 
 fn apply_formula_group_change(
@@ -842,6 +875,38 @@ mod tests {
         assert!(!state.values.contains_key(&(0, 0, 1)));
         clear_range(&mut state, 0, 0, 0, 0, 0).unwrap();
         assert!(!state.values.contains_key(&(0, 0, 0)));
+    }
+
+    #[test]
+    fn inserting_rows_materializes_only_existing_shared_formulas() {
+        let mut state = state();
+        state.worksheets.push("Other".to_owned());
+        state.formula_groups.push(FormulaGroup {
+            sheet: 1,
+            first_row: 0,
+            first_column: 0,
+            last_row: 3,
+            last_column: 0,
+            anchor: (0, 0),
+            kind: FormulaGroupKind::Shared,
+        });
+        state
+            .values
+            .insert((1, 0, 0), CellValue::Formula("=Sheet1!A1".to_owned()));
+        state.values.insert((1, 1, 0), CellValue::Number(7.0));
+        state
+            .values
+            .insert((1, 3, 0), CellValue::Formula("=Sheet1!A4".to_owned()));
+
+        let insertion = insert_rows(&mut state, 0, 1, 1, "above").unwrap();
+
+        assert_eq!(insertion.changed_formulas, [(1, 0, 0), (1, 3, 0)].into());
+        assert!(state.formula_groups.is_empty());
+        assert!(matches!(
+            state.values.get(&(1, 1, 0)),
+            Some(CellValue::Number(7.0))
+        ));
+        assert!(!state.values.contains_key(&(1, 2, 0)));
     }
 
     #[test]

@@ -3929,31 +3929,15 @@ fn insert_rows(
     }) {
         return Err("insert_rows: range intersects a Pivot source or output".to_owned());
     }
-    let target_sheet = state.worksheets[sheet].clone();
     let mut patches = HashMap::new();
     for (&position, value) in &state.ooxml.patches {
-        let value = match value {
-            CellValue::Formula(formula) => CellValue::Formula(
-                domain::formulas::shift_rows(
-                    formula,
-                    &state.worksheets[position.0],
-                    &target_sheet,
-                    row,
-                    count,
-                    &state.worksheets,
-                    &state.tables,
-                )
-                .map_err(|error| error.to_string())?,
-            ),
-            value => value.clone(),
-        };
         let (patch_sheet, patch_row, column) = position;
         let patch_row = if patch_sheet == sheet && patch_row >= row {
             patch_row + count
         } else {
             patch_row
         };
-        patches.insert((patch_sheet, patch_row, column), value);
+        patches.insert((patch_sheet, patch_row, column), value.clone());
     }
     let clears = state
         .ooxml
@@ -3971,13 +3955,25 @@ fn insert_rows(
             )
         })
         .collect();
-    let moved_tables =
+    let insertion =
         domain::operations::insert_rows(&mut state.state, sheet, row, count, format_from)
             .map_err(|error| error.to_string())?;
+    for position in insertion.changed_formulas {
+        let Some(value) = state.values.get(&position).cloned() else {
+            continue;
+        };
+        if state.ooxml.origin.is_some()
+            && !patches.contains_key(&position)
+            && !state.formula_caches.contains_key(&position)
+        {
+            state.formula_cache_absent.insert(position);
+        }
+        patches.insert(position, value);
+    }
     for style in &mut state.operation_log.style_blocks {
         style.bounds.insert_rows(sheet, row, count, format_from);
     }
-    for key in moved_tables {
+    for key in insertion.moved_tables {
         state.ooxml.tables.entry(key).or_default().dirty = true;
     }
     state.ooxml.patches = patches;
