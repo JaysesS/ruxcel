@@ -1152,8 +1152,17 @@ impl ExcelTable {
         }
         let current = current.clone();
         let mut updated = current.clone();
+        let context = format!(
+            "ExcelTable.apply_spec: {}!{}",
+            state.worksheets[current.sheet],
+            spec.range
+                .clone()
+                .unwrap_or_else(|| cell_range_reference(&current))
+        );
         if let Some(range) = &spec.range {
-            let (first_row, first_column, last_row, last_column) = cell_range(range)?;
+            let (first_row, first_column, last_row, last_column) =
+                domain::limits::cell_range(range)
+                    .map_err(|_| PyValueError::new_err(format!("{context}: invalid range")))?;
             updated.first_row = first_row;
             updated.first_column = first_column;
             updated.last_row = last_row;
@@ -1162,35 +1171,16 @@ impl ExcelTable {
         if let Some(headers) = &spec.headers {
             updated.headers = headers.clone();
         }
-        updated.validate_headers().map_err(|error| {
-            PyValueError::new_err(format!(
-                "ExcelTable.apply_spec: {}!{}: {error}",
-                state.worksheets[updated.sheet],
-                cell_range_reference(&updated)
-            ))
-        })?;
-        materialize_intersecting_write_blocks(
-            &mut state,
-            current.sheet,
-            current.first_row,
-            current.first_column,
-            current.last_row,
-            current.last_column,
-        );
+        updated
+            .validate_headers()
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         if let Some(name) = &spec.name {
             updated.name = name.clone();
         }
         updated.style = spec.style.clone();
         updated.totals = spec.totals.clone();
-        match (current.totals.is_some(), updated.totals.is_some()) {
-            (false, true) => {
-                updated.last_row = updated.last_row.checked_add(1).ok_or_else(|| {
-                    PyValueError::new_err("ExcelTable.apply_spec: totals exceed worksheet bounds")
-                })?;
-            }
-            (true, false) => updated.last_row -= 1,
-            _ => {}
-        }
+        updated.last_row = domain::operations::updated_table_last_row(&current, &updated, &context)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         updated.column_formats = spec.column_formats.clone();
         updated.sort_by = spec.sort_by.clone();
         if updated.totals.as_ref().is_some_and(|totals| {
@@ -1276,22 +1266,40 @@ impl ExcelTable {
         }
         materialize_intersecting_write_blocks(
             &mut state,
+            current.sheet,
+            current.first_row,
+            current.first_column,
+            current.last_row,
+            current.last_column,
+        );
+        materialize_intersecting_write_blocks(
+            &mut state,
             updated.sheet,
             updated.first_row,
             updated.first_column,
             updated.last_row,
             updated.last_column,
         );
-        let sort = prepare_table_sort(&updated, |row, col| {
-            state.values.get(&(updated.sheet, row, col))
-        })
-        .map_err(|error| {
+        let invalid_table = |error| {
             PyValueError::new_err(format!(
                 "ExcelTable.apply_spec: {}!{}: {error}",
                 state.worksheets[updated.sheet],
                 cell_range_reference(&updated)
             ))
-        })?;
+        };
+        if updated.totals.is_some() {
+            domain::operations::validate_table_totals(
+                &state,
+                &updated,
+                updated.last_row,
+                Some(&current),
+            )
+            .map_err(invalid_table)?;
+        }
+        let sort = prepare_table_sort(&updated, |row, col| {
+            state.values.get(&(updated.sheet, row, col))
+        })
+        .map_err(invalid_table)?;
         sort_table_rows(&mut state, &sort);
         apply_table_column_formats(&mut state, &current, &updated);
         if pivot_source && current.name != updated.name {
@@ -4354,7 +4362,7 @@ fn prepare_table(
             row,
             table.last_column,
         );
-        domain::operations::validate_table_totals(state, &table, row)
+        domain::operations::validate_table_totals(state, &table, row, None)
             .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
     }
     Ok(table)

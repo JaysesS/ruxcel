@@ -515,6 +515,28 @@ pub fn insert_style_rows<T: Clone>(
     inherited
 }
 
+pub fn updated_table_last_row(
+    current: &TableData,
+    updated: &TableData,
+    context: &str,
+) -> Result<usize, DomainError> {
+    // The requested range still includes the old totals row, if present.
+    let last_row = updated
+        .last_row
+        .checked_sub(usize::from(current.totals.is_some()))
+        .filter(|&row| row >= updated.first_row)
+        .and_then(|row| row.checked_add(usize::from(updated.totals.is_some())))
+        .ok_or_else(|| DomainError::new(format!("{context}: invalid range for totals row")))?;
+    validate_range(
+        context,
+        updated.first_row,
+        updated.first_column,
+        last_row,
+        updated.last_column,
+    )?;
+    Ok(last_row)
+}
+
 pub fn table_totals_source_row(table: &TableData, header_shift: usize) -> Option<usize> {
     // An inserted header pushes the row below the original body into the totals row.
     table.totals.as_ref().map(|_| table.last_row - header_shift)
@@ -524,12 +546,32 @@ pub fn validate_table_totals(
     state: &WorkbookState,
     table: &TableData,
     source_row: usize,
+    current: Option<&TableData>,
 ) -> Result<(), DomainError> {
+    let existing_totals = current.filter(|old| old.totals.is_some() && old.last_row == source_row);
+    let has_total = |table: &TableData, column: usize| {
+        let Some(totals) = &table.totals else {
+            return false;
+        };
+        table
+            .headers
+            .get(column - table.first_column)
+            .is_some_and(|header| totals.contains_key(header))
+    };
     if (table.first_column..=table.last_column).any(|column| {
-        !matches!(
+        if matches!(
             state.values.get(&(table.sheet, source_row, column)),
             None | Some(CellValue::Blank)
-        )
+        ) {
+            return false;
+        }
+        let Some(old) =
+            existing_totals.filter(|old| (old.first_column..=old.last_column).contains(&column))
+        else {
+            return true;
+        };
+        // Inside the old totals row only a newly assigned function can replace other data.
+        has_total(table, column) && !has_total(old, column)
     }) {
         return Err(DomainError::new("totals row is occupied"));
     }
