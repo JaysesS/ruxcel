@@ -141,8 +141,8 @@ pub fn patch_xlsx(
     source_style_ids.retain(|_, id| *id < source_style_count);
     let unbound_styles =
         source_style_count == 0 || source_style_ids.len() != metadata.source_style_ids.len();
-    let (style_ids, styles_xml) =
-        patch_xlsx_styles(origin, &state.styles, source_style_ids, Some(metadata))?;
+    let (style_ids, styles_xml, dxfs) =
+        patch_xlsx_styles(origin, workbook, source_style_ids, Some(metadata))?;
     let (link_ids, mut link_relationships) =
         patch_xlsx_links(origin, &state, &sheet_parts, relationship_ns)?;
     let mut deleted_parts = cleared_table_parts(origin, &state, &metadata.source_sheet_parts)?;
@@ -516,8 +516,8 @@ pub fn patch_xlsx(
                 .get(&table_key(table))
                 .is_some_and(|metadata| metadata.part.as_deref() == Some(&name) && metadata.dirty)
         }) {
-            let mut xml = xml_for_patch(contents)?;
-            patch_table_xml(&mut xml, table)?;
+            let xml = xml_for_patch(contents)?;
+            let xml = TableXml::parse(&xml)?.patch(&xml, table, dxfs.columns(table))?;
             contents = xml.into_bytes();
         }
         output
@@ -561,7 +561,10 @@ pub fn patch_xlsx(
             .start_file(&part.part, SimpleFileOptions::default())
             .map_err(|error| error.to_string())?;
         output
-            .write_all(table_xml_in_namespace(&part.table, part.id, main_ns).as_bytes())
+            .write_all(
+                table_xml_in_namespace(&part.table, part.id, main_ns, dxfs.columns(&part.table))
+                    .as_bytes(),
+            )
             .map_err(|error| error.to_string())?;
     }
     output
@@ -1282,12 +1285,27 @@ fn default_styles_xml(strict: bool) -> String {
 
 pub(crate) fn patch_xlsx_styles(
     origin: &[u8],
-    direct_styles: &DirectStyles,
+    workbook: &WorkbookState,
     mut style_ids: CellStyleIds,
     metadata: Option<&OoxmlMetadata>,
-) -> Result<(CellStyleIds, Option<String>), String> {
-    if direct_styles.is_empty() {
-        return Ok((style_ids, None));
+) -> Result<(CellStyleIds, Option<String>, TableDxfIds), String> {
+    let direct_styles = &workbook.styles;
+    let mut dxfs = TableDxfIds::default();
+    let tables = workbook
+        .tables
+        .iter()
+        .filter_map(|table| {
+            let original = metadata.and_then(|m| m.tables.get(&table_key(table)));
+            if original.is_some_and(|t| !t.dirty) {
+                return None;
+            }
+            let source = original.map_or(&[][..], |t| t.columns.as_slice());
+            (!table.column_formats.is_empty() || source.iter().any(|(_, id)| id.is_some()))
+                .then_some((table, source))
+        })
+        .collect::<Vec<_>>();
+    if direct_styles.is_empty() && tables.is_empty() {
+        return Ok((style_ids, None, dxfs));
     }
     // The writer always provides styles.xml. An opened Workbook may have no stylesheet.
     let (mut xml, source_xfs) = match metadata {
@@ -1301,8 +1319,8 @@ pub(crate) fn patch_xlsx_styles(
             } else {
                 // Plain writes also carry the default direct Style in the IR.
                 let default = default_style();
-                if direct_styles.values().all(|style| style == &default) {
-                    return Ok((style_ids, None));
+                if tables.is_empty() && direct_styles.values().all(|style| style == &default) {
+                    return Ok((style_ids, None, dxfs));
                 }
                 (default_styles_xml(meta.strict), None)
             }
@@ -1361,6 +1379,65 @@ pub(crate) fn patch_xlsx_styles(
         !source_formats.contains_key(id)
             && source_xfs.is_none_or(|xfs| !xfs.referenced_formats.contains(id))
     });
+    let mut number_format_id = |xml: &mut String, code: &str| -> Result<u32, String> {
+        if code == "General" {
+            return Ok(0);
+        }
+        if let Some(id) = formats.get(code) {
+            return Ok(*id);
+        }
+        let id = available_formats.next().ok_or("no available numFmtId")?;
+        formats.insert(code.to_owned(), id);
+        xml_append_to_section(
+            xml,
+            "numFmts",
+            format!(
+                r#"<numFmt numFmtId="{id}" formatCode="{}"/>"#,
+                xml_escape_attribute(code)
+            ),
+        )?;
+        Ok(id)
+    };
+    // A differential format can be shared by multiple columns and conditional
+    // formatting. Never edit it in place, even when removing just the number.
+    let namespace = if metadata.is_some_and(|m| m.strict) {
+        STRICT_MAIN_NS
+    } else {
+        MAIN_NS
+    };
+    let empty = DifferentialFormat::default();
+    let mut generated = HashMap::new();
+    for (table, source) in tables {
+        let mut ids = Vec::new();
+        let sources = table_column_sources(table, source.iter().map(|(name, _)| name.clone()));
+        for (header, index) in table.headers.iter().zip(sources) {
+            let code = table.column_formats.get(header);
+            let original_id = index.and_then(|i| source[i].1);
+            let original = original_id
+                .and_then(|id| source_xfs?.dxf_formats.get(id))
+                .unwrap_or(&empty);
+            if original.code.as_ref() == code {
+                ids.push(original_id);
+                continue;
+            }
+            let number = code
+                .map(|code| number_format_id(&mut xml, code).map(|id| (code.as_str(), id)))
+                .transpose()?;
+            let Some(record) = original.with_number(number, namespace) else {
+                ids.push(None);
+                continue;
+            };
+            let id = if let Some(id) = generated.get(&record) {
+                *id
+            } else {
+                let id = xml_append_to_section(&mut xml, "dxfs", record.clone())?;
+                generated.insert(record, id);
+                id
+            };
+            ids.push(Some(id));
+        }
+        dxfs.0.insert(table.name.clone(), ids);
+    }
     let mut styles = HashMap::new();
     let mut positions = direct_styles.iter().collect::<Vec<_>>();
     positions.sort_by_key(|(position, _)| **position);
@@ -1380,23 +1457,7 @@ pub(crate) fn patch_xlsx_styles(
             },
         };
         if source.is_none_or(|s| s.number_format_changed) {
-            let format = if style.number_format == "General" {
-                0
-            } else if let Some(id) = formats.get(&style.number_format) {
-                *id
-            } else {
-                let id = available_formats.next().ok_or("no available numFmtId")?;
-                formats.insert(style.number_format.clone(), id);
-                xml_append_to_section(
-                    &mut xml,
-                    "numFmts",
-                    format!(
-                        "<numFmt numFmtId=\"{id}\" formatCode=\"{}\"/>",
-                        xml_escape_attribute(&style.number_format)
-                    ),
-                )?;
-                id
-            };
+            let format = number_format_id(&mut xml, &style.number_format)?;
             xf.attributes
                 .insert("numFmtId".to_owned(), format.to_string());
             xf.attributes
@@ -1444,7 +1505,7 @@ pub(crate) fn patch_xlsx_styles(
         };
         style_ids.insert(*position, style);
     }
-    Ok((style_ids, Some(xml)))
+    Ok((style_ids, Some(xml), dxfs))
 }
 
 struct StylePartIds {
@@ -1669,8 +1730,11 @@ fn xml_append_to_section(
             return Ok(0);
         }
     };
-    let namespace = namespace_attribute(&reader, &tag)?;
-    child.insert_str(1 + record.len(), &namespace);
+    // DXFs are copied from this very section or carry their own namespace.
+    if section != "dxfs" {
+        let namespace = namespace_attribute(&reader, &tag)?;
+        child.insert_str(1 + record.len(), &namespace);
+    }
     let open = start..reader.buffer_position() as usize;
     if empty {
         let tag_text = tag_with_attributes(&tag, &[("count", "1")])?;

@@ -1313,7 +1313,7 @@ impl ExcelTable {
         .map_err(|error| PyValueError::new_err(format!("{target}: {error}")))?;
         remove_obsolete_totals(&mut state, &current, &updated);
         sort_table_rows(&mut state, &sort);
-        apply_table_column_formats(&mut state, &current, &updated);
+        apply_table_column_formats(&mut state, &updated, Some(&current));
         if pivot_source && current.name != updated.name {
             state.pivot_sources.remove(&current.name);
             state.pivot_sources.insert(updated.name.clone());
@@ -3043,7 +3043,7 @@ impl Worksheet {
             table.last_column,
         );
         sort_table_rows(&mut state, &sort);
-        apply_table_column_formats(&mut state, &table, &table);
+        apply_table_column_formats(&mut state, &table, None);
         Ok(self.attach_table(&mut state, table))
     }
 }
@@ -3241,7 +3241,7 @@ impl Worksheet {
             }
         }
         sort_table_rows(&mut state, &sort);
-        apply_table_column_formats(&mut state, &table, &table);
+        apply_table_column_formats(&mut state, &table, None);
         Ok(self.attach_table(&mut state, table))
     }
 
@@ -4469,46 +4469,45 @@ fn write_table_totals(
 
 fn apply_table_column_formats(
     state: &mut WorkbookSession,
-    current: &TableData,
-    updated: &TableData,
+    table: &TableData,
+    previous: Option<&TableData>,
 ) {
-    for (offset, header) in current.headers.iter().enumerate() {
-        if current.column_formats.contains_key(header)
-            && !updated.column_formats.contains_key(header)
-        {
-            for row in current.first_body_row()..=current.last_row {
-                let position = (current.sheet, row, current.first_column + offset);
-                let number_format = state.source_styles.get(&position).map_or_else(
-                    || default_style().number_format,
-                    |style| style.number_format.clone(),
-                );
-                let style = state
-                    .styles
-                    .get(&position)
-                    .cloned()
-                    .or_else(|| state.source_styles.get(&position).cloned())
-                    .unwrap_or_else(default_style);
-                state
-                    .styles
-                    .insert(position, style_with_number_format(style, number_format));
-            }
-        }
-    }
-    for (offset, header) in updated.headers.iter().enumerate() {
-        let Some(format) = updated.column_formats.get(header) else {
+    let body = |t: &TableData| t.first_body_row()..t.last_row + 1 - usize::from(t.totals.is_some());
+    let rows = body(table);
+    let previous_rows = previous.map(body).unwrap_or_default();
+    for (offset, header) in table.headers.iter().enumerate() {
+        let column = table.first_column + offset;
+        let format = table.column_formats.get(header);
+        let old_format = previous.and_then(|old| {
+            let name = old.headers.get(column.checked_sub(old.first_column)?)?;
+            old.column_formats.get(name)
+        });
+        if format == old_format && (format.is_none() || previous_rows == rows) {
             continue;
-        };
-        for row in updated.first_body_row()..=updated.last_row {
-            let position = (updated.sheet, row, updated.first_column + offset);
-            let style = state
-                .styles
-                .get(&position)
-                .cloned()
-                .or_else(|| state.source_styles.get(&position).cloned())
-                .unwrap_or_else(default_style);
+        }
+        for row in rows.clone() {
+            // Applying an unrelated Table change must not restore a cleared cell
+            // or overwrite a direct format chosen after creating the Table.
+            let prior = old_format.filter(|_| previous_rows.contains(&row));
+            if format == prior {
+                continue;
+            }
+            let position = (table.sheet, row, column);
+            let source = state.source_styles.get(&position);
+            let style = state.styles.get(&position).or(source);
+            let code = match format {
+                Some(code) => code.clone(),
+                None if style.map(|s| &s.number_format) == prior => source
+                    .map(|s| &s.number_format)
+                    .filter(|code| Some(*code) != prior)
+                    .cloned()
+                    .unwrap_or_else(|| default_style().number_format),
+                None => continue,
+            };
+            let style = style.cloned().unwrap_or_else(default_style);
             state
                 .styles
-                .insert(position, style_with_number_format(style, format.clone()));
+                .insert(position, style_with_number_format(style, code));
         }
     }
 }

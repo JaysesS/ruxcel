@@ -1,14 +1,39 @@
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::NsReader;
 
 use super::{
-    cell_range_reference, event_attribute, next_spreadsheet_tag, prefixed_table_columns_xml,
+    cell_range_reference, decode_xstring, event_attribute, next_spreadsheet_tag,
     spreadsheet_namespace, table_column_attributes, table_filter_reference, table_style_xml,
     TableData,
 };
 use crate::patcher::{edit_tag_attributes, tag_with_attributes};
+
+// Reserve surviving columns by name before treating an unmatched header as a
+// rename. Otherwise growing the left edge gives a new column its neighbour's DXF.
+pub(crate) fn table_column_sources(
+    table: &TableData,
+    names: impl Iterator<Item = String>,
+) -> Vec<Option<usize>> {
+    let source = names
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect::<HashMap<_, _>>();
+    let mut matched = table
+        .headers
+        .iter()
+        .map(|name| source.get(name).copied())
+        .collect::<Vec<_>>();
+    let claimed = matched.iter().flatten().copied().collect::<HashSet<_>>();
+    for (index, original) in matched.iter_mut().enumerate() {
+        if original.is_none() && index < source.len() && !claimed.contains(&index) {
+            *original = Some(index);
+        }
+    }
+    matched
+}
 
 pub(super) struct TableElement<'a> {
     tag: BytesStart<'a>,
@@ -28,12 +53,12 @@ impl TableElement<'_> {
     }
 }
 
-pub(super) struct TableXml<'a> {
-    pub root: TableElement<'a>,
+pub(crate) struct TableXml<'a> {
+    pub(super) root: TableElement<'a>,
     filter: Option<TableElement<'a>>,
-    column_span: Range<usize>,
-    pub columns: Vec<TableElement<'a>>,
-    pub style: Option<TableElement<'a>>,
+    container: TableElement<'a>,
+    pub(super) columns: Vec<TableElement<'a>>,
+    pub(super) style: Option<TableElement<'a>>,
 }
 
 impl<'a> TableXml<'a> {
@@ -52,7 +77,7 @@ impl<'a> TableXml<'a> {
         let mut filter = None;
         let mut columns = Vec::new();
         let mut style = None;
-        let mut column_span = None;
+        let mut container = None;
         let mut columns_start = None;
         loop {
             let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
@@ -66,17 +91,20 @@ impl<'a> TableXml<'a> {
                 Event::Start(tag) => (tag, false),
                 Event::Empty(tag) => (tag, true),
                 Event::End(_) => {
-                    let Some(open) = columns_start.take() else {
+                    let Some((open, tag)) = columns_start.take() else {
                         break;
                     };
-                    column_span = Some(open..reader.buffer_position() as usize);
+                    container = Some(TableElement {
+                        tag,
+                        span: open..reader.buffer_position() as usize,
+                    });
                     continue;
                 }
                 _ => return Err("incomplete table definition".into()),
             };
             let direct = spreadsheet_namespace(&reader, &tag) == namespace;
             if direct && tag.local_name().as_ref() == b"tableColumns" && !empty {
-                columns_start = Some(start);
+                columns_start = Some((start, tag));
                 continue;
             }
             if !empty {
@@ -100,13 +128,18 @@ impl<'a> TableXml<'a> {
         Ok(Self {
             root,
             filter,
-            column_span: column_span.ok_or("invalid table columns")?,
+            container: container.ok_or("invalid table columns")?,
             columns,
             style,
         })
     }
 
-    pub fn patch(&self, xml: &str, table: &TableData) -> Result<String, String> {
+    pub fn patch(
+        &self,
+        xml: &str,
+        table: &TableData,
+        dxfs: &[Option<usize>],
+    ) -> Result<String, String> {
         let prefix = self
             .root
             .tag
@@ -140,18 +173,54 @@ impl<'a> TableXml<'a> {
             ));
         }
 
-        if self.columns.len() == table.headers.len() {
-            for (column, header) in self.columns.iter().zip(&table.headers) {
-                let mut tag =
-                    edit_tag_attributes(&column.tag, &[], &["name", "totalsRowFunction"])?;
-                tag.push_str(&table_column_attributes(table, header));
-                edits.push((column.opening(), tag));
-            }
-        } else {
+        if self.columns.len() != table.headers.len() {
             edits.push((
-                self.column_span.clone(),
-                prefixed_table_columns_xml(table, &prefix),
+                self.container.opening(),
+                tag_with_attributes(
+                    &self.container.tag,
+                    &[("count", &table.headers.len().to_string())],
+                )?,
             ));
+        }
+        let sources = table_column_sources(
+            table,
+            self.columns
+                .iter()
+                .map(|column| decode_xstring(&column.attr(b"name").unwrap_or_default())),
+        );
+        let used = self
+            .columns
+            .iter()
+            .filter_map(|column| column.attr(b"id")?.trim().parse::<u32>().ok())
+            .collect::<HashSet<_>>();
+        let mut available = (1..=u32::MAX).filter(|id| !used.contains(id));
+        let end = self
+            .columns
+            .last()
+            .map_or(self.container.opening().end + 1, |column| column.span.end);
+        for (index, header) in table.headers.iter().enumerate() {
+            let attrs = table_column_attributes(table, header, dxfs.get(index).copied().flatten());
+            let replacement = if let Some(source) = sources[index] {
+                let column = &self.columns[source];
+                let tag = edit_tag_attributes(
+                    &column.tag,
+                    &[],
+                    &["name", "totalsRowFunction", "dataDxfId"],
+                )?;
+                let rest = &xml[column.opening().end..column.span.end];
+                format!("<{tag}{attrs}{rest}")
+            } else {
+                let id = available.next().ok_or("no available table column id")?;
+                format!(r#"<{prefix}tableColumn id="{id}"{attrs}/>"#)
+            };
+            let span = self
+                .columns
+                .get(index)
+                .map_or(end..end, |column| column.span.clone());
+            edits.push((span, replacement));
+        }
+        for removed in self.columns.iter().skip(table.headers.len()) {
+            edits.push((removed.span.clone(), String::new()));
         }
         match (&self.style, &table.style) {
             (Some(style), Some(name)) => {
@@ -164,7 +233,7 @@ impl<'a> TableXml<'a> {
                 edits.push((style.span.clone(), String::new()));
             }
             (None, Some(name)) => {
-                let end = self.column_span.end;
+                let end = self.container.span.end;
                 edits.push((end..end, table_style_xml(name, &prefix)));
             }
             (_, None) => {}

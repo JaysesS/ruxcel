@@ -6133,6 +6133,354 @@ def test_add_table_rejects_shift_past_last_row(opened: bool) -> None:
     assert cells["D1048575"][0] == "1"
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("code", ["0.00", "General", '0.000 "a&b"', None])
+def test_table_column_format_is_independent_of_direct_style(
+    opened: bool, code: str | None
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    sheet = workbook.worksheet("Report")
+    formats = {"Sum": code} if code is not None else {}
+    table = sheet.write_matrix(
+        "B2",
+        [["Name", "Sum"], ["X", 5]],
+        table=ruxcel.TableSpec(name="Items", header_first_row=True, column_formats=formats),
+    )
+    workbook.commit()
+    assert sheet.cell("C3").style.number_format == (code or "General")
+
+    # Act
+    if code == "0.00":
+        sheet.range("C3:C3").clear()
+    else:
+        sheet.cell("C3").patch_style(ruxcel.Style(number_format="0%"))
+    data = workbook.to_bytes()
+    repeated = workbook.to_bytes()
+
+    # Assert
+    assert table.spec.column_formats == formats
+    for saved in data, repeated, ruxcel.Workbook.open_edit_bytes(data).to_bytes():
+        assert_package_relationships(saved)
+        restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+        assert restored.table("Items").spec.column_formats == formats
+        if code == "0.00":
+            assert restored.cell("C3").type is ruxcel.CellType.EMPTY
+            assert restored.cell("C3").style.number_format == "General"
+        else:
+            assert restored.cell("C3").style.number_format == "0%"
+        with ZipFile(BytesIO(saved)) as archive:
+            definition = ElementTree.fromstring(archive.read("xl/tables/table1.xml"))
+            styles = ElementTree.fromstring(archive.read(_assert_styles_part(archive)))
+        name, amount = definition.findall("{*}tableColumns/{*}tableColumn")
+        assert "dataDxfId" not in name.attrib
+        if code is None:
+            assert "dataDxfId" not in amount.attrib
+        else:
+            dxfs = styles.findall("{*}dxfs/{*}dxf")
+            (number,) = dxfs[int(amount.attrib["dataDxfId"])].findall("{*}numFmt")
+            assert number.attrib["formatCode"] == code
+            format_id = number.attrib["numFmtId"]
+            if code == "General":
+                assert format_id == "0"
+            elif format_id == "2":
+                assert code == "0.00"
+            else:
+                custom = styles.find(f"{{*}}numFmts/{{*}}numFmt[@numFmtId='{format_id}']")
+                assert custom is not None and custom.get("formatCode") == code
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_table_column_format_applies_only_to_changed_body_cells(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_matrix(
+        "C3",
+        [["Units", "Amount"], [2, 5]],
+        table=ruxcel.TableSpec(
+            name="Items",
+            header_first_row=True,
+            column_formats={"Units": "0", "Amount": "0.00"},
+            totals={"Amount": "sum"},
+        ),
+    )
+    workbook.commit()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    table = sheet.table("Items")
+    sheet.cell("D4").clear()
+    sheet.cell("C4").patch_style(ruxcel.Style(number_format="0%", font=ruxcel.Font(bold=True)))
+    spec = table.spec
+    spec.style = "TableStyleMedium4"
+
+    # Act
+    table.apply_spec(spec)
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.table("Items").spec.column_formats == {"Units": "0", "Amount": "0.00"}
+        assert current.cell("C4").style.number_format == "0%"
+        assert current.cell("C4").style.font.bold
+        assert current.cell("D4").type is ruxcel.CellType.EMPTY
+        assert current.cell("D4").style.number_format == "General"
+        assert current.cell("D5").style.number_format == "General"
+        assert current.cell("D5").formula.expression == "=SUBTOTAL(109,[Amount])"
+
+
+@pytest.mark.parametrize("code", [None, '0.000 "USD"'], ids=["remove", "replace"])
+def test_table_column_format_edit_preserves_shared_dxf(code: str | None) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    for cell, name in (("A1", "Items"), ("D1", "Costs")):
+        sheet.write_matrix(
+            cell,
+            [["Qty", "Sum"], [2, 5]],
+            table=ruxcel.TableSpec(header_first_row=True, name=name),
+        )
+    styles_path = "xl/custom/formats.xml"
+    source = _rename_styles_part(workbook.to_bytes(), styles_path)
+    source = _replace_zip_part(
+        source,
+        styles_path,
+        lambda xml: xml.replace(
+            '<dxfs count="0"/>',
+            '<dxfs count="3"><dxf/><dxf xmlns:x="urn:source" x:keep="yes"><font><b/></font>'
+            '<numFmt numFmtId="2" formatCode="0.00" x:label="USD"/>'
+            '<alignment wrapText="1"/></dxf>'
+            '<dxf><font><i/></font></dxf></dxfs>',
+        ),
+    )
+    for path in "xl/tables/table1.xml", "xl/tables/table2.xml":
+        source = _replace_zip_part(
+            source,
+            path,
+            lambda xml: xml.replace('name="Qty"', 'dataDxfId="2" name="Qty"').replace(
+                'name="Sum"', 'uniqueName="key" name="Sum" headerRowDxfId="0" dataDxfId="1"'
+            ),
+        )
+    edited = ruxcel.Workbook.open_edit_bytes(source)
+    report = edited.worksheet("Report")
+    table = report.table("Items")
+    assert table.spec.column_formats == {"Sum": "0.00"}
+    assert report.cell("B2").style.number_format == "General"
+    spec = table.spec
+    spec.column_formats = {} if code is None else {"Sum": code}
+
+    # Act
+    table.apply_spec(spec)
+    edited.commit()
+    saved = edited.to_bytes()
+
+    # Assert
+    for data in saved, edited.to_bytes(), ruxcel.Workbook.open_edit_bytes(saved).to_bytes():
+        assert_package_relationships(data)
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        assert restored.table("Items").spec.column_formats == spec.column_formats
+        assert restored.cell("B2").style.number_format == (code or "General")
+        assert restored.table("Costs").spec.column_formats == {"Sum": "0.00"}
+        assert restored.cell("E2").style.number_format == "General"
+        with ZipFile(BytesIO(data)) as archive, ZipFile(BytesIO(source)) as original:
+            assert _assert_styles_part(archive) == styles_path
+            other = "xl/tables/table2.xml"
+            assert archive.read(other) == original.read(other)
+            definition = ElementTree.fromstring(archive.read("xl/tables/table1.xml"))
+            styles = ElementTree.fromstring(archive.read(styles_path))
+        qty, amount = definition.findall("{*}tableColumns/{*}tableColumn")
+        assert qty.get("dataDxfId") == "2"
+        assert amount.get("uniqueName") == "key"
+        assert amount.get("headerRowDxfId") == "0"
+        dxfs = styles.findall("{*}dxfs/{*}dxf")
+        (original_format,) = dxfs[1].findall("{*}numFmt")
+        assert original_format.get("formatCode") == "0.00"
+        updated = dxfs[int(amount.attrib["dataDxfId"])]
+        assert updated.get("{urn:source}keep") == "yes"
+        assert updated.find("{*}font/{*}b") is not None
+        (alignment,) = updated.findall("{*}alignment")
+        assert alignment.get("wrapText") == "1"
+        if code is None:
+            assert updated.find("{*}numFmt") is None
+        else:
+            (number,) = updated.findall("{*}numFmt")
+            assert number.get("formatCode") == code
+            assert number.get("{urn:source}label") == "USD"
+
+
+@pytest.mark.parametrize(
+    ("anchor", "width", "target", "headers"),
+    [
+        ("A1", 2, "A1:C2", ["Units", "Amount", "Price"]),
+        ("A1", 3, "A1:B2", ["Units", "Amount"]),
+        ("A1", 3, "B1:C2", ["Amount", "Price"]),
+        ("B1", 2, "A1:C2", ["Label", "Units", "Amount"]),
+    ],
+)
+def test_table_column_format_resize_keeps_column_metadata(
+    anchor: str, width: int, target: str, headers: list[str]
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_matrix(
+        anchor,
+        [["Units", "Amount", "Price"][:width], [2, 5, 6][:width]],
+        table=ruxcel.TableSpec(
+            name="Items",
+            header_first_row=True,
+            column_formats={"Units": "0", "Amount": "0.00"},
+        ),
+    )
+    part = "xl/tables/table1.xml"
+
+    def preserve_attributes(xml: str) -> str:
+        root = ElementTree.fromstring(xml)
+        amount = root.findall("{*}tableColumns/{*}tableColumn")[1]
+        amount.set("id", "3" if width == 2 else "17")
+        amount.set("uniqueName", "Price in USD")
+        ElementTree.SubElement(amount, amount.tag.replace("tableColumn", "extLst"))
+        return ElementTree.tostring(root, encoding="unicode")
+
+    original = _replace_zip_part(workbook.to_bytes(), part, preserve_attributes)
+    edited = ruxcel.Workbook.open_edit_bytes(original)
+    report = edited.worksheet("Report")
+    table = report.table("Items")
+    spec = table.spec
+    spec.headers = headers
+    spec.range = target
+    spec.column_formats = {
+        key: code for key, code in {"Units": "0", "Price": "General"}.items() if key in headers
+    }
+
+    # Act
+    table.apply_spec(spec)
+    saved = edited.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.table("Items").spec.column_formats == spec.column_formats
+    assert restored.cell("A2" if anchor == "A1" else "B2").style.number_format == "0"
+    assert restored.cell("B2" if anchor == "A1" else "C2").style.number_format == "General"
+    with ZipFile(BytesIO(saved)) as archive:
+        definition = ElementTree.fromstring(archive.read(part))
+    columns = definition.findall("{*}tableColumns/{*}tableColumn")
+    assert [column.get("name") for column in columns] == headers
+    assert len({column.attrib["id"] for column in columns}) == len(headers)
+    amount = columns[headers.index("Amount")]
+    assert amount.get("id") == ("3" if width == 2 else "17")
+    assert amount.get("uniqueName") == "Price in USD"
+    assert amount.find("{*}extLst") is not None
+    assert "dataDxfId" not in amount.attrib
+
+
+@pytest.mark.parametrize("code", ["General", "0.00"])
+def test_table_column_format_creates_missing_styles_part(code: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.open_edit_bytes(_without_styles_part())
+    sheet = workbook.worksheet("Sales")
+    table = sheet.write_matrix(
+        "C1",
+        [["Sum"], [5]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Items", column_formats={"Sum": code}),
+    )
+    workbook.commit()
+
+    # Act
+    if code == "0.00":
+        sheet.cell("C2").clear()
+    data = workbook.to_bytes()
+
+    # Assert
+    assert table.spec.column_formats == {"Sum": code}
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        styles = ElementTree.fromstring(archive.read(_assert_styles_part(archive)))
+        definition = ElementTree.fromstring(archive.read("xl/tables/table1.xml"))
+    (column,) = definition.findall("{*}tableColumns/{*}tableColumn")
+    (dxf,) = styles.findall("{*}dxfs/{*}dxf")
+    assert column.get("dataDxfId") == "0"
+    (number,) = dxf.findall("{*}numFmt")
+    assert number.get("formatCode") == code
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Sales")
+    assert restored.table("Items").spec.column_formats == {"Sum": code}
+    assert restored.cell("C2").style.number_format == "General"
+
+
+@pytest.mark.parametrize("formats", [{}, {"Sales": "0%"}], ids=["remove", "change"])
+def test_pivot_source_column_format_is_independent_of_direct_style(formats: dict[str, str]) -> None:
+    # Arrange
+    package = _replace_zip_part(
+        _sales_pivot_package(),
+        "xl/styles.xml",
+        lambda xml: xml.replace(
+            '<dxfs count="0"/>',
+            '<dxfs count="1"><dxf><numFmt numFmtId="2" formatCode="0.00"/></dxf></dxfs>',
+        ),
+    )
+    package = _replace_zip_part(
+        package,
+        "xl/tables/table1.xml",
+        lambda xml: xml.replace("<tableColumn ", '<tableColumn dataDxfId="0" '),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(package)
+    report = workbook.worksheet("Report")
+    report.cell("A2").patch_style(ruxcel.Style(number_format="0%"))
+    table = report.table("Sales")
+    spec = table.spec
+    spec.column_formats = formats
+    spec.name = "Changed"
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="Pivot source"):
+        table.apply_spec(spec)
+
+    # Assert
+    data = workbook.to_bytes()
+    _assert_sales_pivot(data, "Sales")
+    for current in report, ruxcel.Workbook.open_read_bytes(data).worksheet("Report"):
+        assert current.table("Sales").spec.column_formats == {"Sales": "0.00"}
+        assert current.cell("A2").style.number_format == "0%"
+
+
+def test_removing_table_column_format_keeps_direct_overrides() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_matrix(
+        "A1", [["Sum"], [2], [4]], table=ruxcel.TableSpec(header_first_row=True, name="Items")
+    )
+    sheet.cell("A2").patch_style(ruxcel.Style(number_format="0%", font=ruxcel.Font(bold=True)))
+    edited = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = edited.worksheet("Report")
+    table = report.table("Items")
+    spec = table.spec
+    spec.column_formats = {"Sum": "0.00"}
+    table.apply_spec(spec)
+    assert report.cell("A2").style.number_format == "0.00"
+    report.cell("A3").patch_style(ruxcel.Style(number_format="0.000"))
+    spec.column_formats = {}
+
+    # Act
+    table.apply_spec(spec)
+    saved = edited.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    for current in report, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.table("Items").spec.column_formats == {}
+        assert current.cell("A2").style.number_format == "0%"
+        assert current.cell("A2").style.font.bold
+        assert current.cell("A3").style.number_format == "0.000"
+
+
 def test_excel_table_column_formats_round_trip() -> None:
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")

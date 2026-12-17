@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod batch;
+mod dxf;
 mod tables;
 mod text;
 use batch::scan_batch_rows;
 pub use batch::{BatchCellData, BatchRowsData};
-use tables::TableXml;
+use dxf::read_dxf_formats;
+pub(crate) use dxf::DifferentialFormat;
+pub(crate) use tables::{table_column_sources, TableXml};
 pub(crate) use text::inline_text;
 use text::{decode_xstring, encode_xstring, invalid_xml_character};
 
@@ -219,6 +222,7 @@ impl ruxcel_application::table_sort_service::TableSortMetadata for OoxmlMetadata
 
 #[derive(Clone, Default)]
 pub struct TableMetadata {
+    pub(crate) columns: Vec<(String, Option<usize>)>,
     pub part: Option<String>,
     pub dirty: bool,
 }
@@ -474,14 +478,28 @@ pub fn xml_escape_attribute(value: &str) -> String {
         .replace('\t', "&#x9;")
 }
 
-pub fn table_xml(table: &TableData, id: usize) -> String {
-    table_xml_in_namespace(table, id, MAIN_NS)
+#[derive(Default)]
+pub(crate) struct TableDxfIds(pub HashMap<String, Vec<Option<usize>>>);
+
+impl TableDxfIds {
+    pub fn columns(&self, table: &TableData) -> &[Option<usize>] {
+        self.0.get(&table.name).map_or(&[], Vec::as_slice)
+    }
 }
 
-pub(crate) fn table_xml_in_namespace(table: &TableData, id: usize, main_ns: &str) -> String {
+pub fn table_xml(table: &TableData, id: usize) -> String {
+    table_xml_in_namespace(table, id, MAIN_NS, &[])
+}
+
+pub(crate) fn table_xml_in_namespace(
+    table: &TableData,
+    id: usize,
+    main_ns: &str,
+    dxfs: &[Option<usize>],
+) -> String {
     let reference = cell_range_reference(table);
     let filter = table_filter_reference(table);
-    let columns = table_columns_xml(table);
+    let columns = table_columns_with_dxfs(table, dxfs);
     let totals = if table.totals.is_some() {
         " totalsRowShown=\"1\" totalsRowCount=\"1\""
     } else {
@@ -506,12 +524,15 @@ fn table_style_xml(style: &str, prefix: &str) -> String {
 }
 
 pub fn table_columns_xml(table: &TableData) -> String {
-    prefixed_table_columns_xml(table, "")
+    table_columns_with_dxfs(table, &[])
 }
 
-fn table_column_attributes(table: &TableData, header: &str) -> String {
+fn table_column_attributes(table: &TableData, header: &str, dxf: Option<usize>) -> String {
     let name = xml_escape_attribute(&encode_xstring(header));
     let mut attributes = format!(r#" name="{name}""#);
+    if let Some(id) = dxf {
+        attributes.push_str(&format!(r#" dataDxfId="{id}""#));
+    }
     if let Some(total) = table.totals.as_ref().and_then(|totals| totals.get(header)) {
         attributes.push_str(&format!(
             r#" totalsRowFunction="{}""#,
@@ -521,27 +542,27 @@ fn table_column_attributes(table: &TableData, header: &str) -> String {
     attributes
 }
 
-fn prefixed_table_columns_xml(table: &TableData, prefix: &str) -> String {
+fn table_columns_with_dxfs(table: &TableData, dxfs: &[Option<usize>]) -> String {
     let columns = table
         .headers
         .iter()
         .enumerate()
         .map(|(index, header)| {
             format!(
-                "<{prefix}tableColumn id=\"{}\"{}/>",
+                "<tableColumn id=\"{}\"{}/>",
                 index + 1,
-                table_column_attributes(table, header)
+                table_column_attributes(table, header, dxfs.get(index).copied().flatten())
             )
         })
         .collect::<String>();
     format!(
-        "<{prefix}tableColumns count=\"{}\">{columns}</{prefix}tableColumns>",
+        "<tableColumns count=\"{}\">{columns}</tableColumns>",
         table.headers.len()
     )
 }
 
 pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String> {
-    *xml = TableXml::parse(xml)?.patch(xml, table)?;
+    *xml = TableXml::parse(xml)?.patch(xml, table, &[])?;
     Ok(())
 }
 
@@ -558,9 +579,9 @@ fn finalize_worksheets(
     state: Option<&WorkbookState>,
 ) -> Result<Vec<u8>, String> {
     let tables = state.map_or(&[][..], |state| state.tables.as_slice());
-    let (style_ids, styles_xml) = match state {
-        Some(state) => patch_xlsx_styles(&bytes, &state.styles, CellStyleIds::new(), None)?,
-        None => (CellStyleIds::new(), None),
+    let (style_ids, styles_xml, dxfs) = match state {
+        Some(state) => patch_xlsx_styles(&bytes, state, CellStyleIds::new(), None)?,
+        None => (CellStyleIds::new(), None, TableDxfIds::default()),
     };
     // rust_xlsxwriter drops an empty URL fragment. Two cells with the same base
     // URL can differ only by a final '#', so restore it by cell and relationship ID.
@@ -621,7 +642,7 @@ fn finalize_worksheets(
                 .attr(b"displayName")
                 .and_then(|name| tables.iter().find(|table| table.name == name))
                 .ok_or_else(|| format!("unknown table in {name}"))?;
-            let xml = tags.patch(&xml, table)?;
+            let xml = tags.patch(&xml, table, dxfs.columns(table))?;
             contents = xml.into_bytes();
         }
         output
@@ -2431,6 +2452,7 @@ pub(crate) struct StyleComponents {
 
 #[derive(Clone, Default)]
 pub(crate) struct SourceXfs {
+    pub dxf_formats: Vec<DifferentialFormat>,
     pub records: Vec<SourceXf>,
     pub base_count: Option<usize>,
     pub referenced_formats: HashSet<u32>,
@@ -2508,7 +2530,16 @@ fn read_style_definitions(
     let mut fonts = Vec::new();
     let mut fills = Vec::new();
     let mut borders = Vec::new();
-    let mut source = SourceXfs::default();
+    let mut source = SourceXfs {
+        dxf_formats: read_dxf_formats(xml, &number_formats)?,
+        ..Default::default()
+    };
+    source.referenced_formats.extend(
+        source
+            .dxf_formats
+            .iter()
+            .filter_map(|record| record.number_id),
+    );
     loop {
         let (_, event) = next_spreadsheet_tag(&mut reader, |name| {
             matches!(
@@ -2814,11 +2845,13 @@ pub(crate) fn table_relationship_target(tag: &BytesStart<'_>) -> Option<String> 
     event_attribute(tag, b"Target")
 }
 
-pub fn read_tables(
+type ParsedTables = (Vec<TableData>, HashMap<(usize, String), TableMetadata>);
+
+fn read_tables(
     bytes: &[u8],
     sheet_parts: &[String],
-    source_styles: &DirectStyles,
-) -> Result<(Vec<TableData>, HashMap<(usize, String), TableMetadata>), String> {
+    dxf_formats: &[DifferentialFormat],
+) -> Result<ParsedTables, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut tables = Vec::new();
     let mut metadata = HashMap::new();
@@ -2870,8 +2903,20 @@ pub fn read_tables(
                         })
                         .collect()
                 });
-            let body_end = last_row + 1 - usize::from(totals.is_some());
-            let mut table = TableData {
+            let data_dxfs = tags
+                .columns
+                .iter()
+                .map(|column| column.attr(b"dataDxfId")?.trim().parse::<usize>().ok())
+                .collect::<Vec<_>>();
+            let column_formats = headers
+                .iter()
+                .zip(&data_dxfs)
+                .filter_map(|(name, id)| {
+                    let format = dxf_formats.get((*id)?)?.code.as_ref()?;
+                    Some((name.clone(), format.clone()))
+                })
+                .collect();
+            let table = TableData {
                 id: Default::default(),
                 sheet,
                 first_row,
@@ -2883,27 +2928,13 @@ pub fn read_tables(
                 name,
                 style: tags.style.as_ref().and_then(|tag| tag.attr(b"name")),
                 totals,
-                column_formats: HashMap::new(),
+                column_formats,
                 sort_by: Vec::new(),
             };
-            table.column_formats = table
-                .headers
-                .iter()
-                .enumerate()
-                .filter_map(|(offset, header)| {
-                    let formats = (table.first_body_row()..body_end)
-                        .filter_map(|row| source_styles.get(&(sheet, row, first_column + offset)))
-                        .map(|style| style.number_format.as_str())
-                        .collect::<HashSet<_>>();
-                    (formats.len() == 1)
-                        .then(|| formats.into_iter().next().unwrap().to_owned())
-                        .filter(|format| format != "General")
-                        .map(|format| (header.clone(), format))
-                })
-                .collect();
             metadata.insert(
                 (table.sheet, table.name.clone()),
                 TableMetadata {
+                    columns: table.headers.iter().cloned().zip(data_dxfs).collect(),
                     part: Some(normalize_part(directory, &target)),
                     dirty: false,
                 },
@@ -4069,7 +4100,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
 
     // Formulas and hyperlinks were resolved after the XML cell scan.
     unmapped_cells.retain(|position, _| !values.contains_key(position));
-    let (tables, table_metadata) = read_tables(bytes, &parts, &source_styles)?;
+    let (tables, table_metadata) = read_tables(bytes, &parts, &source_xfs.dxf_formats)?;
     let mut pivots = read_pivots(bytes, &worksheets, &parts)?;
     // Match Worksheet.table() while leaving the source XML spelling intact until a rename.
     for source in pivots
