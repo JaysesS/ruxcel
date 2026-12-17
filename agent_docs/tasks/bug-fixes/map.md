@@ -33,7 +33,7 @@
 - [41. Сохранить тип и отсутствие cache Formula при записи](issues/41-formula-cache-writer.md) — ready-for-agent.
 - [42. Отличать пустой текст от Blank после сохранения](issues/42-empty-text-round-trip.md) — ready-for-agent.
 - [43. Сохранить тип DATETIME для полуночи с форматом даты и времени](issues/43-midnight-datetime.md) — ready-for-agent.
-- [44. Записать данные в пустой лист открытой Workbook](issues/44-self-closing-sheet-data.md) — claimed. Проверены первая запись и порядок строк, итоговая проверка панели после 48.
+- [44. Записать данные в пустой лист открытой Workbook](issues/44-self-closing-sheet-data.md) — resolved. Проверены первая запись, очистка и перезапись, сохранность соседних ссылок и атрибутов строк и колонок (`832c983`).
 - [45. Защитить источник Pivot после переименования Table](issues/45-pivot-source-after-rename.md) — ready-for-agent.
 - [46. Разрешать абсолютные пути Worksheet в relationships](issues/46-absolute-package-targets.md) — ready-for-agent.
 - [47. Записать формулы итогов Table в открытой Workbook](issues/47-edited-table-totals.md) — ready-for-agent.

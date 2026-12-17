@@ -1,7 +1,7 @@
 # 44. Записать данные в пустой лист открытой Workbook
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 48
 
 ## What to build
