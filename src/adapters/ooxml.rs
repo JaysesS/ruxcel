@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod batch;
+mod tables;
 mod text;
 use batch::scan_batch_rows;
 pub use batch::{BatchCellData, BatchRowsData};
+use tables::TableXml;
 pub(crate) use text::inline_text;
 use text::{decode_xstring, encode_xstring, invalid_xml_character};
 
@@ -484,12 +486,10 @@ pub(crate) fn table_xml_in_namespace(table: &TableData, id: usize, main_ns: &str
     } else {
         ""
     };
-    let style = table.style.as_ref().map_or_else(String::new, |style| {
-        format!(
-            "<tableStyleInfo name=\"{}\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"1\" showColumnStripes=\"0\"/>",
-            xml_escape_attribute(style)
-        )
-    });
+    let style = table
+        .style
+        .as_ref()
+        .map_or_else(String::new, |style| table_style_xml(style, ""));
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><table xmlns=\"{main_ns}\" id=\"{id}\" name=\"{}\" displayName=\"{}\" ref=\"{reference}\"{totals}><autoFilter ref=\"{filter}\"/>{columns}{style}</table>",
         xml_escape_attribute(&table.name),
@@ -497,106 +497,50 @@ pub(crate) fn table_xml_in_namespace(table: &TableData, id: usize, main_ns: &str
     )
 }
 
+fn table_style_xml(style: &str, prefix: &str) -> String {
+    format!(
+        "<{prefix}tableStyleInfo name=\"{}\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"1\" showColumnStripes=\"0\"/>",
+        xml_escape_attribute(style)
+    )
+}
+
 pub fn table_columns_xml(table: &TableData) -> String {
+    prefixed_table_columns_xml(table, "")
+}
+
+fn table_column_attributes(table: &TableData, header: &str) -> String {
+    let name = xml_escape_attribute(&encode_xstring(header));
+    let mut attributes = format!(r#" name="{name}""#);
+    if let Some(total) = table.totals.as_ref().and_then(|totals| totals.get(header)) {
+        attributes.push_str(&format!(
+            r#" totalsRowFunction="{}""#,
+            xml_escape_attribute(total)
+        ));
+    }
+    attributes
+}
+
+fn prefixed_table_columns_xml(table: &TableData, prefix: &str) -> String {
     let columns = table
         .headers
         .iter()
         .enumerate()
         .map(|(index, header)| {
-            let total = table
-                .totals
-                .as_ref()
-                .and_then(|totals| totals.get(header))
-                .map(|total| format!(" totalsRowFunction=\"{}\"", xml_escape_attribute(total)))
-                .unwrap_or_default();
             format!(
-                "<tableColumn id=\"{}\" name=\"{}\"{total}/>",
+                "<{prefix}tableColumn id=\"{}\"{}/>",
                 index + 1,
-                xml_escape_attribute(&encode_xstring(header))
+                table_column_attributes(table, header)
             )
         })
         .collect::<String>();
     format!(
-        "<tableColumns count=\"{}\">{columns}</tableColumns>",
+        "<{prefix}tableColumns count=\"{}\">{columns}</{prefix}tableColumns>",
         table.headers.len()
     )
 }
 
-fn table_tag_bounds(xml: &str) -> Result<(usize, usize), String> {
-    let start = xml
-        .find("<table ")
-        .ok_or_else(|| "invalid table definition".to_owned())?;
-    let end = xml[start..]
-        .find('>')
-        .map(|end| start + end + 1)
-        .ok_or_else(|| "invalid table definition".to_owned())?;
-    Ok((start, end))
-}
-
 pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String> {
-    let (start, end) = table_tag_bounds(xml)?;
-    let reference = cell_range_reference(table);
-    let filter = table_filter_reference(table);
-    let mut tag =
-        replace_xml_attribute(&xml[start..end], "name", &xml_escape_attribute(&table.name));
-    tag = replace_xml_attribute(&tag, "displayName", &xml_escape_attribute(&table.name));
-    tag = replace_xml_attribute(&tag, "ref", &reference);
-    let totals = if table.totals.is_some() { "1" } else { "0" };
-    tag = replace_xml_attribute(&tag, "totalsRowShown", totals);
-    tag = replace_xml_attribute(&tag, "totalsRowCount", totals);
-    xml.replace_range(start..end, &tag);
-    if let Some(auto_filter) = xml.find("<autoFilter ") {
-        let end = xml[auto_filter..]
-            .find('>')
-            .map(|end| auto_filter + end + 1)
-            .ok_or_else(|| "invalid table auto filter".to_owned())?;
-        let tag = replace_xml_attribute(&xml[auto_filter..end], "ref", &filter);
-        xml.replace_range(auto_filter..end, &tag);
-    } else {
-        xml.insert_str(
-            start + tag.len(),
-            &format!("<autoFilter ref=\"{filter}\"/>"),
-        );
-    }
-    patch_table_columns_and_style(xml, table)
-}
-
-fn patch_table_columns_and_style(xml: &mut String, table: &TableData) -> Result<(), String> {
-    let columns_start = xml
-        .find("<tableColumns")
-        .ok_or_else(|| "invalid table columns".to_owned())?;
-    let columns_end = xml[columns_start..]
-        .find("</tableColumns>")
-        .map(|end| columns_start + end + "</tableColumns>".len())
-        .ok_or_else(|| "invalid table columns".to_owned())?;
-    xml.replace_range(columns_start..columns_end, &table_columns_xml(table));
-    patch_table_style(xml, table.style.as_deref())
-}
-
-fn patch_table_style(xml: &mut String, style: Option<&str>) -> Result<(), String> {
-    if let Some(style) = style {
-        if let Some(style_start) = xml.find("<tableStyleInfo ") {
-            let style_end = xml[style_start..]
-                .find('>')
-                .map(|end| style_start + end + 1)
-                .ok_or_else(|| "invalid table style".to_owned())?;
-            let tag = replace_xml_attribute(
-                &xml[style_start..style_end],
-                "name",
-                &xml_escape_attribute(style),
-            );
-            xml.replace_range(style_start..style_end, &tag);
-        } else {
-            let end = xml
-                .rfind("</table>")
-                .ok_or_else(|| "invalid table definition".to_owned())?;
-            xml.insert_str(end, &format!("<tableStyleInfo name=\"{}\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"1\" showColumnStripes=\"0\"/>", xml_escape_attribute(style)));
-        }
-    } else if let Some(start) = xml.find("<tableStyleInfo ") {
-        if let Some(end) = xml[start..].find("/>") {
-            xml.replace_range(start..start + end + 2, "");
-        }
-    }
+    *xml = TableXml::parse(xml)?.patch(xml, table)?;
     Ok(())
 }
 
@@ -669,16 +613,14 @@ fn finalize_worksheets(
                 contents = styles.as_bytes().to_vec();
             }
         } else if !tables.is_empty() && name.starts_with("xl/tables/") && name.ends_with(".xml") {
-            let mut xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
-            let (start, end) = table_tag_bounds(&xml)?;
-            let table = xml_attribute(&xml[start..end], "displayName")
+            let xml = String::from_utf8(contents).map_err(|error| error.to_string())?;
+            let tags = TableXml::parse(&xml)?;
+            let table = tags
+                .root
+                .attr(b"displayName")
                 .and_then(|name| tables.iter().find(|table| table.name == name))
                 .ok_or_else(|| format!("unknown table in {name}"))?;
-            if table.totals.is_some() {
-                let tag = replace_xml_attribute(&xml[start..end], "totalsRowShown", "1");
-                xml.replace_range(start..end, &tag);
-            }
-            patch_table_columns_and_style(&mut xml, table)?;
+            let xml = tags.patch(&xml, table)?;
             contents = xml.into_bytes();
         }
         output
@@ -2738,36 +2680,30 @@ pub fn read_tables(
                 .ok_or_else(|| format!("{sheet_part}: invalid table relationship {id}"))?;
             let directory = part_directory(sheet_part);
             let table_xml = zip_text(&mut archive, &normalize_part(directory, &target))?;
-            let Some(table_tag) = table_xml.split("<table ").nth(1) else {
-                continue;
-            };
-            let (name, range) = match (
-                xml_attribute(table_tag, "displayName"),
-                xml_attribute(table_tag, "ref"),
-            ) {
+            let tags = TableXml::parse(&table_xml)?;
+            let (name, range) = match (tags.root.attr(b"displayName"), tags.root.attr(b"ref")) {
                 (Some(name), Some(range)) => (name, range),
                 _ => continue,
             };
             let (first_row, first_column, last_row, last_column) =
                 cell_range(&range).map_err(|error| error.to_string())?;
-            let columns = table_xml
-                .split("<tableColumn ")
-                .skip(1)
+            let columns = tags
+                .columns
+                .iter()
                 .filter_map(|column| {
-                    xml_attribute(column, "name").map(|name| {
-                        (
-                            decode_xstring(&name),
-                            xml_attribute(column, "totalsRowFunction"),
-                        )
-                    })
+                    column
+                        .attr(b"name")
+                        .map(|name| (decode_xstring(&name), column.attr(b"totalsRowFunction")))
                 })
                 .collect::<Vec<_>>();
             let headers = columns
                 .iter()
                 .map(|(header, _)| header.clone())
                 .collect::<Vec<_>>();
-            let totals = xml_attribute(table_tag, "totalsRowShown")
-                .or_else(|| xml_attribute(table_tag, "totalsRowCount"))
+            let totals = tags
+                .root
+                .attr(b"totalsRowShown")
+                .or_else(|| tags.root.attr(b"totalsRowCount"))
                 .is_some_and(|shown| shown == "1" || shown.eq_ignore_ascii_case("true"))
                 .then(|| {
                     columns
@@ -2801,10 +2737,7 @@ pub fn read_tables(
                 last_column,
                 headers,
                 name,
-                style: table_xml
-                    .split("<tableStyleInfo ")
-                    .nth(1)
-                    .and_then(|style| xml_attribute(style, "name")),
+                style: tags.style.as_ref().and_then(|tag| tag.attr(b"name")),
                 totals,
                 column_formats,
                 sort_by: Vec::new(),

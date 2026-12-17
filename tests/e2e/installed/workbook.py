@@ -6508,6 +6508,181 @@ def test_excel_table_reads_totals_with_one_attribute(omitted: str) -> None:
     assert restored.table("Stock").spec.totals == {"Units": "sum"}
 
 
+@pytest.mark.parametrize(
+    ("original", "variant"),
+    [
+        ('totalsRowFunction="sum"', "totalsRowFunction='sum'"),
+        ('totalsRowFunction="sum"', 'totalsRowFunction = "sum"'),
+        ("<table ", "<table\n"),
+        ("<tableColumn ", "<tableColumn\n"),
+    ],
+    ids=["quotes", "spaces", "table", "column"],
+)
+def test_table_totals_read_xml_attributes(original: str, variant: str) -> None:
+    # Arrange
+    data = _replace_zip_part(
+        _stock_with_totals(False).to_bytes(),
+        "xl/tables/table1.xml",
+        lambda xml: xml.replace(original, variant),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Stock")
+    before = table.spec
+    spec = table.spec
+    spec.totals = None
+
+    # Act
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert before.headers == ["Item", "Value"]
+    assert before.totals == {"Value": "sum"}
+    assert sheet.cell("B3").type is ruxcel.CellType.EMPTY
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.table("Stock").spec.totals is None
+    assert restored.cell("B3").type is ruxcel.CellType.EMPTY
+    parts = _table_parts(saved)
+    worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert worksheet.find(".//{*}c[@r='B3']/{*}f") is None
+
+
+@pytest.mark.parametrize(
+    ("original", "variant"),
+    [
+        ('totalsRowCount="1"', "totalsRowCount='1'"),
+        ('totalsRowShown="1"', 'totalsRowShown = "1"'),
+        ('autoFilter ref="A1:B2"', "autoFilter ref='A1:B2'"),
+        ("<autoFilter ", "<autoFilter\n"),
+    ],
+    ids=["count", "shown", "filter_quotes", "filter_newline"],
+)
+def test_table_totals_patch_xml_attributes(original: str, variant: str) -> None:
+    # Arrange
+    part = "xl/tables/table1.xml"
+    data = _replace_zip_part(
+        _stock_with_totals(False).to_bytes(), part, lambda xml: xml.replace(original, variant)
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    table = workbook.worksheet("Report").table("Stock")
+    spec = table.spec
+    spec.totals = None
+
+    # Act
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+    repeated = workbook.to_bytes()
+
+    # Assert
+    assert variant.encode() in _table_parts(data)[part]
+    for package in saved, repeated:
+        definition = ElementTree.fromstring(_table_parts(package)[part])
+        assert definition.get("ref") == "A1:B2"
+        assert definition.get("totalsRowCount", "0") == "0"
+        assert definition.get("totalsRowShown") == "0"
+        (auto_filter,) = definition.findall("{*}autoFilter")
+        assert auto_filter.get("ref") == "A1:B2"
+        restored = ruxcel.Workbook.open_read_bytes(package).worksheet("Report")
+        assert restored.table("Stock").spec.totals is None
+        assert restored.cell("B3").type is ruxcel.CellType.EMPTY
+
+
+@pytest.mark.parametrize("with_filter", [True, False], ids=["existing", "missing"])
+def test_table_totals_patch_prefixed_xml_preserves_sort_state(with_filter: bool) -> None:
+    # Arrange
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    part = "xl/tables/table1.xml"
+    sort = "<m:sortState ref='A2:B2'><m:sortCondition ref='B2' descending='1'/></m:sortState>"
+    filters = (
+        f"<m:autoFilter\nref = 'A1:B2' x:ref='other'>{sort}</m:autoFilter>"
+        if with_filter
+        else sort
+    )
+    source = (
+        f"<m:table\nxmlns:m='{main}' xmlns:x='urn:extra' id='1' name='Stock' "
+        "displayName = 'Stock' ref='A1:B3' x:totalsRowCount='keep' totalsRowCount = '1'>"
+        '<!-- <autoFilter ref="X1:X2"/> -->'
+        f"{filters}"
+        "<m:tableColumns count='2' x:flag='keep'>"
+        "<m:tableColumn id='5' name='Item'/>"
+        "<m:tableColumn id='9' name='Value' totalsRowFunction = 'sum' "
+        "x:totalsRowFunction='other' x:note='a > \"b\"'>"
+        "<m:extLst><m:ext uri='urn:test'><x:info/></m:ext></m:extLst></m:tableColumn>"
+        "</m:tableColumns>"
+        "<m:tableStyleInfo name='TableStyleLight1' showRowStripes='1'/>"
+        "<m:extLst><m:ext uri='urn:test'><x:extra>"
+        "<m:autoFilter ref='X1:X2'/><m:tableColumn name='Skip' totalsRowFunction='max'/>"
+        "</x:extra></m:ext></m:extLst></m:table>"
+    )
+    data = _replace_zip_part(_stock_with_totals(False).to_bytes(), part, lambda _: source)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    table = workbook.worksheet("Report").table("Stock")
+    before = table.spec
+    spec = table.spec
+    spec.style = "TableStyleDark2"
+    spec.headers = ["Item", "Net\t& Tax"]
+    spec.totals = {"Net\t& Tax": "max"}
+
+    # Act
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    assert before.headers == ["Item", "Value"]
+    assert before.totals == {"Value": "sum"}
+    assert before.style == "TableStyleLight1"
+    ns = {"m": main, "x": "urn:extra"}
+    for package in saved, repeated:
+        definition = ElementTree.fromstring(_table_parts(package)[part])
+        assert definition.get("{urn:extra}totalsRowCount") == "keep"
+        (auto_filter,) = definition.findall("m:autoFilter", ns)
+        assert auto_filter.get("ref") == "A1:B2"
+        if with_filter:
+            assert auto_filter.get("{urn:extra}ref") == "other"
+        state = auto_filter if with_filter else definition
+        assert state.find("m:sortState/m:sortCondition[@ref='B2'][@descending='1']", ns) is not None
+        assert definition.find(".//x:extra/m:autoFilter[@ref='X1:X2']", ns) is not None
+        assert definition.find("m:tableColumns[@x:flag='keep']", ns) is not None
+        first, second = definition.findall("m:tableColumns/m:tableColumn", ns)
+        assert (first.get("id"), second.get("id")) == ("5", "9")
+        assert second.get("name") == "Net\t& Tax"
+        assert second.get("totalsRowFunction") == "max"
+        assert second.get("{urn:extra}totalsRowFunction") == "other"
+        assert second.get("{urn:extra}note") == 'a > "b"'
+        assert second.find("m:extLst/m:ext/x:info", ns) is not None
+        assert definition.find("m:tableStyleInfo[@showRowStripes='1']", ns) is not None
+        restored = ruxcel.Workbook.open_read_bytes(package).worksheet("Report")
+        current = restored.table("Stock").spec
+        assert current.totals == {"Net\t& Tax": "max"}
+        assert current.style == "TableStyleDark2"
+        assert restored.cell("B3").formula.expression == "=SUBTOTAL(104,[Net\t& Tax])"
+
+
+def test_table_totals_keep_unnamed_style_flags() -> None:
+    # Arrange
+    part = "xl/tables/table1.xml"
+    data = _replace_zip_part(
+        _stock_with_totals(False).to_bytes(),
+        part,
+        lambda xml: xml.replace("</table>", "<tableStyleInfo showRowStripes='1'/></table>"),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    table = workbook.worksheet("Report").table("Stock")
+    spec = table.spec
+    spec.totals = None
+
+    # Act
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+
+    # Assert
+    definition = ElementTree.fromstring(_table_parts(saved)[part])
+    assert definition.find("{*}tableStyleInfo[@showRowStripes='1']") is not None
+    assert definition.find(".//{*}tableColumn[@totalsRowFunction]") is None
+
+
 def _sales_pivot_package(source: str = 'name="Sales"', *, table_name: str = "Sales") -> bytes:
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")

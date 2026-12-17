@@ -49,3 +49,23 @@ Style и соседние значения. Если строка итогов �
 
 Пересчёт в desktop Excel не проверялся. Поведение Table без строк данных
 остаётся в [53](53-table-without-body.md).
+
+### Доработка после ревью 8db6d55 — XML Table
+
+При одинарных кавычках, пробелах у `=` или переносе после имени элемента
+reader терял Table или функцию итогов. Патчер дублировал атрибуты или
+`autoFilter`, а при удалении итогов могла остаться прежняя Formula.
+
+Теперь reader и патчер находят одни и те же элементы через `NsReader`
+с учётом пространства имён и вложенности. Патчер обновляет атрибуты
+элементов, сохраняет `sortState` и добавляет отсутствующий фильтр
+с префиксом Table. При прежней ширине Table сохраняются исходные ID,
+прочие атрибуты и дочерние элементы столбцов. При изменении ширины
+список столбцов создаётся заново. Работа с DXF относится к [64](64-preserve-table-column-formats.md).
+
+На пересобранном wheel CPython 3.14 прошли проверки
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'table_totals_read_xml_attributes or table_totals_patch or table_totals_keep_unnamed_style_flags'` — 11 passed, включая повторную запись, чтение и независимую проверку ZIP/XML.
+- Та же команда с `-k 'table or sort or pivot or formula_cache'` — 268 passed.
+- `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline writes_and_updates_table_xml` — 1 passed. Прошли `cargo fmt -- --check`, `rustfmt --check` изменённых файлов, `cargo clippy --locked --offline --all-targets -- -D warnings`, `ruff-check` и `mypy scripts/*.py`.
+- Дополнительно через Python API проверена сохранность `id`, `dataDxfId` и `calculatedColumnFormula` при удалении итогов в обоих пространствах имён SpreadsheetML.

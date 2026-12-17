@@ -1529,7 +1529,7 @@ pub(crate) fn tag_with_attributes(
     edit_tag_attributes(tag, changes, &[])
 }
 
-fn edit_tag_attributes(
+pub(crate) fn edit_tag_attributes(
     tag: &BytesStart<'_>,
     changes: &[(&str, &str)],
     remove: &[&str],
