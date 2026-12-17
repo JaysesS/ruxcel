@@ -8,7 +8,8 @@ use crate::patcher::patch_xlsx;
 
 use calamine::{Data, Reader, Xlsx};
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader as XmlReader;
+use quick_xml::name::ResolveResult;
+use quick_xml::{NsReader, Reader as XmlReader};
 use rust_xlsxwriter::{
     Color as XlsxColor, Format, Formula, Table, TableColumn, TableFunction, Url,
     Workbook as XlsxWorkbook, XlsxError,
@@ -673,13 +674,19 @@ pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<
         columns.extend((min..=max).map(|column| (column - 1, width)));
     }
     let mut rows = Vec::new();
-    for tag in xml.split("<row ").skip(1) {
-        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
+    let mut reader = NsReader::from_str(xml);
+    while let Ok((_, event)) = next_worksheet_tag(&mut reader) {
+        let tag = match event {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"row" => tag,
+            Event::Eof => break,
+            _ => continue,
+        };
         if let (Some(row), Some(height)) = (
-            xml_attribute(tag, "r").and_then(|value| value.parse::<usize>().ok()),
-            xml_attribute(tag, "ht").and_then(|value| value.parse::<f64>().ok()),
+            event_attribute(&tag, b"r")
+                .and_then(|value| value.parse::<usize>().ok()?.checked_sub(1)),
+            event_attribute(&tag, b"ht").and_then(|value| value.parse::<f64>().ok()),
         ) {
-            rows.push((row - 1, height));
+            rows.push((row, height));
         }
     }
     let panes = xml.split("<pane ").nth(1).and_then(|tag| {
@@ -691,6 +698,44 @@ pub fn parse_layout(xml: &str) -> (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<
         Some((rows, columns))
     });
     (columns, rows, panes)
+}
+
+// Skip unrelated subtrees, including extension elements that reuse row or cell names.
+pub(crate) fn next_worksheet_tag<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+) -> Result<(usize, Event<'a>), String> {
+    loop {
+        let start = reader.buffer_position() as usize;
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                let spreadsheet = match reader.resolve_element(tag.name()).0 {
+                    ResolveResult::Bound(uri) => matches!(
+                        uri.as_ref(),
+                        b"http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                            | b"http://purl.oclc.org/ooxml/spreadsheetml/main"
+                    ),
+                    ResolveResult::Unbound => true,
+                    ResolveResult::Unknown(_) => false,
+                };
+                if spreadsheet
+                    && matches!(
+                        tag.local_name().as_ref(),
+                        b"worksheet" | b"sheetData" | b"row" | b"c" | b"hyperlinks" | b"hyperlink"
+                    )
+                {
+                    return Ok((start, event));
+                }
+                if matches!(event, Event::Start(_)) {
+                    reader
+                        .read_to_end(tag.name())
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            Event::End(_) | Event::Eof => return Ok((start, event)),
+            _ => {}
+        }
+    }
 }
 
 fn read_formula_groups(
@@ -1270,12 +1315,18 @@ pub fn read_cell_style_ids(bytes: &[u8], parts: &[String]) -> Result<CellStyleId
     let mut ids = HashMap::new();
     for (sheet, part) in parts.iter().enumerate() {
         let xml = zip_text(&mut archive, part)?;
-        for tag in xml_start_tags(&xml, "c") {
-            let Some(reference) = xml_attribute(tag, "r") else {
+        let mut reader = NsReader::from_str(&xml);
+        loop {
+            let tag = match next_worksheet_tag(&mut reader)?.1 {
+                Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"c" => tag,
+                Event::Eof => break,
+                _ => continue,
+            };
+            let Some(reference) = event_attribute(&tag, b"r") else {
                 continue;
             };
             let Some(style_id) =
-                xml_attribute(tag, "s").and_then(|value| value.parse::<usize>().ok())
+                event_attribute(&tag, b"s").and_then(|value| value.parse::<usize>().ok())
             else {
                 continue;
             };
@@ -1851,6 +1902,14 @@ mod tests {
         assert_eq!(columns, vec![(0, 12.0), (1, 12.0)]);
         assert_eq!(rows, vec![(2, 20.0)]);
         assert_eq!(panes, Some((1, 2)));
+    }
+
+    #[test]
+    fn ignores_zero_row_height_index() {
+        let (_, rows, _) = parse_layout(
+            r#"<m:row xmlns:m="http://schemas.openxmlformats.org/spreadsheetml/2006/main" r="0" ht="23"/>"#,
+        );
+        assert!(rows.is_empty());
     }
 
     #[test]

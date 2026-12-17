@@ -74,20 +74,9 @@ pub fn patch_xlsx(
         date_1904: bool,
     ) -> Result<(), String> {
         if let Some(cell) = find_cell(xml, reference)? {
-            let start = cell.range.start;
-            let end = start
-                + xml[start..]
-                    .find('>')
-                    .ok_or_else(|| "invalid cell".to_owned())?
-                + 1;
-            let tag = &xml[start..end];
-            let replacement = if xml_attribute(tag, "s").is_some() {
-                replace_xml_attribute(tag, "s", &style_id.to_string())
-            } else {
-                let mut replacement = tag.trim_end_matches('>').to_owned();
-                replacement.push_str(&format!(" s=\"{style_id}\">"));
-                replacement
-            };
+            let start = cell.range.start + 1;
+            let end = start + cell.tag.len();
+            let replacement = tag_with_attributes(&cell.tag, &[("s", &style_id.to_string())])?;
             xml.replace_range(start..end, &replacement);
         } else {
             patch_cell(
@@ -1199,12 +1188,15 @@ fn xml_append_to_section(xml: &mut String, section: &str, child: &str) -> Result
     Ok(())
 }
 
-fn tag_with_reference(tag: &BytesStart<'_>, key: &str, value: &str) -> Result<String, String> {
+fn tag_with_attributes(tag: &BytesStart<'_>, changes: &[(&str, &str)]) -> Result<String, String> {
     let mut updated = tag.clone();
     updated.clear_attributes();
     for attribute in tag.attributes() {
         let attribute = attribute.map_err(|error| error.to_string())?;
-        if attribute.key.as_ref() == key.as_bytes() {
+        if let Some(&(key, value)) = changes
+            .iter()
+            .find(|(key, _)| attribute.key.as_ref() == key.as_bytes())
+        {
             updated.push_attribute((key, value));
         } else if attribute.value.contains(&b'"') {
             // Raw XML values retain their entities, but push_attribute uses double quotes.
@@ -1214,6 +1206,11 @@ fn tag_with_reference(tag: &BytesStart<'_>, key: &str, value: &str) -> Result<St
             updated.push_attribute((attribute.key.as_ref(), escaped.as_bytes()));
         } else {
             updated.push_attribute(attribute);
+        }
+    }
+    for &(key, value) in changes {
+        if event_attribute(tag, key.as_bytes()).is_none() {
+            updated.push_attribute((key, value));
         }
     }
     Ok(String::from_utf8_lossy(&updated).into_owned())
@@ -1244,7 +1241,7 @@ fn patch_array_formula(
                     .map_err(|error| error.to_string())?;
                 let replacement = format!(
                     "<{}>{}",
-                    tag_with_reference(&event, "ref", &range)?,
+                    tag_with_attributes(&event, &[("ref", &range)])?,
                     xml_escape(expression.trim_start_matches('='))
                 );
                 xml.replace_range(tag..start + text.end as usize, &replacement);
@@ -1266,15 +1263,17 @@ fn patch_cell(
     formula_cache_absent: bool,
 ) -> Result<(), String> {
     let existing = find_cell(xml, reference)?;
-    let style = style_id
-        .map(|id| id.to_string())
-        .or_else(|| existing.as_ref().and_then(|cell| cell.style.clone()));
+    let style = style_id.map(|id| id.to_string()).or_else(|| {
+        existing
+            .as_ref()
+            .and_then(|cell| event_attribute(&cell.tag, b"s"))
+    });
     let mut attributes = format!("r=\"{reference}\"");
     if let Some(style) = &style {
         attributes.push_str(&format!(" s=\"{style}\""));
     }
-    if let Some(namespace) = existing.as_ref().and_then(|cell| cell.namespace.as_ref()) {
-        attributes.push_str(&format!(" xmlns=\"{}\"", xml_escape_attribute(namespace)));
+    if let Some(cell) = &existing {
+        attributes.push_str(&cell.namespace);
     }
     let replacement = match value {
         CellValue::Text(value) => format!(
@@ -1323,22 +1322,23 @@ fn patch_cell(
     if let Some(cell) = existing {
         xml.replace_range(cell.range, &replacement);
     } else if !matches!(value, CellValue::Blank) || style.is_some() {
-        insert_cell(xml, reference, &replacement)?;
+        let (row, column) = cell_position(reference).map_err(|error| error.to_string())?;
+        patch_row(xml, row + 1, RowEdit::Cell(column, &replacement))?;
     }
     Ok(())
 }
 
-struct XmlCell {
+struct XmlCell<'a> {
     range: Range<usize>,
-    style: Option<String>,
-    namespace: Option<String>,
+    tag: BytesStart<'a>,
+    namespace: String,
 }
 
-fn find_cell(xml: &str, reference: &str) -> Result<Option<XmlCell>, String> {
+fn find_cell<'a>(xml: &'a str, reference: &str) -> Result<Option<XmlCell<'a>>, String> {
     let mut reader = NsReader::from_str(xml);
     loop {
-        let start = reader.buffer_position() as usize;
-        let (tag, empty) = match reader.read_event().map_err(|error| error.to_string())? {
+        let (start, event) = next_worksheet_tag(&mut reader)?;
+        let (tag, empty) = match event {
             Event::Start(tag) => (tag, false),
             Event::Empty(tag) => (tag, true),
             Event::Eof => return Ok(None),
@@ -1349,17 +1349,7 @@ fn find_cell(xml: &str, reference: &str) -> Result<Option<XmlCell>, String> {
         {
             continue;
         }
-        // The replacement uses unprefixed tags, including the cell's children.
-        let namespace = if tag.name().prefix().is_some() {
-            match reader.resolve_element(tag.name()).0 {
-                ResolveResult::Bound(uri) => {
-                    Some(String::from_utf8_lossy(uri.as_ref()).into_owned())
-                }
-                _ => return Err(format!("unbound cell namespace at {reference}")),
-            }
-        } else {
-            event_attribute(&tag, b"xmlns")
-        };
+        let namespace = namespace_attribute(&reader, &tag)?;
         if !empty {
             reader
                 .read_to_end(tag.name())
@@ -1367,72 +1357,122 @@ fn find_cell(xml: &str, reference: &str) -> Result<Option<XmlCell>, String> {
         }
         return Ok(Some(XmlCell {
             range: start..reader.buffer_position() as usize,
-            style: event_attribute(&tag, b"s"),
+            tag,
             namespace,
         }));
     }
 }
 
-fn insert_cell(xml: &mut String, reference: &str, cell: &str) -> Result<(), String> {
-    let (row, column) = cell_position(reference).map_err(|error| error.to_string())?;
-    let row_marker = format!("<row r=\"{}\"", row + 1);
-    if let Some(start) = xml.find(&row_marker) {
-        let tag_end = xml[start..]
-            .find('>')
-            .map(|end| start + end)
-            .ok_or_else(|| "invalid row".to_owned())?;
-        if xml[start..=tag_end].ends_with("/>") {
-            let tag = &xml[start..tag_end - 1];
-            xml.replace_range(start..=tag_end, &format!("{tag}>{cell}</row>"));
-            return Ok(());
-        }
-        let row_end = xml[tag_end..]
-            .find("</row>")
-            .map(|end| tag_end + end)
-            .ok_or_else(|| "invalid row".to_owned())?;
-        let mut cursor = tag_end + 1;
-        while let Some(offset) = xml[cursor..row_end].find("<c ") {
-            let cell_start = cursor + offset;
-            let cell_end = xml[cell_start..row_end]
-                .find('>')
-                .map(|end| cell_start + end)
-                .ok_or_else(|| "invalid cell".to_owned())?;
-            if xml_attribute(&xml[cell_start..=cell_end], "r")
-                .and_then(|existing| cell_position(&existing).ok())
-                .is_some_and(|(_, existing_column)| existing_column > column)
-            {
-                xml.insert_str(cell_start, cell);
+enum RowEdit<'a> {
+    Cell(usize, &'a str),
+    Height(f64),
+}
+
+fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    let mut row_xml = String::new();
+    loop {
+        let (start, event) = next_worksheet_tag(&mut reader)?;
+        let tag = match &event {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::End(tag) if tag.local_name().as_ref() == b"sheetData" => {
+                xml.insert_str(start, &row_xml);
                 return Ok(());
             }
-            cursor = cell_end + 1;
+            Event::Eof => return Err("missing sheet data".to_owned()),
+            _ => continue,
+        };
+        let empty = matches!(event, Event::Empty(_));
+        let end = reader.buffer_position() as usize;
+        if tag.local_name().as_ref() == b"sheetData" {
+            let namespace = namespace_attribute(&reader, tag)?;
+            row_xml = match edit {
+                RowEdit::Cell(_, cell) => format!(r#"<row r="{row}"{namespace}>{cell}</row>"#),
+                RowEdit::Height(height) => {
+                    format!(r#"<row r="{row}"{namespace} ht="{height}" customHeight="1"></row>"#)
+                }
+            };
+            if empty {
+                let expanded = expand_empty(tag, &row_xml);
+                xml.replace_range(end - 2..end, &expanded);
+                return Ok(());
+            }
+            continue;
         }
-        xml.insert_str(row_end, cell);
-        return Ok(());
-    }
-    let end = xml
-        .find("</sheetData>")
-        .ok_or_else(|| "missing sheet data".to_owned())?;
-    let mut cursor = xml
-        .find("<sheetData")
-        .and_then(|start| xml[start..].find('>').map(|offset| start + offset + 1))
-        .ok_or_else(|| "missing sheet data".to_owned())?;
-    while let Some(offset) = xml[cursor..end].find("<row ") {
-        let row_start = cursor + offset;
-        let row_end = xml[row_start..end]
-            .find('>')
-            .map(|offset| row_start + offset)
-            .ok_or_else(|| "invalid row".to_owned())?;
-        if xml_attribute(&xml[row_start..=row_end], "r")
-            .and_then(|existing| existing.parse::<usize>().ok())
-            .is_some_and(|existing| existing > row + 1)
-        {
-            xml.insert_str(row_start, &format!("<row r=\"{}\">{cell}</row>", row + 1));
+        if tag.local_name().as_ref() != b"row" {
+            continue;
+        }
+        let Some(existing) =
+            event_attribute(tag, b"r").and_then(|value| value.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if existing < row {
+            continue;
+        }
+        if existing > row {
+            xml.insert_str(start, &row_xml);
             return Ok(());
         }
-        cursor = row_end + 1;
+        match edit {
+            RowEdit::Height(height) => {
+                let updated = tag_with_attributes(
+                    tag,
+                    &[("ht", &height.to_string()), ("customHeight", "1")],
+                )?;
+                xml.replace_range(start + 1..start + 1 + tag.len(), &updated);
+            }
+            RowEdit::Cell(column, cell) => {
+                let mut cell = cell.to_owned();
+                cell.insert_str(2, &namespace_attribute(&reader, tag)?);
+                if empty {
+                    let expanded = expand_empty(tag, &cell);
+                    xml.replace_range(end - 2..end, &expanded);
+                } else {
+                    let offset = cell_insert_position(&mut reader, column)?;
+                    xml.insert_str(offset, &cell);
+                }
+            }
+        }
+        return Ok(());
     }
-    xml.insert_str(end, &format!("<row r=\"{}\">{cell}</row>", row + 1));
-    Ok(())
+}
+
+fn cell_insert_position(reader: &mut NsReader<&[u8]>, column: usize) -> Result<usize, String> {
+    loop {
+        let (start, event) = next_worksheet_tag(reader)?;
+        match event {
+            Event::End(tag) if tag.local_name().as_ref() == b"row" => return Ok(start),
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"c" => {
+                if event_attribute(&tag, b"r")
+                    .and_then(|value| cell_position(&value).ok())
+                    .is_some_and(|(_, existing)| existing > column)
+                {
+                    return Ok(start);
+                }
+            }
+            Event::Eof => return Err("invalid row".to_owned()),
+            _ => {}
+        }
+    }
+}
+
+// Only the trailing "/>" is replaced, keeping the opening QName and attributes.
+fn expand_empty(tag: &BytesStart<'_>, child: &str) -> String {
+    let name = tag.name();
+    format!(">{child}</{}>", String::from_utf8_lossy(name.as_ref()))
+}
+
+// Generated tags are unprefixed. Carry the original namespace into their subtree.
+fn namespace_attribute(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>) -> Result<String, String> {
+    if tag.name().prefix().is_none() && event_attribute(tag, b"xmlns").is_none() {
+        return Ok(String::new());
+    }
+    let ResolveResult::Bound(uri) = reader.resolve_element(tag.name()).0 else {
+        return Err("unbound worksheet namespace".to_owned());
+    };
+    let namespace = xml_escape_attribute(&String::from_utf8_lossy(uri.as_ref()));
+    Ok(format!(r#" xmlns="{namespace}""#))
 }
 
 fn insert_xml_rows(
@@ -1442,11 +1482,11 @@ fn insert_xml_rows(
     discarded: impl Fn(usize, Option<usize>) -> bool,
 ) -> Result<(), String> {
     let mut replacements = Vec::new();
-    let mut reader = Reader::from_str(xml);
+    let mut reader = NsReader::from_str(xml);
     let shift = |value| if value >= row { value + count } else { value };
     loop {
-        let start = reader.buffer_position() as usize;
-        let (tag, empty) = match reader.read_event().map_err(|error| error.to_string())? {
+        let (start, event) = next_worksheet_tag(&mut reader)?;
+        let (tag, empty) = match event {
             Event::Start(tag) => (tag, false),
             Event::Empty(tag) => (tag, true),
             Event::Eof => break,
@@ -1494,7 +1534,7 @@ fn insert_xml_rows(
         };
         if let Some((key, reference)) = update {
             let end = reader.buffer_position() as usize;
-            let updated = tag_with_reference(&tag, key, &reference)?;
+            let updated = tag_with_attributes(&tag, &[(key, &reference)])?;
             let close = if empty { "/>" } else { ">" };
             replacements.push((start, end, format!("<{updated}{close}")));
         } else {
@@ -1630,18 +1670,7 @@ fn patch_layout(
         .iter()
         .filter(|((sheet, _), _)| *sheet == worksheet)
     {
-        let marker = format!("<row r=\"{}\"", row + 1);
-        if let Some(start) = xml.find(&marker) {
-            let end = xml[start..]
-                .find('>')
-                .map(|end| start + end + 1)
-                .ok_or_else(|| "invalid row".to_owned())?;
-            let tag = replace_xml_attribute(&xml[start..end], "ht", &height.to_string());
-            let tag = replace_xml_attribute(&tag, "customHeight", "1");
-            xml.replace_range(start..end, &tag);
-        } else {
-            insert_layout_row(xml, row + 1, *height)?;
-        }
+        patch_row(xml, row + 1, RowEdit::Height(*height))?;
     }
     if let Some(&(rows, columns)) = freeze_panes.get(&worksheet) {
         let pane = format!("<pane xSplit=\"{columns}\" ySplit=\"{rows}\" state=\"frozen\"/>");
@@ -1650,7 +1679,15 @@ fn patch_layout(
                 .find('>')
                 .map(|end| start + end + 1)
                 .ok_or_else(|| "invalid pane".to_owned())?;
-            xml.replace_range(start..end, &pane);
+            let tag = &xml[start..end];
+            let split = |name| {
+                xml_attribute(tag, name)
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .unwrap_or_default()
+            };
+            if split("xSplit") != columns as f64 || split("ySplit") != rows as f64 {
+                xml.replace_range(start..end, &pane);
+            }
         } else if let Some(start) = xml.find("<sheetView") {
             let end = xml[start..]
                 .find('>')
@@ -1661,44 +1698,6 @@ fn patch_layout(
     } else if clear {
         remove_xml_element(xml, "<pane ", ">");
     }
-    Ok(())
-}
-
-fn insert_layout_row(xml: &mut String, row: usize, height: f64) -> Result<(), String> {
-    let row_xml = format!("<row r=\"{row}\" ht=\"{height}\" customHeight=\"1\"></row>");
-    let start = xml
-        .find("<sheetData")
-        .ok_or_else(|| "missing sheet data".to_owned())?;
-    let tag_end = xml[start..]
-        .find('>')
-        .map(|end| start + end)
-        .ok_or_else(|| "invalid sheet data".to_owned())?;
-    if xml[start..=tag_end].ends_with("/>") {
-        let tag = &xml[start..tag_end - 1];
-        xml.replace_range(start..=tag_end, &format!("{tag}>{row_xml}</sheetData>"));
-        return Ok(());
-    }
-    let end = xml[tag_end..]
-        .find("</sheetData>")
-        .map(|end| tag_end + end)
-        .ok_or_else(|| "invalid sheet data".to_owned())?;
-    let mut cursor = tag_end + 1;
-    while let Some(offset) = xml[cursor..end].find("<row ") {
-        let row_start = cursor + offset;
-        let row_end = xml[row_start..end]
-            .find('>')
-            .map(|end| row_start + end)
-            .ok_or_else(|| "invalid row".to_owned())?;
-        if xml_attribute(&xml[row_start..=row_end], "r")
-            .and_then(|existing| existing.parse::<usize>().ok())
-            .is_some_and(|existing| existing > row)
-        {
-            xml.insert_str(row_start, &row_xml);
-            return Ok(());
-        }
-        cursor = row_end + 1;
-    }
-    xml.insert_str(end, &row_xml);
     Ok(())
 }
 

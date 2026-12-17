@@ -1226,6 +1226,116 @@ def test_open_edit_insert_rows_inherits_direct_style_and_height(
         assert _xml_values_formats_and_bold(output, sheet=2) == {"A2": ("30", "0.00000", False)}
 
 
+@pytest.mark.parametrize("variant", ["sheetData", "row", "c", "all", "r-last"])
+def test_open_edit_insert_rows_preserves_order_and_layout(variant: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A1", number=10, style=ruxcel.Style(number_format="0.000"))
+    report.write("A2", number=20, style=ruxcel.Style(number_format="0.0000"))
+    report.write("C2", number=22)
+    report.set_row_height(1, 21)
+    report.set_row_height(2, 32)
+    namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+    def vary_xml(xml: str) -> str:
+        if variant == "all":
+            return ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode")
+        if variant == "r-last":
+            for index in (1, 2):
+                xml = xml.replace(f'<row r="{index}" ', "<row ").replace(
+                    'customHeight="1">', f'customHeight="1" r="{index}">', 1
+                )
+            return xml
+        return (
+            xml.replace("<worksheet ", f'<worksheet xmlns:m="{namespace}" ')
+            .replace(f"<{variant}>", f"<m:{variant}>")
+            .replace(f"<{variant} ", f"<m:{variant} ")
+            .replace(f"</{variant}>", f"</m:{variant}>")
+        )
+
+    data = _replace_sheet_xml(source.to_bytes(), vary_xml)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = edited.worksheet("Report")
+
+    # Act
+    sheet.insert_rows(2, format_from="above")
+    sheet.write("B3", number=21)
+    outputs = edited.to_bytes(), edited.to_bytes()
+
+    # Assert
+    for output in outputs:
+        assert_package_relationships(output)
+        with ZipFile(BytesIO(output)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        (rows,) = xml.findall(f"{{{namespace}}}sheetData")
+        assert [(row.tag, row.attrib["r"], row.attrib.get("ht")) for row in rows] == [
+            (f"{{{namespace}}}row", "1", "21"),
+            (f"{{{namespace}}}row", "2", "21"),
+            (f"{{{namespace}}}row", "3", "32"),
+        ]
+        assert [[cell.attrib["r"] for cell in row] for row in rows] == [
+            ["A1"],
+            ["A2"],
+            ["A3", "B3", "C3"],
+        ]
+        assert all(cell.tag == f"{{{namespace}}}c" for row in rows for cell in row)
+        assert rows[2][1].findtext(f"{{{namespace}}}v") == "21"
+        reopened = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+        assert [reopened.row_height(row) for row in (1, 2, 3)] == [21, 21, 32]
+        assert _number_and_format(reopened.cell("A1")) == (10, "0.000")
+        assert reopened.cell("A2").type is ruxcel.CellType.EMPTY
+        assert reopened.cell("A2").style.number_format == "0.000"
+        assert _number_and_format(reopened.cell("A3")) == (20, "0.0000")
+        assert [reopened.cell(address).number for address in ("B3", "C3")] == [21, 22]
+
+
+def test_open_edit_inserts_into_empty_row_without_changing_extension() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    namespaces = {
+        "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "x": "urn:other",
+    }
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda _: (
+            f'<m:worksheet xmlns:m="{namespaces["m"]}" xmlns:x="urn:other">'
+            "<m:sheetData><m:row ht='23' customHeight='1' r='3' /></m:sheetData>"
+            '<m:extLst><m:ext uri="{00000000-0000-0000-0000-000000000000}">'
+            '<x:sheetData><x:row r="3"><x:c r="B3"/></x:row></x:sheetData>'
+            "</m:ext></m:extLst></m:worksheet>"
+        ),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = edited.worksheet("Report")
+
+    # Act
+    sheet.insert_rows(3)
+    sheet.set_row_height(2, 20)
+    sheet.write("B4", number=21)
+    sheet.write("A4", text="row")
+    output = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(output)
+    assert reopened.row_height(2) == 20
+    assert reopened.row_height(4) == 23
+    assert reopened.cell("A4").value == "row"
+    assert reopened.cell("B4").number == 21
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    rows = xml.findall("m:sheetData/m:row", namespaces)
+    assert [row.attrib["r"] for row in rows] == ["2", "4"]
+    assert [cell.attrib["r"] for cell in rows[1].findall("m:c", namespaces)] == ["A4", "B4"]
+    assert rows[1].findtext("m:c/m:is/m:t", namespaces=namespaces) == "row"
+    (extension_row,) = xml.findall(".//x:sheetData/x:row", namespaces)
+    assert extension_row.attrib["r"] == "3"
+    assert extension_row[0].attrib["r"] == "B3"
+
+
 def test_open_edit_insert_rows_preserves_source_and_patched_styles_after_commit() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -3766,6 +3876,67 @@ def test_open_edit_clear_then_write_on_empty_sheet() -> None:
 
     # Assert
     assert reopened.cell("A1").value == "replacement"
+
+
+@pytest.mark.parametrize("self_closing", [True, False], ids=["self-closing", "paired"])
+@pytest.mark.parametrize("prefixed", [False, True], ids=["default", "prefixed"])
+def test_open_edit_writes_first_cell_in_empty_sheet(self_closing: bool, prefixed: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.set_column_width("A", 20)
+    report.freeze_panes(1, 1)
+    other = source.add_worksheet("Other")
+    other.write("A1", number=7, style=ruxcel.Style(number_format="0.000"))
+    other.write("B2", link="https://example.com")
+    namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    name = "m:sheetData" if prefixed else "sheetData"
+    declaration = f' xmlns:m="{namespace}"' if prefixed else ""
+    ending = "/>" if self_closing else f"></{name}>"
+    sheet_data = f"<{name}{declaration}{ending}"
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace("<sheetData/>", sheet_data)
+    )
+    with ZipFile(BytesIO(data)) as archive:
+        xml_data = archive.read("xl/worksheets/sheet1.xml")
+        original = ElementTree.fromstring(xml_data)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = edited.worksheet("Report")
+
+    # Act
+    unchanged = edited.to_bytes()
+    sheet.write("A1", number=42, style=ruxcel.Style(number_format="0.0000"))
+    immediate = _number_and_format(sheet.cell("A1"))
+    first = edited.to_bytes()
+    edited.commit()
+    second = edited.to_bytes()
+
+    # Assert
+    assert sheet_data.encode() in xml_data
+    assert immediate == (42, "0.0000")
+    for output, written in ((unchanged, False), (first, True), (second, True)):
+        assert_package_relationships(output)
+        book = ruxcel.Workbook.open_read_bytes(output)
+        assert _number_and_format(book.worksheet("Other").cell("A1")) == (7, "0.000")
+        assert book.worksheet("Other").cell("B2").link.url == "https://example.com"
+        with ZipFile(BytesIO(output)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        for path in ("{*}cols/{*}col", "{*}sheetViews/{*}sheetView/{*}pane"):
+            (before,) = original.findall(path)
+            (after,) = xml.findall(path)
+            assert after.attrib == before.attrib
+        (rows,) = xml.findall(f"{{{namespace}}}sheetData")
+        cell = book.worksheet("Report").cell("A1")
+        if written:
+            assert _number_and_format(cell) == (42, "0.0000")
+            (row,) = rows
+            (entry,) = row
+            assert (row.tag, row.attrib["r"]) == (f"{{{namespace}}}row", "1")
+            assert (entry.tag, entry.attrib["r"]) == (f"{{{namespace}}}c", "A1")
+            assert entry.findtext(f"{{{namespace}}}v") == "42"
+        else:
+            assert cell.type is ruxcel.CellType.EMPTY
+            assert len(rows) == 0
 
 
 def test_open_edit_adds_missing_cells_for_all_value_types() -> None:
