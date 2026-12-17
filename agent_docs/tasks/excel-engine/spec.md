@@ -295,6 +295,12 @@ Table создаётся через `write_dataframe(..., table=...)`,
 пустой mapping даёт ValueError. Изменение Table выполняется только через
 `apply_spec`; отдельного `convert_to_range` нет.
 
+Формат Table без строк данных пока требует решения владельца
+([Q3](../bug-fixes/issues/53-table-without-body.md#q3-excel-table-без-строк-данных)).
+Нужно согласовать создание и сужение диапазона до одного заголовка,
+в том числе с totals. Это не меняет согласованное правило записи
+заголовков пустого DataFrame с колонками без Table.
+
 `column_formats` — mapping имени header в непустую Excel format string.
 `totals` принимает только `sum`, `average`, `count`, `min` и `max`; labels и
 custom formulas в v1 не поддерживаются. `style` может быть только встроенным
