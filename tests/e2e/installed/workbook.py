@@ -374,6 +374,136 @@ def test_worksheet_writes_dates_and_datetimes() -> None:
     assert reopened.worksheet("Report").cell("A2").datetime == moment.replace(tzinfo=None)
 
 
+@pytest.mark.parametrize("date_1904", [False, True], ids=["1900", "1904"])
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        None,
+        lambda xml: xml.replace("<numFmt ", "<numFmt\n"),
+        lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
+        lambda xml: xml.replace("yyyy-mm-dd", "&#121;&#121;&#121;&#121;-mm-&#100;&#100;")
+        .replace("hh:mm:ss", "&#104;&#104;:mm:&#115;&#115;"),
+    ],
+    ids=["original", "newline", "prefixed", "character-references"],
+)
+def test_midnight_formats_round_trip(
+    date_1904: bool, rewrite: Callable[[str], str] | None
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    day = date(1904, 1, 2)
+    midnight = datetime.combine(day, time())
+    sheet.write("A1", date=day)
+    sheet.write("B1", datetime=midnight)
+    source = workbook.to_bytes()
+    if date_1904:
+        source = _with_date_1904(source)
+    if rewrite is not None:
+        source = _replace_zip_part(source, "xl/styles.xml", rewrite)
+    serial = "1" if date_1904 else "1463"
+
+    # Act
+    edited = ruxcel.Workbook.open_edit_bytes(source)
+    saved = edited.to_bytes()
+    opened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    with ruxcel.scan_batches(
+        saved, sheet="Report", config=ruxcel.BatchConfig(end_column="B")
+    ) as batches:
+        streamed = next(batches).rows[0]
+
+    # Assert
+    assert_package_relationships(saved)
+    cells = _xml_values_formats_and_bold(saved)
+    assert cells["A1"][:2] == (serial, "yyyy-mm-dd")
+    assert cells["B1"][:2] == (serial, "yyyy-mm-dd hh:mm:ss")
+    for current in (sheet, edited.worksheet("Report"), opened):
+        assert current.cell("A1").type is ruxcel.CellType.DATE
+        assert current.cell("A1").date == day
+        assert current.cell("B1").type is ruxcel.CellType.DATETIME
+        assert current.cell("B1").datetime == midnight
+    assert streamed[0].type is ruxcel.CellType.DATE
+    assert streamed[0].date == day
+    assert streamed[1].type is ruxcel.CellType.DATETIME
+    assert streamed[1].datetime == midnight
+
+
+@pytest.mark.parametrize(
+    ("serial", "code"),
+    [
+        (60, "yyyy-mm-dd hh:mm:ss"),
+        (2958466, "yyyy-mm-dd hh:mm:ss"),
+        (1, "hh:mm:ss"),
+        (1.5, "[h]:mm"),
+        (42, '0.00 "days"'),
+        (42, r"0\d"),
+        (42, "[Red]0"),
+    ],
+)
+def test_number_formats_keep_raw_serial(serial: float, code: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", number=serial, style=ruxcel.Style(number_format=code))
+
+    # Act
+    edited = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    saved = edited.to_bytes()
+    opened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    with ruxcel.scan_batches(
+        saved, sheet="Report", config=ruxcel.BatchConfig(end_column="A")
+    ) as batches:
+        streamed = next(batches).rows[0][0]
+
+    # Assert
+    assert_package_relationships(saved)
+    assert _xml_values_formats_and_bold(saved)["A1"][:2] == (str(serial), code)
+    for cell in (edited.worksheet("Report").cell("A1"), opened.cell("A1"), streamed):
+        assert cell.type is ruxcel.CellType.NUMBER
+        assert cell.number == serial
+    assert opened.cell("A1").style.number_format == code
+
+
+@pytest.mark.parametrize(
+    ("format_id", "expected"),
+    [
+        (14, ruxcel.CellType.DATE),
+        (15, ruxcel.CellType.DATE),
+        (16, ruxcel.CellType.DATE),
+        (17, ruxcel.CellType.DATE),
+        (22, ruxcel.CellType.DATETIME),
+        (20, ruxcel.CellType.NUMBER),
+        (46, ruxcel.CellType.NUMBER),
+    ],
+)
+def test_builtin_serial_formats(format_id: int, expected: ruxcel.CellType) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", number=45658, style=ruxcel.Style(number_format="yyyy-mm-dd"))
+    sheet.write("B1", number=45658, style=ruxcel.Style(number_format='yyyy-mm-dd "days"'))
+    data = workbook.to_bytes()
+    style_id = _xml_style_ids(data)["A1"]
+
+    def use_builtin(xml: str) -> str:
+        styles = ElementTree.fromstring(xml)
+        styles.findall("{*}cellXfs/{*}xf")[style_id].set("numFmtId", str(format_id))
+        return ElementTree.tostring(styles, encoding="unicode")
+
+    source = _replace_zip_part(data, "xl/styles.xml", use_builtin)
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(source).worksheet("Report")
+    with ruxcel.scan_batches(
+        source, sheet="Report", config=ruxcel.BatchConfig(end_column="B")
+    ) as batches:
+        streamed = next(batches).rows[0]
+
+    # Assert
+    assert opened.cell("A1").type is streamed[0].type is expected
+    assert opened.cell("B1").date == streamed[1].date == date(2025, 1, 1)
+
+
 def test_reader_rounds_datetime_microseconds_across_day_boundary() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -382,7 +512,7 @@ def test_reader_rounds_datetime_microseconds_across_day_boundary() -> None:
     before_midnight = datetime(1900, 1, 1, 23, 59, 59, 999999, tzinfo=UTC).replace(
         tzinfo=None
     )
-    next_day = source_moment.date()
+    next_midnight = source_moment.replace(tzinfo=None)
     for address in ("A1", "A2", "A3", "A4"):
         worksheet.write(address, datetime=source_moment)
     day_microseconds = 86_400_000_000.0
@@ -398,12 +528,16 @@ def test_reader_rounds_datetime_microseconds_across_day_boundary() -> None:
         .replace("<v>2</v>", "<v>60</v>", 1),
     )
     reopened = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    with ruxcel.scan_batches(
+        data, sheet="Report", config=ruxcel.BatchConfig(end_column="A")
+    ) as batches:
+        rows = next(batches).rows
 
     # Assert
-    assert reopened.cell("A1").datetime == before_midnight
-    assert reopened.cell("A2").date == next_day
-    assert reopened.cell("A3").date == next_day
-    assert reopened.cell("A4").number == 60
+    assert reopened.cell("A1").datetime == rows[0][0].datetime == before_midnight
+    assert reopened.cell("A2").datetime == rows[1][0].datetime == next_midnight
+    assert reopened.cell("A3").datetime == rows[2][0].datetime == next_midnight
+    assert reopened.cell("A4").number == rows[3][0].number == 60
 
 
 def test_out_of_range_date_serial_is_number() -> None:

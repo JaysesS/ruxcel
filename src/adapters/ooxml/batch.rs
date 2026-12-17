@@ -411,7 +411,7 @@ fn xml_batch_cell(
     cell: XmlCell,
     sheet: &str,
     shared_strings: &[String],
-    date_styles: &HashMap<usize, bool>,
+    date_styles: &[Option<DateFormat>],
     date_1904: bool,
 ) -> Result<(usize, BatchCellData), String> {
     let kind = cell.kind.as_deref().unwrap_or_default();
@@ -501,38 +501,24 @@ fn xml_batch_cell(
             let number = value
                 .parse::<f64>()
                 .map_err(|_| "scan_batches: invalid numeric cell")?;
-            if let Some(is_datetime) = cell
+            let format = cell
                 .style
-                .and_then(|style| date_styles.get(&style))
+                .and_then(|style| date_styles.get(style))
                 .copied()
-            {
-                let datetime = serial_to_datetime(number, date_1904);
-                if let Some(datetime) = datetime {
-                    BatchCellData {
-                        value,
-                        number: None,
-                        boolean: None,
-                        date: (!is_datetime).then(|| datetime.date.clone()),
-                        datetime: is_datetime.then_some(datetime),
-                        formula: None,
-                        cached_value: None,
-                        link: None,
-                        error: None,
-                        kind: if is_datetime { "DATETIME" } else { "DATE" },
-                    }
-                } else {
-                    BatchCellData {
-                        value,
-                        number: Some(number),
-                        boolean: None,
-                        date: None,
-                        datetime: None,
-                        formula: None,
-                        cached_value: None,
-                        link: None,
-                        error: None,
-                        kind: "NUMBER",
-                    }
+                .flatten();
+            if let Some((format, datetime)) = formatted_datetime(number, date_1904, format) {
+                let is_datetime = matches!(format, DateFormat::DateTime);
+                BatchCellData {
+                    value,
+                    number: None,
+                    boolean: None,
+                    date: (!is_datetime).then(|| datetime.date.clone()),
+                    datetime: is_datetime.then_some(datetime),
+                    formula: None,
+                    cached_value: None,
+                    link: None,
+                    error: None,
+                    kind: if is_datetime { "DATETIME" } else { "DATE" },
                 }
             } else {
                 BatchCellData {
@@ -652,56 +638,23 @@ fn read_links_part<R: Read + std::io::Seek>(
 
 fn read_date_styles<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
-) -> Result<HashMap<usize, bool>, String> {
+) -> Result<Vec<Option<DateFormat>>, String> {
     let xml = match zip_text(archive, "xl/styles.xml") {
         Ok(xml) => xml,
-        Err(_) => return Ok(HashMap::new()),
+        Err(_) => return Ok(Vec::new()),
     };
-    let mut formats = HashMap::new();
-    for tag in xml.split("<numFmt ").skip(1) {
-        let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
-        if let (Some(id), Some(code)) = (
-            xml_attribute(tag, "numFmtId"),
-            xml_attribute(tag, "formatCode"),
-        ) {
-            formats.insert(id, code);
+    let formats = read_number_formats(&xml)?;
+    let mut reader = NsReader::from_str(&xml);
+    reader.config_mut().expand_empty_elements = true;
+    for section in [b"styleSheet".as_slice(), b"cellXfs"] {
+        let (_, event) = next_spreadsheet_tag(&mut reader, |name| name == section)?;
+        if !matches!(event, Event::Start(_)) {
+            return Ok(Vec::new());
         }
     }
-    let Some((_, xfs)) = xml.split_once("<cellXfs") else {
-        return Ok(HashMap::new());
-    };
-    let xfs = xfs
-        .split_once("</cellXfs>")
-        .map(|(xfs, _)| xfs)
-        .unwrap_or(xfs);
-    Ok(xfs
-        .split("<xf")
-        .skip(1)
-        .enumerate()
-        .filter_map(|(index, tag)| {
-            let tag = tag.split_once('>').map(|(tag, _)| tag).unwrap_or(tag);
-            let id = xml_attribute(tag, "numFmtId")?;
-            let builtin = id
-                .parse::<u32>()
-                .is_ok_and(|id| (14..=22).contains(&id) || (45..=47).contains(&id));
-            let custom = formats.get(&id).is_some_and(|code| is_date_format(code));
-            let is_datetime = id
-                .parse::<u32>()
-                .is_ok_and(|id| (18..=22).contains(&id) || (45..=47).contains(&id))
-                || formats.get(&id).is_some_and(|code| is_time_format(code));
-            (builtin || custom).then_some((index, is_datetime))
-        })
-        .collect())
-}
-
-fn is_date_format(format: &str) -> bool {
-    let format = format.to_ascii_lowercase();
-    format.contains('y') || format.contains('d') || format.contains('h') || format.contains('s')
-}
-
-fn is_time_format(format: &str) -> bool {
-    let format = format.to_ascii_lowercase();
-    format.contains('h') || format.contains('s') || format.contains(':')
+    read_style_records(&mut reader, b"xf", |item| {
+        date_format(item.number_format(&formats))
+    })
 }
 
 #[cfg(test)]

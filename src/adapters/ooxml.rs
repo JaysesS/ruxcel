@@ -2184,6 +2184,18 @@ impl<'a> StyleElement<'a> {
     fn index(&self, name: &[u8]) -> Option<usize> {
         self.attr(name)?.trim().parse().ok()
     }
+
+    fn number_format<'f>(&self, formats: &'f HashMap<u32, String>) -> &'f str {
+        self.attr(b"numFmtId")
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .and_then(|id| {
+                formats
+                    .get(&id)
+                    .map(String::as_str)
+                    .or_else(|| builtin_number_format(id))
+            })
+            .unwrap_or("General")
+    }
 }
 
 fn read_style_records<T>(
@@ -2301,16 +2313,7 @@ fn read_style_definitions(
                         protection: item.child(b"protection").map(StyleElement::attributes),
                     });
                     StyleData {
-                        number_format: item
-                            .attr(b"numFmtId")
-                            .and_then(|value| value.trim().parse::<u32>().ok())
-                            .and_then(|id| {
-                                number_formats
-                                    .get(&id)
-                                    .cloned()
-                                    .or_else(|| builtin_number_format(id))
-                            })
-                            .unwrap_or_else(|| "General".to_owned()),
+                        number_format: item.number_format(&number_formats).to_owned(),
                         source: Some(SourceStyle {
                             id,
                             ..Default::default()
@@ -2344,16 +2347,20 @@ fn read_style_definitions(
     }
 }
 
-fn builtin_number_format(id: u32) -> Option<String> {
+fn builtin_number_format(id: u32) -> Option<&'static str> {
     match id {
-        0 => Some("General".to_owned()),
-        1 => Some("0".to_owned()),
-        2 => Some("0.00".to_owned()),
-        3 => Some("#,##0".to_owned()),
-        4 => Some("#,##0.00".to_owned()),
-        9 => Some("0%".to_owned()),
-        10 => Some("0.00%".to_owned()),
-        14 => Some("m/d/yy".to_owned()),
+        0 => Some("General"),
+        1 => Some("0"),
+        2 => Some("0.00"),
+        3 => Some("#,##0"),
+        4 => Some("#,##0.00"),
+        9 => Some("0%"),
+        10 => Some("0.00%"),
+        14 => Some("m/d/yy"),
+        15 => Some("d-mmm-yy"),
+        16 => Some("d-mmm"),
+        17 => Some("mmm-yy"),
+        22 => Some("m/d/yy h:mm"),
         _ => None,
     }
 }
@@ -3569,31 +3576,63 @@ fn calamine_package(
     Ok(output.finish()?.into_inner())
 }
 
-fn calamine_cell_value(cell: &DataRef<'_>, date_1904: bool) -> Option<CellValue> {
-    match cell {
-        DataRef::String(value) => Some(CellValue::Text(decode_xstring(value))),
-        DataRef::SharedString(value) => Some(CellValue::Text(decode_xstring(value))),
-        DataRef::Int(value) => Some(CellValue::Number(*value as f64)),
-        DataRef::Float(value) => Some(CellValue::Number(*value)),
-        DataRef::Bool(value) => Some(CellValue::Boolean(*value)),
-        DataRef::Error(value) => excel_error_from_code(&value.to_string()).map(CellValue::Error),
-        DataRef::DateTime(value) => {
-            let serial = value.as_f64();
-            match serial_to_datetime(serial, date_1904) {
-                Some(datetime)
-                    if datetime.hour == 0
-                        && datetime.minute == 0
-                        && datetime.second == 0
-                        && datetime.microsecond == 0 =>
-                {
-                    Some(CellValue::Date(datetime.date))
-                }
-                Some(datetime) => Some(CellValue::DateTime(datetime)),
-                None => Some(CellValue::Number(serial)),
+#[derive(Clone, Copy)]
+enum DateFormat {
+    Date,
+    DateTime,
+}
+
+fn date_format(code: &str) -> Option<DateFormat> {
+    let mut has_date = false;
+    let mut has_time = false;
+    let mut chars = code.chars();
+    while let Some(token) = chars.next() {
+        match token {
+            '"' | '[' => {
+                let end = if token == '"' { '"' } else { ']' };
+                chars.find(|&ch| ch == end);
             }
+            '\\' | '_' | '*' => {
+                chars.next();
+            }
+            ';' => break,
+            'y' | 'Y' | 'd' | 'D' => has_date = true,
+            'h' | 'H' | 's' | 'S' => has_time = true,
+            _ => {}
         }
-        DataRef::Empty | DataRef::DateTimeIso(_) | DataRef::DurationIso(_) => None,
     }
+    has_date.then_some(if has_time {
+        DateFormat::DateTime
+    } else {
+        DateFormat::Date
+    })
+}
+
+fn calamine_cell_value(
+    cell: &DataRef<'_>,
+    date_1904: bool,
+    style: Option<&StyleData>,
+) -> Option<CellValue> {
+    // Calamine can expose the same serial as a float or a datetime depending
+    // on how the number format was encoded in styles.xml.
+    let serial = match cell {
+        DataRef::Int(value) => *value as f64,
+        DataRef::Float(value) => *value,
+        DataRef::DateTime(value) => value.as_f64(),
+        DataRef::String(value) => return Some(CellValue::Text(decode_xstring(value))),
+        DataRef::SharedString(value) => return Some(CellValue::Text(decode_xstring(value))),
+        DataRef::Bool(value) => return Some(CellValue::Boolean(*value)),
+        DataRef::Error(value) => {
+            return excel_error_from_code(&value.to_string()).map(CellValue::Error)
+        }
+        DataRef::Empty | DataRef::DateTimeIso(_) | DataRef::DurationIso(_) => return None,
+    };
+    let format = style.and_then(|style| date_format(&style.number_format));
+    Some(match formatted_datetime(serial, date_1904, format) {
+        Some((DateFormat::Date, datetime)) => CellValue::Date(datetime.date),
+        Some((DateFormat::DateTime, datetime)) => CellValue::DateTime(datetime),
+        None => CellValue::Number(serial),
+    })
 }
 
 fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> {
@@ -3646,9 +3685,11 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         let has_sheet_data = match workbook.worksheet_cells_reader(name) {
             Ok(mut cells) => {
                 while let Some(cell) = cells.next_cell().map_err(|error| error.to_string())? {
-                    if let Some(value) = calamine_cell_value(cell.get_value(), date_1904) {
-                        let (row, column) = cell.get_position();
-                        values.insert((worksheet, row as usize, column as usize), value);
+                    let (row, column) = cell.get_position();
+                    let position = (worksheet, row as usize, column as usize);
+                    let style = source_styles.get(&position);
+                    if let Some(value) = calamine_cell_value(cell.get_value(), date_1904, style) {
+                        values.insert(position, value);
                     }
                 }
                 true
@@ -3787,6 +3828,14 @@ fn read_direct_styles(
         })
         .collect();
     Ok((values, ids, source_xfs))
+}
+
+fn formatted_datetime(
+    serial: f64,
+    date_1904: bool,
+    format: Option<DateFormat>,
+) -> Option<(DateFormat, DateTimeValue)> {
+    Some((format?, serial_to_datetime(serial, date_1904)?))
 }
 
 fn serial_to_datetime(serial: f64, date_1904: bool) -> Option<DateTimeValue> {

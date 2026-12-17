@@ -1,7 +1,7 @@
 # 43. Сохранить тип DATETIME для полуночи с форматом даты и времени
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -14,8 +14,8 @@ Blocked by: none
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить обычное чтение и streaming для date и datetime в полночь, эпохи 1900 и 1904.
-- [ ] Сохранить правила для serial 60, time-only, duration и числа вне диапазона, проверить round-trip.
+- [x] Проверить обычное чтение и streaming для date и datetime в полночь, эпохи 1900 и 1904.
+- [x] Сохранить правила для serial 60, time-only, duration и числа вне диапазона, проверить round-trip.
 
 ## Контекст
 
@@ -24,3 +24,28 @@ Blocked by: none
 ## Comments
 
 При ревью [40](40-full-style-serialization.md) на `6cb74cc` подтверждено и для streaming. В книге с `datetime(2025, 1, 1)` в A1 потоковый reader возвращает DATETIME. В `xl/styles.xml` достаточно заменить пробел после `<numFmt` переводом строки или выполнить `ElementTree.tostring(ElementTree.fromstring(xml),encoding='unicode')`, чтобы поток вернул NUMBER. Проверить обе формы XML для DATE и DATETIME. Использовать разбор numFmt и xf из задач 40 и 61, где возможно.
+
+## Answer
+
+На `4231c42` обычный reader выбирал DATE по нулевому времени после округления.
+Потоковый reader искал теги стилей строковыми операциями и терял форматы
+при переводе строки или XML-префиксах. Оба reader теперь используют общий
+разбор numFmt и xf и определяют DATE и DATETIME по коду формата. Для
+числовых XML-ссылок на символы кода учтено, что Calamine может вернуть число.
+
+Проверены обе эпохи, перенос суток с округлением до микросекунд, встроенные
+форматы, литералы и экранирование. Serial 60 системы 1900, время без даты,
+длительности и значения вне диапазона остаются NUMBER. После сохранения
+открытой книги отдельно сверены serial, formatCode и связи пакета в ZIP/XML.
+
+После `bash target/ruxcel-rebuild.sh` на CPython 3.14 прошли 43 проверки:
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'midnight_formats or rounds_datetime or builtin_serial_formats or keep_raw_serial or date_1904 or date_systems or out_of_range_date_serial or writes_dates_and_datetimes or semantic_format or defaults_format_semantic or direct_number_formats or style_number_format_ids or empty_number_formats'
+```
+
+Прошли Rust-тест `reads_style_parts_without_python`, cargo fmt для корня
+и adapters, корневой Clippy с `-D warnings`, Ruff и mypy для scripts.
+Дополнительный Clippy с `-D warnings` отдельно для adapters сообщает о трёх
+исходных предупреждениях в Table и Pivot (строки 2561, 2899 и 2955
+в `src/adapters/ooxml.rs` на `4231c42`).
