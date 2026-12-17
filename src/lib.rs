@@ -1324,7 +1324,7 @@ impl ExcelTable {
                 );
             }
         }
-        write_table_totals(&mut state, &updated);
+        write_table_totals(&mut state, &updated, Some(&current));
         let mut metadata = state
             .ooxml
             .tables
@@ -2973,7 +2973,7 @@ impl Worksheet {
 
     fn attach_table(&self, state: &mut WorkbookSession, table: TableData) -> ExcelTable {
         let handle = self.table_handle(&table);
-        write_table_totals(state, &table);
+        write_table_totals(state, &table, None);
         state.tables.push(table);
         handle
     }
@@ -4419,13 +4419,20 @@ fn remove_obsolete_totals(state: &mut WorkbookSession, current: &TableData, upda
     }
 }
 
-fn write_table_totals(state: &mut WorkbookSession, table: &TableData) {
+fn write_table_totals(
+    state: &mut WorkbookSession,
+    table: &TableData,
+    previous: Option<&TableData>,
+) {
     for (column, formula) in domain::formulas::table_subtotals(table) {
         let position = (table.sheet, table.last_row, column);
-        if !matches!(state.values.get(&position), Some(CellValue::Formula(value)) if value == &formula)
+        // The source may use A1 or a qualified structured reference for the same total.
+        if previous.is_some_and(|old| table.keeps_total(old, column))
+            && matches!(state.values.get(&position), Some(CellValue::Formula(_)))
         {
-            write_cell_value(state, position, CellValue::Formula(formula));
+            continue;
         }
+        write_cell_value(state, position, CellValue::Formula(formula));
     }
 }
 

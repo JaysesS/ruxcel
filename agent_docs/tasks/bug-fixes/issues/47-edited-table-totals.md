@@ -69,3 +69,18 @@ reader терял Table или функцию итогов. Патчер дуб�
 - Та же команда с `-k 'table or sort or pivot or formula_cache'` — 268 passed.
 - `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline writes_and_updates_table_xml` — 1 passed. Прошли `cargo fmt -- --check`, `rustfmt --check` изменённых файлов, `cargo clippy --locked --offline --all-targets -- -D warnings`, `ruff-check` и `mypy scripts/*.py`.
 - Дополнительно через Python API проверена сохранность `id`, `dataDxfId` и `calculatedColumnFormula` при удалении итогов в обоих пространствах имён SpreadsheetML.
+
+### Доработка после ревью 8db6d55 — исходные Formula и cache
+
+На `18c0705` смена только стиля или функции соседнего столбца заменяла
+`SUBTOTAL(109,Sales[Amount])` и `SUBTOTAL(109,A2:A2)` на
+`SUBTOTAL(109,[Amount])` и удаляла исходный cache.
+
+Теперь при прежних имени и диапазоне Table, заголовке и функции данного
+столбца `apply_spec` сохраняет его исходную Formula и cache. Если Formula
+отсутствует или параметры итога изменились, создаётся Formula без cache.
+
+Проверки на пересобранном wheel CPython 3.14
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'apply_spec_preserves_unchanged_table_totals or apply_spec_regenerates_missing_table_total'` — 7 passed. Проверены обе формы ссылки, смена стиля, заголовка или функции второго столбца, восстановление отсутствующей Formula, повторная запись и ZIP/XML.
+- Та же команда с `-k 'table or sort or pivot or formula_cache'` — 275 passed, включая проверку занятости строки итогов. Прошли `cargo fmt -- --check`, `rustfmt --check`, `cargo clippy --locked --offline --all-targets -- -D warnings`, `ruff-check` и `mypy scripts/*.py`.

@@ -112,6 +112,20 @@ impl TableData {
         self.totals.as_ref()?.get(header).map(String::as_str)
     }
 
+    pub fn keeps_total(&self, previous: &Self, column: usize) -> bool {
+        let Some(function) = self.total_at(self.last_row, column) else {
+            return false;
+        };
+        let offset = column - self.first_column;
+        self.name == previous.name
+            && self.first_row == previous.first_row
+            && self.first_column == previous.first_column
+            && self.last_row == previous.last_row
+            && self.last_column == previous.last_column
+            && self.headers.get(offset) == previous.headers.get(offset)
+            && previous.total_at(self.last_row, column) == Some(function)
+    }
+
     pub fn validate_headers(&self) -> Result<(), DomainError> {
         if self.headers.len() != self.last_column - self.first_column + 1 {
             return Err(DomainError::new("headers length must match range width"));

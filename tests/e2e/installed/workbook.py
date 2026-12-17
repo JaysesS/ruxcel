@@ -4612,6 +4612,105 @@ def test_excel_table_apply_spec_removes_style_and_totals() -> None:
     assert worksheet.find(".//{*}c[@r='B4']") is None
 
 
+@pytest.mark.parametrize("reference", ["Sales[Amount]", "A2:A2"], ids=["structured", "range"])
+@pytest.mark.parametrize(
+    ("change", "expected_qty", "expected_cache"),
+    [
+        ("style", "SUBTOTAL(109,[Qty])", 5),
+        ("function", "SUBTOTAL(103,[Qty])", None),
+        ("header", "SUBTOTAL(109,[Units])", None),
+    ],
+)
+def test_apply_spec_preserves_unchanged_table_totals(
+    reference: str, change: str, expected_qty: str, expected_cache: int | None
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write_matrix(
+        "A1",
+        [[3, 5]],
+        table=ruxcel.TableSpec(
+            name="Sales", headers=["Amount", "Qty"], totals={"Amount": "sum", "Qty": "sum"}
+        ),
+    )
+    expression = f"SUBTOTAL(109,{reference})"
+
+    def cached_totals(xml: str) -> str:
+        return xml.replace("SUBTOTAL(109,[Amount])</f>", f"{expression}</f><v>3</v>").replace(
+            "SUBTOTAL(109,[Qty])</f>", "SUBTOTAL(109,[Qty])</f><v>5</v>"
+        )
+
+    data = _replace_sheet_xml(source.to_bytes(), cached_totals)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Sales")
+    spec = table.spec
+    if change == "style":
+        spec.style = "TableStyleDark2"
+    elif change == "function":
+        spec.totals = {"Amount": "sum", "Qty": "count"}
+    else:
+        spec.headers = ["Amount", "Units"]
+        spec.totals = {"Amount": "sum", "Units": "sum"}
+
+    # Act
+    table.apply_spec(spec)
+    pending = sheet.cell("A3").formula
+    workbook.commit()
+    saved = workbook.to_bytes()
+    repeated = workbook.to_bytes()
+
+    # Assert
+    assert pending.expression == f"={expression}"
+    assert pending.cached_value == 3
+    for package in saved, repeated:
+        xml = ElementTree.fromstring(_table_parts(package)["xl/worksheets/sheet1.xml"])
+        assert xml.findtext(".//{*}c[@r='A3']/{*}f") == expression
+        assert xml.findtext(".//{*}c[@r='A3']/{*}v") == "3"
+        assert xml.findtext(".//{*}c[@r='B3']/{*}f") == expected_qty
+        expected_value = None if expected_cache is None else str(expected_cache)
+        assert xml.findtext(".//{*}c[@r='B3']/{*}v") == expected_value
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    for current in sheet, restored:
+        assert current.table("Sales").spec.style == spec.style
+        assert current.table("Sales").spec.totals == spec.totals
+        assert current.cell("A3").formula.expression == f"={expression}"
+        assert current.cell("A3").formula.cached_value == 3
+        assert current.cell("B3").formula.expression == f"={expected_qty}"
+        assert current.cell("B3").formula.cached_value == expected_cache
+
+
+def test_apply_spec_regenerates_missing_table_total() -> None:
+    # Arrange
+    source = _replace_sheet_xml(
+        _stock_with_totals(False).to_bytes(),
+        lambda xml: xml.replace("<f>SUBTOTAL(109,[Value])</f>", ""),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(source)
+    report = workbook.worksheet("Report")
+    before = report.cell("B3").type
+    table = report.table("Stock")
+    spec = table.spec
+    spec.style = "TableStyleDark2"
+
+    # Act
+    table.apply_spec(spec)
+    pending = report.cell("B3").formula
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert before is ruxcel.CellType.EMPTY
+    assert pending.expression == "=SUBTOTAL(109,[Value])"
+    assert not pending.has_cached_value
+    xml = ElementTree.fromstring(_table_parts(saved)["xl/worksheets/sheet1.xml"])
+    assert xml.findtext(".//{*}c[@r='B3']/{*}f") == "SUBTOTAL(109,[Value])"
+    assert xml.find(".//{*}c[@r='B3']/{*}v") is None
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.cell("B3").formula.expression == "=SUBTOTAL(109,[Value])"
+    assert not restored.cell("B3").formula.has_cached_value
+
+
 def test_open_edit_apply_spec_removes_and_restores_table_totals() -> None:
     # Arrange
     source = _stock_with_totals(False)
