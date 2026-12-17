@@ -93,6 +93,7 @@ A1-адреса, функции и структурированные ссылк
 Подстановка пропущенных scalar в Template проверяется в [68](issues/68-template-missing-values.md).
 Проверка числовых scalar и контекста ошибки описана в [69](issues/69-scalar-numeric-errors.md).
 Запись внутренних ссылок в новую книгу проверяется в [70](issues/70-internal-link-writer.md).
+Чтение CDATA в выражениях и значениях ячеек проверяется в [71](issues/71-worksheet-cdata-values.md).
 Исследование [57](issues/57-range-style-materialization.md) разделяет
 промежуточное состояние Style и размер итогового XLSX. Поведение при
 выходе за границы классического ZIP требует [решения владельца](issues/57-range-style-materialization.md#q4-поведение-при-выходе-xlsx-за-границы-классического-zip).

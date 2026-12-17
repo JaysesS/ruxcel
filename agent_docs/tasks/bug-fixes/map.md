@@ -100,6 +100,10 @@
 
 - [70. Сохранять внутренние Link при создании Workbook](issues/70-internal-link-writer.md) — ready-for-agent.
 
+## Чтение XML листа
+
+- [71. Читать CDATA в выражениях Formula и значениях ячеек](issues/71-worksheet-cdata-values.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
