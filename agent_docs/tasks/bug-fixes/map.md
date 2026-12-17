@@ -14,7 +14,7 @@
 проверки. Результат и регрессия нужны до [приёмки кода](../excel-engine/issues/50-code-acceptance.md).
 
 - [27. После удаления Excel Table ссылка может указывать на соседнюю таблицу](issues/27-stable-excel-table-handles.md) — ready-for-agent.
-- [28. Чтение меняет результат пересекающихся fill и Style](issues/28-overlapping-block-read-order.md) — ready-for-agent.
+- [28. Чтение меняет результат пересекающихся fill и Style](issues/28-overlapping-block-read-order.md) — resolved. Порядок записей и наследование Style проверены до и после сохранения (`2d2ba16`).
 - [29. Template.compile теряет отложенные batch-записи и стили](issues/29-template-pending-writes.md) — ready-for-agent.
 - [30. insert_rows меняет имена столбцов и отвергает внутренние ссылки](issues/30-insert-row-reference-tokens.md) — ready-for-agent.
 - [31. Сохранить межлистовые ссылки после вставки в открытой книге](issues/31-open-edit-insert-dependent-sheets.md) — ready-for-agent.

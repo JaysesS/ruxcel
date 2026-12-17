@@ -1,7 +1,7 @@
 # 28. Чтение меняет результат пересекающихся fill и Style
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
