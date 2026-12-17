@@ -14,7 +14,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader as XmlReader};
 use rust_xlsxwriter::{
-    Format, Formula, Table, TableColumn, TableFunction, Url, Workbook as XlsxWorkbook, XlsxError,
+    Format, Formula, Table, TableColumn, Url, Workbook as XlsxWorkbook, XlsxError,
 };
 use ruxcel_application::workbook_service::{
     ApplicationError, BatchReader, BatchScanConfig, OpenedWorkbook, WorkbookCodec,
@@ -438,10 +438,21 @@ pub fn normalize_color(value: &str) -> Result<String, String> {
 }
 
 pub fn cell_range_reference(table: &TableData) -> String {
+    table_reference_through(table, table.last_row)
+}
+
+fn table_filter_reference(table: &TableData) -> String {
+    let last = table
+        .last_row
+        .saturating_sub(usize::from(table.totals.is_some()));
+    table_reference_through(table, last)
+}
+
+fn table_reference_through(table: &TableData, last_row: usize) -> String {
     format!(
         "{}:{}",
         cell_reference(table.first_row, table.first_column),
-        cell_reference(table.last_row, table.last_column)
+        cell_reference(last_row, table.last_column)
     )
 }
 
@@ -466,9 +477,10 @@ pub fn table_xml(table: &TableData, id: usize) -> String {
 
 pub(crate) fn table_xml_in_namespace(table: &TableData, id: usize, main_ns: &str) -> String {
     let reference = cell_range_reference(table);
+    let filter = table_filter_reference(table);
     let columns = table_columns_xml(table);
     let totals = if table.totals.is_some() {
-        " totalsRowShown=\"1\""
+        " totalsRowShown=\"1\" totalsRowCount=\"1\""
     } else {
         ""
     };
@@ -479,7 +491,7 @@ pub(crate) fn table_xml_in_namespace(table: &TableData, id: usize, main_ns: &str
         )
     });
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><table xmlns=\"{main_ns}\" id=\"{id}\" name=\"{}\" displayName=\"{}\" ref=\"{reference}\"{totals}><autoFilter ref=\"{reference}\"/>{columns}{style}</table>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><table xmlns=\"{main_ns}\" id=\"{id}\" name=\"{}\" displayName=\"{}\" ref=\"{reference}\"{totals}><autoFilter ref=\"{filter}\"/>{columns}{style}</table>",
         xml_escape_attribute(&table.name),
         xml_escape_attribute(&table.name),
     )
@@ -524,27 +536,26 @@ fn table_tag_bounds(xml: &str) -> Result<(usize, usize), String> {
 pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String> {
     let (start, end) = table_tag_bounds(xml)?;
     let reference = cell_range_reference(table);
+    let filter = table_filter_reference(table);
     let mut tag =
         replace_xml_attribute(&xml[start..end], "name", &xml_escape_attribute(&table.name));
     tag = replace_xml_attribute(&tag, "displayName", &xml_escape_attribute(&table.name));
     tag = replace_xml_attribute(&tag, "ref", &reference);
-    tag = replace_xml_attribute(
-        &tag,
-        "totalsRowShown",
-        if table.totals.is_some() { "1" } else { "0" },
-    );
+    let totals = if table.totals.is_some() { "1" } else { "0" };
+    tag = replace_xml_attribute(&tag, "totalsRowShown", totals);
+    tag = replace_xml_attribute(&tag, "totalsRowCount", totals);
     xml.replace_range(start..end, &tag);
     if let Some(auto_filter) = xml.find("<autoFilter ") {
         let end = xml[auto_filter..]
             .find('>')
             .map(|end| auto_filter + end + 1)
             .ok_or_else(|| "invalid table auto filter".to_owned())?;
-        let tag = replace_xml_attribute(&xml[auto_filter..end], "ref", &reference);
+        let tag = replace_xml_attribute(&xml[auto_filter..end], "ref", &filter);
         xml.replace_range(auto_filter..end, &tag);
     } else {
         xml.insert_str(
             start + tag.len(),
-            &format!("<autoFilter ref=\"{reference}\"/>"),
+            &format!("<autoFilter ref=\"{filter}\"/>"),
         );
     }
     patch_table_columns_and_style(xml, table)
@@ -4202,35 +4213,6 @@ fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), 
     Ok(())
 }
 
-fn table_function(total: &str) -> Option<(TableFunction, u8)> {
-    match total {
-        "sum" => Some((TableFunction::Sum, 109)),
-        "average" => Some((TableFunction::Average, 101)),
-        "count" => Some((TableFunction::Count, 103)),
-        "min" => Some((TableFunction::Min, 105)),
-        "max" => Some((TableFunction::Max, 104)),
-        _ => None,
-    }
-}
-
-// An escaped control in a structured reference would point to a different
-// column whose name contains the literal code.
-pub(crate) fn subtotal_for_escaped_header(
-    table: &TableData,
-    offset: usize,
-    total: &str,
-) -> Option<String> {
-    let header = table.headers.get(offset)?;
-    if !header.contains('\r') && !header.contains(invalid_xml_character) {
-        return None;
-    }
-    let (_, function) = table_function(total)?;
-    let column = table.first_column + offset;
-    let first = cell_reference(table.first_row + 1, column);
-    let last = cell_reference(table.last_row - 1, column);
-    Some(format!("SUBTOTAL({function},{first}:{last})"))
-}
-
 fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
     let mut workbook = XlsxWorkbook::new();
 
@@ -4352,22 +4334,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
             let columns = table_data
                 .headers
                 .iter()
-                .enumerate()
-                .map(|(offset, header)| {
-                    let column = TableColumn::new().set_header(header);
-                    let Some(total) = table_data
-                        .totals
-                        .as_ref()
-                        .and_then(|totals| totals.get(header))
-                    else {
-                        return column;
-                    };
-                    let function = match subtotal_for_escaped_header(table_data, offset, total) {
-                        Some(formula) => TableFunction::Custom(Formula::new(formula)),
-                        None => table_function(total).expect("validated table total").0,
-                    };
-                    column.set_total_function(function)
-                })
+                .map(|header| TableColumn::new().set_header(header))
                 .collect::<Vec<_>>();
             let table = Table::new()
                 .set_name(&table_data.name)
@@ -4531,18 +4498,6 @@ fn write_worksheet_metadata(
     {
         return Ok(());
     }
-    // Adding a table generates SUBTOTAL after the worksheet cells are written.
-    // A previous formula at the same address does not supply its result.
-    let mut generated_totals = HashSet::new();
-    for table in state.tables.iter().filter(|table| table.sheet == sheet) {
-        if let Some(totals) = &table.totals {
-            for (offset, header) in table.headers.iter().enumerate() {
-                if totals.contains_key(header) {
-                    generated_totals.insert((table.last_row, table.first_column + offset));
-                }
-            }
-        }
-    }
     let mut reader = XmlReader::from_str(xml);
     let mut cell = None;
     let mut previous = 0;
@@ -4631,11 +4586,7 @@ fn write_worksheet_metadata(
                 let expression = reader
                     .read_to_end(tag.name())
                     .map_err(|error| error.to_string())?;
-                let total = generated_totals.contains(&(row, column));
-                let cache = state
-                    .formula_caches
-                    .get(&(sheet, row, column))
-                    .filter(|_| !total);
+                let cache = state.formula_caches.get(&(sheet, row, column));
                 let (kind, cache) = formula_cache_xml(cache);
                 let result = reader
                     .read_to_end(quick_xml::name::QName(b"c"))
@@ -4645,7 +4596,7 @@ fn write_worksheet_metadata(
                 // Restore only the original line breaks. The writer may have
                 // added function prefixes such as _xlfn. to the expression.
                 match state.values.get(&(sheet, row, column)) {
-                    Some(CellValue::Formula(value)) if !total && value.contains('\r') => {
+                    Some(CellValue::Formula(value)) if value.contains('\r') => {
                         output.push_str(&xml[cell_tag_end..expression.start as usize]);
                         let mut generated =
                             &xml[expression.start as usize..expression.end as usize];

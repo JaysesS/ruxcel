@@ -1,7 +1,7 @@
 # 47. Записать формулы итогов Table в открытой Workbook
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -14,8 +14,8 @@ Blocked by: none
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить создание Table в открытой книге, добавление, изменение и удаление totals через `apply_spec`, отсутствие устаревших формул.
-- [ ] Проверить XML, границы filter и Table, сохранность данных, повторное сохранение и открытие для всех поддержанных функций.
+- [x] Проверить создание Table в открытой книге, добавление, изменение и удаление totals через `apply_spec`, отсутствие устаревших формул.
+- [x] Проверить XML, границы filter и Table, сохранность данных, повторное сохранение и открытие для всех поддержанных функций.
 
 ## Контекст
 
@@ -24,3 +24,28 @@ Blocked by: none
 ## Comments
 
 Смежное наблюдение из ревью [41](41-formula-cache-writer.md) на `4847073`. После `write_matrix('A1', [['Sum'], [5]], table=TableSpec(header_first_row=True, totals={'Sum':'sum'}))` writer новой книги создаёт A3 с `SUBTOTAL` и `<v>0</v>`. Чтение возвращает `0.0` при отсутствии вычисленного результата. В открытой книге A3 отсутствует. При генерации итогов сверить обе ветки и не подставлять вымышленный результат Formula. Не реализовывать пересчёт формул.
+
+## Answer
+
+На `981ab75` обе Workbook до и после `commit()` возвращали пустые ячейки
+итогов. Только writer новой книги создавал `SUBTOTAL` при сохранении.
+После удаления итогов в открытой книге исходная Formula оставалась на листе.
+
+Теперь создание Table и `apply_spec` записывают Formula в Workbook IR без
+вычисления и вымышленного cache. Удаление прежних итогов сохраняет прямой
+Style и соседние значения. Если строка итогов становится частью body, её
+прежняя Formula не попадает в ключи сортировки. Обе ветки используют одну
+генерацию структурированных ссылок, включая экранирование `@#[']`. Для CR,
+недопустимых в XML символов и имён вида `FILTER(X)` используется диапазон A1
+по body, чтобы сохранить точный столбец и избежать ложной array Formula.
+Патчер согласует `totalsRowCount`, `totalsRowShown` и границу `autoFilter`.
+
+Проверки на пересобранном wheel CPython 3.14
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'totals or subtotal'` — 74 passed. Проверены пять функций, `add_table`, `write_matrix`, смена и перенос итогов, отключение и повторное включение в одной сессии, cache, Style, состояние до и после commit, повторное сохранение, чтение и ZIP/XML.
+- Та же команда с `-k 'table or sort or pivot or formula_cache'` — 245 passed.
+- `cargo test --manifest-path src/domain/Cargo.toml --locked --offline formulas` — 10 passed. `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline writes_and_updates_table_xml` — 1 passed.
+- Прошли `cargo fmt -- --check`, `rustfmt --check` для изменённых Rust-файлов, `cargo clippy --locked --offline --all-targets -- -D warnings`, `ruff-check` и `mypy scripts/*.py`.
+
+Пересчёт в desktop Excel не проверялся. Поведение Table без строк данных
+остаётся в [53](53-table-without-body.md).

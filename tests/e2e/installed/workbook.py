@@ -4612,6 +4612,75 @@ def test_excel_table_apply_spec_removes_style_and_totals() -> None:
     assert worksheet.find(".//{*}c[@r='B4']") is None
 
 
+def test_open_edit_apply_spec_removes_and_restores_table_totals() -> None:
+    # Arrange
+    source = _stock_with_totals(False)
+    original = source.worksheet("Report")
+    original.cell("B3").set_style(ruxcel.Style(number_format="0.000"))
+    original.write("C3", formula=ruxcel.Formula("=C2*2", 4))
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace("SUBTOTAL(109,[Value])</f>", "SUBTOTAL(109,[Value])</f><v>1</v>"),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Stock")
+    spec = table.spec
+    spec.totals = None
+
+    # Act
+    table.apply_spec(spec)
+    pending = sheet.cell("B3").type
+    workbook.commit()
+    removed = workbook.to_bytes()
+
+    # Assert
+    assert pending is ruxcel.CellType.EMPTY
+    for current in sheet, ruxcel.Workbook.open_read_bytes(removed).worksheet("Report"):
+        assert current.table("Stock").spec.totals is None
+        assert current.cell("B3").type is ruxcel.CellType.EMPTY
+        assert current.cell("B3").style.number_format == "0.000"
+        assert current.cell("C3").formula.cached_value == 4
+    parts = _table_parts(removed)
+    definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    assert definition.attrib["ref"] == "A1:B2"
+    assert definition.find("{*}autoFilter[@ref='A1:B2']") is not None
+    assert definition.get("totalsRowCount", "0") == "0"
+    assert definition.get("totalsRowShown") == "0"
+    assert definition.find(".//{*}tableColumn[@totalsRowFunction]") is None
+    xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert xml.find(".//{*}c[@r='B3']/{*}f") is None
+    assert xml.find(".//{*}c[@r='B3']/{*}v") is None
+
+    # Arrange
+    spec = table.spec
+    spec.totals = {"Value": "sum"}
+
+    # Act
+    table.apply_spec(spec)
+    formula = sheet.cell("B3").formula
+    workbook.commit()
+    restored = workbook.to_bytes()
+
+    # Assert
+    assert formula.expression == "=SUBTOTAL(109,[Value])"
+    assert not formula.has_cached_value
+    for current in sheet, ruxcel.Workbook.open_edit_bytes(restored).worksheet("Report"):
+        assert current.table("Stock").spec.totals == {"Value": "sum"}
+        assert current.cell("B3").formula.expression == "=SUBTOTAL(109,[Value])"
+        assert current.cell("B3").formula.cached_value is None
+        assert current.cell("B3").style.number_format == "0.000"
+        assert current.cell("C3").formula.cached_value == 4
+    parts = _table_parts(restored)
+    definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    assert definition.attrib["ref"] == "A1:B3"
+    assert definition.find("{*}autoFilter[@ref='A1:B2']") is not None
+    assert definition.get("totalsRowCount") == "1"
+    xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert xml.findtext(".//{*}c[@r='B3']/{*}f") == "SUBTOTAL(109,[Value])"
+    assert xml.find(".//{*}c[@r='B3']/{*}v") is None
+
+
 def _table_workbook(opened: bool) -> ruxcel.Workbook:
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
@@ -5160,20 +5229,69 @@ def test_excel_table_apply_spec_reuses_own_totals(opened: bool) -> None:
 
     # Act
     table.apply_spec(spec)
+    pending = [sheet.cell(col).formula.expression for col in ("B3", "C3")]
+    workbook.commit()
+    saved = workbook.to_bytes()
 
     # Assert
     assert table.spec.range == "B1:C3"
     assert table.spec.totals == {"Value": "max", "Count": "sum"}
-    workbook.commit()
-    saved = workbook.to_bytes()
+    assert pending == ["=SUBTOTAL(104,[Value])", "=SUBTOTAL(109,[Count])"]
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert restored.table("Stock").spec.range == "B1:C3"
     assert restored.table("Stock").spec.totals == {"Value": "max", "Count": "sum"}
     assert restored.cell("A2").value == "Books"
     assert restored.cell("B2").number == 1
     assert restored.cell("C2").number == 2
+    for current in sheet, restored:
+        assert [current.cell(f"{col}1").value for col in "ABC"] == ["Item", "Value", "Count"]
+        assert [current.cell(f"{col}3").formula.expression for col in "BC"] == pending
+        assert all(not current.cell(f"{col}3").formula.has_cached_value for col in "BC")
     definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table1.xml"])
     assert definition.get("ref") == "B1:C3"
+    assert definition.find("{*}autoFilter[@ref='B1:C2']") is not None
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_apply_spec_moves_totals_below_sorted_body(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_matrix(
+        "A1",
+        [["Amount", "M\rX"], [3, 5]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales", totals={"Amount": "sum"}),
+    )
+    sheet.write_matrix("A4", [[2, 4]])
+    workbook.commit()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    table = sheet.table("Sales")
+    spec = table.spec
+    spec.range = "A1:B5"
+    spec.totals = {"M\rX": "average"}
+    spec.sort_by = [ruxcel.SortKey("Amount")]
+
+    # Act
+    table.apply_spec(spec)
+    pending = sheet.cell("B5").formula.expression
+    workbook.commit()
+    data = workbook.to_bytes()
+
+    # Assert
+    assert pending == "=SUBTOTAL(101,B2:B4)"
+    for current in sheet, ruxcel.Workbook.open_read_bytes(data).worksheet("Report"):
+        assert [current.cell(f"A{row}").number for row in (2, 3)] == [2, 3]
+        assert [current.cell(f"B{row}").number for row in (2, 3)] == [4, 5]
+        assert current.cell("A4").type is ruxcel.CellType.EMPTY
+        assert current.cell("B5").formula.expression == pending
+        assert current.table("Sales").spec.totals == {"M\rX": "average"}
+    parts = _table_parts(data)
+    worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert [node.text for node in worksheet.findall(".//{*}c/{*}f")] == ["SUBTOTAL(101,B2:B4)"]
+    definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    assert definition.find("{*}autoFilter[@ref='A1:B4']") is not None
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -5958,10 +6076,15 @@ def test_opened_table_sort_moves_direct_styles_with_formula_and_link() -> None:
         assert result.cell("B3").style.font.bold is True
 
 
-def test_excel_table_writes_all_totals_functions() -> None:
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_excel_table_writes_all_totals_functions(opened: bool) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
+    worksheet.write("F3", text="neighbor")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        worksheet = workbook.worksheet("Report")
     totals = {
         "Sum": "sum",
         "Average": "average",
@@ -5969,6 +6092,13 @@ def test_excel_table_writes_all_totals_functions() -> None:
         "Min": "min",
         "Max": "max",
     }
+    expected = [
+        "SUBTOTAL(109,[Sum])",
+        "SUBTOTAL(101,[Average])",
+        "SUBTOTAL(103,[Count])",
+        "SUBTOTAL(105,[Min])",
+        "SUBTOTAL(104,[Max])",
+    ]
 
     # Act
     table = worksheet.write_matrix(
@@ -5976,50 +6106,94 @@ def test_excel_table_writes_all_totals_functions() -> None:
         [["Sum", "Average", "Count", "Min", "Max"], [1, 2, 3, 4, 5]],
         table=ruxcel.TableSpec(header_first_row=True, totals=totals, style="TableStyleLight21"),
     )
-    result = workbook.to_bytes()
-    restored = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
+    pending = [worksheet.cell(f"{col}3").formula for col in "ABCDE"]
+    workbook.commit()
+    committed = [worksheet.cell(f"{col}3").formula for col in "ABCDE"]
+    saved = workbook.to_bytes()
+    repeated = workbook.to_bytes()
 
     # Assert
     assert table.spec.totals == totals
     assert table.spec.range == "A1:E3"
-    spec = restored.table(table.name).spec
-    assert spec.totals == totals
-    assert spec.range == "A1:E3"
-    assert spec.style == "TableStyleLight21"
-    assert spec.headers == ["Sum", "Average", "Count", "Min", "Max"]
-    assert [restored.cell(f"{col}2").number for col in "ABCDE"] == [1, 2, 3, 4, 5]
-    assert_package_relationships(result)
-    with ZipFile(BytesIO(result)) as archive:
-        table_xml = archive.read("xl/tables/table1.xml")
-        sheet_xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-    definition = ElementTree.fromstring(table_xml)
-    assert definition.attrib["ref"] == "A1:E3"
-    assert definition.attrib["totalsRowShown"] == "1"
-    assert definition.attrib["totalsRowCount"] == "1"
-    auto_filter = definition.find("{*}autoFilter")
-    assert auto_filter is not None and auto_filter.get("ref") == "A1:E2"
-    for function in totals.values():
-        assert f'totalsRowFunction="{function}"'.encode() in table_xml
-    assert [node.text for node in sheet_xml.findall(".//{*}row[@r='3']/{*}c/{*}f")] == [
-        "SUBTOTAL(109,[Sum])",
-        "SUBTOTAL(101,[Average])",
-        "SUBTOTAL(103,[Count])",
-        "SUBTOTAL(105,[Min])",
-        "SUBTOTAL(104,[Max])",
-    ]
-    assert not sheet_xml.findall(".//{*}row[@r='3']/{*}c/{*}v")
-    for column in "ABCDE":
-        formula = restored.cell(f"{column}3").formula
-        assert formula.has_cached_value is False
-        assert formula.cached_value is None
+    for data in saved, repeated:
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        spec = restored.table(table.name).spec
+        assert spec.totals == totals
+        assert spec.range == "A1:E3"
+        assert spec.style == "TableStyleLight21"
+        assert spec.headers == ["Sum", "Average", "Count", "Min", "Max"]
+        assert [restored.cell(f"{col}2").number for col in "ABCDE"] == [1, 2, 3, 4, 5]
+        assert restored.cell("F3").value == "neighbor"
+        parts = _table_parts(data)
+        definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+        assert definition.attrib["ref"] == "A1:E3"
+        assert definition.attrib["totalsRowShown"] == "1"
+        assert definition.attrib["totalsRowCount"] == "1"
+        assert definition.find("{*}autoFilter[@ref='A1:E2']") is not None
+        columns = definition.findall("{*}tableColumns/{*}tableColumn")
+        assert [column.get("totalsRowFunction") for column in columns] == list(totals.values())
+        sheet_xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+        assert [node.text for node in sheet_xml.findall(".//{*}c/{*}f")] == expected
+        for col, expression in zip("ABCDE", expected, strict=True):
+            assert sheet_xml.find(f".//{{*}}c[@r='{col}3']/{{*}}v") is None
+            formula = restored.cell(f"{col}3").formula
+            assert formula.expression == f"={expression}"
+            assert formula.has_cached_value is False
+            assert formula.cached_value is None
+    for formulas in pending, committed:
+        assert [formula.expression for formula in formulas] == [f"={value}" for value in expected]
+        assert all(not formula.has_cached_value for formula in formulas)
 
 
-@pytest.mark.parametrize("invalid", ["\ufffe", "\uffff"])
-def test_table_totals_reference_distinct_spreadsheet_text_headers(invalid: str) -> None:
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_add_table_totals_escape_structured_references(opened: bool) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     report = workbook.add_worksheet("Report")
-    headers = ["A\rB", "A_x000D_B", "A\x01B", "A_x0001_B", f"A{invalid}B"]
+    headers = ["Amount", "@Amount", "R#", "x'y", "[tax]"]
+    report.write_matrix("A1", [headers, [1, 2, 3, 4, 5]])
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        report = workbook.worksheet("Report")
+    totals = dict.fromkeys(headers, "sum")
+    expected = [
+        "SUBTOTAL(109,[Amount])",
+        "SUBTOTAL(109,['@Amount])",
+        "SUBTOTAL(109,[R'#])",
+        "SUBTOTAL(109,[x''y])",
+        "SUBTOTAL(109,['[tax']])",
+    ]
+
+    # Act
+    report.add_table("A1:E2", ruxcel.TableSpec(header_first_row=True, name="Sales", totals=totals))
+    pending = [report.cell(f"{col}3").formula.expression for col in "ABCDE"]
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert pending == [f"={value}" for value in expected]
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    for current in report, restored:
+        assert current.table("Sales").spec.totals == totals
+        assert [current.cell(f"{col}1").value for col in "ABCDE"] == headers
+        assert [current.cell(f"{col}3").formula.expression for col in "ABCDE"] == pending
+    parts = _table_parts(saved)
+    xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert [node.text for node in xml.findall(".//{*}c/{*}f")] == expected
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize("invalid", ["\ufffe", "\uffff"])
+def test_table_totals_reference_distinct_spreadsheet_text_headers(
+    invalid: str, opened: bool
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        report = workbook.worksheet("Report")
+    headers = ["A\rB", "A_x000D_B", "A\x01B", "A_x0001_B", f"A{invalid}B", "FILTER(X)"]
     totals = dict.fromkeys(headers, "sum")
     expected = [
         "SUBTOTAL(109,B4:B5)",
@@ -6027,12 +6201,13 @@ def test_table_totals_reference_distinct_spreadsheet_text_headers(invalid: str) 
         "SUBTOTAL(109,D4:D5)",
         "SUBTOTAL(109,[A_x0001_B])",
         "SUBTOTAL(109,F4:F5)",
+        "SUBTOTAL(109,G4:G5)",
     ]
 
     # Act
     report.write_matrix(
         "B3",
-        [headers, [1, 2, 3, 4, 5], [6, 7, 8, 9, 10]],
+        [headers, [1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12]],
         table=ruxcel.TableSpec(header_first_row=True, name="Sales", totals=totals),
     )
     saved = workbook.to_bytes()
@@ -6043,13 +6218,14 @@ def test_table_totals_reference_distinct_spreadsheet_text_headers(invalid: str) 
         parts = _table_parts(data)
         xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
         assert [node.text for node in xml.findall(".//{*}c/{*}f")] == expected
+        assert xml.find(".//{*}f[@t='array']") is None
         definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
         columns = definition.findall("{*}tableColumns/{*}tableColumn")
         assert len({column.attrib["name"] for column in columns}) == len(headers)
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
         assert restored.table("Sales").spec.totals == totals
-        assert [restored.cell(f"{col}3").value for col in "BCDEF"] == headers
-        for col, formula in zip("BCDEF", expected, strict=True):
+        assert [restored.cell(f"{col}3").value for col in "BCDEFG"] == headers
+        for col, formula in zip("BCDEFG", expected, strict=True):
             assert restored.cell(f"{col}6").formula.expression == f"={formula}"
 
 

@@ -1297,9 +1297,16 @@ impl ExcelTable {
             .map_err(invalid_table)?;
         }
         let sort = prepare_table_sort(&updated, |row, col| {
-            state.values.get(&(updated.sheet, row, col))
+            // After a resize the old totals row can become part of the sorted body.
+            state
+                .values
+                .get(&(updated.sheet, row, col))
+                .filter(|value| {
+                    !matches!(value, CellValue::Formula(_)) || current.total_at(row, col).is_none()
+                })
         })
         .map_err(invalid_table)?;
+        remove_obsolete_totals(&mut state, &current, &updated);
         sort_table_rows(&mut state, &sort);
         apply_table_column_formats(&mut state, &current, &updated);
         if pivot_source && current.name != updated.name {
@@ -1325,6 +1332,7 @@ impl ExcelTable {
                 );
             }
         }
+        write_table_totals(&mut state, &updated);
         let mut metadata = state
             .ooxml
             .tables
@@ -2953,8 +2961,9 @@ impl Worksheet {
         }
     }
 
-    fn attach_table(&self, state: &mut WorkbookState, table: TableData) -> ExcelTable {
+    fn attach_table(&self, state: &mut WorkbookSession, table: TableData) -> ExcelTable {
         let handle = self.table_handle(&table);
+        write_table_totals(state, &table);
         state.tables.push(table);
         handle
     }
@@ -4385,6 +4394,29 @@ fn is_builtin_table_style(style: &str) -> bool {
         "TableStyleMedium" => (1..=28).contains(&number),
         "TableStyleDark" => (1..=11).contains(&number),
         _ => false,
+    }
+}
+
+fn remove_obsolete_totals(state: &mut WorkbookSession, current: &TableData, updated: &TableData) {
+    let row = current.last_row;
+    for column in current.first_column..=current.last_column {
+        let position = (current.sheet, row, column);
+        if current.total_at(row, column).is_some()
+            && updated.total_at(row, column).is_none()
+            && matches!(state.values.get(&position), Some(CellValue::Formula(_)))
+        {
+            write_cell_value(state, position, CellValue::Blank);
+        }
+    }
+}
+
+fn write_table_totals(state: &mut WorkbookSession, table: &TableData) {
+    for (column, formula) in domain::formulas::table_subtotals(table) {
+        let position = (table.sheet, table.last_row, column);
+        if !matches!(state.values.get(&position), Some(CellValue::Formula(value)) if value == &formula)
+        {
+            write_cell_value(state, position, CellValue::Formula(formula));
+        }
     }
 }
 

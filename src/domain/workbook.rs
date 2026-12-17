@@ -104,6 +104,14 @@ pub struct TableData {
 }
 
 impl TableData {
+    pub fn total_at(&self, row: usize, column: usize) -> Option<&str> {
+        if row != self.last_row {
+            return None;
+        }
+        let header = self.headers.get(column.checked_sub(self.first_column)?)?;
+        self.totals.as_ref()?.get(header).map(String::as_str)
+    }
+
     pub fn validate_headers(&self) -> Result<(), DomainError> {
         if self.headers.len() != self.last_column - self.first_column + 1 {
             return Err(DomainError::new("headers length must match range width"));

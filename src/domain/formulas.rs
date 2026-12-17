@@ -7,6 +7,54 @@ use super::limits::{MAX_COLUMNS, MAX_ROWS};
 use super::template::TemplateBlock;
 use super::workbook::TableData;
 
+pub fn table_subtotals(table: &TableData) -> impl Iterator<Item = (usize, String)> + '_ {
+    table
+        .headers
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, header)| {
+            let function = match table.totals.as_ref()?.get(header)?.as_str() {
+                "sum" => 109,
+                "average" => 101,
+                "count" => 103,
+                "min" => 105,
+                "max" => 104,
+                _ => return None,
+            };
+            let column = table.first_column + offset;
+            let reference = subtotal_reference(table, column, header);
+            Some((column, format!("=SUBTOTAL({function},{reference})")))
+        })
+}
+
+fn subtotal_reference(table: &TableData, column: usize, header: &str) -> String {
+    // Escaping controls can address a different column. A function-like header
+    // such as FILTER(X) can also be rewritten as a dynamic array formula.
+    if header
+        .contains(|ch| matches!(ch, '\0'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'))
+        || header
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0].is_ascii_alphanumeric() && pair[1] == b'(')
+    {
+        let letters = column_letters(column + 1, false);
+        return format!(
+            "{letters}{}:{letters}{}",
+            table.first_row + 2,
+            table.last_row
+        );
+    }
+    let mut reference = String::from("[");
+    for ch in header.chars() {
+        if matches!(ch, '\'' | '[' | ']' | '#' | '@') {
+            reference.push('\'');
+        }
+        reference.push(ch);
+    }
+    reference.push(']');
+    reference
+}
+
 pub fn references_rows(
     formula: &str,
     formula_sheet: usize,
