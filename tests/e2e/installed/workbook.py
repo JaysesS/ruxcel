@@ -9603,9 +9603,12 @@ def test_batch_config_scans_boundary_columns(start: str | None, end: str, expect
     config = ruxcel.BatchConfig(start_column=start, end_column=end)
     with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
         (batch,) = batches
+    reopened = ruxcel.Workbook.open_read_bytes(source).worksheet("Report")
 
     # Assert
+    assert_package_relationships(source)
     assert [[cell.value for cell in row] for row in batch.rows] == [[expected]]
+    assert batch.rows[0][0].value == reopened.cell(f"{end}1").value
 
 
 @pytest.mark.parametrize("parameter", ["start_row", "batch_size"])
@@ -9635,10 +9638,13 @@ def test_batch_config_scans_last_row(size: int) -> None:
     config = ruxcel.BatchConfig(start_row=1_048_576, end_column="A", batch_size=size)
     with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
         (batch,) = batches
+    reopened = ruxcel.Workbook.open_read_bytes(source).worksheet("Report")
 
     # Assert
+    assert_package_relationships(source)
     assert batch.start_row == 1_048_576
     assert [[cell.value for cell in row] for row in batch.rows] == [["Last"]]
+    assert batch.rows[0][0].value == reopened.cell("A1048576").value
 
 
 def test_scan_batches_preserves_gaps_and_link_metadata(tmp_path: Path) -> None:

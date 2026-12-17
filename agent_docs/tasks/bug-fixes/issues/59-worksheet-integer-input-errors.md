@@ -59,3 +59,39 @@ Blocked by: 48
   Проверка `bool` выполняется во время вызова, так как для типизаторов это подтип `int`.
 - `cargo fmt` для binding и domain, `cargo clippy --locked --offline --lib -- -D warnings`,
   Ruff и `scripts/check_api_docstrings.py` прошли.
+
+### После ревью ce7e99d
+
+Прежняя проверка типов оставалась зелёной, если в копии `invalid.py` исправить
+`set_row_height("1", 10)` на `set_row_height(1, 10)`. Теперь каждый типизатор
+проверяет оба файла одним запуском. Множество пар «файл, строка ошибки»
+должно совпасть со строками всех самостоятельных вызовов в `invalid.py`.
+После B62 это 21 вызов. В `valid.py` ошибок быть не должно.
+
+Локальная проверка на установленном wheel без новой сборки:
+
+```bash
+PATH="$PWD/target/ruxcel-check/bin:$PATH" target/ruxcel-check/bin/python -B - <<'PY'
+import runpy
+import sys
+import tempfile
+from pathlib import Path
+
+tests = runpy.run_path("tests/e2e/test_installed_typing.py")
+check = tests["test_installed_package_has_a_checked_typing_contract"]
+with tempfile.TemporaryDirectory(dir="target") as tmp:
+    for checker in ("mypy", "pyright"):
+        check(Path(sys.executable), Path(tmp).absolute(), checker)
+PY
+```
+
+Оба типизатора прошли проверку. После подстановки допустимого аргумента
+в копии оба теста упали. Дополнительно из реального JSON каждого типизатора
+поочерёдно исключали диагностику одной строки, тест поймал 21 из 21 пропусков
+для каждого. Строгий mypy для теста и Ruff прошли.
+
+В двух сценариях `BatchConfig` для крайних столбцов и последней строки
+добавлены проверка связей XLSX и сверка значения с `open_read_bytes`.
+Оба теста теперь ловят подмену цели связи на отсутствующий part.
+`target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'batch_config or scan_batches'`
+— 39 passed.

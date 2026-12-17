@@ -1,43 +1,63 @@
+import ast
+import json
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
-
-def run_typechecker(
-    command: list[str],
-    source: Path,
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        command + [str(source)],
-        check=False,
-        capture_output=True,
-        cwd=source.parent,
-        env={
-            **os.environ,
-            "PYTHONPATH": "",
-        },
-        text=True,
-    )
+import pytest
 
 
+def _error_locations(checker: str, output: str) -> set[tuple[str, int]]:
+    if checker == "mypy":
+        diagnostics = (json.loads(line) for line in output.splitlines())
+        return {
+            (Path(item["file"]).name, item["line"])
+            for item in diagnostics
+            if item["severity"] == "error"
+        }
+
+    return {
+        (Path(item["file"]).name, item["range"]["start"]["line"] + 1)
+        for item in json.loads(output)["generalDiagnostics"]
+        if item["severity"] == "error"
+    }
+
+
+@pytest.mark.parametrize("checker", ["mypy", "pyright"])
 def test_installed_package_has_a_checked_typing_contract(
     installed_python: Path,
     tmp_path: Path,
+    checker: str,
 ) -> None:
+    # Arrange
     sources = Path(__file__).with_name("typecheck")
     valid = tmp_path / "valid.py"
     invalid = tmp_path / "invalid.py"
     shutil.copy(sources / valid.name, valid)
     shutil.copy(sources / invalid.name, invalid)
+    # Each standalone call in invalid.py must produce its own diagnostic.
+    expected = {
+        (invalid.name, node.lineno)
+        for node in ast.parse(invalid.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+    }
+    if checker == "mypy":
+        options = ["--strict", "--output=json", "--python-executable", str(installed_python)]
+    else:
+        options = ["--outputjson", "--pythonpath", str(installed_python)]
 
-    commands = (
-        ["mypy", "--strict", "--python-executable", str(installed_python)],
-        ["pyright", "--pythonpath", str(installed_python)],
+    # Act
+    result = subprocess.run(
+        [checker, *options, valid.name, invalid.name],
+        check=False,
+        capture_output=True,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": ""},
+        text=True,
     )
-    for command in commands:
-        valid_result = run_typechecker(command, valid)
-        assert valid_result.returncode == 0, valid_result.stdout + valid_result.stderr
 
-        invalid_result = run_typechecker(command, invalid)
-        assert invalid_result.returncode != 0, invalid_result.stdout + invalid_result.stderr
+    # Assert
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert expected
+    assert _error_locations(checker, result.stdout) == expected
