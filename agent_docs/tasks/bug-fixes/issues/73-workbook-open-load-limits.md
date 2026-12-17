@@ -61,9 +61,19 @@ Worksheet, включая sharedStrings с нестандартным путём
 `raw.XML`, `raw.RELS` и `raw.VML`. Дубликаты Default и Override с разным
 регистром отклоняются. Отдельно проверены приоритеты и дубликаты типов styles.
 
+На `cbd1119` связь с VML без расширения пропускалась при имени
+`sheet1.xml.RELS` или `sheet1.xml.ReLs`. Для переименованной `sheetMetadata`
+проверка зависела от верного MIME. Теперь адаптер извлекает известные
+внутренние XML-цели при проверке глубины фактических файлов связей в
+`_rels`, независимо от регистра каталога и расширения. Относительные пути
+разрешаются от каталога владельца. Проверены VML, `sheetMetadata`, свойства
+пакета `core-properties` и `extended-properties`, а также вложенная связь
+`pivotCacheRecords`. Даже при бинарном Override для этих целей глубина 17
+допускается при лимите 17 и отклоняется при 16.
+
 Проверки после `bash target/ruxcel-rebuild.sh` на CPython 3.14
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'load_limit or depth_limit or utf16 or invalid_integer or batch_config_scans_last_row or table_rejects_invalid_relationship or styles_part or duplicate_default or duplicate_styles or dangling or package_relationships'` — 256 passed. Включены точные пределы и снижение каждого из четырёх пределов на единицу для read, edit и template из bytes и path.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'load_limit or depth_limit or utf16 or invalid_integer or batch_config_scans_last_row or table_rejects_invalid_relationship or styles_part or duplicate_default or duplicate_styles or dangling or package_relationships'` — 284 passed. Включены точные пределы и снижение каждого из четырёх пределов на единицу для read, edit и template из bytes и path.
 - `cargo test --lib --locked --offline reads_text_cell` — 1 passed.
 - `cargo test --manifest-path src/application/Cargo.toml --locked --offline workbook_service` — 4 passed.
 - `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline` — 21 passed.

@@ -1816,13 +1816,20 @@ pub fn validate_load_limits(
     }
     // Validate the parts used to resolve content types and relationships first.
     let mut other_parts = Vec::new();
+    let mut related = HashSet::new();
     for index in 0..archive.len() {
         let file = archive
             .by_index(index)
             .map_err(|error| format!("invalid XLSX: {error}"))?;
         let name = file.name().to_ascii_lowercase();
         if name == "_rels/.rels" {
-            validate_package_relationship_depth(file, max_xml_depth)?;
+            validate_package_relationship_depth(file, max_xml_depth, &mut related)?;
+        } else if name.ends_with(".rels")
+            && part_directory(&name).rsplit('/').next() == Some("_rels")
+        {
+            // Use the entry as stored. Targets are relative to the owning part's directory.
+            let base = part_directory(part_directory(&name));
+            validate_xml_depth(file, max_xml_depth, Some((base, &mut related)))?;
         } else if matches!(
             name.as_str(),
             "[content_types].xml"
@@ -1830,10 +1837,8 @@ pub fn validate_load_limits(
                 | "xl/theme/theme1.xml"
                 | "xl/styles.xml"
                 | "xl/sharedstrings.xml"
-        ) || (name.ends_with(".rels")
-            && part_directory(&name).rsplit('/').next() == Some("_rels"))
-        {
-            validate_xml_depth(file, max_xml_depth)?;
+        ) {
+            validate_xml_depth(file, max_xml_depth, None)?;
         } else if !file.is_dir() {
             other_parts.push(file.name().to_owned());
         }
@@ -1844,12 +1849,18 @@ pub fn validate_load_limits(
         let workbook = zip_text(&mut archive, "xl/workbook.xml").map_err(invalid)?;
         let sheets = workbook_sheets(&mut archive, &workbook).map_err(invalid)?;
         let types = zip_text(&mut archive, "[Content_Types].xml").map_err(invalid)?;
-        let related = related_xml_parts(&mut archive, sheets).map_err(invalid)?;
+        related.extend(
+            sheets
+                .parts
+                .into_iter()
+                .chain(sheets.styles_part)
+                .map(|name| name.to_ascii_lowercase()),
+        );
         for part in additional_xml_parts(&types, other_parts, &related).map_err(invalid)? {
             let file = archive
                 .by_name(&part)
                 .map_err(|error| invalid(error.to_string()))?;
-            validate_xml_depth(file, max_xml_depth)?;
+            validate_xml_depth(file, max_xml_depth, None)?;
         }
     }
     Ok(())
@@ -1864,6 +1875,11 @@ fn related_xml_target(tag: &BytesStart<'_>) -> Option<String> {
         return None;
     }
     let kind = event_attribute(tag, b"Type")?;
+    if kind.trim()
+        == "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
+    {
+        return event_attribute(tag, b"Target");
+    }
     let (namespace, name) = kind.trim().rsplit_once('/')?;
     if !matches!(
         namespace,
@@ -1876,6 +1892,8 @@ fn related_xml_target(tag: &BytesStart<'_>) -> Option<String> {
         "worksheet"
         | "styles"
         | "sharedStrings"
+        | "sheetMetadata"
+        | "extended-properties"
         | "theme"
         | "table"
         | "drawing"
@@ -1890,43 +1908,6 @@ fn related_xml_target(tag: &BytesStart<'_>) -> Option<String> {
         | "calcChain" => event_attribute(tag, b"Target"),
         _ => None,
     }
-}
-
-fn related_xml_parts<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-    sheets: WorkbookSheets,
-) -> Result<HashSet<String>, String> {
-    let mut parts = HashSet::new();
-    for source in std::iter::once("xl/workbook.xml").chain(sheets.parts.iter().map(String::as_str))
-    {
-        let Ok(xml) = zip_text(archive, &part_relationship_part(source)?) else {
-            continue;
-        };
-        let mut reader = NsReader::from_str(&xml);
-        loop {
-            match next_relationship_tag(&mut reader)?.1 {
-                Event::Start(tag) | Event::Empty(tag)
-                    if tag.local_name().as_ref() == b"Relationship" =>
-                {
-                    if let Some(target) = related_xml_target(&tag) {
-                        parts.insert(
-                            normalize_part(part_directory(source), &target).to_ascii_lowercase(),
-                        );
-                    }
-                }
-                Event::Eof => break,
-                _ => {}
-            }
-        }
-    }
-    parts.extend(
-        sheets
-            .parts
-            .into_iter()
-            .chain(sheets.styles_part)
-            .map(|name| name.to_ascii_lowercase()),
-    );
-    Ok(parts)
 }
 
 fn additional_xml_parts(
@@ -1991,7 +1972,11 @@ fn additional_xml_parts(
     Ok(parts)
 }
 
-fn validate_package_relationship_depth(mut source: impl Read, limit: usize) -> Result<(), String> {
+fn validate_package_relationship_depth(
+    mut source: impl Read,
+    limit: usize,
+    related: &mut HashSet<String>,
+) -> Result<(), String> {
     let invalid = |error| format!("invalid XLSX: {error}");
     let mut bytes = Vec::new();
     source
@@ -2000,28 +1985,51 @@ fn validate_package_relationship_depth(mut source: impl Read, limit: usize) -> R
         .read_to_end(&mut bytes)
         .map_err(invalid)?;
     if !matches!(bytes.as_slice(), [0xff, 0xfe] | [0xfe, 0xff]) {
-        return validate_xml_depth(bytes.as_slice().chain(source), limit);
+        return validate_xml_depth(bytes.as_slice().chain(source), limit, Some(("", related)));
     }
     // Only the unchanged package relationships support UTF-16. Keep their original bytes.
     source.read_to_end(&mut bytes).map_err(invalid)?;
     let xml =
         relationship_xml_for_check(&bytes).map_err(|error| format!("invalid XML: {error}"))?;
-    validate_xml_depth(xml.as_bytes(), limit)
+    validate_xml_depth(xml.as_bytes(), limit, Some(("", related)))
 }
 
-fn validate_xml_depth<R: Read>(source: R, limit: usize) -> Result<(), String> {
-    let mut reader = XmlReader::from_reader(BufReader::new(source));
+fn validate_xml_depth(
+    source: impl Read,
+    limit: usize,
+    mut relationships: Option<(&str, &mut HashSet<String>)>,
+) -> Result<(), String> {
+    let mut reader = NsReader::from_reader(BufReader::new(source));
     let mut depth = 0_usize;
+    let mut relationship_root = false;
     let mut buffer = Vec::new();
     loop {
-        match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(_) | Event::Empty(_)) if depth >= limit => {
-                return Err("XML exceeds nesting depth limit".to_owned());
+        let event = reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| format!("invalid XML: {error}"))?;
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                if depth >= limit {
+                    return Err("XML exceeds nesting depth limit".to_owned());
+                }
+                if let Some((base, parts)) = relationships.as_mut() {
+                    if depth == 0 {
+                        relationship_root = tag.local_name().as_ref() == b"Relationships"
+                            && matches_namespace(&reader, tag, RELATIONSHIP_NAMESPACES);
+                    } else if depth == 1
+                        && relationship_root
+                        && tag.local_name().as_ref() == b"Relationship"
+                        && matches_namespace(&reader, tag, RELATIONSHIP_NAMESPACES)
+                    {
+                        if let Some(target) = related_xml_target(tag) {
+                            parts.insert(normalize_part(base, &target).to_ascii_lowercase());
+                        }
+                    }
+                }
+                depth += usize::from(matches!(event, Event::Start(_)));
             }
-            Ok(Event::Start(_)) => depth += 1,
-            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
-            Ok(Event::Eof) => return Ok(()),
-            Err(error) => return Err(format!("invalid XML: {error}")),
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Eof => return Ok(()),
             _ => {}
         }
         buffer.clear();
