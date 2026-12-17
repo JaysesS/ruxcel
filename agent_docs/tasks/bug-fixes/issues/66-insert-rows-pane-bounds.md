@@ -1,7 +1,7 @@
 # 66. Проверять границу закрепления до вставки строк
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 48
 
 ## What to build
