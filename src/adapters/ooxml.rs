@@ -3921,8 +3921,12 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                         worksheet.write_formula(row, column, Formula::new(value))
                     }
                     CellValue::Link(value) => {
-                        let url = Url::new(value.url.as_str())
-                            .set_text(value.display_text.as_deref().unwrap_or(&value.url));
+                        let url = if value.url.starts_with('#') {
+                            Url::new(format!("internal:{}", value.url))
+                        } else {
+                            Url::new(value.url.as_str())
+                        };
+                        let url = url.set_text(value.display_text.as_deref().unwrap_or(&value.url));
                         worksheet.write_url(row, column, url)
                     }
                     CellValue::Error(value) => worksheet.write_string(row, column, *value),
@@ -4118,7 +4122,10 @@ fn write_worksheet_metadata(
         && headers.is_empty()
         && state.row_heights.is_empty()
         && !xml.contains("</f>")
-        && !state.values.values().any(|v| inline_cell_text(v).is_some())
+        && !state.values.values().any(|value| {
+            inline_cell_text(value).is_some()
+                || matches!(value, CellValue::Link(link) if link.url.starts_with('#'))
+        })
     {
         return Ok(());
     }
@@ -4197,6 +4204,25 @@ fn write_worksheet_metadata(
                     continue;
                 }
                 cell = Some((row, column, tag_end));
+            }
+            // The writer duplicates internal link text in display, substituting
+            // the target for empty labels and leaving XML controls unescaped.
+            // As in the patcher, keep the label only in the cell.
+            Event::Empty(tag) if tag.name().as_ref() == b"hyperlink" => {
+                let reference = event_attribute(&tag, b"ref").ok_or("missing hyperlink address")?;
+                let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
+                let Some(CellValue::Link(link)) = state.values.get(&(sheet, row, column)) else {
+                    continue;
+                };
+                if link.url.starts_with('#') {
+                    let end = reader.buffer_position() as usize;
+                    output.push_str(&xml[copied..end - tag.len() - 3]);
+                    output.push_str(&format!(
+                        r#"<hyperlink ref="{reference}" location="{}"/>"#,
+                        xml_escape_attribute(&link.url)
+                    ));
+                    copied = end;
+                }
             }
             Event::End(tag) if tag.name().as_ref() == b"f" => {
                 let (row, column, cell_tag_end) = cell.take().ok_or("formula outside cell")?;

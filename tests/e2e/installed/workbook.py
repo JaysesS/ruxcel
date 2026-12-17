@@ -6729,6 +6729,96 @@ def test_link_round_trip(tmp_path: Path, edited: bool, url: str, label: str | No
         assert _link_xml(output) == {"A1": expected}
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("url", "label", "encoded"),
+    [
+        ("#Report!A1", "jump", "jump"),
+        ("#'Bob''s Q1 & Q2'!A1", None, "#'Bob''s Q1 & Q2'!A1"),
+        ("#'Bob''s Q1 & Q2'!A1", "", ""),
+        ("#Report!A1", " A\x01\r_x0041_ & B ", " A_x0001__x000D__x005F_x0041_ & B "),
+        ("#Report!A1", "_x0😀", "_x0😀"),
+    ],
+    ids=["jump", "unlabeled", "empty", "controls", "unicode"],
+)
+def test_internal_link_round_trip(opened: bool, url: str, label: str | None, encoded: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text="target")
+    workbook.add_worksheet("Bob's Q1 & Q2").write("A1", text="other")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = workbook.worksheet("Report")
+    style = ruxcel.Style(font=ruxcel.Font(bold=True), number_format="@")
+    neighbor = "https://example.com/doc#section"
+    report.write("C2", link=ruxcel.Link(neighbor, "Details"))
+
+    # Act
+    report.write("B2", link=ruxcel.Link(url, label), style=style)
+    pending = workbook.to_bytes()
+    workbook.commit()
+    saved = workbook.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    external = (neighbor, None) if opened else ("https://example.com/doc", "section")
+    for data in pending, saved, repeated:
+        assert _link_xml(data) == {"B2": (None, url), "C2": external}
+        assert _xml_report_text(data) == {"A1": "target", "B2": encoded, "C2": "Details"}
+        with ZipFile(BytesIO(data)) as archive:
+            root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        hyperlink = root.find(".//{*}hyperlink[@ref='B2']")
+        assert hyperlink is not None
+        if "display" in hyperlink.attrib:
+            assert hyperlink.attrib["display"] == encoded
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        cell = restored.cell("B2")
+        assert cell.style.font is not None and cell.style.font.bold
+        assert cell.style.number_format == "@"
+        assert restored.cell("C2").link.url == neighbor
+        config = ruxcel.BatchConfig(start_row=2, start_column="B", end_column="B", metadata=True)
+        with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+            linked = next(batches).rows[0][0]
+        for link in cell, linked:
+            assert link.type is ruxcel.CellType.LINK
+            assert link.value == link.link.url == url
+            assert link.link.display_text == label
+        config = ruxcel.BatchConfig(start_row=2, start_column="B", end_column="B")
+        with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
+            plain = next(batches).rows[0][0]
+        assert plain.type is ruxcel.CellType.TEXT
+        assert plain.value == (url if label is None else label)
+
+
+@pytest.mark.parametrize("reopen", [False, True], ids=["new", "reopened"])
+def test_replace_internal_link_with_text(reopen: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    workbook.add_worksheet("Bob's\tQ1").write("A1", text="target")
+    url = "#'Bob''s\tQ1'!A1"
+    report.write("B2", link=url)
+    original = workbook.to_bytes()
+    if reopen:
+        workbook = ruxcel.Workbook.open_edit_bytes(original)
+        report = workbook.worksheet("Report")
+
+    # Act
+    report.write("B2", text="done")
+    saved = workbook.to_bytes()
+
+    # Assert
+    for data, locations in ((original, [url]), (saved, [])):
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            assert "xl/worksheets/_rels/sheet1.xml.rels" not in archive.namelist()
+            root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert [link.get("location") for link in root.findall(".//{*}hyperlink")] == locations
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report").cell("B2")
+    assert restored.type is ruxcel.CellType.TEXT
+    assert restored.value == "done"
+
+
 @pytest.mark.parametrize("metadata", [False, True])
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 def test_link_distinguishes_empty_and_missing_labels(opened: bool, metadata: bool) -> None:
