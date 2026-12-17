@@ -26,6 +26,16 @@
 - [37. Range.clear обходит и запоминает даже пустые координаты](issues/37-sparse-range-clear.md) — ready-for-agent.
 - [38. Сохранить прямой Style при вставке строк в открытой книге](issues/38-insert-source-style.md) — ready-for-agent.
 
+## Регрессии исходной сборки 9195508
+
+- [39. Сохранить Style и totals Excel Table в новом XLSX](issues/39-table-spec-serialization.md) — ready-for-agent.
+- [40. Сохранить полный прямой Style и оформление пустых ячеек](issues/40-full-style-serialization.md) — ready-for-agent.
+- [41. Сохранить тип и отсутствие cache Formula при записи](issues/41-formula-cache-writer.md) — ready-for-agent.
+- [42. Отличать пустой текст от Blank после сохранения](issues/42-empty-text-round-trip.md) — ready-for-agent.
+- [43. Сохранить тип DATETIME для полуночи с форматом даты и времени](issues/43-midnight-datetime.md) — ready-for-agent.
+- [44. Записать данные в пустой лист открытой Workbook](issues/44-self-closing-sheet-data.md) — ready-for-agent.
+- [45. Защитить источник Pivot после переименования Table](issues/45-pivot-source-after-rename.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.
