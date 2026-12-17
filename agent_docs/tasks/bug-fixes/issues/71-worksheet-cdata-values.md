@@ -1,7 +1,7 @@
 # 71. Читать CDATA в выражениях Formula и значениях ячеек
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 55, 65, 67
 
 ## What to build

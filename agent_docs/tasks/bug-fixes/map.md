@@ -102,7 +102,7 @@
 
 ## Чтение XML листа
 
-- [71. Читать CDATA в выражениях Formula и значениях ячеек](issues/71-worksheet-cdata-values.md) — ready-for-agent.
+- [71. Читать CDATA в выражениях Formula и значениях ячеек](issues/71-worksheet-cdata-values.md) — resolved. Проверены выражения и значения в CDATA, повторные сохранения с merge, Table и Pivot (`d432e78`).
 - [72. Удалять связи Table независимо от записи XML-атрибутов](issues/72-deleted-table-relationships.md) — ready-for-agent.
 
 ## Решены
