@@ -403,11 +403,13 @@ pub fn merge(state: &mut WorkbookState, merge: Merge) -> Result<Vec<Position>, D
                 continue;
             }
             let position = (merge.sheet, row, column);
-            state.values.remove(&position);
+            let value = state.values.remove(&position);
             state.formula_caches.remove(&position);
-            state.styles.remove(&position);
-            state.source_styles.remove(&position);
-            removed.push(position);
+            let style = state.styles.remove(&position);
+            let source_style = state.source_styles.remove(&position);
+            if value.is_some() || style.is_some() || source_style.is_some() {
+                removed.push(position);
+            }
         }
     }
     state.merges.push(merge);

@@ -2014,7 +2014,9 @@ fn xml_color(element: &str, theme: &[String]) -> Option<(String, String)> {
                 .and_then(|value| value.parse::<f64>().ok())
                 .map(|tint| tint_color(&color, tint))
                 .unwrap_or(color);
-            Some((color, tag.to_owned()))
+            // xml_start_tags returns only the opening tag of a paired element.
+            let source = tag.strip_suffix('>')?.trim_end_matches('/');
+            Some((color, format!("{source}/>")))
         })
 }
 

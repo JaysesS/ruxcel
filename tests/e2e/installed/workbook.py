@@ -436,6 +436,79 @@ def test_workbook_defaults_format_semantic_values() -> None:
     assert default_worksheet.cell("A1").style.number_format == "$#,##0.00"
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_write_uses_semantic_format_only_when_style_format_is_unset(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    previous = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
+    sheet.write("A1", number=1, style=previous)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    italic = ruxcel.Style(font=ruxcel.Font(italic=True))
+
+    # Act
+    sheet.write("A1", money=7, style=italic)
+    sheet.write("A2", percent=0.25, style=italic)
+    sheet.write("A3", date=date(2026, 9, 7), style=italic)
+    sheet.write("A4", datetime=datetime(2026, 9, 7, 12, 30, tzinfo=UTC), style=italic)
+    sheet.write("A5", time=time(12, 30), style=italic)
+    sheet.write("A6", money=3, style=ruxcel.Style(number_format=ruxcel.UNSET))
+    sheet.write("A7", money=3, style=ruxcel.Style(number_format=None))
+    sheet.write("A8", money=3, style=ruxcel.Style.default())
+    sheet.write("A9", money=3, style=ruxcel.Style(number_format="0.0000"))
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    cells = _xml_values_formats_and_bold(data)
+    expected = ("$#,##0.00", "0.00%", "yyyy-mm-dd", "yyyy-mm-dd hh:mm:ss", "hh:mm:ss")
+    for current in sheet, restored:
+        for row, code in enumerate(expected, start=1):
+            style = current.cell(f"A{row}").style
+            assert style.number_format == code
+            assert style.font is not None and style.font.italic is True and style.font.bold is False
+            assert cells[f"A{row}"][1:] == (code, False)
+        assert current.cell("A6").style.number_format == "$#,##0.00"
+        assert current.cell("A7").style.number_format == "General"
+        assert current.cell("A8").style.number_format == "General"
+        assert current.cell("A9").style.number_format == "0.0000"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_nullable_alias_preserves_style_when_writing_blank(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(number="0.0"))
+    sheet = workbook.add_worksheet("Report")
+    previous = ruxcel.Style(number_format="0.000", font=ruxcel.Font(bold=True))
+    for address in ("A1", "A2", "A3"):
+        sheet.write(address, number=7, style=previous)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.write("A1", date=None)
+    sheet.write("A2", datetime=None)
+    sheet.write("A3", time=None)
+    sheet.write("A4", number=None)
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    cells = _xml_values_formats_and_bold(data)
+    for current in sheet, restored:
+        for address in ("A1", "A2", "A3"):
+            cell = current.cell(address)
+            assert cell.type is ruxcel.CellType.EMPTY
+            assert cell.style.number_format == "0.000"
+            assert cell.style.font is not None and cell.style.font.bold is True
+            assert cells[address] == (None, "0.000", True)
+        assert current.cell("A4").type is ruxcel.CellType.EMPTY
+        assert current.cell("A4").style.number_format == "General"
+
+
 def test_worksheet_writes_formula() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -5613,6 +5686,48 @@ def test_open_edit_restyles_cleared_cells(clear_range: bool, commit: bool) -> No
         assert cells["A2"] == cells["B2"] == (None, None, True)
 
 
+@pytest.mark.parametrize("clear_range", [False, True], ids=["clear-cell", "clear-range"])
+def test_open_edit_write_after_clear_does_not_restore_style(clear_range: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    original = ruxcel.Style(number_format="0.000", font=ruxcel.Font(name="Arial"))
+    for address in ("A1", "B1", "C1", "D1"):
+        report.write(address, number=7, style=original)
+    edited = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    sheet = edited.worksheet("Report")
+
+    # Act
+    if clear_range:
+        sheet.range("A1:C1").clear()
+    else:
+        for address in ("A1", "B1", "C1"):
+            sheet.cell(address).clear()
+    sheet.write("A1", blank=True)
+    sheet.write("B1", text="New")
+    sheet.write("C1", number=8)
+    sheet.write("D1", blank=True)
+    data = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        assert current.cell("A1").type is ruxcel.CellType.EMPTY
+        assert current.cell("B1").value == "New"
+        assert current.cell("C1").number == 8
+        for address in ("A1", "B1", "C1"):
+            style = current.cell(address).style
+            assert style.number_format == "General"
+            assert style.font is not None and style.font.name == "Calibri"
+        kept = current.cell("D1")
+        assert kept.type is ruxcel.CellType.EMPTY and kept.style.number_format == "0.000"
+        assert kept.style.font is not None and kept.style.font.name == "Arial"
+    cells = _xml_values_formats_and_bold(data)
+    for address in ("A1", "B1", "C1"):
+        assert cells[address][1] is None
+    assert cells["D1"] == (None, "0.000", False)
+
+
 def test_styled_dynamic_formula_keeps_array_metadata_and_cache() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -5859,6 +5974,78 @@ def test_worksheet_round_trips_full_direct_style_and_formula_cache() -> None:
     assert restored.cell("B5").formula.has_cached_value is False
     with pytest.raises(TypeError):
         ruxcel.Fill(colro=color)
+
+
+def test_open_edit_appends_style_to_empty_number_formats() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", number=7)
+    fixture = _replace_zip_part(
+        workbook.to_bytes(),
+        "xl/styles.xml",
+        lambda xml: xml.replace("<fonts ", '<numFmts count="0"/><fonts '),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+
+    # Act
+    edited.worksheet("Report").cell("A1").patch_style(ruxcel.Style(number_format="0.0000"))
+    data = edited.to_bytes()
+
+    # Assert
+    styles, xf = _xml_direct_style(data, "A1")
+    (formats,) = styles.findall("{*}numFmts")
+    assert formats.get("count") == "1"
+    (number_format,) = formats.findall("{*}numFmt")
+    assert number_format.get("numFmtId") == xf.attrib["numFmtId"]
+    assert number_format.get("formatCode") == "0.0000"
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1")
+    assert _number_and_format(restored) == (7, "0.0000")
+
+
+@pytest.mark.parametrize("money", [False, True], ids=["patch", "money"])
+def test_open_edit_reuses_paired_style_colors(money: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    style = ruxcel.Style(
+        font=ruxcel.Font(color=ruxcel.Color.hex("#112233")),
+        fill=ruxcel.Fill(color=ruxcel.Color.hex("#002244")),
+        border=ruxcel.Border(
+            left=ruxcel.BorderSide(style="thin", color=ruxcel.Color.hex("#334455"))
+        ),
+    )
+    sheet.write("A1", number=7, style=style)
+    fixture = _replace_zip_part(
+        workbook.to_bytes(),
+        "xl/styles.xml",
+        lambda xml: xml.replace('<color rgb="FF112233"/>', '<color rgb="FF112233"></color>')
+        .replace('<color rgb="FF334455"/>', '<color theme="4" tint="-0.5"></color>')
+        .replace('<fgColor rgb="FF002244"/>', '<fgColor rgb="FF002244"></fgColor>')
+        .replace('<patternFill patternType="solid">', "<patternFill>"),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+    report = edited.worksheet("Report")
+
+    # Act
+    if money:
+        report.write("A1", money=3)
+    else:
+        report.cell("A1").patch_style(ruxcel.Style(number_format="0.0000"))
+    data = edited.to_bytes()
+
+    # Assert
+    styles, xf = _xml_direct_style(data, "A1")
+    font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
+    fill = styles.findall("{*}fills/{*}fill")[int(xf.attrib["fillId"])]
+    border = styles.findall("{*}borders/{*}border")[int(xf.attrib["borderId"])]
+    assert font.find("{*}color[@rgb='FF112233']") is not None
+    assert fill.find("{*}patternFill/{*}fgColor[@rgb='FF002244']") is not None
+    assert border.find("{*}left/{*}color[@theme='4'][@tint='-0.5']") is not None
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1")
+    assert restored.number == (3 if money else 7)
+    assert restored.style.number_format == ("$#,##0.00" if money else "0.0000")
+    assert restored.style.font is not None and str(restored.style.font.color) == "#112233"
+    assert restored.style.fill is not None and str(restored.style.fill.color) == "#002244"
 
 
 @pytest.mark.parametrize(
@@ -6340,6 +6527,76 @@ def test_open_edit_merge_removes_interior_xml_cells() -> None:
         sheet = archive.read("xl/worksheets/sheet1.xml")
     assert b'<c r="B1"' not in sheet
     assert b'<mergeCell ref="A1:B1"/>' in sheet
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("style_range", [False, True], ids=["cell", "range"])
+def test_merge_keeps_style_applied_to_interior_blanks(opened: bool, style_range: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", text="Anchor")
+    sheet.write("B1", link="https://old.example.com", style=ruxcel.Style(number_format="0.00"))
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    style = ruxcel.Style(font=ruxcel.Font(name="Arial"), number_format="0.000")
+
+    # Act
+    sheet.range("A1:B1").merge()
+    before_style = sheet.cell("B1").style
+    if style_range:
+        sheet.range("A1:B1").set_style(style)
+    else:
+        sheet.cell("B1").set_style(style)
+    data = workbook.to_bytes()
+    saved = ruxcel.Workbook.open_edit_bytes(data).to_bytes()
+
+    # Assert
+    assert before_style.number_format == "General"
+    with pytest.raises(ValueError, match="non-anchor"):
+        sheet.write("B1", text="Blocked")
+    for package in data, saved:
+        assert_package_relationships(package)
+        with ZipFile(BytesIO(package)) as archive:
+            xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert xml.find(".//{*}mergeCell[@ref='A1:B1']") is not None
+        assert xml.find("{*}hyperlinks") is None
+        assert _xml_values_formats_and_bold(package)["B1"] == (None, "0.000", False)
+        restored = ruxcel.Workbook.open_read_bytes(package).worksheet("Report")
+        for current in sheet, restored:
+            assert current.cell("A1").value == "Anchor"
+            interior = current.cell("B1")
+            assert interior.type is ruxcel.CellType.EMPTY
+            assert interior.style.number_format == "0.000"
+            assert interior.style.font is not None and interior.style.font.name == "Arial"
+
+
+def test_open_edit_unmerge_keeps_only_style_applied_after_merge() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("B1", link="https://old.example.com")
+    report.cell("C1").set_style(ruxcel.Style(number_format="0.0000"))
+    report.write("D1", text="old")
+    edited = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    sheet = edited.worksheet("Report")
+    sheet.write("B1", text="changed")
+
+    # Act
+    sheet.merge("A1:D1")
+    sheet.cell("B1").set_style(ruxcel.Style(number_format="0.000"))
+    sheet.unmerge("A1:D1")
+    data = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert _xml_values_formats_and_bold(data) == {"B1": (None, "0.000", False)}
+    for current in sheet, restored:
+        for address in ("B1", "C1", "D1"):
+            assert current.cell(address).type is ruxcel.CellType.EMPTY
+        assert current.cell("B1").style.number_format == "0.000"
+        assert current.cell("C1").style.number_format == "General"
 
 
 def test_cell_and_worksheet_clear_remove_content_and_layout() -> None:

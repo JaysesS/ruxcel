@@ -3060,6 +3060,8 @@ impl Worksheet {
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         for position in removed {
             state.ooxml.source_style_ids.remove(&position);
+            state.ooxml.patches.remove(&position);
+            state.ooxml.clears.insert(position);
         }
         Ok(())
     }
@@ -3331,7 +3333,7 @@ impl Worksheet {
         for (alias, value) in aliases.iter() {
             let alias = alias.extract::<String>()?;
             if alias == "style" {
-                style = Some(value.extract::<PyRef<'_, Style>>()?.resolve_full());
+                style = Some(value.extract::<PyRef<'_, Style>>()?);
             } else if semantic.replace((alias, value)).is_some() {
                 return Err(PyTypeError::new_err(
                     "write: exactly one semantic alias is required",
@@ -3393,41 +3395,28 @@ impl Worksheet {
         let existing_style = state
             .styles
             .get(&position)
-            .cloned()
-            .or_else(|| state.source_styles.get(&position).cloned())
-            .unwrap_or_else(default_style);
-        let format = style.or_else(|| match alias.as_str() {
-            "number"
-                if !state.styles.contains_key(&position)
-                    && !state.source_styles.contains_key(&position) =>
-            {
-                Some(style_with_number_format(
-                    existing_style.clone(),
-                    defaults.number,
-                ))
-            }
-            "number" => None,
-            "money" => Some(style_with_number_format(
-                existing_style.clone(),
-                defaults.money,
-            )),
-            "percent" => Some(style_with_number_format(
-                existing_style.clone(),
-                defaults.percent,
-            )),
-            "date" => Some(style_with_number_format(
-                existing_style.clone(),
-                defaults.date,
-            )),
-            "datetime" => Some(style_with_number_format(
-                existing_style.clone(),
-                defaults.datetime,
-            )),
-            "time" => Some(style_with_number_format(existing_style, defaults.time)),
+            .or_else(|| state.source_styles.get(&position));
+        let format = match alias.as_str() {
+            _ if matches!(value, CellValue::Blank) => None,
+            "number" if existing_style.is_none() => Some(defaults.number),
+            "money" => Some(defaults.money),
+            "percent" => Some(defaults.percent),
+            "date" => Some(defaults.date),
+            "datetime" => Some(defaults.datetime),
+            "time" => Some(defaults.time),
             _ => None,
-        });
-        if let Some(style) = format {
-            state.styles.insert(position, style);
+        };
+        if let Some(style) = style {
+            let mut base = default_style();
+            if let Some(format) = format {
+                base.number_format = format;
+            }
+            state.styles.insert(position, style.apply_to(base));
+        } else if let Some(format) = format {
+            let base = existing_style.cloned().unwrap_or_else(default_style);
+            state
+                .styles
+                .insert(position, style_with_number_format(base, format));
         }
         write_cell_value(&mut state, position, value);
         if let Some(cache) = formula.and_then(|formula| formula.cached_value) {

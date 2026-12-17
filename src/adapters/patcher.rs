@@ -10,7 +10,7 @@ use zip::{ZipArchive, ZipWriter};
 use ruxcel_domain::limits::{cell_position, cell_range_or_cell, MAX_COLUMNS, MAX_ROWS};
 use ruxcel_domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData};
 use ruxcel_domain::values::{CachedValue, CellValue, LinkData};
-use ruxcel_domain::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
+use ruxcel_domain::workbook::{FormulaGroup, FormulaGroupKind, TableData, WorkbookState};
 
 use crate::ooxml::*;
 
@@ -47,15 +47,6 @@ fn zip_text<R: Read + std::io::Seek>(
     file.read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     String::from_utf8(bytes).map_err(|error| error.to_string())
-}
-
-fn is_merge_interior(merge: &Merge, sheet: usize, row: usize, column: usize) -> bool {
-    merge.sheet == sheet
-        && row >= merge.first_row
-        && row <= merge.last_row
-        && column >= merge.first_column
-        && column <= merge.last_column
-        && (row != merge.first_row || column != merge.first_column)
 }
 
 pub fn patch_xlsx(
@@ -311,7 +302,6 @@ pub fn patch_xlsx(
                 )?;
             }
             patch_layout(&mut xml, worksheet, &state)?;
-            remove_merge_interior_cells(&mut xml, worksheet, &state.merges)?;
             patch_merges(&mut xml, worksheet, &state.merges);
             if let Some(ids) = deleted_table_relationships.get(&worksheet) {
                 remove_table_parts(&mut xml, ids)?;
@@ -1315,6 +1305,10 @@ fn xml_append_to_section(xml: &mut String, section: &str, child: &str) -> Result
         .and_then(|count| count.parse::<usize>().ok())
         .ok_or_else(|| format!("invalid styles.xml: missing {section} count"))?;
     let tag = replace_xml_attribute(&xml[start..tag_end], "count", &(count + 1).to_string());
+    if let Some(open) = tag.strip_suffix("/>") {
+        xml.replace_range(start..tag_end, &format!("{open}>{child}</{section}>"));
+        return Ok(());
+    }
     xml.replace_range(start..tag_end, &tag);
     let end_marker = format!("</{section}>");
     let end = xml
@@ -1401,13 +1395,8 @@ fn patch_cell(
     formula_cache: Option<&CachedValue>,
 ) -> Result<(), String> {
     let existing = find_cell(xml, reference)?;
-    let style = style_id.map(|id| id.to_string()).or_else(|| {
-        existing
-            .as_ref()
-            .and_then(|cell| event_attribute(&cell.tag, b"s"))
-    });
     let mut attributes = format!("r=\"{reference}\"");
-    if let Some(style) = &style {
+    if let Some(style) = style_id {
         attributes.push_str(&format!(" s=\"{style}\""));
     }
     if let Some(cell) = &existing {
@@ -1448,7 +1437,7 @@ fn patch_cell(
     };
     if let Some(cell) = existing {
         xml.replace_range(cell.range, &replacement);
-    } else if !matches!(value, CellValue::Blank) || style.is_some() {
+    } else if !matches!(value, CellValue::Blank) || style_id.is_some() {
         let (row, column) = cell_position(reference).map_err(|error| error.to_string())?;
         patch_row(xml, row + 1, RowEdit::Cell(column, &replacement))?;
     }
@@ -1840,30 +1829,6 @@ fn inline_text(value: &str) -> String {
         preserve.unwrap_or_default(),
         xml_escape(value)
     )
-}
-
-fn remove_merge_interior_cells(
-    xml: &mut String,
-    worksheet: usize,
-    merges: &[Merge],
-) -> Result<(), String> {
-    let references = xml
-        .split("<c ")
-        .skip(1)
-        .filter_map(|cell| xml_attribute(cell, "r"))
-        .collect::<Vec<_>>();
-    for reference in references {
-        let Ok((row, column)) = cell_position(&reference) else {
-            continue;
-        };
-        if merges
-            .iter()
-            .any(|merge| is_merge_interior(merge, worksheet, row, column))
-        {
-            remove_cell(xml, &reference)?;
-        }
-    }
-    Ok(())
 }
 
 fn patch_layout(xml: &mut String, worksheet: usize, state: &PatchState<'_>) -> Result<(), String> {

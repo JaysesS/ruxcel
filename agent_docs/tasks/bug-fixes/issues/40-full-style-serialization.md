@@ -53,3 +53,29 @@ Writer создаёт стилизованные Blank и назначает и�
 - `cargo test --locked --offline --manifest-path src/adapters/Cargo.toml --lib ooxml::` — 15 passed.
 - Прошли `cargo fmt -- --check`, корневой `cargo clippy --locked --offline --all-targets -- -D warnings`, Ruff и `mypy scripts/*.py`.
 - Дополнительный Clippy с `--manifest-path src/adapters/Cargo.toml --all-targets -- -D warnings` отклоняет шесть прежних предупреждений в неизменённых строках `ooxml.rs` (`type_complexity`, `useless_conversion`). Desktop Excel не запускался.
+
+### После ревью ef255c0
+
+На `98d52b6` подтверждены и исправлены пять замечаний.
+
+- При повторном использовании парных элементов `color` и `fgColor` в XML
+  попадал только открывающий тег. Теперь сериализуется пустой элемент с
+  исходными атрибутами. Проверены font, fill без `patternType`, border,
+  `theme` и `tint` после `patch_style` и `money=3`.
+- Самозакрытая секция `numFmts` раскрывается при добавлении формата.
+  Проверены число элементов и ссылка `numFmtId` из `cellXfs`.
+- После `clear` патчер берёт Style ID из актуальной модели. Старый атрибут
+  `s` больше не возвращается после записи Blank и текста. Проверены также
+  запись числа и сохранение Style без очистки.
+- `merge` отмечает удаление прежних значений, ссылок и стилей при выполнении.
+  Последующий Style внутренней пустой ячейки переживает сохранение,
+  повторное открытие и `unmerge`. Запись значения вне anchor запрещена.
+- При `write` с `Style` и незаданным `number_format` учитывается формат
+  семантического alias. Явный формат и сброс имеют приоритет. Blank не
+  применяет формат alias. Сигнатуры не менялись.
+
+На пересобранном wheel `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'style or merge or direct_alignment_rotation or semantic or defaults or clear or template or insert_rows or formula or hyperlink or totals or empty_sheet or writes_dates or add_worksheet' --tb=short` — 357 passed, 218 deselected.
+Прошли Rust-тесты `merge_and_clear` в domain (1) и `ooxml::` в adapters (15),
+корневые `cargo fmt -- --check` и `cargo clippy --locked --offline --all-targets -- -D warnings`,
+Ruff, `mypy scripts/*.py ruxcel.pyi` и `scripts/check_api_docstrings.py`.
+Дополнительные случаи переноса цветов и пропущенных значений остаются в 61 и 62.

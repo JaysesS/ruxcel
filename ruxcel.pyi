@@ -836,8 +836,8 @@ class Worksheet:
         """Write one semantic value to a cell; None clears nullable aliases.
 
         Use exactly one of text, number, money, percent, boolean, blank, date,
-        datetime, time, formula, link, or error. An explicit style overrides the
-        alias's default format.
+        datetime, time, formula, link, or error. An explicit style.number_format
+        overrides the alias's default format. Blank values do not apply that default.
 
         Raises:
             TypeError: No alias, multiple aliases, or an unknown alias is supplied.
