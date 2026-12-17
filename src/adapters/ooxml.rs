@@ -2356,6 +2356,9 @@ pub(crate) struct SourceXf {
 pub(crate) struct SourceXfs {
     pub records: Vec<SourceXf>,
     pub base_count: Option<usize>,
+    pub has_fonts: bool,
+    pub has_fills: bool,
+    pub has_borders: bool,
 }
 
 impl SourceXfs {
@@ -2427,14 +2430,17 @@ fn read_style_definitions(
         };
         match section.local_name().as_ref() {
             b"fonts" => {
-                fonts = read_style_records(&mut reader, b"font", |item| read_font(item, &colors))?
+                fonts = read_style_records(&mut reader, b"font", |item| read_font(item, &colors))?;
+                source.has_fonts = !fonts.is_empty();
             }
             b"fills" => {
-                fills = read_style_records(&mut reader, b"fill", |item| read_fill(item, &colors))?
+                fills = read_style_records(&mut reader, b"fill", |item| read_fill(item, &colors))?;
+                source.has_fills = !fills.is_empty();
             }
             b"borders" => {
                 borders =
-                    read_style_records(&mut reader, b"border", |item| read_border(item, &colors))?
+                    read_style_records(&mut reader, b"border", |item| read_border(item, &colors))?;
+                source.has_borders = !borders.is_empty();
             }
             b"cellStyleXfs" => {
                 source.base_count = Some(read_style_records(&mut reader, b"xf", |_| ())?.len());

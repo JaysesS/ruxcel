@@ -136,12 +136,13 @@ pub fn patch_xlsx(
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<HashMap<_, _>, _>>()?;
-    let (style_ids, styles_xml) = patch_xlsx_styles(
-        origin,
-        &state.styles,
-        state.ooxml.source_style_ids.clone(),
-        Some(metadata),
-    )?;
+    let source_style_count = metadata.source_xfs.records.len();
+    let mut source_style_ids = metadata.source_style_ids.clone();
+    source_style_ids.retain(|_, id| *id < source_style_count);
+    let unbound_styles =
+        source_style_count == 0 || source_style_ids.len() != metadata.source_style_ids.len();
+    let (style_ids, styles_xml) =
+        patch_xlsx_styles(origin, &state.styles, source_style_ids, Some(metadata))?;
     let (link_ids, mut link_relationships) =
         patch_xlsx_links(origin, &state, &sheet_parts, relationship_ns)?;
     let mut deleted_parts = cleared_table_parts(origin, &state, &metadata.source_sheet_parts)?;
@@ -258,8 +259,8 @@ pub fn patch_xlsx(
         let had_bom = contents.starts_with(UTF8_BOM);
         if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
             let mut xml = xml_for_patch(contents)?;
-            if metadata.styles_part.is_none() {
-                remove_unbound_style_indices(&mut xml)?;
+            if unbound_styles {
+                remove_unbound_style_indices(&mut xml, source_style_count)?;
             }
             let mut source_links = worksheet_hyperlink_ids(&xml)?;
             let repeated = state.ooxml.repeated_sheets.contains(&worksheet);
@@ -1229,8 +1230,8 @@ fn append_relationship(xml: &mut String, attributes: &str) -> Result<(), String>
     Ok(())
 }
 
-// A stale index must not bind to a different Style when the first stylesheet is added.
-fn remove_unbound_style_indices(xml: &mut String) -> Result<(), String> {
+// A stale index must not bind to a newly appended Style.
+fn remove_unbound_style_indices(xml: &mut String, source_count: usize) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
     let mut replacements = Vec::new();
     loop {
@@ -1251,7 +1252,12 @@ fn remove_unbound_style_indices(xml: &mut String) -> Result<(), String> {
             b"col" => &["style"],
             _ => continue,
         };
-        if event_attribute(&tag, remove[0].as_bytes()).is_some() {
+        if event_attribute(&tag, remove[0].as_bytes()).is_some_and(|value| {
+            !value
+                .trim()
+                .parse::<usize>()
+                .is_ok_and(|id| id < source_count)
+        }) {
             let updated = edit_tag_attributes(&tag, &[], remove)?;
             replacements.push((start + 1..start + 1 + tag.len(), updated));
         }
@@ -1265,15 +1271,38 @@ fn remove_unbound_style_indices(xml: &mut String) -> Result<(), String> {
 fn default_styles_xml(strict: bool) -> String {
     let namespace = if strict { STRICT_MAIN_NS } else { MAIN_NS };
     format!(
-        r#"<styleSheet xmlns="{namespace}"><fonts count="1">{}</fonts>
-<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
-<borders count="1">{}</borders>
+        r#"<styleSheet xmlns="{namespace}">
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
 <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
-<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#,
-        style_font_xml(&default_font()),
-        style_border_xml(&default_border())
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
     )
+}
+
+// Index zero is the implicit default for cells without an explicit style.
+fn ensure_style_defaults(xml: &mut String, source: Option<&SourceXfs>) -> Result<(), String> {
+    if source.is_none_or(|xfs| !xfs.has_fonts) {
+        xml_append_to_section(xml, "fonts", style_font_xml(&default_font()))?;
+    }
+    if source.is_none_or(|xfs| !xfs.has_fills) {
+        for pattern in ["none", "gray125"] {
+            xml_append_to_section(
+                xml,
+                "fills",
+                format!(r#"<fill><patternFill patternType="{pattern}"/></fill>"#),
+            )?;
+        }
+    }
+    if source.is_none_or(|xfs| !xfs.has_borders) {
+        xml_append_to_section(xml, "borders", style_border_xml(&default_border()))?;
+    }
+    if source.is_some_and(|xfs| xfs.records.is_empty()) {
+        xml_append_to_section(
+            xml,
+            "cellXfs",
+            r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>"#.to_owned(),
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn patch_xlsx_styles(
@@ -1304,6 +1333,9 @@ pub(crate) fn patch_xlsx_styles(
             }
         }
     };
+    if metadata.is_some() {
+        ensure_style_defaults(&mut xml, source_xfs)?;
+    }
     let mut formats = HashMap::new();
     let source_formats = read_number_formats(&xml)?;
     let mut available_formats = (164..=u32::MAX).filter(|id| !source_formats.contains_key(id));
@@ -1571,66 +1603,85 @@ fn xml_append_to_section(
     section: &str,
     mut child: String,
 ) -> Result<usize, String> {
-    let record: &[u8] = match section {
-        "numFmts" => b"numFmt",
-        "fonts" => b"font",
-        "fills" => b"fill",
-        "borders" => b"border",
-        "cellXfs" => b"xf",
-        _ => return Err(format!("unknown styles.xml section {section}")),
-    };
+    // CT_Stylesheet fixes the order of its optional child elements.
+    const SECTIONS: &[(&str, &str)] = &[
+        ("numFmts", "numFmt"),
+        ("fonts", "font"),
+        ("fills", "fill"),
+        ("borders", "border"),
+        ("cellStyleXfs", "xf"),
+        ("cellXfs", "xf"),
+        ("cellStyles", "cellStyle"),
+        ("dxfs", "dxf"),
+        ("tableStyles", "tableStyle"),
+        ("colors", ""),
+        ("extLst", "ext"),
+    ];
+    let index = SECTIONS
+        .iter()
+        .position(|(name, _)| *name == section)
+        .ok_or_else(|| format!("unknown styles.xml section {section}"))?;
+    let record = SECTIONS[index].1;
     let mut reader = NsReader::from_str(xml);
-    loop {
-        let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
-            name == b"styleSheet"
-                || name == section.as_bytes()
-                || (section == "numFmts" && name == b"fonts")
-        })?;
-        let empty = matches!(event, Event::Empty(_));
-        let tag = match event {
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() != b"styleSheet" => {
-                tag
-            }
-            Event::Eof => return Err(format!("invalid styles.xml: missing {section}")),
-            _ => continue,
-        };
-        let namespace = namespace_attribute(&reader, &tag)?;
-        if section == "numFmts" && tag.local_name().as_ref() == b"fonts" {
-            xml.insert_str(
-                start,
-                &format!(r#"<numFmts{namespace} count="1">{child}</numFmts>"#),
-            );
-            return Ok(0);
-        }
-        child.insert_str(1 + record.len(), &namespace);
-        let open = start..reader.buffer_position() as usize;
-        if empty {
-            let tag_text = tag_with_attributes(&tag, &[("count", "1")])?;
-            let expanded = expand_empty(&tag, &child);
-            xml.replace_range(open, &format!("<{tag_text}{expanded}"));
-            return Ok(0);
-        }
-        let mut count = 0usize;
-        let end = loop {
-            let (pos, event) = next_spreadsheet_tag(&mut reader, |name| name == record)?;
-            match event {
-                Event::Start(entry) => {
-                    reader
-                        .read_to_end(entry.name())
-                        .map_err(|error| error.to_string())?;
-                    count += 1;
-                }
-                Event::Empty(_) => count += 1,
-                Event::End(_) => break pos,
-                Event::Eof => return Err(format!("invalid styles.xml: missing {section} end")),
-                _ => {}
-            }
-        };
-        let tag_text = tag_with_attributes(&tag, &[("count", &(count + 1).to_string())])?;
-        xml.insert_str(end, &child);
-        xml.replace_range(open, &format!("<{tag_text}>"));
-        return Ok(count);
+    let (_, root) = next_spreadsheet_tag(&mut reader, |name| name == b"styleSheet")?;
+    let tag = match &root {
+        Event::Start(tag) | Event::Empty(tag) => tag,
+        _ => return Err("invalid styles.xml: missing styleSheet".to_owned()),
+    };
+    let namespace = namespace_attribute(&reader, tag)?;
+    let new_section = || format!(r#"<{section}{namespace} count="1">{child}</{section}>"#);
+    if matches!(root, Event::Empty(_)) {
+        let end = reader.buffer_position() as usize;
+        xml.replace_range(end - 2..end, &expand_empty(tag, &new_section()));
+        return Ok(0);
     }
+    let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
+        SECTIONS[index..]
+            .iter()
+            .any(|(section, _)| section.as_bytes() == name)
+    })?;
+    let empty = matches!(event, Event::Empty(_));
+    let tag = match event {
+        Event::Start(tag) | Event::Empty(tag)
+            if tag.local_name().as_ref() == section.as_bytes() =>
+        {
+            tag
+        }
+        Event::Eof => return Err("invalid styles.xml: missing styleSheet end".to_owned()),
+        _ => {
+            xml.insert_str(start, &new_section());
+            return Ok(0);
+        }
+    };
+    let namespace = namespace_attribute(&reader, &tag)?;
+    child.insert_str(1 + record.len(), &namespace);
+    let open = start..reader.buffer_position() as usize;
+    if empty {
+        let tag_text = tag_with_attributes(&tag, &[("count", "1")])?;
+        let expanded = expand_empty(&tag, &child);
+        xml.replace_range(open, &format!("<{tag_text}{expanded}"));
+        return Ok(0);
+    }
+    let mut count = 0usize;
+    let end = loop {
+        let (pos, event) = next_spreadsheet_tag(&mut reader, |name| name == record.as_bytes())?;
+        match event {
+            Event::Start(entry) => {
+                reader
+                    .read_to_end(entry.name())
+                    .map_err(|error| error.to_string())?;
+                count += 1;
+            }
+            Event::Empty(_) => count += 1,
+            Event::End(_) => break pos,
+            Event::Eof => return Err(format!("invalid styles.xml: missing {section} end")),
+            _ => {}
+        }
+    };
+    let tag_text = tag_with_attributes(&tag, &[("count", &(count + 1).to_string())])?;
+    xml.insert_str(end, &child);
+    xml.replace_range(open, &format!("<{tag_text}>"));
+    Ok(count)
 }
 
 pub(crate) fn tag_with_attributes(

@@ -10585,19 +10585,23 @@ def _unlink_styles(data: bytes, *, keep_part: bool) -> bytes:
     return output.getvalue()
 
 
+def _set_style_indices(data: bytes, stale_index: bool) -> bytes:
+    def set_style_indices(xml: str) -> str:
+        root = ElementTree.fromstring(xml)
+        for cell in root.findall(".//{*}c"):
+            if stale_index:
+                cell.set("s", "1")
+            else:
+                cell.attrib.pop("s", None)
+        return ElementTree.tostring(root, encoding="unicode")
+
+    return _replace_sheet_xml(data, set_style_indices)
+
+
 @pytest.mark.parametrize("stale_index", [False, True])
 def test_workbook_without_styles_part(stale_index: bool) -> None:
     # Arrange
-    def set_style_index(xml: str) -> str:
-        root = ElementTree.fromstring(xml)
-        (cell,) = root.findall(".//{*}c[@r='B2']")
-        if stale_index:
-            cell.set("s", "1")
-        else:
-            cell.attrib.pop("s", None)
-        return ElementTree.tostring(root, encoding="unicode")
-
-    data = _replace_sheet_xml(_without_styles_part(), set_style_index)
+    data = _set_style_indices(_without_styles_part(), stale_index)
     config = ruxcel.BatchConfig(start_row=2, start_column="B", end_column="B")
 
     # Act
@@ -10665,6 +10669,64 @@ def test_add_first_direct_style_without_styles_part(orphan: bool) -> None:
         assert restored.cell("B2").style.number_format == "General"
         assert restored.cell("C3").number == 12
         assert restored.cell("C3").style.number_format == "0.000"
+
+
+@pytest.mark.parametrize("stale_index", [False, True])
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "/>",
+        "></styleSheet>",
+        '><fonts/><fills count="0"/><borders></borders><cellXfs count="0"/></styleSheet>',
+        (
+            '><numFmts count="0"/><cellXfs count="1"><xf numFmtId="0" applyNumberFormat="0"/>'
+            '</cellXfs><dxfs count="1"><dxf><font><i/></font></dxf></dxfs></styleSheet>'
+        ),
+    ],
+    ids=["self-closing", "paired", "empty-sections", "partial"],
+)
+def test_add_first_direct_style_to_minimal_styles_part(contents: str, stale_index: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Sales")
+    sheet.write("B2", number=24)
+    sheet.write("C2", number=13)
+
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    original = f'\ufeff<styleSheet xmlns="{ns}" xmlns:x="urn:custom" x:keep="yes"{contents}'
+    plain = _set_style_indices(workbook.to_bytes(), stale_index)
+    data = _replace_zip_part(plain, "xl/styles.xml", lambda _: original)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    style = ruxcel.Style(number_format="0.0000", font=ruxcel.Font(bold=True))
+
+    # Act
+    edited.worksheet("Sales").cell("B2").set_style(style)
+    saved = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Sales")
+
+    # Assert
+    assert _number_and_format(restored.cell("B2")) == (24, "0.0000")
+    assert _number_and_format(restored.cell("C2")) == (13, "General")
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        assert _assert_styles_part(archive) == "xl/styles.xml"
+        assert archive.read("xl/styles.xml").startswith(b"\xef\xbb\xbf")
+    styles, xf = _xml_direct_style(saved, "B2")
+    assert styles.get("{urn:custom}keep") == "yes"
+    order = ["numFmts", "fonts", "fills", "borders", "cellXfs"]
+    if "dxfs" in contents:
+        order.append("dxfs")
+        assert styles.find("{*}dxfs/{*}dxf/{*}font/{*}i") is not None
+        assert styles.findall("{*}cellXfs/{*}xf")[0].get("applyNumberFormat") == "0"
+    assert [element.tag for element in styles] == [f"{{{ns}}}{name}" for name in order]
+    for section in styles:
+        assert section.get("count") == str(len(section))
+    default = styles.findall("{*}cellXfs/{*}xf")[0]
+    assert default.get("numFmtId", "0") == "0"
+    assert default.get("fontId", "0") == "0"
+    fonts = styles.findall("{*}fonts/{*}font")
+    assert fonts[0].find("{*}b") is None
+    assert fonts[int(xf.attrib["fontId"])].find("{*}b") is not None
 
 
 def _assert_styles_part(archive: ZipFile) -> str:

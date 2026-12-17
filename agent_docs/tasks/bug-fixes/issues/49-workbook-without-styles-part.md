@@ -44,3 +44,17 @@ styles part завершалось `OSError`. Reader и патчер обращ�
 - `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline reads_style_parts_without_python` — 1 passed.
 - Прошли cargo fmt для adapters, штатный ruff-check и `cargo clippy --locked --offline --all-targets -- -D warnings` в корне.
 - При прямой проверке исключённого из mypy файла workbook.py остаются 29 прежних ошибок. При отдельном Clippy для adapters с `-D warnings` остаются три прежних замечания в read_tables и чтении Pivot.
+
+### Минимальный styles part
+
+На `0bbf2f4` добавление первого Style при пустом `styleSheet` или отсутствии
+секций шрифтов, заливок и границ завершалось ошибкой `missing numFmts`
+или `missing fonts`. Теперь патчер вставляет недостающие секции в порядке
+OOXML и резервирует начальные записи для прямого Style по умолчанию.
+Существующие атрибуты, исходный `xf` и `dxfs` сохраняются. Соседние ячейки
+без стиля или со старым индексом вне исходного `cellXfs` остаются с General.
+
+После пересборки `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k minimal_styles_part` — 8 passed.
+С выборкой `-k 'style or source_xf or worksheet_relationship or open_edit_add_worksheet or date_1904 or workbook_packages'` — 217 passed.
+Также прошли Rust-тест `reads_style_parts_without_python`, cargo fmt для adapters,
+корневой Clippy и штатный ruff-check. Диагностика mypy для workbook.py не изменилась.
