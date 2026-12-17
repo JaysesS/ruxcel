@@ -4,8 +4,8 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::NsReader;
 
 use super::{
-    builtin_number_format, event_attribute, next_spreadsheet_tag, spreadsheet_namespace,
-    xml_escape_attribute,
+    builtin_number_format, decode_xstring, event_attribute, next_spreadsheet_tag,
+    number_format_attributes, spreadsheet_namespace,
 };
 use crate::patcher::edit_tag_attributes;
 
@@ -32,8 +32,7 @@ impl DifferentialFormat {
             let source = self.source.as_ref().filter(|s| s.keep_without_number)?;
             return Some(format!("{}{}", source.before, source.after));
         };
-        let code = xml_escape_attribute(code);
-        let attrs = format!(r#"numFmtId="{id}" formatCode="{code}""#);
+        let attrs = number_format_attributes(id, code);
         Some(match &self.source {
             Some(s) => format!("{}<{} {attrs}/>{}", s.before, s.number_tag, s.after),
             None => format!(r#"<dxf xmlns="{namespace}"><numFmt {attrs}/></dxf>"#),
@@ -133,6 +132,7 @@ fn read_dxf(
                 event_attribute(&child, b"numFmtId").and_then(|id| id.trim().parse().ok());
             dxf.code = event_attribute(&child, b"formatCode")
                 .filter(|s| !s.is_empty())
+                .map(|code| decode_xstring(&code))
                 .or_else(|| {
                     let id = dxf.number_id?;
                     formats

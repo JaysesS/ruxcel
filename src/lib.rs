@@ -11,7 +11,9 @@ use arrow_array::{
 };
 use arrow_cast::cast;
 use arrow_schema::{DataType, TimeUnit};
-use domain::operations::{BlockBounds, WriteBlock};
+use domain::operations::{
+    apply_table_column_formats, style_with_number_format, BlockBounds, WriteBlock,
+};
 use domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData};
 use domain::table_sort::{prepare_table_sort, TableSort};
 use domain::values::{
@@ -1312,8 +1314,9 @@ impl ExcelTable {
         })
         .map_err(|error| PyValueError::new_err(format!("{target}: {error}")))?;
         remove_obsolete_totals(&mut state, &current, &updated);
+        // The newly included cells are still at their original coordinates.
+        apply_table_column_formats(&mut state.state, &updated, Some(&current), default_style);
         sort_table_rows(&mut state, &sort);
-        apply_table_column_formats(&mut state, &updated, Some(&current));
         if pivot_source && current.name != updated.name {
             state.pivot_sources.remove(&current.name);
             state.pivot_sources.insert(updated.name.clone());
@@ -2544,14 +2547,6 @@ fn default_alignment() -> AlignmentData {
     }
 }
 
-fn style_with_number_format(mut style: StyleData, number_format: String) -> StyleData {
-    if let Some(source) = &mut style.source {
-        source.number_format_changed = true;
-    }
-    style.number_format = number_format;
-    style
-}
-
 const BORDER_STYLES: &[&str] = &[
     "hair",
     "dotted",
@@ -3042,8 +3037,8 @@ impl Worksheet {
             table.last_row,
             table.last_column,
         );
+        apply_table_column_formats(&mut state.state, &table, None, default_style);
         sort_table_rows(&mut state, &sort);
-        apply_table_column_formats(&mut state, &table, None);
         Ok(self.attach_table(&mut state, table))
     }
 }
@@ -3253,8 +3248,8 @@ impl Worksheet {
                 write_cell_value(&mut state, position, value);
             }
         }
+        apply_table_column_formats(&mut state.state, &table, None, default_style);
         sort_table_rows(&mut state, &sort);
-        apply_table_column_formats(&mut state, &table, None);
         Ok(self.attach_table(&mut state, table))
     }
 
@@ -4477,51 +4472,6 @@ fn write_table_totals(
             continue;
         }
         write_cell_value(state, position, CellValue::Formula(formula));
-    }
-}
-
-fn apply_table_column_formats(
-    state: &mut WorkbookSession,
-    table: &TableData,
-    previous: Option<&TableData>,
-) {
-    let body = |t: &TableData| t.first_body_row()..t.last_row + 1 - usize::from(t.totals.is_some());
-    let rows = body(table);
-    let previous_rows = previous.map(body).unwrap_or_default();
-    for (offset, header) in table.headers.iter().enumerate() {
-        let column = table.first_column + offset;
-        let format = table.column_formats.get(header);
-        let old_format = previous.and_then(|old| {
-            let name = old.headers.get(column.checked_sub(old.first_column)?)?;
-            old.column_formats.get(name)
-        });
-        if format == old_format && (format.is_none() || previous_rows == rows) {
-            continue;
-        }
-        for row in rows.clone() {
-            // Applying an unrelated Table change must not restore a cleared cell
-            // or overwrite a direct format chosen after creating the Table.
-            let prior = old_format.filter(|_| previous_rows.contains(&row));
-            if format == prior {
-                continue;
-            }
-            let position = (table.sheet, row, column);
-            let source = state.source_styles.get(&position);
-            let style = state.styles.get(&position).or(source);
-            let code = match format {
-                Some(code) => code.clone(),
-                None if style.map(|s| &s.number_format) == prior => source
-                    .map(|s| &s.number_format)
-                    .filter(|code| Some(*code) != prior)
-                    .cloned()
-                    .unwrap_or_else(|| default_style().number_format),
-                None => continue,
-            };
-            let style = style.cloned().unwrap_or_else(default_style);
-            state
-                .styles
-                .insert(position, style_with_number_format(style, code));
-        }
     }
 }
 

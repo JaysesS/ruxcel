@@ -530,6 +530,60 @@ pub fn insert_style_rows<T: Clone>(
     inherited
 }
 
+pub fn style_with_number_format(mut style: StyleData, number_format: String) -> StyleData {
+    if let Some(source) = &mut style.source {
+        source.number_format_changed = true;
+    }
+    style.number_format = number_format;
+    style
+}
+
+pub fn apply_table_column_formats(
+    state: &mut WorkbookState,
+    table: &TableData,
+    previous: Option<&TableData>,
+    default_style: fn() -> StyleData,
+) {
+    let body = |t: &TableData| t.first_body_row()..t.last_row + 1 - usize::from(t.totals.is_some());
+    let rows = body(table);
+    let previous_rows = previous.map(body).unwrap_or_default();
+    for (offset, header) in table.headers.iter().enumerate() {
+        let column = table.first_column + offset;
+        let format = table.column_formats.get(header);
+        let old_format = previous.and_then(|old| {
+            let name = old.headers.get(column.checked_sub(old.first_column)?)?;
+            old.column_formats.get(name)
+        });
+        if format == old_format && (format.is_none() || previous_rows == rows) {
+            continue;
+        }
+        for row in rows.clone() {
+            // Applying an unrelated Table change must not restore a cleared cell
+            // or overwrite a direct format chosen after creating the Table.
+            let prior = old_format.filter(|_| previous_rows.contains(&row));
+            if format == prior {
+                continue;
+            }
+            let position = (table.sheet, row, column);
+            let source = state.source_styles.get(&position);
+            let style = state.styles.get(&position).or(source);
+            let code = match format {
+                Some(code) => code.clone(),
+                None if style.map(|s| &s.number_format) == prior => source
+                    .map(|s| &s.number_format)
+                    .filter(|code| Some(*code) != prior)
+                    .cloned()
+                    .unwrap_or_else(|| default_style().number_format),
+                None => continue,
+            };
+            let style = style.cloned().unwrap_or_else(default_style);
+            state
+                .styles
+                .insert(position, style_with_number_format(style, code));
+        }
+    }
+}
+
 pub fn updated_table_last_row(
     current: &TableData,
     updated: &TableData,

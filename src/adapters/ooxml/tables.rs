@@ -45,6 +45,14 @@ impl TableElement<'_> {
         event_attribute(&self.tag, name)
     }
 
+    fn prefix(&self) -> String {
+        self.tag
+            .name()
+            .prefix()
+            .map(|name| format!("{}:", String::from_utf8_lossy(name.as_ref())))
+            .unwrap_or_default()
+    }
+
     // Replace only the opening tag's contents. Keep the closing delimiter
     // and all children, including sortState and extension data.
     fn opening(&self) -> Range<usize> {
@@ -140,13 +148,7 @@ impl<'a> TableXml<'a> {
         table: &TableData,
         dxfs: &[Option<usize>],
     ) -> Result<String, String> {
-        let prefix = self
-            .root
-            .tag
-            .name()
-            .prefix()
-            .map(|name| format!("{}:", String::from_utf8_lossy(name.as_ref())))
-            .unwrap_or_default();
+        let prefix = self.root.prefix();
         let totals = if table.totals.is_some() { "1" } else { "0" };
         let root = tag_with_attributes(
             &self.root.tag,
@@ -198,6 +200,7 @@ impl<'a> TableXml<'a> {
             .columns
             .last()
             .map_or(self.container.opening().end + 1, |column| column.span.end);
+        let column_prefix = self.container.prefix();
         for (index, header) in table.headers.iter().enumerate() {
             let attrs = table_column_attributes(table, header, dxfs.get(index).copied().flatten());
             let replacement = if let Some(source) = sources[index] {
@@ -211,7 +214,7 @@ impl<'a> TableXml<'a> {
                 format!("<{tag}{attrs}{rest}")
             } else {
                 let id = available.next().ok_or("no available table column id")?;
-                format!(r#"<{prefix}tableColumn id="{id}"{attrs}/>"#)
+                format!(r#"<{column_prefix}tableColumn id="{id}"{attrs}/>"#)
             };
             let span = self
                 .columns

@@ -2334,6 +2334,11 @@ pub(crate) fn default_alignment() -> AlignmentData {
     }
 }
 
+pub(crate) fn number_format_attributes(id: u32, code: &str) -> String {
+    let code = xml_escape_attribute(&encode_xstring(code));
+    format!(r#"numFmtId="{id}" formatCode="{code}""#)
+}
+
 pub(crate) fn read_number_formats(xml: &str) -> Result<HashMap<u32, String>, String> {
     let mut reader = NsReader::from_str(xml);
     let mut formats = HashMap::new();
@@ -2348,7 +2353,7 @@ pub(crate) fn read_number_formats(xml: &str) -> Result<HashMap<u32, String>, Str
                     .ok_or("invalid styles.xml: invalid numFmtId")?;
                 let code = event_attribute(&tag, b"formatCode")
                     .ok_or("invalid styles.xml: missing formatCode")?;
-                formats.insert(id, code);
+                formats.insert(id, decode_xstring(&code));
             }
             Event::Eof => return Ok(formats),
             _ => {}
@@ -2877,45 +2882,42 @@ fn read_tables(
                 .attr(b"headerRowCount")
                 .and_then(|count| count.trim().parse::<u32>().ok())
                 != Some(0);
-            let columns = tags
-                .columns
-                .iter()
-                .filter_map(|column| {
-                    column
-                        .attr(b"name")
-                        .map(|name| (decode_xstring(&name), column.attr(b"totalsRowFunction")))
-                })
-                .collect::<Vec<_>>();
-            let headers = columns
-                .iter()
-                .map(|(header, _)| header.clone())
-                .collect::<Vec<_>>();
-            let totals = tags
+            let mut headers = Vec::new();
+            let mut columns = Vec::new();
+            let mut column_formats = HashMap::new();
+            let mut totals = tags
                 .root
                 .attr(b"totalsRowShown")
                 .or_else(|| tags.root.attr(b"totalsRowCount"))
                 .is_some_and(|shown| shown == "1" || shown.eq_ignore_ascii_case("true"))
-                .then(|| {
-                    columns
-                        .iter()
-                        .filter_map(|(header, total)| {
-                            total.clone().map(|total| (header.clone(), total))
-                        })
-                        .collect()
-                });
-            let data_dxfs = tags
-                .columns
-                .iter()
-                .map(|column| column.attr(b"dataDxfId")?.trim().parse::<usize>().ok())
-                .collect::<Vec<_>>();
-            let column_formats = headers
-                .iter()
-                .zip(&data_dxfs)
-                .filter_map(|(name, id)| {
-                    let format = dxf_formats.get((*id)?)?.code.as_ref()?;
-                    Some((name.clone(), format.clone()))
-                })
-                .collect();
+                .then(HashMap::new);
+            for column in &tags.columns {
+                // Appending a new dxf must never make a dangling source ID valid.
+                let dxf_id = column
+                    .attr(b"dataDxfId")
+                    .map(|raw| {
+                        raw.trim()
+                            .parse::<u32>()
+                            .ok()
+                            .map(|id| id as usize)
+                            .filter(|&id| id < dxf_formats.len())
+                            .ok_or_else(|| format!("table {name}: invalid dataDxfId {raw:?}"))
+                    })
+                    .transpose()?;
+                let Some(header) = column.attr(b"name").map(|s| decode_xstring(&s)) else {
+                    continue;
+                };
+                if let Some(code) = dxf_id.and_then(|id| dxf_formats[id].code.as_ref()) {
+                    column_formats.insert(header.clone(), code.clone());
+                }
+                if let (Some(totals), Some(total)) =
+                    (&mut totals, column.attr(b"totalsRowFunction"))
+                {
+                    totals.insert(header.clone(), total);
+                }
+                columns.push((header.clone(), dxf_id));
+                headers.push(header);
+            }
             let table = TableData {
                 id: Default::default(),
                 sheet,
@@ -2934,7 +2936,7 @@ fn read_tables(
             metadata.insert(
                 (table.sheet, table.name.clone()),
                 TableMetadata {
-                    columns: table.headers.iter().cloned().zip(data_dxfs).collect(),
+                    columns,
                     part: Some(normalize_part(directory, &target)),
                     dirty: false,
                 },

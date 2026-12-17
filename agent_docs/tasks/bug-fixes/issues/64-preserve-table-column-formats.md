@@ -46,3 +46,20 @@ Table и отказ изменения схемы Pivot source. Команда
 корня и адаптеров, корневой Clippy с `-D warnings`, Ruff и mypy для scripts.
 Отдельный Clippy адаптеров с `-D warnings` сообщает о двух прежних
 `useless_conversion` в `read_pivots`. Desktop Excel не проверялся.
+
+### Исправления после ревью e88e968
+
+На `c6a8c59` воспроизведены и исправлены четыре случая в 12 новых проверках.
+При одновременном расширении и сортировке Table функция в domain применяет
+форматы к исходным строкам после валидации, до перестановки. Reader при
+открытии возвращает `OSError` для некорректного `dataDxfId` или отсутствующей
+записи `dxf`, даже при завышенном `dxfs.count`. Новые `tableColumn` используют
+namespace контейнера `tableColumns`. Форматы в `numFmts` и `dxfs` проходят
+через кодек Excel Xstring, в том числе для управляющих символов и буквального
+`_x0041_`. Проверены XML и повторное открытие с отдельным прямым Style.
+
+На пересобранном wheel CPython 3.14 команда
+`target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'table or pivot or styles_part or source_xf or number_format or spreadsheet_text'`
+дала 424 passed. Прошли четыре Rust-теста `table_sort`, один
+`writes_and_updates_table_xml`, cargo fmt корня, domain и adapters, корневой
+Clippy с `-D warnings`, Ruff и mypy для scripts.

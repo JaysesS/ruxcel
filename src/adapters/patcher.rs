@@ -1388,14 +1388,8 @@ pub(crate) fn patch_xlsx_styles(
         }
         let id = available_formats.next().ok_or("no available numFmtId")?;
         formats.insert(code.to_owned(), id);
-        xml_append_to_section(
-            xml,
-            "numFmts",
-            format!(
-                r#"<numFmt numFmtId="{id}" formatCode="{}"/>"#,
-                xml_escape_attribute(code)
-            ),
-        )?;
+        let attrs = number_format_attributes(id, code);
+        xml_append_to_section(xml, "numFmts", format!("<numFmt {attrs}/>"))?;
         Ok(id)
     };
     // A differential format can be shared by multiple columns and conditional
