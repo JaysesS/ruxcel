@@ -144,9 +144,8 @@ pub fn patch_xlsx(
     )?;
     let (link_ids, mut link_relationships) =
         patch_xlsx_links(origin, &state, &sheet_parts, relationship_ns)?;
-    let mut cleared_table_parts =
-        cleared_table_parts(origin, &state, &metadata.source_sheet_parts)?;
-    cleared_table_parts.extend(
+    let mut deleted_parts = cleared_table_parts(origin, &state, &metadata.source_sheet_parts)?;
+    deleted_parts.extend(
         state
             .ooxml
             .deleted_tables
@@ -154,38 +153,22 @@ pub fn patch_xlsx(
             .map(|table| table.part.clone()),
     );
     let deleted_table_relationships = deleted_table_relationships(origin, &state, &sheet_parts)?;
-    let cleared_pivots = cleared_pivots(origin, &state, &metadata.source_sheet_parts)?;
-    let cleared_pivot_table_parts = cleared_pivots
-        .iter()
-        .map(|pivot| pivot.table_part.clone())
-        .collect::<HashSet<_>>();
-    let cleared_pivot_cache_parts = cleared_pivots
-        .iter()
-        .filter(|pivot| {
-            !state
-                .ooxml
-                .pivots
-                .iter()
-                .any(|current| current.cache_part == pivot.cache_part)
-        })
-        .map(|pivot| pivot.cache_part.clone())
-        .collect::<HashSet<_>>();
-    let cleared_pivot_parts = cleared_pivot_table_parts
-        .iter()
-        .cloned()
-        .chain(cleared_pivot_cache_parts.iter().cloned())
-        .chain(
-            cleared_pivot_cache_parts
-                .iter()
-                .filter_map(|part| part_relationship_part(part).ok()),
-        )
-        .chain(
-            cleared_pivots
-                .iter()
-                .filter(|pivot| cleared_pivot_cache_parts.contains(&pivot.cache_part))
-                .flat_map(|pivot| pivot.cache_records.iter().cloned()),
-        )
-        .collect::<HashSet<_>>();
+    let mut cleared_pivot_cache_parts = HashSet::new();
+    for pivot in cleared_pivots(origin, &state, &metadata.source_sheet_parts)? {
+        deleted_parts.insert(part_relationship_part(&pivot.table_part)?);
+        deleted_parts.insert(pivot.table_part);
+        if metadata
+            .pivots
+            .iter()
+            .any(|current| current.cache_part == pivot.cache_part)
+        {
+            continue;
+        }
+        deleted_parts.insert(part_relationship_part(&pivot.cache_part)?);
+        deleted_parts.insert(pivot.cache_part.clone());
+        deleted_parts.extend(pivot.cache_records);
+        cleared_pivot_cache_parts.insert(pivot.cache_part);
+    }
     let cleared_pivot_cache_ids = pivot_cache_ids(origin, &cleared_pivot_cache_parts)?;
     let table_parts = new_table_parts(origin, &state, &sheet_parts, &link_relationships)?;
     let mut new_relationships = BTreeMap::new();
@@ -249,7 +232,7 @@ pub fn patch_xlsx(
         if !new_parts.is_empty() && name.ends_with(".rels") {
             check_relationship_targets(&name, &contents, &new_parts)?;
         }
-        if cleared_table_parts.contains(&name) || cleared_pivot_parts.contains(&name) {
+        if deleted_parts.contains(&name) {
             continue;
         }
         let had_bom = contents.starts_with(UTF8_BOM);
@@ -408,15 +391,10 @@ pub fn patch_xlsx(
             }
             contents = xml.into_bytes();
         } else if name == "[Content_Types].xml"
-            && (!cleared_table_parts.is_empty()
-                || !cleared_pivot_parts.is_empty()
-                || !new_parts.is_empty())
+            && (!deleted_parts.is_empty() || !new_parts.is_empty())
         {
             let mut xml = xml_for_patch(contents)?;
-            for part in &cleared_pivot_parts {
-                remove_xml_element(&mut xml, &format!("<Override PartName=\"/{part}\""), "/>");
-            }
-            patch_content_types(&mut xml, &new_parts, &cleared_table_parts)?;
+            patch_content_types(&mut xml, &new_parts, &deleted_parts)?;
             contents = xml.into_bytes();
         } else if name == "xl/styles.xml" {
             if let Some(styles_xml) = &styles_xml {
@@ -492,7 +470,11 @@ pub fn patch_xlsx(
             .find(|pivot| pivot.cache_part == name)
         {
             let mut xml = xml_for_patch(contents)?;
-            patch_pivot_cache(&mut xml, pivot.source_table.as_deref())?;
+            let renamed = pivot
+                .source_table
+                .as_deref()
+                .filter(|_| pivot.source_renamed);
+            patch_pivot_cache(&mut xml, renamed)?;
             contents = xml.into_bytes();
         } else if let Some(table) = state.tables.iter().find(|table| {
             state
@@ -970,9 +952,9 @@ fn patch_table_parts<'a>(
 fn patch_content_types(
     xml: &mut String,
     parts: &[NewPart<'_>],
-    deleted_tables: &HashSet<String>,
+    deleted_parts: &HashSet<String>,
 ) -> Result<(), String> {
-    if parts.is_empty() && deleted_tables.is_empty() {
+    if parts.is_empty() && deleted_parts.is_empty() {
         return Ok(());
     }
     let mut reader = NsReader::from_str(xml);
@@ -996,7 +978,7 @@ fn patch_content_types(
                     continue;
                 };
                 let part = normalize_part("", &part);
-                if deleted_tables.contains(&part) {
+                if deleted_parts.contains(&part) {
                     if matches!(event, Event::Start(_)) {
                         reader
                             .read_to_end(tag.name())

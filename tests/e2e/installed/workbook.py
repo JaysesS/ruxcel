@@ -2703,6 +2703,14 @@ def _with_pivot_package(
             "xl/pivotTables/pivotTable1.xml",
             b'<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Pivot" cacheId="1"><location ref="A1:B4" firstHeaderRow="1" firstDataRow="2" firstDataCol="1"/></pivotTableDefinition>',
         )
+        target.writestr(
+            "xl/pivotTables/_rels/pivotTable1.xml.rels",
+            b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            b'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            b'relationships/pivotCacheDefinition" '
+            b'Target="../pivotCache/pivotCacheDefinition1.xml"/>'
+            b"</Relationships>",
+        )
     return output.getvalue()
 
 
@@ -5852,13 +5860,13 @@ def test_excel_table_reads_totals_with_one_attribute(omitted: str) -> None:
     assert restored.table("Stock").spec.totals == {"Units": "sum"}
 
 
-def _sales_pivot_package(source: str = 'name="Sales"') -> bytes:
+def _sales_pivot_package(source: str = 'name="Sales"', *, table_name: str = "Sales") -> bytes:
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
     worksheet.write_matrix(
         "A1",
         [["Sales"], [1]],
-        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+        table=ruxcel.TableSpec(header_first_row=True, name=table_name),
     )
     workbook.add_worksheet("Pivot")
     workbook.add_worksheet("Other").write_matrix("A1", [["Sales"], [2]])
@@ -5879,6 +5887,60 @@ def _rename_table(table: ruxcel.ExcelTable, *names: str) -> None:
         spec = table.spec
         spec.name = name
         table.apply_spec(spec)
+
+
+def _assert_sales_pivot(data: bytes, source_name: str) -> None:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        cache = ElementTree.fromstring(archive.read("xl/pivotCache/pivotCacheDefinition1.xml"))
+    source = cache.find("{*}cacheSource/{*}worksheetSource")
+    field = cache.find("{*}cacheFields/{*}cacheField")
+    assert source is not None and source.get("name") == source_name
+    assert field is not None and field.get("name") == "Sales"
+    assert cache.get("refreshOnLoad") == "1"
+
+
+def _assert_pivot_source_protected(report: ruxcel.Worksheet, name: str) -> None:
+    with pytest.raises(ValueError, match="Pivot source Table"):
+        report.clear()
+    with pytest.raises(ValueError, match="Pivot source Table"):
+        report.table(name).delete()
+    assert report.cell("A2").number == 1
+
+
+@pytest.mark.parametrize(("table_name", "source_name"), [("Sales", "sales"), ("sales", "Sales")])
+@pytest.mark.parametrize(
+    "names",
+    [(), ("SALES",), ("Revenue", "Sales2")],
+    ids=["no-op", "case-only", "twice"],
+)
+def test_pivot_resolves_table_name_case_insensitively(
+    table_name: str,
+    source_name: str,
+    names: tuple[str, ...],
+) -> None:
+    # Arrange
+    package = _sales_pivot_package(f'name="{source_name}"', table_name=table_name)
+    edited = ruxcel.Workbook.open_edit_bytes(package)
+    report = edited.worksheet("Report")
+    table = report.table(source_name)
+
+    # Act
+    _rename_table(table, *names)
+    if names:
+        edited.worksheet("Other").clear()
+    saved = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    expected_table = names[-1] if names else table_name
+    assert reopened.worksheet("Report").table(expected_table).name == expected_table
+    for data in (saved, reopened.to_bytes()):
+        _assert_sales_pivot(data, names[-1] if names else source_name)
+
+    # Act / Assert
+    for workbook in (edited, reopened):
+        _assert_pivot_source_protected(workbook.worksheet("Report"), expected_table)
 
 
 @pytest.mark.parametrize("names", [("Revenue",), ("Revenue", "Sales2")], ids=["once", "twice"])
@@ -5913,23 +5975,15 @@ def test_renamed_pivot_source_is_protected(
     restored = reopened.worksheet("Report")
 
     # Assert
-    restored_table = restored.table(names[-1])
-    assert restored_table.name == names[-1]
+    assert restored.table(names[-1]).name == names[-1]
     assert restored.cell("A1").value == "Sales"
     assert restored.cell("A2").number == 1
 
     # Act / Assert
-    with pytest.raises(ValueError, match="Pivot source Table"):
-        restored.clear()
-    with pytest.raises(ValueError, match="Pivot source Table"):
-        restored_table.delete()
+    _assert_pivot_source_protected(restored, names[-1])
     for data in (saved, reopened.to_bytes()):
-        assert_package_relationships(data)
+        _assert_sales_pivot(data, names[-1])
         with ZipFile(BytesIO(package)) as before, ZipFile(BytesIO(data)) as after:
-            cache = ElementTree.fromstring(after.read("xl/pivotCache/pivotCacheDefinition1.xml"))
-            source = cache.find("{*}cacheSource/{*}worksheetSource")
-            assert source is not None and source.get("name") == names[-1]
-            assert cache.get("refreshOnLoad") == "1"
             for part in before.namelist():
                 if part.endswith(".rels"):
                     assert after.read(part) == before.read(part)
@@ -5961,13 +6015,7 @@ def test_pivot_rename_preserves_matching_cache_field(prefixed: bool) -> None:
     # Assert
     assert reopened.worksheet("Report").table("Sales2").spec.headers == ["Sales"]
     for data in (saved, reopened.to_bytes()):
-        assert_package_relationships(data)
-        with ZipFile(BytesIO(data)) as archive:
-            cache = ElementTree.fromstring(archive.read(part))
-        source = cache.find("{*}cacheSource/{*}worksheetSource")
-        field = cache.find("{*}cacheFields/{*}cacheField")
-        assert source is not None and source.get("name") == "Sales2"
-        assert field is not None and field.get("name") == "Sales"
+        _assert_sales_pivot(data, "Sales2")
 
 
 def test_pivot_range_field_name_does_not_protect_unrelated_table() -> None:
@@ -5990,6 +6038,97 @@ def test_pivot_range_field_name_does_not_protect_unrelated_table() -> None:
         assert source is not None and source.attrib == {"sheet": "Other", "ref": "A1:A2"}
 
 
+def _shared_sales_pivot_package() -> bytes:
+    package = _replace_zip_part(
+        _sales_pivot_package('name="sales"'),
+        "xl/worksheets/sheet3.xml",
+        lambda xml: xml.replace(
+            "</worksheet>",
+            '<pivotTableParts count="1"><pivotTablePart r:id="rId1"/></pivotTableParts>'
+            "</worksheet>",
+        ),
+    )
+    package = _replace_zip_part(
+        package,
+        "[Content_Types].xml",
+        lambda xml: xml.replace(
+            "</Types>",
+            '<Override ContentType="application/vnd.openxmlformats-officedocument.'
+            'spreadsheetml.pivotTable+xml" PartName="/xl/pivotTables/pivotTable2.xml"/>'
+            "</Types>",
+        ),
+    )
+    output = BytesIO(package)
+    with ZipFile(output, "a") as archive:
+        relationships = archive.read("xl/worksheets/_rels/sheet2.xml.rels")
+        archive.writestr(
+            "xl/worksheets/_rels/sheet3.xml.rels",
+            relationships.replace(b"pivotTable1.xml", b"pivotTable2.xml"),
+        )
+        definition = archive.read("xl/pivotTables/pivotTable1.xml")
+        archive.writestr(
+            "xl/pivotTables/pivotTable2.xml",
+            definition.replace(b'name="Pivot"', b'name="OtherPivot"').replace(b"A1:B4", b"D1:E4"),
+        )
+        archive.writestr(
+            "xl/pivotTables/_rels/pivotTable2.xml.rels",
+            archive.read("xl/pivotTables/_rels/pivotTable1.xml.rels"),
+        )
+    return output.getvalue()
+
+
+def _assert_pivots_and_table_removed(data: bytes) -> None:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        names = set(archive.namelist())
+        assert not any(
+            name.startswith(("xl/pivotCache/", "xl/pivotTables/", "xl/tables/")) for name in names
+        )
+        types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+        for override in types.findall("{*}Override"):
+            assert override.attrib["PartName"].lstrip("/") in names
+
+
+def test_clear_pivot_keeps_shared_cache_until_last_output() -> None:
+    # Arrange
+    package = _shared_sales_pivot_package()
+    edited = ruxcel.Workbook.open_edit_bytes(package)
+    _rename_table(edited.worksheet("Report").table("Sales"), "Revenue", "Sales2")
+
+    # Act
+    edited.worksheet("Pivot").clear()
+    saved = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    for data in (saved, edited.to_bytes(), reopened.to_bytes()):
+        _assert_sales_pivot(data, "Sales2")
+        with ZipFile(BytesIO(package)) as before, ZipFile(BytesIO(data)) as after:
+            assert "xl/pivotTables/pivotTable1.xml" not in after.namelist()
+            assert "xl/pivotTables/_rels/pivotTable1.xml.rels" not in after.namelist()
+            for part in (
+                "xl/pivotTables/pivotTable2.xml",
+                "xl/pivotTables/_rels/pivotTable2.xml.rels",
+                "xl/pivotCache/pivotCacheRecords1.xml",
+            ):
+                assert after.read(part) == before.read(part)
+
+    # Act / Assert
+    report = reopened.worksheet("Report")
+    _assert_pivot_source_protected(edited.worksheet("Report"), "Sales2")
+    _assert_pivot_source_protected(report, "Sales2")
+
+    # Act
+    reopened.worksheet("Other").clear()
+    report.clear()
+    cleared = reopened.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(cleared).to_bytes()
+
+    # Assert
+    for data in (cleared, reopened.to_bytes(), repeated):
+        _assert_pivots_and_table_removed(data)
+
+
 def test_clear_renamed_pivot_source_after_clearing_output() -> None:
     # Arrange
     edited = ruxcel.Workbook.open_edit_bytes(_sales_pivot_package())
@@ -6006,12 +6145,7 @@ def test_clear_renamed_pivot_source_after_clearing_output() -> None:
     for sheet in (report, restored):
         assert sheet.tables() == []
         assert sheet.cell("A2").type is ruxcel.CellType.EMPTY
-    assert_package_relationships(saved)
-    with ZipFile(BytesIO(saved)) as archive:
-        assert not any(
-            name.startswith(("xl/pivotCache/", "xl/pivotTables/", "xl/tables/"))
-            for name in archive.namelist()
-        )
+    _assert_pivots_and_table_removed(saved)
 
 
 def test_open_edit_marks_pivot_cache_for_refresh() -> None:

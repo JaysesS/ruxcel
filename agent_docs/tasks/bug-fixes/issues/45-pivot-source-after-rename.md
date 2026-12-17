@@ -46,3 +46,24 @@ Blocked by: none
 Отдельный строгий Clippy adapters сохраняет 3 прежних замечания в `ooxml.rs`
 (`type_complexity`, два `useless_conversion`). Явная проверка mypy исключённого
 из конфигурации тестового файла дала те же 29 ошибок вне изменений, что на `c403b58`.
+
+### Доработка после ревью 4840c27
+
+На `d1daccd` не прошли 6 проверок расхождения регистра между Table и Pivot source.
+Reader теперь сопоставляет имя с существующей Table по правилам `Worksheet.table()`.
+Без переименования патчер сохраняет написание исходной ссылки. После смены регистра
+или цепочки переименований записывает новое имя. Оба направления расхождения
+`Sales` и `sales` проверены до и после повторного открытия.
+
+Две проверки очистки воспроизвели висячую связь Pivot → cache. Удаление Pivot
+теперь удаляет и его собственный `.rels`. Отдельный сценарий с двумя Pivot
+выявил оставшийся Override при обратном порядке атрибутов. Общий XML-обход
+`patch_content_types` удаляет Override каждого удалённого part. При повторном сохранении
+cache и records сохраняются до удаления последнего Pivot, затем удаляются вместе со связями.
+
+После пересборки прошли 45 E2E, 1 Rust-тест Pivot, Ruff, оба cargo fmt и корневой Clippy.
+Отдельные проверки adapters и mypy дали те же 3 и 29 прежних диагностик.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'pivot or test_open_edit_add_worksheets_preserves_source_package or test_template_render_preserves_opened_package_origin or test_template_snapshots_batch_writes_and_styles or table_delete or table_relationships or relationship_content_type'
+```

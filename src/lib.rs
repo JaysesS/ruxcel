@@ -1300,6 +1300,7 @@ impl ExcelTable {
             for pivot in &mut state.ooxml.pivots {
                 if pivot.source_table.as_ref() == Some(&current.name) {
                     pivot.source_table = Some(updated.name.clone());
+                    pivot.source_renamed = true;
                 }
             }
         }

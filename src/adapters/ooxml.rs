@@ -238,6 +238,7 @@ pub struct TablePart {
 #[derive(Clone)]
 pub struct PivotData {
     pub source_table: Option<String>,
+    pub source_renamed: bool,
     pub source_range: Option<(usize, usize, usize, usize, usize)>,
     pub output_sheet: usize,
     pub output_range: (usize, usize, usize, usize),
@@ -3199,6 +3200,7 @@ pub fn read_pivots(
             used_caches.insert(cache_id);
             pivots.push(PivotData {
                 source_table: source_table.clone(),
+                source_renamed: false,
                 source_range: *source_range,
                 output_sheet,
                 output_range,
@@ -3940,7 +3942,19 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     // Formulas and hyperlinks were resolved after the XML cell scan.
     unmapped_cells.retain(|position, _| !values.contains_key(position));
     let (tables, table_metadata) = read_tables(bytes, &parts, &source_styles)?;
-    let pivots = read_pivots(bytes, &worksheets, &parts)?;
+    let mut pivots = read_pivots(bytes, &worksheets, &parts)?;
+    // Match Worksheet.table() while leaving the source XML spelling intact until a rename.
+    for source in pivots
+        .iter_mut()
+        .filter_map(|pivot| pivot.source_table.as_mut())
+    {
+        if let Some(table) = tables
+            .iter()
+            .find(|table| table.name.eq_ignore_ascii_case(source))
+        {
+            source.clone_from(&table.name);
+        }
+    }
     let pivot_sources = pivots
         .iter()
         .filter_map(|pivot| pivot.source_table.clone())
