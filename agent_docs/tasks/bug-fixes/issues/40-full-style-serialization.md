@@ -22,3 +22,5 @@ Blocked by: none
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+Проверка из [57](57-range-style-materialization.md) на `2b8bf17`. В открытой книге A1 = 7 с форматом `0.0000`, выполнить patch bold A1:B2, `cell("A1").clear()` либо `range("A1:A1").clear()`, затем `range("A1:A1").set_style(Style(number_format="0.000"))`. A1 пуста и видит `0.000` до сохранения, после повторного to_bytes и открытия General, узел c A1 отсутствует. Оба варианта с commit и без падают из-за очередности удаления и назначения стиля в патчере. Не восстанавливать удалённые значения и ссылки. Проверить также одиночные операции Style после очистки.
