@@ -5495,6 +5495,41 @@ def test_clear_after_repeat_and_insert_preserves_unmapped_neighbor(prefixed: boo
     assert set(_xml_values_formats_and_bold(output)) == {"A2", "A3", "B2"}
 
 
+@pytest.mark.parametrize(
+    ("cell", "value"),
+    [
+        ('<q:c r="B2"/>', None),
+        ('<q:c r="B2" t="d"><m:v>2026-12-17</m:v></q:c>', "2026-12-17"),
+    ],
+)
+def test_clear_after_repeat_preserves_row_namespaces(cell: str, value: str | None) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = (
+        f'<sheetData><row r="2" xmlns:q="{main}" xmlns:m="{main}">'
+        f'{cell}<c r="C2"><v>5</v></c></row></sheetData>'
+    )
+    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = edited.worksheet("Report")
+    sheet.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+
+    # Act
+    sheet.range("C2:D2").clear()
+    workbook = ruxcel.Template.compile(edited).render({"items": [{"name": "X"}, {"name": "Y"}]})
+    workbook.worksheet("Report").cell("B2").clear()
+    output = workbook.to_bytes()
+
+    # Assert
+    result = _rows_with_heights(output, {})
+    copied = result[1].find(f"{{{main}}}c[@r='B1']")
+    assert copied is not None
+    assert copied.findtext(f"{{{main}}}v") == value
+    assert set(_xml_values_formats_and_bold(output)) == {"A1", "B1", "A2"}
+
+
 def test_clear_preserves_last_row_attributes_and_bounds() -> None:
     # Arrange
     workbook = _workbook_with_hidden_last_row()
@@ -7998,6 +8033,83 @@ def test_open_edit_merge_removes_interior_xml_cells() -> None:
         sheet = archive.read("xl/worksheets/sheet1.xml")
     assert b'<c r="B1"' not in sheet
     assert b'<mergeCell ref="A1:B1"/>' in sheet
+
+
+@pytest.mark.parametrize(
+    "interior",
+    [
+        '<c r="B1048576"/>',
+        '<c r="B1048576" t="d"><v>2026-12-17</v></c>',
+        '<c r="B1048576"><v>5</v></c>',
+    ],
+    ids=["blank", "date", "number"],
+)
+def test_merge_then_clear_frees_last_row(interior: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report")
+    rows = (
+        '<sheetData><row r="1048576"><c r="A1048576"><v>5</v></c>'
+        f"{interior}</row></sheetData>"
+    )
+    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.merge("A1048576:B1048576")
+    sheet.cell("A1048576").clear()
+    workbook.commit()
+    before_insert = workbook.to_bytes()
+    sheet.insert_rows(1)
+    output = workbook.to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(before_insert)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert xml.find(".//{*}c") is None
+    assert _rows_with_heights(output, {}) == {}
+
+
+@pytest.mark.parametrize("reference", ["B2", "B2:C2"])
+def test_merge_then_clear_removes_interior_hyperlinks(reference: str) -> None:
+    # Arrange
+    workbook = _workbook_with_link_ref(reference)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.merge("A2:C2")
+    sheet.cell("A2").clear()
+    workbook.commit()
+    output = workbook.to_bytes()
+
+    # Assert
+    assert_package_relationships(output)
+    assert sheet.cell("B2").type is ruxcel.CellType.EMPTY
+    assert sheet.cell("C2").type is ruxcel.CellType.EMPTY
+    with ZipFile(BytesIO(output)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        links = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    assert xml.find("{*}hyperlinks") is None
+    assert len(links) == 0
+
+
+def test_merge_keeps_anchor_and_outside_link_after_interior_clear() -> None:
+    # Arrange
+    workbook = _workbook_with_link_ref("B2:D4")
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.range("B2:C3").merge()
+    sheet.cell("C3").clear()
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        for address in ("B2", "D2", "D3", "B4", "C4", "D4"):
+            assert current.cell(address).link.url == "https://old.example.com"
+        for address in ("C2", "B3", "C3"):
+            assert current.cell(address).type is ruxcel.CellType.EMPTY
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])

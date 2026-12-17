@@ -3108,11 +3108,25 @@ impl Worksheet {
         );
         let removed = domain::operations::merge(&mut state.state, merge)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        for position in removed {
-            state.ooxml.source_style_ids.remove(&position);
-            state.ooxml.unmapped_cells.remove(&position);
-            state.ooxml.patches.remove(&position);
-            state.ooxml.clears.insert(position);
+        state.ooxml.clears.extend(removed);
+        // XML-only cells and hyperlink ranges need not have an entry in the domain.
+        let bounds = BlockBounds {
+            sheet: self.index,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+        };
+        let anchor = BlockBounds {
+            last_row: first_row,
+            last_column: first_column,
+            ..bounds
+        };
+        let (_, interior) = bounds
+            .split_intersection(anchor)
+            .expect("anchor is in merge");
+        for area in interior {
+            clear_cell_metadata(&mut state.ooxml, area);
         }
         Ok(())
     }
@@ -4537,6 +4551,13 @@ fn clear_cells(state: &mut WorkbookSession, range: BlockBounds, operation: &str)
         };
         PyValueError::new_err(format!("{operation}: {error} ({sheet}!{address})"))
     })?;
+    clear_cell_metadata(metadata, range);
+    record_formula_group_change(state, change);
+    take_intersecting_styles(state, range, |_, _| {});
+    Ok(())
+}
+
+fn clear_cell_metadata(metadata: &mut OoxmlMetadata, range: BlockBounds) {
     metadata.clear_grouped_links(range);
     for cells in [&mut metadata.unmapped_cells, &mut metadata.source_style_ids] {
         cells.retain(|&position, _| {
@@ -4550,9 +4571,6 @@ fn clear_cells(state: &mut WorkbookSession, range: BlockBounds, operation: &str)
     metadata
         .patches
         .retain(|&position, _| !range.contains(position));
-    record_formula_group_change(state, change);
-    take_intersecting_styles(state, range, |_, _| {});
-    Ok(())
 }
 
 #[pymethods]

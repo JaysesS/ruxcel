@@ -1,5 +1,5 @@
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::name::ResolveResult;
+use quick_xml::name::{PrefixDeclaration, ResolveResult};
 use quick_xml::{NsReader, Reader};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -258,12 +258,7 @@ pub fn patch_xlsx(
                         continue;
                     }
                     // Copy raw cells before insertions and template clears change the source rows.
-                    let cell = find_cell(&xml, &cell_reference(source_row, column))?
-                        .ok_or("missing source XML cell")?;
-                    let mut raw = xml[cell.range].to_owned();
-                    let tag =
-                        tag_with_attributes(&cell.tag, &[("r", &cell_reference(row, column))])?;
-                    raw.replace_range(1..1 + cell.tag.len(), &tag);
+                    let raw = copy_template_cell(&xml, source_row, row, column)?;
                     repeated_cells.push((row, column, raw));
                 }
             }
@@ -1647,9 +1642,15 @@ struct XmlCell<'a> {
 }
 
 fn find_cell<'a>(xml: &'a str, reference: &str) -> Result<Option<XmlCell<'a>>, String> {
-    let mut reader = NsReader::from_str(xml);
+    find_cell_in(&mut NsReader::from_str(xml), reference)
+}
+
+fn find_cell_in<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+    reference: &str,
+) -> Result<Option<XmlCell<'a>>, String> {
     loop {
-        let (start, event) = next_worksheet_tag(&mut reader)?;
+        let (start, event) = next_worksheet_tag(reader)?;
         let (tag, empty) = match event {
             Event::Start(tag) => (tag, false),
             Event::Empty(tag) => (tag, true),
@@ -1661,7 +1662,7 @@ fn find_cell<'a>(xml: &'a str, reference: &str) -> Result<Option<XmlCell<'a>>, S
         {
             continue;
         }
-        let namespace = namespace_attribute(&reader, &tag)?;
+        let namespace = namespace_attribute(reader, &tag)?;
         if !empty {
             reader
                 .read_to_end(tag.name())
@@ -1673,6 +1674,32 @@ fn find_cell<'a>(xml: &'a str, reference: &str) -> Result<Option<XmlCell<'a>>, S
             namespace,
         }));
     }
+}
+
+fn copy_template_cell(
+    xml: &str,
+    source_row: usize,
+    row: usize,
+    column: usize,
+) -> Result<String, String> {
+    let mut reader = NsReader::from_str(xml);
+    let cell = find_cell_in(&mut reader, &cell_reference(source_row, column))?
+        .ok_or("missing source XML cell")?;
+    let mut raw = xml[cell.range].to_owned();
+    let mut tag = tag_with_attributes(&cell.tag, &[("r", &cell_reference(row, column))])?;
+    // The destination row may bind different prefixes, including ones used only by children.
+    for (prefix, namespace) in reader.prefixes() {
+        let key = match prefix {
+            PrefixDeclaration::Default => "xmlns".to_owned(),
+            PrefixDeclaration::Named(name) => format!("xmlns:{}", String::from_utf8_lossy(name)),
+        };
+        if event_attribute(&cell.tag, key.as_bytes()).is_none() {
+            let uri = String::from_utf8_lossy(namespace.as_ref()).replace('"', "&quot;");
+            tag.push_str(&format!(r#" {key}="{uri}""#));
+        }
+    }
+    raw.replace_range(1..1 + cell.tag.len(), &tag);
+    Ok(raw)
 }
 
 enum RowEdit<'a> {

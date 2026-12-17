@@ -81,3 +81,20 @@ A1048576 при вставке и возврат старой ссылки с re
 - После `bash target/ruxcel-rebuild.sh` команда `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'clear or hyperlink or link or insert_rows or template or styled_blank or formula_cache or formula_groups or shared_formula'` — 328 passed.
 - `cargo test --manifest-path src/adapters/Cargo.toml --offline --locked` — 19 passed, `cargo test --manifest-path src/domain/Cargo.toml --offline --locked` — 27 passed, `cargo test --lib --offline --locked` — 6 passed.
 - `cargo fmt -- --check`, `rustfmt --edition 2021 --check src/adapters/{ooxml,patcher}.rs`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `ruff-check` прошли.
+
+### Доработка после ревью e8f3942
+
+На `2ebccdb` при повторении строк Template перенесённые пустая ячейка и
+ISO-дата теряли привязки префиксов исходной строки. XML не разбирался
+с ошибкой `unbound prefix`. Теперь копия сохраняет действующие объявления
+пространств имён, включая префиксы вложенных тегов.
+
+После merge и очистки якоря XML-ячейки без значения в IR мешали вставке
+строк, а групповые ссылки оставались внутри бывшего merge. Успешный merge
+теперь очищает метаданные на всём прямоугольнике за исключением якоря.
+Проверены сохранение соседних участков ссылки и освобождение последней
+строки для вставки. Результат с последней строкой проверялся через ZIP/XML.
+
+- После `bash target/ruxcel-rebuild.sh` команда `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'clear or merge or template or hyperlink or insert_rows or grouped_link or styled_blank'` — 275 passed.
+- `cargo test --manifest-path src/adapters/Cargo.toml --offline --locked` — 20 passed, `cargo test --manifest-path src/domain/Cargo.toml --offline --locked` — 27 passed, `cargo test --lib --offline --locked` — 6 passed.
+- `cargo fmt -- --check`, `rustfmt --edition 2021 --check src/adapters/patcher.rs`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `ruff-check` прошли.
