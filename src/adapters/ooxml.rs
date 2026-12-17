@@ -284,7 +284,11 @@ pub fn xml_attribute(tag: &str, name: &str) -> Option<String> {
 }
 
 pub fn normalize_part(base: &str, target: &str) -> String {
-    let mut parts = base.split('/').collect::<Vec<_>>();
+    let mut parts = if target.starts_with('/') || base.is_empty() {
+        Vec::new()
+    } else {
+        base.split('/').collect()
+    };
     for part in target.split('/') {
         match part {
             "" | "." => {}
@@ -297,10 +301,18 @@ pub fn normalize_part(base: &str, target: &str) -> String {
     parts.join("/")
 }
 
+pub(crate) fn part_directory(part: &str) -> &str {
+    part.rsplit_once('/').map_or("", |(directory, _)| directory)
+}
+
 pub fn relative_part(from: &str, to: &str) -> Result<String, String> {
-    let (directory, _) = from
-        .rsplit_once('/')
-        .ok_or_else(|| "invalid worksheet part".to_owned())?;
+    if from.is_empty() {
+        return Err("invalid worksheet part".to_owned());
+    }
+    let directory = part_directory(from);
+    if directory.is_empty() {
+        return Ok(to.to_owned());
+    }
     let from = directory.split('/').collect::<Vec<_>>();
     let to = to.split('/').collect::<Vec<_>>();
     let common = from
@@ -314,10 +326,11 @@ pub fn relative_part(from: &str, to: &str) -> Result<String, String> {
 }
 
 pub fn part_relationship_part(part: &str) -> Result<String, String> {
-    let (directory, name) = part
-        .rsplit_once('/')
-        .ok_or_else(|| "invalid package part".to_owned())?;
-    Ok(format!("{directory}/_rels/{name}.rels"))
+    match part.rsplit_once('/') {
+        Some((directory, name)) => Ok(format!("{directory}/_rels/{name}.rels")),
+        None if !part.is_empty() => Ok(format!("_rels/{part}.rels")),
+        None => Err("invalid package part".to_owned()),
+    }
 }
 
 pub fn cell_reference(row: usize, column: usize) -> String {
@@ -677,31 +690,35 @@ pub(crate) fn next_worksheet_hyperlink<'a>(
             Event::Eof => return Ok(None),
             _ => continue,
         };
-        let mut id = None;
-        for attribute in tag.attributes() {
-            let attribute = attribute.map_err(|error| error.to_string())?;
-            let (namespace, name) = reader.resolve_attribute(attribute.key);
-            let relationship = match namespace {
-                ResolveResult::Bound(uri) => matches!(
-                    uri.as_ref(),
-                    b"http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-                        | b"http://purl.oclc.org/ooxml/officeDocument/relationships"
-                ),
-                ResolveResult::Unknown(_) => attribute.key.as_ref() == b"r:id",
-                ResolveResult::Unbound => false,
-            };
-            if name.as_ref() == b"id" && relationship {
-                id = Some(
-                    attribute
-                        .decode_and_unescape_value(reader.decoder())
-                        .map_err(|error| error.to_string())?
-                        .into_owned(),
-                );
-                break;
-            }
-        }
+        let id = relationship_id(reader, &tag)?;
         return Ok(Some((tag, id)));
     }
+}
+
+fn relationship_id(
+    reader: &NsReader<&[u8]>,
+    tag: &BytesStart<'_>,
+) -> Result<Option<String>, String> {
+    for attribute in tag.attributes() {
+        let attribute = attribute.map_err(|error| error.to_string())?;
+        let (namespace, name) = reader.resolve_attribute(attribute.key);
+        let relationship = match namespace {
+            ResolveResult::Bound(uri) => matches!(
+                uri.as_ref(),
+                b"http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                    | b"http://purl.oclc.org/ooxml/officeDocument/relationships"
+            ),
+            ResolveResult::Unknown(_) => attribute.key.as_ref() == b"r:id",
+            ResolveResult::Unbound => false,
+        };
+        if name.as_ref() == b"id" && relationship {
+            return attribute
+                .decode_and_unescape_value(reader.decoder())
+                .map(|value| Some(value.into_owned()))
+                .map_err(|error| error.to_string());
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn column_span(tag: &BytesStart<'_>) -> Option<(usize, usize)> {
@@ -881,18 +898,16 @@ pub(crate) fn next_worksheet_tag<'a>(
     })
 }
 
+const SPREADSHEET_NAMESPACES: &[&[u8]] = &[
+    b"http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+    b"http://purl.oclc.org/ooxml/spreadsheetml/main",
+];
+
 pub(crate) fn next_spreadsheet_tag<'a>(
     reader: &mut NsReader<&'a [u8]>,
     include: impl Fn(&[u8]) -> bool,
 ) -> Result<(usize, Event<'a>), String> {
-    next_xml_tag(
-        reader,
-        &[
-            b"http://schemas.openxmlformats.org/spreadsheetml/2006/main",
-            b"http://purl.oclc.org/ooxml/spreadsheetml/main",
-        ],
-        include,
-    )
+    next_xml_tag(reader, SPREADSHEET_NAMESPACES, include)
 }
 
 pub(crate) fn next_relationship_tag<'a>(
@@ -905,6 +920,14 @@ pub(crate) fn next_relationship_tag<'a>(
     )
 }
 
+fn matches_namespace(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>, namespaces: &[&[u8]]) -> bool {
+    match reader.resolve_element(tag.name()).0 {
+        ResolveResult::Bound(uri) => namespaces.contains(&uri.as_ref()),
+        ResolveResult::Unbound => true,
+        ResolveResult::Unknown(_) => false,
+    }
+}
+
 fn next_xml_tag<'a>(
     reader: &mut NsReader<&'a [u8]>,
     namespaces: &[&[u8]],
@@ -915,12 +938,8 @@ fn next_xml_tag<'a>(
         let event = reader.read_event().map_err(|error| error.to_string())?;
         match &event {
             Event::Start(tag) | Event::Empty(tag) => {
-                let matches_namespace = match reader.resolve_element(tag.name()).0 {
-                    ResolveResult::Bound(uri) => namespaces.contains(&uri.as_ref()),
-                    ResolveResult::Unbound => true,
-                    ResolveResult::Unknown(_) => false,
-                };
-                if matches_namespace && include(tag.local_name().as_ref()) {
+                if matches_namespace(reader, tag, namespaces) && include(tag.local_name().as_ref())
+                {
                     return Ok((start, event));
                 }
                 if matches!(event, Event::Start(_)) {
@@ -1374,10 +1393,11 @@ fn validate_xml_depth<R: Read>(source: R, limit: usize, operation: &str) -> Resu
 
 pub fn worksheet_part_paths(bytes: &[u8], worksheets: &[String]) -> Result<Vec<String>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    let sheets = workbook_sheets(&zip_text(&mut archive, "xl/workbook.xml")?)?;
+    let workbook = zip_text(&mut archive, "xl/workbook.xml")?;
+    let sheets = workbook_sheets(&mut archive, &workbook)?;
     worksheets
         .iter()
-        .map(|worksheet| sheet_part(&mut archive, worksheet, &sheets))
+        .map(|worksheet| sheets.part(worksheet))
         .collect()
 }
 
@@ -1387,46 +1407,95 @@ pub fn workbook_date_1904(bytes: &[u8]) -> Result<bool, String> {
     Ok(workbook_date_1904_xml(&workbook))
 }
 
-fn workbook_sheets(xml: &str) -> Result<Vec<(String, String)>, String> {
-    let mut reader = XmlReader::from_str(xml);
-    let mut sheets = Vec::new();
-    loop {
-        match reader.read_event().map_err(|error| error.to_string())? {
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"sheet" => {
-                if let (Some(name), Some(id)) = (
-                    event_attribute(&tag, b"name"),
-                    event_attribute(&tag, b"r:id"),
-                ) {
-                    sheets.push((name, id));
-                }
-            }
-            Event::Eof => return Ok(sheets),
-            _ => {}
-        }
+#[derive(Default)]
+struct WorkbookSheets {
+    names: Vec<String>,
+    parts: Vec<String>,
+    needs_aliases: bool,
+}
+
+impl WorkbookSheets {
+    fn part(&self, worksheet: &str) -> Result<String, String> {
+        self.names
+            .iter()
+            .position(|name| name == worksheet)
+            .map(|index| self.parts[index].clone())
+            .ok_or_else(|| format!("scan_batches: worksheet not found: {worksheet}"))
     }
 }
 
-fn sheet_part<R: Read + std::io::Seek>(
+fn workbook_sheets<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
-    worksheet: &str,
-    sheets: &[(String, String)],
-) -> Result<String, String> {
-    let (_, relation) = sheets
-        .iter()
-        .find(|(name, _)| name == worksheet)
-        .ok_or_else(|| format!("scan_batches: worksheet not found: {worksheet}"))?;
+    xml: &str,
+) -> Result<WorkbookSheets, String> {
     let relationships = zip_text(archive, "xl/_rels/workbook.xml.rels")?;
-    let target = relationships
-        .split("<Relationship")
-        .skip(1)
-        .find_map(|tag| {
-            let tag = tag.split_once('>').map(|(tag, _)| tag)?;
-            (xml_attribute(tag, "Id").as_deref() == Some(relation))
-                .then(|| xml_attribute(tag, "Target"))
-                .flatten()
-        })
-        .ok_or_else(|| "scan_batches: worksheet relationship is missing".to_owned())?;
-    Ok(normalize_part("xl", &target))
+    let mut targets = HashMap::new();
+    let mut reader = NsReader::from_str(&relationships);
+    loop {
+        match next_relationship_tag(&mut reader)?.1 {
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"Relationship"
+                    && event_attribute(&tag, b"TargetMode").as_deref() != Some("External") =>
+            {
+                if let (Some(id), Some(target)) = (
+                    event_attribute(&tag, b"Id"),
+                    event_attribute(&tag, b"Target"),
+                ) {
+                    targets.insert(id, target);
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let mut reader = NsReader::from_str(xml);
+    let mut sheets = WorkbookSheets::default();
+    let mut parents = Vec::new();
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                let local = tag.local_name();
+                let on_path = parents.last().copied().unwrap_or(true)
+                    && matches!(
+                        (parents.len(), local.as_ref()),
+                        (0, b"workbook") | (1, b"sheets") | (2, b"sheet")
+                    )
+                    && matches_namespace(&reader, tag, SPREADSHEET_NAMESPACES);
+                if local.as_ref() == b"sheet" {
+                    // Calamine sees every local "sheet" and requires a literal r:id.
+                    if on_path {
+                        let name = event_attribute(tag, b"name").ok_or("missing worksheet name")?;
+                        let id = relationship_id(&reader, tag)?
+                            .ok_or("missing worksheet relationship")?;
+                        let target = targets.get(&id).ok_or("missing worksheet target")?;
+                        let part = normalize_part("xl", target);
+                        sheets.needs_aliases |= event_attribute(tag, b"r:id").as_ref() != Some(&id)
+                            || !part.starts_with("xl/worksheets/")
+                            || !(target.strip_prefix('/') == Some(&part)
+                                || part.strip_prefix("xl/") == Some(target));
+                        sheets.names.push(name);
+                        sheets.parts.push(part);
+                    } else {
+                        sheets.needs_aliases = true;
+                    }
+                }
+                if matches!(event, Event::Start(_)) {
+                    parents.push(on_path);
+                }
+            }
+            Event::End(_) => {
+                parents.pop();
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let mut seen = HashSet::new();
+    if sheets.parts.iter().any(|part| !seen.insert(part)) {
+        return Err("duplicate worksheet part".to_owned());
+    }
+    Ok(sheets)
 }
 
 fn workbook_date_1904_xml(workbook: &str) -> bool {
@@ -1513,6 +1582,12 @@ pub fn read_cell_style_ids(bytes: &[u8], parts: &[String]) -> Result<CellStyleId
     for (sheet, part) in parts.iter().enumerate() {
         let xml = zip_text(&mut archive, part)?;
         let mut reader = NsReader::from_str(&xml);
+        if !matches!(
+            next_worksheet_tag(&mut reader)?.1,
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"worksheet"
+        ) {
+            return Err(format!("invalid worksheet part: {part}"));
+        }
         loop {
             let tag = match next_worksheet_tag(&mut reader)?.1 {
                 Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"c" => tag,
@@ -1931,9 +2006,7 @@ pub fn read_tables(
             let Some(target) = relationship_target(&relationships, &id) else {
                 continue;
             };
-            let (directory, _) = sheet_part
-                .rsplit_once('/')
-                .ok_or_else(|| "invalid worksheet part".to_owned())?;
+            let directory = part_directory(sheet_part);
             let table_xml = zip_text(&mut archive, &normalize_part(directory, &target))?;
             let Some(table_tag) = table_xml.split("<table ").nth(1) else {
                 continue;
@@ -2575,19 +2648,73 @@ mod error_writer_tests {
     }
 }
 
+// Calamine infers the sheet type from its ZIP directory. Give it conventional
+// names only for reading values, keeping the original parts for metadata and edits.
+fn calamine_package(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    worksheets: &[String],
+    parts: &[String],
+    date_1904: bool,
+) -> zip::result::ZipResult<Vec<u8>> {
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for part in ["xl/styles.xml", "xl/sharedStrings.xml"] {
+        if archive.file_names().any(|name| name == part) {
+            output.raw_copy_file(archive.by_name(part)?)?;
+        }
+    }
+    let mut workbook = format!(
+        r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="{}"/><sheets>"#,
+        u8::from(date_1904)
+    );
+    let mut relationships = String::from(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    );
+    for (index, (name, part)) in worksheets.iter().zip(parts).enumerate() {
+        let id = index + 1;
+        output.raw_copy_file_rename(
+            archive.by_name(part)?,
+            format!("xl/worksheets/sheet{id}.xml"),
+        )?;
+        workbook.push_str(&format!(
+            r#"<sheet name="{}" sheetId="{id}" r:id="rId{id}"/>"#,
+            xml_escape_attribute(name)
+        ));
+        relationships.push_str(&format!(
+            r#"<Relationship Id="rId{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{id}.xml"/>"#
+        ));
+    }
+    workbook.push_str("</sheets></workbook>");
+    relationships.push_str("</Relationships>");
+    output.start_file("xl/workbook.xml", SimpleFileOptions::default())?;
+    output.write_all(workbook.as_bytes())?;
+    output.start_file("xl/_rels/workbook.xml.rels", SimpleFileOptions::default())?;
+    output.write_all(relationships.as_bytes())?;
+    Ok(output.finish()?.into_inner())
+}
+
 fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> {
-    let mut workbook = Xlsx::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    let worksheets = workbook.sheet_names().to_vec();
-    let date_1904 = workbook_date_1904(bytes)?;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
+    let date_1904 = workbook_date_1904_xml(&workbook_xml);
+    let sheets = workbook_sheets(&mut archive, &workbook_xml)?;
+    let worksheets = sheets.names;
+    let parts = sheets.parts;
+    let aliases;
+    let source = if sheets.needs_aliases {
+        aliases = calamine_package(&mut archive, &worksheets, &parts, date_1904)
+            .map_err(|error| error.to_string())?;
+        aliases.as_slice()
+    } else {
+        bytes
+    };
+    let mut workbook = Xlsx::new(Cursor::new(source)).map_err(|error| error.to_string())?;
     let mut values = HashMap::new();
     let mut column_widths = HashMap::new();
     let mut row_heights = HashMap::new();
     let mut freeze_panes = HashMap::new();
     let mut merges = Vec::new();
 
-    let parts = worksheet_part_paths(bytes, &worksheets)?;
     let (source_styles, source_style_ids) = read_direct_styles(bytes, &parts)?;
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut formula_caches = HashMap::new();
     for (worksheet, name) in worksheets.iter().enumerate() {
         let range = workbook

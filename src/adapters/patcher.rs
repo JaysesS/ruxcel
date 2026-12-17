@@ -469,9 +469,7 @@ fn cleared_table_parts(
             let Some(target) = relationship_target(&relationships, &id) else {
                 continue;
             };
-            let (directory, _) = sheet_part
-                .rsplit_once('/')
-                .ok_or_else(|| "invalid worksheet part".to_owned())?;
+            let directory = part_directory(sheet_part);
             parts.insert(normalize_part(directory, &target));
         }
     }
@@ -493,9 +491,7 @@ fn deleted_table_relationships(
             &worksheet_relationship_part(sheet_part).map_err(|error| error.to_string())?,
         )
         .unwrap_or_default();
-        let (directory, _) = sheet_part
-            .rsplit_once('/')
-            .ok_or_else(|| "invalid worksheet part".to_owned())?;
+        let directory = part_directory(sheet_part);
         let ids = relationships
             .split("<Relationship ")
             .filter_map(|relationship| {

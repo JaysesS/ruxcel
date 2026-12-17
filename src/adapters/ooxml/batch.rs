@@ -43,9 +43,9 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let mut archive = ZipArchive::new(source).map_err(|error| error.to_string())?;
     let workbook = zip_text(&mut archive, "xl/workbook.xml")?;
     let date_1904 = workbook_date_1904_xml(&workbook);
-    let sheets = workbook_sheets(&workbook)?;
-    let sheet_part = sheet_part(&mut archive, sheet, &sheets)?;
-    let worksheets: Vec<_> = sheets.into_iter().map(|(name, _)| name).collect();
+    let sheets = workbook_sheets(&mut archive, &workbook)?;
+    let sheet_part = sheets.part(sheet)?;
+    let worksheets = sheets.names;
     let shared_strings = read_shared_strings(&mut archive)?;
     let date_styles = read_date_styles(&mut archive)?;
     let links = if metadata {
@@ -79,6 +79,11 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
         let event = reader
             .read_event_into(&mut buffer)
             .map_err(|error| error.to_string())?;
+        if path.depth == 0
+            && matches!(&event, Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() != b"worksheet")
+        {
+            return Err(format!("invalid worksheet part: {sheet_part}"));
+        }
         if !path.includes(&event) {
             buffer.clear();
             continue;

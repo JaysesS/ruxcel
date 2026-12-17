@@ -1,7 +1,7 @@
 # 46. Разрешать абсолютные пути Worksheet в relationships
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -14,8 +14,8 @@ Blocked by: none
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить открытие, сканирование и редактирование с повторным открытием, относительные и абсолютные targets.
-- [ ] Проверить независимую ZIP/XML-сверку связей, SheetId и контроль на другом листе по [ADR-0002](../../../adr/0002-patch-opened-xlsx-packages.md).
+- [x] Проверить открытие, сканирование и редактирование с повторным открытием, относительные и абсолютные targets.
+- [x] Проверить независимую ZIP/XML-сверку связей, SheetId и контроль на другом листе по [ADR-0002](../../../adr/0002-patch-opened-xlsx-packages.md).
 
 ## Контекст
 
@@ -24,3 +24,27 @@ Blocked by: none
 ## Comments
 
 Из ревью [56](56-shared-formula-relative-references.md) на `0505895`. В конец workbook.xml внутри workbook с листом Report добавить `<extLst><ext uri="{12345678-ABCD-EF01-2345-6789ABCD1234}" xmlns:other="urn:other"><other:sheet name="C1" r:id="rId1"/></ext></extLst>`. Оба reader принимают посторонний элемент за настоящий лист. `worksheet("C1")` возвращает дубль Report. В shared A1:A2 оба reader раскрывают `=SUM(C1:Report!D7)` в `=SUM(C1:Report!D8)` вместо `=SUM(C2:Report!D8)`. Для определения SheetId использовать только `workbook/sheets/sheet`. Проверить обычное чтение, scan и сохранение, не допуская ложного разрешения имён через чужие расширения.
+
+## Answer
+
+На `723c4ed` абсолютный Target приводил к поиску `xl/xl/worksheets/sheet1.xml`.
+Ложный лист C1 попадал в оба reader и менял смысл shared Formula.
+Теперь чтение, scan и patch разрешают только `workbook/sheets/sheet` через
+namespace атрибута связи и URI от корня пакета либо каталога исходного part.
+Для несовместимых с calamine путей, префиксов или посторонних sheet адаптер
+передаёт ему временные имена в памяти, копируя сжатые записи ZIP без распаковки.
+Патчер сохраняет исходные URI и ID. Два листа с одним URI и ссылка на styles.xml
+вместо Worksheet отклоняются.
+
+Проверены шесть видов пути, выбор второго листа Sales через sheet1.xml,
+сохранность Link и контрольной ячейки соседнего листа, связи Table у листа
+в корне пакета, альтернативные префиксы и ложные sheet. После изменения A1
+выражение A2 в XML и после открытия равно `=SUM(C2:Report!D8)`.
+Сравнение ZIP/XML проверяет список записей, значения, sheetId, r:id и Target.
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'worksheet_relationship_targets or worksheet_relationship_rejects_wrong_part or worksheet_identity_uses_workbook_namespaces or root_worksheet_resolves_table_relationships or hyperlink or table_relationships or renamed_worksheet_part or shared_formula or shared_anchor or package_relationships or consistent_relationships or date_1904 or prefixed or pivot'` — 81 passed после пересборки `bash target/ruxcel-rebuild.sh`.
+- `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline --lib -- edits_relationship_attributes_and_parts patches_opened_workbook_without_python writes_new_domain_workbook_without_python` — 3 passed.
+- `cargo fmt --manifest-path src/adapters/Cargo.toml -- --check` прошёл.
+  При прямом запуске mypy для workbook.py остаются 10 исходных ошибок.
+  Отдельный clippy адаптера с `-D warnings` сообщает о шести прежних
+  замечаниях type_complexity и useless_conversion вне изменений.
