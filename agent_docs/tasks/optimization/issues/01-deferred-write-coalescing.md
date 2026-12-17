@@ -1,57 +1,33 @@
-# 01: Обсудить отложенную materialization последовательных write
+# 01. Проверить объединение последовательных scalar write
 
-Type: grilling
-Status: needs-info
-Blocked by: benchmarks/01
+Type: task
+Status: ready-for-agent
+Blocked by: 08, benchmarks/09
 
-## Goal
+## What to build
 
-Измерить пользу дополнительного объединения соседних scalar `write(...)`
-перед materialization и сериализацией Workbook. Обязательные OperationLog,
-lazy style-blocks и свёртывание write + named style уже заданы Excel Engine;
-их отсутствие исправляется в задачах 28–29 и не зависит от выгоды этой оптимизации.
+Определить, можно ли ускорить 1 000 одиночных записей в столбец, сохранив
+немедленную видимость каждой успешной операции и проверку аргументов.
 
-## Known facts
+## Основание
 
-- Публичный контракт уже описывает `base IR + OperationLog`, но текущий код
-  сразу materialize каждый `write` в карту ячеек; `commit()` сбрасывает
-  `requires_commit`, разрешая структурные операции, но не materialize журнал.
-- Для готовых последовательностей уже существуют `write_row`, `write_column`
-  и `write_matrix`: они уменьшают число переходов Python ↔ Rust, но пока также
-  materialize каждую ячейку в карту.
-- Первый пользовательский scenario: 1 000 последовательных вызовов
-  `write("A1", text="a")`, `write("A2", text="b")`, … в новой Workbook.
+На `6dfa5e9` scalar write сразу меняет значения. Пакетные пути складывают
+WriteBlock в журнал, пересекающееся чтение, commit и сохранение материализуют
+его. Обязательный scope [ADR-0007](../../../adr/0007-writeblock-materialization.md)
+закрыт в Excel Engine 28–29. Здесь проверяется дополнительное объединение.
+[Хранение результатов](../../benchmarks/issues/01-write-benchmark-method.md#q2--хранение-результатов)
+остаётся открытым до проведения I4.
 
-## Blocking question
+## Acceptance criteria
 
-[Методика и внутренний scalar baseline, benchmarks/01](../../benchmarks/issues/01-write-benchmark-method.md#q3--внутренний-scalar-baseline).
-Дополнительно [бюджет замеров, Q4](../../benchmarks/issues/01-write-benchmark-method.md#q4--бюджет-запусков).
+- [ ] Сверить данные [I4](../../benchmarks/issues/09-scalar-baseline.md) для scalar,
+  column и matrix в новой и открытой Workbook. Вариант записи строки требует
+  другой геометрии, поэтому выводы I4 на него не распространять.
+- [ ] Проверить вклад формирования блоков. Для обоснованного варианта
+  проверить разрывы адресов, Style, overwrite, clear, промежуточные чтения,
+  ошибку в середине последовательности и snapshot входа.
+- [ ] Сравнить время до XLSX bytes, peak RSS, размер и результат открытия.
+  По [протоколу](../spec.md) приложить исходные и итоговые серии. Оставить
+  подтверждённое улучшение либо прежний код с объяснением остановки.
 
-## Исследование после согласования методики
-
-- Сравнить на воспроизводимых benchmark cases: scalar loop, `write_column`,
-  `write_matrix` и автоматическое coalescing; измерять время до готовых XLSX
-  bytes, peak memory и корректность результата.
-- Определить границы coalescing: только соседние cells одного Worksheet,
-  разрывы адресов, смешанные aliases/styles, overwrite, clear и чтение Cell
-  между операциями.
-- Немедленная видимость и валидация каждого write, snapshot входа и порядок
-  операций сохраняются: это уже согласованный контракт. Исследование выбирает
-  только внутреннюю стратегию, эквивалентную ему.
-- Отдельно оценить новую Workbook и best-effort edit открытого XLSX.
-
-## Exit criteria
-
-- Есть результаты benchmark cases с сохранением публично наблюдаемого контракта.
-- После этого задача разбита на реализацию и regression/performance проверки
-  либо закрыта как не дающая измеримой пользы.
-
-## Ответы, необходимые для закрытия задачи
-
-- [benchmarks/01 Q1 — данные](../../benchmarks/issues/01-write-benchmark-method.md#q1--данные-и-эквивалентность).
-- [benchmarks/01 Q3 — scalar baseline](../../benchmarks/issues/01-write-benchmark-method.md#q3--внутренний-scalar-baseline).
-- [benchmarks/01 Q2 — результаты](../../benchmarks/issues/01-write-benchmark-method.md#q2--хранение-результатов).
-
-После ответов снять информационную блокировку; незавершённые технические
-зависимости остаются в Blocked by. Уже определённые части можно выполнять
-в соответствующих bug-задачах независимо.
+## Comments

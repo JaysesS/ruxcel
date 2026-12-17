@@ -2,8 +2,9 @@
 
 Type: grilling
 Status: needs-info
+Blocked by: benchmarks/02
 
-## Goal
+## What to build
 
 Выбрать правила ZIP-сжатия для parts, переписанных при сохранении XLSX.
 
@@ -17,6 +18,12 @@ Status: needs-info
 Рекомендация: да, если round-trip и benchmark подтверждают корректность и
 выигрыш; параметры кодирования явно фиксируются в результате замера.
 
-## Exit criteria
+## Acceptance criteria
 
-- Политика сжатия зафиксирована и используется задачей 02.
+- [ ] Для принятого [многолистового набора](../../benchmarks/issues/02-multisheet-io-benchmark-method.md)
+  записаны разрешённые варианты обработки изменённых и нетронутых parts.
+- [ ] Решение Z1 содержит проверки структуры, размера и метода сжатия для
+  [02](02-xlsx-io-scan-and-compression.md). Выбор реализации остаётся за
+  экспериментом на I5.
+
+## Comments

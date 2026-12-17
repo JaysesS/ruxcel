@@ -28,7 +28,7 @@ Reader и streaming могут создать некорректный `DateTime
 
 ## Context
 
-Контракт задан в [Excel Engine spec](../../excel-engine/spec.md#date-system-и-чтение-дат):
+Контракт задан в [Excel Engine spec](../../excel-engine/spec.md#implementation-decisions):
 вне диапазона Python значения остаются NUMBER. Точность до микросекунд и перенос
 суток исправлены в [07](07-datetime-serial-rounding-carry.md).
 

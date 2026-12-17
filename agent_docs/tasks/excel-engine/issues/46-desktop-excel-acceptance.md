@@ -2,9 +2,9 @@
 
 Type: task
 Status: ready-for-human
-Blocked by: 45, bug-fixes/13
+Blocked by: 45, bug-fixes/13, 50
 
-## Goal
+## What to build
 
 Зафиксировать фактическую совместимость release candidate в desktop Excel по
 Testing Decisions, включая поведение `insert_rows`.
@@ -29,5 +29,12 @@ Testing Decisions, включая поведение `insert_rows`.
 
 ## Notes
 
+Эталонные действия в Excel и входные книги можно подготовить заранее.
+Финальную приёмку проводить после [50](50-code-acceptance.md). При исправлении
+дефекта повторить затронутые пункты и явно указать новую ревизию.
+
+
 Наличие checklist и синтетический XML fixture не означают выполненную ручную
 проверку. Результатов такого прогона на 2026-09-11 в репозитории нет.
+
+## Comments

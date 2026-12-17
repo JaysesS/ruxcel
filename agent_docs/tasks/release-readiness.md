@@ -1,150 +1,135 @@
-# Ruxcel 0.1.0 — состояние после сверки 2026-09-13
+# Ruxcel 0.1.0 — что осталось до измерений и выпуска
 
-Обновление 2026-10-10: [tech-debt/01](tech-debt/issues/01-public-stub-docstrings.md)
-и [tech-debt/04](tech-debt/issues/04-add-mit-license.md) выполнены; шаги 4 и 6
-ниже актуализированы. Таблица и остальной аудит — срез 2026-09-13.
+Сверка 2026-12-17 по `6dfa5e9`. Последнее изменение библиотеки в этой ревизии —
+`86bd7e5`. [Вопросы для сессии](benchmarks/grilling.md) ·
+[Разбивка на задачи](benchmarks/grilling.md#разбивка-на-задачи) ·
+[Каталог бенчмарков](../../benchmarks/README.md) ·
+[Правила оптимизации](optimization/spec.md).
 
-До первого релиза остаётся реализация обещанных возможностей и исправление
-нарушений контракта, затем полная приёмка и упаковка. Прежнее состояние
-«осталось опубликовать» не подтверждается кодом. Scope ADR-0001, MIT, имя
-`ruxcel` и версия `0.1.0` сохранены; решения владельца от 2026-09-20
-зафиксированы в задачах.
+**Начать с [bug-fixes/27](bug-fixes/issues/27-stable-excel-table-handles.md).**
+Проверить, что повторный `delete` не удаляет соседнюю Excel Table.
+Следом проверить порядок отложенных изменений и snapshot Template.
+Параллельно можно согласовать [лимиты streaming](excel-engine/issues/48-streaming-load-contract.md).
+Новые замеры отложены до завершения работ по коду.
 
 ## Состояние трекера
 
+Срез после регистрации задач аудита. Источники статуса и зависимостей —
+`Status` и `Blocked by` в issue. Статус ready-for-agent допускает зависимости.
+Количество закрытых задач не показывает процент готовности.
+
 | Фича | resolved | ready-for-agent | ready-for-human | needs-info | Всего |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Excel Engine](excel-engine/map.md) | 24 | 21 | 2 | 0 | 47 |
-| [Bug fixes](bug-fixes/map.md) | 22 | 0 | 0 | 0 | 22 |
-| [Benchmarks](benchmarks/map.md) | 0 | 0 | 0 | 2 | 2 |
-| [Optimization](optimization/map.md) | 0 | 0 | 0 | 3 | 3 |
-| [Tech debt](tech-debt/map.md) | 8 | 5 | 0 | 0 | 13 |
-| **Всего** | **54** | **26** | **2** | **5** | **87** |
+| [Excel Engine](excel-engine/map.md) | 42 | 6 | 2 | 1 | 51 |
+| [Bug fixes](bug-fixes/map.md) | 26 | 12 | 0 | 0 | 38 |
+| [Benchmarks](benchmarks/map.md) | 0 | 7 | 0 | 3 | 10 |
+| [Optimization](optimization/map.md) | 2 | 8 | 0 | 2 | 12 |
+| [Tech debt](tech-debt/map.md) | 22 | 1 | 0 | 0 | 23 |
+| **Всего** | **92** | **34** | **2** | **6** | **134** |
 
-Это количество задач, не процент готовности: задачи различаются по размеру,
-а в resolved входят исторические аудиты. needs-info включает как сами вопросы,
-так и задачи, закрытие которых зависит от ответов. ready-for-agent требует
-проверки технических Blocked by перед началом.
+## Что изменилось с сентябрьского аудита
 
-Переоткрыты **20** задач Excel Engine: 18–21, 23–29, 31, 34–40, 43.
-Ранее выполненная часть сохранена в задачах; критерии требуют повторной приёмки.
-В задачи с блокирующими вопросами добавлены ссылки на конкретные пункты.
+- В [публичном API](../../ruxcel.pyi) и [e2e](../../tests/e2e/installed/workbook.py)
+  есть прямые Style, Formula с cache, Link, Range, Table, Pivot, Template,
+  batch-операции и streaming. Закрыты прежние 26 исправлений. Новые задачи
+  проверяют другие комбинации операций и граничные условия.
+- Выделены [domain](../../src/domain/mod.rs), [application](../../src/application/mod.rs)
+  и [adapters](../../src/adapters/mod.rs). Завершена
+  [работа над независимой IR](tech-debt/issues/07-workbook-domain-boundary.md).
+  [Общий запуск](../../Makefile) охватывает четыре Rust crates и Python.
+- Публичные сигнатуры, MIT и матрица релиза определены. Есть
+  [API Reference](tech-debt/issues/09-build-generated-api-docs.md), остаются
+  [руководства и исполнимые примеры](tech-debt/issues/10-write-user-docs-and-examples.md).
+  Публикация сайта ждёт PyPI, локальная документация не блокирует приёмку.
+- Есть [вставка строк](optimization/issues/04-measure-repeated-row-insertion.md)
+  и [рендер блоков](optimization/issues/05-measure-repeating-template-blocks.md)
+  с историческими внутренними измерениями. В текущем репозитории нет
+  сравнительного runner и обязательных результатов streaming/materialization.
 
-Новые задачи: bug-fixes/18–19 (1904 и typing), а также добавленные после аудита
-21 (serial вне Python range) и 22 (пустой scan_batches); excel-engine/45–47 (матрица сред,
-ручная приёмка, сигнатуры API), tech-debt/06–13 (аудит, границы ядра и
-генерируемая пользовательская документация).
-Дефекты Table lifecycle, Pivot clear и точности datetime расширяют существующие
-bug-задачи; повторные задачи на те же исправления не созданы.
+## Риски контракта
 
-## Что уже есть
+Проверки domain выполнены на исходниках этой ревизии. Для статических находок
+сначала нужен минимальный тест на новом wheel. Если риск не подтвердится,
+зафиксировать полученный результат. Не исправлять предположение без проверки.
 
-- Сборка wheel/sdist и проверки установленного пакета, базовый Workbook I/O,
-  явные листы и Cell API, простые scalar values.
-- Создание и чтение базовых XLSX, NumPy/memoryview, Arrow/pandas/Polars adapters,
-  streaming RowBatch, начальные Formula groups и Template blocks.
-- Тесты публичного API, typing и отдельные ZIP/XML проверки.
-
-Наличие метода или теста не доказывает весь scope create/read/edit/render:
-ниже зафиксированы конкретные недостающие части.
-
-## Основные расхождения со спецификацией
-
-| Область | Что не завершено | Доказательство в текущем коде | Где продолжать |
-| --- | --- | --- | --- |
-| Style | Direct number_format, bold и color сериализуются; нет полного чтения, Fill/Border/Alignment/UNSET/default | `StyleData`, `FontData`, `from_xlsx`, src/lib.rs:194, 200, 2153 | engine/23–24 |
-| Formula/Link | Link пока строка без display text | `CellValue`, `Cell.link`, src/lib.rs | engine/19–20 |
-| Range/batch | Нет обязательных lazy blocks, Range.merge/named style | Range methods, `cell_value_from_python`, src/lib.rs | engine/28–29 |
-| Table | Нет delete/column_formats | ExcelTable, `build_xlsx`, src/lib.rs:898, 1971 | engine/35–36 |
-| Pivot | Нужны sortState и ручная desktop-приёмка | `read_pivots`, `patch_xlsx`, src/lib.rs; tests/e2e/installed/workbook.py | engine/37, 46 |
-| Template | Нет open_template/formula render option, typed replacements и serialизации repeating rows opened package | Template methods, `patch_xlsx`, src/lib.rs | engine/38–39 |
-| Typing | Runtime и `ruxcel.pyi` синхронизированы для `time`, `scanner.close`, `TableSpec.sort_by` и dataframe inputs; полная приёмка API остаётся в engine/40 и engine/43 | ruxcel.pyi, tests/e2e/typecheck | engine/40, 43 |
-| Приёмка | ZIP/XML test — простой text case; desktop результатов и baseline нет; save ошибки не по контракту | tests/e2e/installed/workbook.py:599; src/lib.rs:530 | engine/40, 46 |
-| Архитектура | Python boundary ещё владеет path I/O, batch orchestration и Template workflow; final cutover не завершён | src/lib.rs path open, scan_batches, Template | tech-debt/07, 18, 19; engine/44 Q3 |
-
-Источники: [runtime](../../src/lib.rs), [stubs](../../ruxcel.pyi),
-[API tests](../../tests/e2e/installed/workbook.py),
-[spec](excel-engine/spec.md), [CONTEXT](../CONTEXT.md), [ADR](../adr/).
-
-[bug-fixes/02](bug-fixes/issues/02-open-edit-write-cells-and-types.md) решена:
-patcher поддерживает новые ячейки и все публичные value types; ограничения
-XML-представления и URI parts устранены в задачах 08 и 12.
-
-[bug-fixes/03](bug-fixes/issues/03-open-edit-clear-then-write.md) решена:
-`Worksheet.clear()` удаляет пакетные data/layout/Table parts и применяет
-последующие write-операции.
-
-## Ответы владельца — текущий раунд
-
-Принятые решения сохранены в задачах; открыто только отдельное обсуждение
-benchmark-методик и ZIP policy.
-
-| Решение | Вопросы | Что разблокирует |
+| Приоритет проверки | Наблюдение | Доказательство и задача |
 | --- | --- | --- |
-| Публичные сигнатуры | [47](excel-engine/issues/47-public-api-decisions.md) — resolved | Недостающий API и зависимая полная приёмка |
-| Ресурсный предел fill | [bug-fixes/17](bug-fixes/issues/17-range-fill-limit.md) — 1_000_000 ячеек на операцию | Безопасное исправление fill и engine/29 |
-| Правообладатель MIT | [tech-debt/04 Q1](tech-debt/issues/04-add-mit-license.md#q1--copyright-notice) — `Copyright (c) 2026 Vladislav Olshansky` | LICENSE и release metadata готовы |
-| Матрица сред | [45](excel-engine/issues/45-release-support-matrix.md) — resolved | Набор wheel/чистых установок и desktop Excel на Windows 11 |
-| Барьер выпуска | [44](excel-engine/issues/44-production-release-gate.md) — resolved | Политика регрессий, роль сравнений, независимый IR до 0.1.0 |
-| Методика измерений | [benchmarks/01](benchmarks/issues/01-write-benchmark-method.md), [02](benchmarks/issues/02-multisheet-io-benchmark-method.md), [ZIP policy](optimization/issues/03-zip-compression-policy.md) | Сравнительный runner и optional оптимизации |
+| Сохранность данных | После удаления одной Table старая ссылка по индексу может удалить соседнюю. Отказ записи с заголовком или сортировкой может оставить данные | Статика [27](bug-fixes/issues/27-stable-excel-table-handles.md), [35](bug-fixes/issues/35-atomic-table-write.md) |
+| Наблюдаемое состояние | При пересечении блоков порядок чтения может изменить итог B1. В render могут исчезнуть отложенные записи и Style | Статика [28](bug-fixes/issues/28-overlapping-block-read-order.md), [29](bug-fixes/issues/29-template-pending-writes.md) |
+| Formula и вставка | `Items[Q2]` превращается в `Items[Q3]`. Внутренние ссылки с Unicode и сочетание Table + A1 отвергаются. Возможен адрес за последней строкой | Воспроизведено в [shift_rows, 30](bug-fixes/issues/30-insert-row-reference-tokens.md) |
+| Template | Диапазон `Data!A1:A7` не распознаётся как ссылка на блок Data в строках 3–5 | Воспроизведено в [references_rows, 32](bug-fixes/issues/32-template-formula-range-intersection.md) |
+| Открытый XLSX | Возможны расхождение Formula другого листа с XML, неверный сдвиг исходного Style и ошибка при сохранении нового Worksheet | Статика [31](bug-fixes/issues/31-open-edit-insert-dependent-sheets.md), [38](bug-fixes/issues/38-insert-source-style.md), [33](bug-fixes/issues/33-open-edit-add-worksheet.md) |
+| Публичные ошибки | `save` и `to_bytes` преобразуют ошибки в `RuntimeError`. Это повторено в stub и расходится со спецификацией | Статика [34](bug-fixes/issues/34-save-exceptions.md) |
+| Streaming | Пустой cache теряется при выдаче BatchCell. Пути scan не передают LoadLimits, весь файл по path сначала читается в память | Статика [36](bug-fixes/issues/36-stream-empty-formula-cache.md), [48](excel-engine/issues/48-streaming-load-contract.md), [49](excel-engine/issues/49-enforce-streaming-limits.md) |
+| Большие диапазоны | `Range.clear` дважды обходит прямоугольник и запоминает каждую пустую позицию. Лимит fill здесь не применяется | Статика [37](bug-fixes/issues/37-sparse-range-clear.md) |
 
-Первые пять строк относятся к пути к релизу. Последняя не становится
-автоматическим production blocker: её роль определена в 44 Q2. При этом
-внутренние baseline памяти/времени уже обязательны по spec независимо от
-публичного сравнения с конкурентами.
+Дополнительно проверить перед W1 пустую строку и Blank после round-trip.
+[Текущий тест](../../tests/e2e/installed/workbook.py#L139) проверяет их
+в памяти. [Reader](../../src/adapters/ooxml.rs#L2160) относит полночь к Date.
+На малом fixture сопоставить форматы и типы до выводов по mixed.
+[Проверки ZIP/XML](../../tests/e2e/installed/workbook.py#L21) уже вызываются
+для Tables, Pivot и render. [Синтетический Pivot](../../tests/e2e/installed/workbook.py#L527)
+не подтверждает refresh в реальном Excel.
 
-После решений обновлены spec, overview, глоссарий и triage-статусы. Полная
-реализация и приёмка остаются отдельными задачами.
+### Источники аудита
 
-## Ближайшие шаги до релиза
+Ссылки на строки относятся к `6dfa5e9`. Для проверки на следующей ревизии
+ориентироваться на публичный сценарий из задачи.
 
-1. **Зафиксировать решения выше. Одновременно исправлять определённые баги.**
-   [bug-fixes/02](bug-fixes/issues/02-open-edit-write-cells-and-types.md)
-   и [bug-fixes/03](bug-fixes/issues/03-open-edit-clear-then-write.md) решены;
-   устойчивость editing обеспечена задачами 08 и 12.
-   Stub docstrings tech-debt/01 выполнены.
-2. **Завершить editing и сохранность данных.** После общей обработки XML/parts
-   проверить clear/merge/layout, structural edits, Table/Pivot lifecycle,
-   затем Template lifecycle. Исправления — в bug-fixes, приёмка возможностей —
-   в переоткрытых Excel Engine issues.
-3. **Реализовать оставшийся согласованный API.** Полный Style, Formula/Link,
-   Range/WriteBlock, Table и Template; синхронизировать stubs и примеры.
-   Сохранить немедленную видимость и валидацию операций. Optional scalar
-   coalescing не заменяет обязательные lazy style-blocks.
-4. **Собрать пользовательскую документацию.** Статический API Reference
-   [tech-debt/09](tech-debt/issues/09-build-generated-api-docs.md) на основе
-   docstrings [tech-debt/01](tech-debt/issues/01-public-stub-docstrings.md) готов; затем
-   выполнить [tech-debt/10](tech-debt/issues/10-write-user-docs-and-examples.md).
-   Локальная docs build не добавлена в Blocked by для PyPI-релиза; публичная
-   публикация сайта ожидает шага 7.
-5. **Пройти общую приёмку 40 и ручную 46.** Полная автоматическая матрица на
-   валидных fixtures; release baseline; desktop Excel без repair dialog,
-   пересчёт Formula, refresh Pivot и fixture поведения insert_rows.
-   Оформить решение/результат tech-debt/07. Каждый результат привязан к ревизии.
-6. **Подготовить артефакты 41.** Подтверждённый MIT notice уже добавлен;
-   собрать wheel/sdist по матрице 45, проверить metadata/typing/README и чистую
-   установку, затем TestPyPI. Пробную упаковку можно делать раньше, но закрыть
-   41 можно только на итоговом candidate после приёмки.
-7. **Опубликовать 42 владельцем.** После 41 и принятых условий 44 — production
-   PyPI и независимый install/import smoke-check. Публикация не выполнялась.
+| Задачи bug-fixes, если не указано иное | Проверенные участки и примеры |
+| --- | --- |
+| 27 | [доступ к таблице](../../src/lib.rs#L1015), [удаление](../../src/lib.rs#L1216), [контракт](../../ruxcel.pyi#L573) |
+| 28 | [fill](../../src/lib.rs#L4362), [очередь стилей](../../src/lib.rs#L4463), [чтение C1](../../src/lib.rs#L4169), [проверка](../../tests/e2e/installed/workbook.py#L2309) |
+| 29 | [compile копирует сессию](../../src/lib.rs#L1271), [скалярный вариант](../../tests/e2e/installed/workbook.py#L1147) |
+| 30 | [shift_rows](../../src/domain/formulas.rs#L52) |
+| 31, 38 | [Domain](../../src/domain/operations.rs#L411), [reader](../../src/adapters/ooxml.rs#L2258), [Patcher](../../src/adapters/patcher.rs#L202) |
+| 32 | [references_rows](../../src/domain/formulas.rs#L4), [Render](../../src/application/template_service.rs#L114) |
+| 33 | [добавление](../../src/application/workbook_service.rs#L92), [patcher](../../src/adapters/patcher.rs#L102), [все имена в исходном ZIP](../../src/adapters/ooxml.rs#L961) |
+| 34 | [save и to_bytes](../../src/lib.rs#L687), [Docstrings](../../ruxcel.pyi#L685) |
+| 35 | [запись matrix](../../src/lib.rs#L3426) |
+| 36 | [xml_batch_cell](../../src/adapters/ooxml/batch.rs#L339), [BatchCell.has_cached_value](../../src/lib.rs#L1605), [stub](../../ruxcel.pyi#L212) |
+| 37 | [clear_range](../../src/domain/operations.rs#L211), [Range.clear](../../src/lib.rs#L4407) |
+| Engine 48–49 | [scan_batches](../../ruxcel.pyi#L268), [загрузка источника](../../src/application/workbook_service.rs#L320), [поток](../../src/adapters/ooxml/batch.rs#L52), [проверка ZIP/XML](../../src/adapters/ooxml.rs#L890) |
+| Optimization 01, 02 | [scalar write](../../src/lib.rs#L4122), [открытие книги](../../src/adapters/ooxml.rs#L2133), [карта измерений](optimization/spec.md#карта-измерений-и-гипотез) |
 
-Дата релиза пока не оценена: объём недостающего API существенный, а вопросы и
-результаты приёмки ещё открыты. Процент готовности или срок без этих данных
-были бы предположением.
+## Последовательность работ
 
-## Границы проверки
+| Этап | Результат и условие перехода |
+| --- | --- |
+| 1. Код v1 | Проверить и закрыть [27–38](bug-fixes/map.md), согласовать 48, выполнить 49. Приёмка кода [50](excel-engine/issues/50-code-acceptance.md) связывает весь обещанный scope с актуальными проверками |
+| 2. Совместимость | Выполнить [46](excel-engine/issues/46-desktop-excel-acceptance.md) на Windows 11 и заполнить [checklist](excel-engine/desktop-excel-checklist.md). Завершить [34](excel-engine/issues/34-insert-rows-with-formula-updates.md) по эталонной вставке. При расхождении вернуться к коду |
+| 3. Внутренние измерения | Только на проверенной ревизии выполнить [51](excel-engine/issues/51-release-baselines.md) для обязательных I1–I2 и дополнительного I3. Приложить результаты к [40](excel-engine/issues/40-public-limits-and-compatibility-verification.md). Задача 51 не зависит от закрытия 40 |
+| 4. Сравнения | После 40 и решений [01](benchmarks/issues/01-write-benchmark-method.md) и [03](benchmarks/issues/03-pair-protocol.md) выполнить [04–08](benchmarks/map.md). После 40 и 01 отдельно измерить I4 в 09. Для I5 в 10 дополнительно требуется решение 02 |
+| 5. Оптимизации | Разобрать измеренные части по [протоколу](optimization/spec.md). Подтвердить пользу на полном сценарии либо оставить код без изменений. После правок обновить результаты затронутых проверок и сравнений |
 
-Это статический аудит всех пяти specs/maps и исходных 71 issue с проверкой
-связанных участков runtime/stubs/tests; после последующей синхронизации планов
-итоговый трекер содержит 87 задач.
-Наличие тестов отмечено; 2026-09-13 дополнительно проходят `cargo check --tests`
-и `cargo test --lib --no-default-features`, а также
-`tests/e2e/test_installed_typing.py`. Полный Python test suite, benchmarks,
-desktop Excel и внешние PyPI/TestPyPI состояния не проверялись. Соседний
-benchmark-репозиторий не читался; вывод об отсутствии
-runner/результатов относится только к текущему репозиторию.
+Строгий порядок с desktop Excel перед внутренними измерениями — рекомендуемый
+план до обсуждения [P5](benchmarks/grilling.md#p5). Это исключает замеры
+до завершения возможных исправлений вставки. Внутренние baseline в 40
+предусмотрены [решением владельца 44](excel-engine/issues/44-production-release-gate.md#comments).
+Сравнения и необязательные улучшения сами по себе не блокируют выпуск.
 
-Изменены документация и Cargo manifest; код библиотеки и тестов не менялся. Проверены ссылки,
-статусы, номера зависимостей, отсутствие циклов и соответствие карт issue-файлам.
+### Независимая ветка выпуска после 40
 
-Название коммита: `docs: reconcile feature tasks and first release blockers`.
+1. [41](excel-engine/issues/41-prepare-pypi-release.md) — проверить wheel для
+   CPython 3.12–3.14 на Linux x86_64, macOS arm64 и Windows x86_64 по
+   [45](excel-engine/issues/45-release-support-matrix.md#comments), sdist,
+   чистую установку, MIT, typing и README. TestPyPI выполняет владелец.
+2. [42](excel-engine/issues/42-publish-first-release-to-pypi.md) — публикация
+   `ruxcel` 0.1.0 владельцем и независимая проверка установки. Известная
+   воспроизводимая регрессия блокирует production. При изменении кода
+   кандидата результаты старой ревизии не переносить автоматически.
+
+## Границы аудита
+
+Проверены пять спецификаций и карт, статусы и зависимости локального трекера,
+ADR, ключевые пути Rust и PyO3, stubs, покрытие installed e2e и существующие
+скрипты. `rustc 1.88.0` с `--edition=2021 --test` дал 17/17 в domain и
+2/2 в application с локально собранным domain. Два дополнительных набора
+проверок Formula описаны в задачах 30 и 32. Это не сквозной прогон Python.
+
+Локально установленное расширение не содержит `Workbook.open_template_bytes`
+из текущего кода, поэтому не использовалось для подтверждения поведения
+новой версии. Сборка wheel/sdist, полный `make test`, `make lint`,
+desktop Excel, бенчмарки и внешние публикации не выполнялись.
+Соседние репозитории не проверялись. Предыдущий аудит доступен в истории
+`6dfa5e9` и [tech-debt/06](tech-debt/issues/06-review-first-release-readiness.md).

@@ -1,42 +1,31 @@
-# 02: Устранить повторные ZIP/XML-проходы при I/O XLSX
+# 02. Проверить сокращение ZIP/XML-проходов многолистовой книги
 
 Type: task
-Status: needs-info
-Blocked by: benchmarks/02, 03
+Status: ready-for-agent
+Blocked by: 03, 08, benchmarks/10
 
-## Problem
+## What to build
 
-`WorkbookState::from_xlsx` для каждого Worksheet отдельно открывает ZIP и
-читает worksheet XML для links, layout и merges. При сохранении данные из
-глобальных HashMap повторно фильтруются по каждому листу, а ZIP переписывается
-целиком с default options.
+Проверить, можно ли быстрее открыть и повторно сохранить XLSX с несколькими
+листами при тех же данных и metadata, без незаявленного роста размера.
 
-## Goal
+## Основание
 
-После измерения сократить лишние проходы без изменения семантики Workbook IR,
-best-effort edit и структуры XLSX.
+По [аудиту](../../release-readiness.md#источники-аудита) повторно читается
+XML листа для links, layout и merges. При сохранении данные фильтруются по
+листам, ZIP переписывается с default options. Разрешение worksheet parts
+исправлено в bug-fixes/12. Текущие defaults сами по себе не доказывают регрессию.
 
-## Exit criteria
+## Acceptance criteria
 
-- [ ] Добавлен benchmark многолистовой книги с baseline времени, памяти и
-  размера результата.
-- [ ] XML листа не распаковывается повторно для независимых readers без нужды.
-- [ ] Выбранный метод ZIP-сжатия задан явно и проверен по размеру результата.
-- [ ] Изменение не ухудшает round-trip существующих e2e сценариев.
+- [ ] Сверить [I5](../../benchmarks/issues/10-multisheet-baseline.md) с принятым
+  [fixture](../../benchmarks/issues/02-multisheet-io-benchmark-method.md#q1--многолистовой-fixture).
+  Отдельно оценить повторную распаковку при чтении и упаковку при сохранении.
+- [ ] Для обоснованных вариантов проверить [политику сжатия](03-zip-compression-policy.md#q1--сжатие-parts),
+  методы и размеры parts, LoadLimits, связи и данные всех листов после no-op
+  и после изменения одной ячейки. Пройти проверки round-trip.
+- [ ] Для четырёх операций I5 приложить время и peak RSS, для сохранения
+  также размер. По [протоколу](../spec.md) сохранить доказанное улучшение
+  либо вернуть исходный код и записать причины для каждого участка.
 
-## Blocking questions
-
-- [Fixture, benchmarks/02 Q1](../../benchmarks/issues/02-multisheet-io-benchmark-method.md#q1--многолистовой-fixture).
-- [Сжатие, 03 Q1](03-zip-compression-policy.md#q1--сжатие-parts).
-
-Разрешение worksheet parts исправлено в bug-fixes/12. Замеры размера и скорости ещё не сделаны;
-текущие ZIP defaults сами по себе не доказывают регрессию размера.
-
-## Ответы, необходимые для закрытия задачи
-
-- [benchmarks/02 Q1 — I/O fixture](../../benchmarks/issues/02-multisheet-io-benchmark-method.md#q1--многолистовой-fixture).
-- [optimization/03 Q1 — ZIP](03-zip-compression-policy.md#q1--сжатие-parts).
-
-После ответов снять информационную блокировку; незавершённые технические
-зависимости остаются в Blocked by. Уже определённые части можно выполнять
-в соответствующих bug-задачах независимо.
+## Comments

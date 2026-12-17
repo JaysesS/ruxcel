@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 33, bug-fixes/13, 46
+Blocked by: 33, bug-fixes/13, bug-fixes/30, bug-fixes/31, 46
 
 ## What to build
 
@@ -33,10 +33,13 @@ direct styles, row heights, freeze panes, merges и поддерживаемые
 Статус переоткрыт по статической сверке кода и спецификации. Ранее выполненная
 часть сохранена; критерии требуют повторной приёмки полного обещанного scope.
 
-## Ответы, необходимые для закрытия задачи
+## Остаток на 2026-12-17
 
-- [45 Q2 — desktop Excel](45-release-support-matrix.md#q2--desktop-excel).
-
-После ответов снять информационную блокировку; незавершённые технические
-зависимости остаются в Blocked by. Уже определённые части можно выполнять
-в соответствующих bug-задачах независимо.
+[13](../../bug-fixes/issues/13-open-edit-insert-rows.md) и выбор среды
+[45](45-release-support-matrix.md#comments) завершены. Отдельно проверить
+[синтаксис ссылок](../../bug-fixes/issues/30-insert-row-reference-tokens.md),
+[межлистовые ссылки](../../bug-fixes/issues/31-open-edit-insert-dependent-sheets.md)
+и [наследование Style](../../bug-fixes/issues/38-insert-source-style.md)
+до замеров. Финальный результат сверить с [46](46-desktop-excel-acceptance.md)
+для вставки перед, внутри и после merge, hyperlink и freeze panes.
+При расхождении исправить код и повторить приёмку до baseline.

@@ -1,11 +1,30 @@
 # Исправления ошибок Ruxcel — карта задач
 
 Нормативный контекст: [spec](spec.md), [глоссарий](../../CONTEXT.md),
-[сводка первого релиза](../release-readiness.md). Аудит: 2026-09-11.
+[сводка первого релиза](../release-readiness.md). Сверка 2026-12-17.
 
 Статус и Blocked by в issue — источник истины. needs-info означает
 зависимость от записанного ответа; ready-for-agent допускает технические
 зависимости, поэтому перед работой нужно проверить их завершение.
+
+## Аудит 2026-12-17
+
+Сначала закрепить каждый случай на текущей сборке. В 30 и 32 расхождение
+воспроизведено в domain. Для остальных есть статическое обоснование и сценарий
+проверки. Результат и регрессия нужны до [приёмки кода](../excel-engine/issues/50-code-acceptance.md).
+
+- [27. После удаления Excel Table ссылка может указывать на соседнюю таблицу](issues/27-stable-excel-table-handles.md) — ready-for-agent.
+- [28. Чтение меняет результат пересекающихся fill и Style](issues/28-overlapping-block-read-order.md) — ready-for-agent.
+- [29. Template.compile теряет отложенные batch-записи и стили](issues/29-template-pending-writes.md) — ready-for-agent.
+- [30. insert_rows меняет имена столбцов и отвергает внутренние ссылки](issues/30-insert-row-reference-tokens.md) — ready-for-agent.
+- [31. Сохранить межлистовые ссылки после вставки в открытой книге](issues/31-open-edit-insert-dependent-sheets.md) — ready-for-agent.
+- [32. Template пропускает ссылки на диапазон повторяемых строк](issues/32-template-formula-range-intersection.md) — ready-for-agent.
+- [33. Новый Worksheet в открытой Workbook не попадает в XLSX](issues/33-open-edit-add-worksheet.md) — ready-for-agent.
+- [34. save и to_bytes возвращают RuntimeError вместо ошибок контракта](issues/34-save-exceptions.md) — ready-for-agent.
+- [35. Неуспешная запись Excel Table оставляет часть данных](issues/35-atomic-table-write.md) — ready-for-agent.
+- [36. Потоковое чтение теряет пустой строковый cache Formula](issues/36-stream-empty-formula-cache.md) — ready-for-agent.
+- [37. Range.clear обходит и запоминает даже пустые координаты](issues/37-sparse-range-clear.md) — ready-for-agent.
+- [38. Сохранить прямой Style при вставке строк в открытой книге](issues/38-insert-source-style.md) — ready-for-agent.
 
 ## Решены
 

@@ -1,7 +1,7 @@
 # Технический долг Ruxcel — карта задач
 
 Нормативный контекст: [spec](spec.md), [глоссарий](../../CONTEXT.md),
-[сводка первого релиза](../release-readiness.md). Аудит: 2026-09-11.
+[сводка первого релиза](../release-readiness.md). Сверка 2026-12-17.
 
 Статус и Blocked by в issue — источник истины. needs-info означает
 зависимость от записанного ответа; ready-for-agent допускает технические
@@ -10,6 +10,9 @@
 ## Определены для агента
 
 - [10: Написать пользовательскую документацию и исполнимые примеры](issues/10-write-user-docs-and-examples.md) — ready-for-agent; 09 завершена, блокировка снята.
+
+## Независимость Workbook IR
+
 - [07: Согласовать и обеспечить независимость Workbook IR](issues/07-workbook-domain-boundary.md) — resolved; завершена инкрементами 14–19.
   - [14: Выделить независимую Workbook IR-модель](issues/14-independent-workbook-domain.md) — resolved; чистая IR и OOXML provenance разделены.
   - [15: Перенести правила Workbook в domain](issues/15-domain-workbook-rules.md) — resolved; domain-операции, формулы и materialization отделены от PyO3/I/O.
@@ -20,6 +23,8 @@
 
 ## Выполнено в указанном scope
 
+- [23. Проверить спецификации и задачи плана измерений](issues/23-check-specs-and-tickets.md) — resolved. [Разбивка и зависимости](../benchmarks/grilling.md#разбивка-на-задачи).
+- [22. Сверить код и спланировать приёмку и парные бенчмарки](issues/22-plan-library-and-benchmarks.md) — resolved. [Результат аудита](../release-readiness.md) и [вопросы](../benchmarks/grilling.md).
 - [09: Собрать каркас генерируемой API-документации](issues/09-build-generated-api-docs.md) — resolved; строгая статическая сборка API Reference без импорта extension.
 - [01: Docstrings для публичных методов stub API](issues/01-public-stub-docstrings.md) — resolved; весь публичный stub документирован без изменения сигнатур.
 - [04: Добавить MIT-лицензию](issues/04-add-mit-license.md) — resolved; LICENSE и metadata wheel/sdist проверены.
