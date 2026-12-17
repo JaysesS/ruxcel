@@ -54,3 +54,28 @@ XML по строке `<Relationship ` и искал атрибуты в дво�
 ```sh
 target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'excel_table_delete or worksheet_cdata or root_worksheet_resolves_table_relationships or open_edit_add_worksheet or open_edit_adds_excel_table or excel_table_name_reuse or worksheet_clear or clear_worksheet or open_edit_clear'
 ```
+
+### Доработка после ревью `d1daccd`
+
+При `TargetMode="External"` у самой связи Table чтение принимало таблицу,
+а удаление оставляло ссылку на отсутствующую часть. Отсутствие связи
+с указанным Id или атрибута Target скрывало таблицу. При неверном или
+отсутствующем Type чтение принимало чужую связь за Table. Теперь
+`open_read_bytes` и `open_edit_bytes` во всех пяти случаях возвращают
+`OSError` с путём листа и Id. Проверка касается связей, на которые указывают
+`tablePart`. Внешний Link с тем же Target сохраняется.
+
+При `PartName="/xl/tables/TABLE1.xml"` оставался Override, из-за которого
+добавление новой Table после повторного открытия приводило к `OSError`
+в `to_bytes()`. Патчер сравнивает имена удалённых частей без учёта
+ASCII-регистра. Проверены сохранение новой Table в K1 и повторная запись
+с сохранением данных соседней Table.
+
+После пересборки поверх `e815a2c` прошли 124 E2E, включая Pivot, Strict и
+Link, и Rust-тест `edits_relationship_attributes_and_parts`. Отдельно
+проверены связи с XML-префиксом и явным `TargetMode='Internal'` для обоих
+URI Table. Прошли Ruff, rustfmt, cargo check, Clippy и mypy для скриптов.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'excel_table_rejects_invalid_relationship or excel_table_delete or worksheet_cdata or root_worksheet_resolves_table_relationships or open_edit_add_worksheet or open_edit_adds_excel_table or excel_table_name_reuse or worksheet_clear or clear_worksheet or open_edit_clear or pivot or hyperlink'
+```

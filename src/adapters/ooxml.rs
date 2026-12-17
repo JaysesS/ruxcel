@@ -339,6 +339,10 @@ pub fn replace_xml_attribute(tag: &str, name: &str, value: &str) -> String {
 }
 
 pub fn relationship_target(xml: &str, id: &str) -> Option<String> {
+    event_attribute(&relationship_by_id(xml, id)?, b"Target")
+}
+
+fn relationship_by_id<'a>(xml: &'a str, id: &str) -> Option<BytesStart<'a>> {
     let mut reader = NsReader::from_str(xml);
     loop {
         match next_relationship_tag(&mut reader).ok()?.1 {
@@ -346,7 +350,7 @@ pub fn relationship_target(xml: &str, id: &str) -> Option<String> {
                 if tag.local_name().as_ref() == b"Relationship"
                     && event_attribute(&tag, b"Id").as_deref() == Some(id) =>
             {
-                return event_attribute(&tag, b"Target");
+                return Some(tag);
             }
             Event::Eof => return None,
             _ => {}
@@ -2689,6 +2693,22 @@ fn tint_color(color: &str, tint: f64) -> String {
     )
 }
 
+pub(crate) fn table_relationship_target(tag: &BytesStart<'_>) -> Option<String> {
+    if !matches!(
+        event_attribute(tag, b"Type").as_deref(),
+        Some(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
+                | "http://purl.oclc.org/ooxml/officeDocument/relationships/table"
+        )
+    ) || !matches!(
+        event_attribute(tag, b"TargetMode").as_deref(),
+        None | Some("Internal")
+    ) {
+        return None;
+    }
+    event_attribute(tag, b"Target")
+}
+
 pub fn read_tables(
     bytes: &[u8],
     sheet_parts: &[String],
@@ -2702,9 +2722,9 @@ pub fn read_tables(
         let relationships =
             zip_text(&mut archive, &part_relationship_part(sheet_part)?).unwrap_or_default();
         for id in worksheet_part_ids(&worksheet, b"tableParts", b"tablePart")? {
-            let Some(target) = relationship_target(&relationships, &id) else {
-                continue;
-            };
+            let target = relationship_by_id(&relationships, &id)
+                .and_then(|tag| table_relationship_target(&tag))
+                .ok_or_else(|| format!("{sheet_part}: invalid table relationship {id}"))?;
             let directory = part_directory(sheet_part);
             let table_xml = zip_text(&mut archive, &normalize_part(directory, &target))?;
             let Some(table_tag) = table_xml.split("<table ").nth(1) else {

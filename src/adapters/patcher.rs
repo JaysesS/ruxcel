@@ -835,16 +835,7 @@ fn new_table_parts(
         relationship_ids.insert(sheet, available_relationship_ids(&relationships)?);
         let mut reader = NsReader::from_str(&relationships);
         while let Some(tag) = next_internal_relationship(&mut reader)? {
-            if !matches!(
-                event_attribute(&tag, b"Type").as_deref(),
-                Some(
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
-                        | "http://purl.oclc.org/ooxml/officeDocument/relationships/table"
-                )
-            ) {
-                continue;
-            }
-            let Some(target) = event_attribute(&tag, b"Target") else {
+            let Some(target) = table_relationship_target(&tag) else {
                 continue;
             };
             let part = normalize_part(part_directory(sheet_part), &target);
@@ -978,7 +969,10 @@ fn patch_content_types(
                     continue;
                 };
                 let part = normalize_part("", &part);
-                if deleted_parts.contains(&part) {
+                if deleted_parts
+                    .iter()
+                    .any(|deleted| deleted.eq_ignore_ascii_case(&part))
+                {
                     if matches!(event, Event::Start(_)) {
                         reader
                             .read_to_end(tag.name())

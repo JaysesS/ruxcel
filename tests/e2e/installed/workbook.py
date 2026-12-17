@@ -5189,6 +5189,47 @@ _TABLE_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relatio
 _TABLE_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"
 
 
+def _report_with_orders_and_units() -> bytes:
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    for column, name, value in (("G", "Orders", 12), ("I", "Units", 34)):
+        report.write_matrix(
+            f"{column}1",
+            [["Qty"], [value]],
+            table=ruxcel.TableSpec(header_first_row=True, name=name),
+        )
+    return source.to_bytes()
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ('Id="rId1"', 'Id="rId1" TargetMode="External"'),
+        ('Id="rId1"', 'Id="unreferenced"'),
+        ('Target="../tables/table1.xml"', ""),
+        (f'Type="{_TABLE_REL_TYPE}"', ""),
+        (
+            _TABLE_REL_TYPE,
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        ),
+    ],
+    ids=["external", "missing-id", "missing-target", "missing-type", "wrong-type"],
+)
+def test_excel_table_rejects_invalid_relationship(original: str, replacement: str) -> None:
+    # Arrange
+    data = _replace_zip_part(
+        _report_with_orders_and_units(),
+        _REPORT_RELS,
+        lambda xml: xml.replace(original, replacement, 1),
+    )
+
+    # Act / Assert
+    with pytest.raises(OSError, match=r"^open_read: .*table relationship rId1"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match=r"^open_edit: .*table relationship rId1"):
+        ruxcel.Workbook.open_edit_bytes(data)
+
+
 @pytest.mark.parametrize(
     ("deleted", "part", "original", "replacement"),
     [
@@ -5226,19 +5267,16 @@ _TABLE_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.table
     ids=["quoted-id", "absolute-target", "reordered", "newline", "prefix", "override", "end-tag"],
 )
 def test_excel_table_delete_cleans_package(
-    deleted: str, part: str, original: str, replacement: str
+    deleted: str,
+    part: str,
+    original: str,
+    replacement: str,
 ) -> None:
     # Arrange
-    source = ruxcel.Workbook.new()
-    report = source.add_worksheet("Report")
-    for column, name, value in (("G", "Orders", 12), ("I", "Units", 34)):
-        report.write_matrix(
-            f"{column}1",
-            [["Qty"], [value]],
-            table=ruxcel.TableSpec(header_first_row=True, name=name),
-        )
     data = _replace_zip_part(
-        source.to_bytes(), part, lambda xml: xml.replace(original, replacement)
+        _report_with_orders_and_units(),
+        part,
+        lambda xml: xml.replace(original, replacement),
     )
     edit = ruxcel.Workbook.open_edit_bytes(data)
     kept, index, address, number = (
@@ -5276,6 +5314,44 @@ def test_excel_table_delete_cleans_package(
                 for item in types.findall("{*}Override")
                 if item.get("PartName", "").startswith("/xl/tables/")
             ] == [(f"/{table_path}", _TABLE_MIME)]
+
+
+def test_excel_table_delete_frees_part_with_mixed_case_override() -> None:
+    # Arrange
+    data = _replace_zip_part(
+        _report_with_orders_and_units(),
+        "[Content_Types].xml",
+        lambda xml: xml.replace("/xl/tables/table1.xml", "/xl/tables/TABLE1.xml"),
+    )
+    edit = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edit.worksheet("Report").table("Orders").delete()
+    deleted = edit.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(deleted)
+    reopened.worksheet("Report").write_matrix(
+        "K1",
+        [["Qty"], [56]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Stock"),
+    )
+    added = reopened.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(added).to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(data)) as archive:
+        assert b"/xl/tables/TABLE1.xml" in archive.read("[Content_Types].xml")
+    assert_package_relationships(deleted)
+    with ZipFile(BytesIO(deleted)) as archive:
+        types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+        assert [
+            item.get("PartName") for item in types if item.get("ContentType") == _TABLE_MIME
+        ] == ["/xl/tables/table2.xml"]
+    for output in (added, repeated):
+        assert_package_relationships(output)
+        sheet = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+        assert {table.name for table in sheet.tables()} == {"Units", "Stock"}
+        assert sheet.cell("I2").number == 34
+        assert sheet.cell("K2").number == 56
 
 
 def test_excel_table_delete_keeps_external_link_with_same_target() -> None:
