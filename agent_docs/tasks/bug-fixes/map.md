@@ -108,7 +108,7 @@
 ## Границы открытия и автоматическая приёмка 2026-12-18
 
 - [73. Проверять LoadLimits до материализации Workbook](issues/73-workbook-open-load-limits.md) — ready-for-agent.
-- [74. Завершать итерацию BatchScanner сразу после close](issues/74-closed-batch-scanner.md) — ready-for-agent.
+- [74. Завершать итерацию BatchScanner сразу после close](issues/74-closed-batch-scanner.md) — resolved. Проверены исчерпание очереди и сохранность выданных строк после закрытия, поздняя ошибка остаётся видна открытому потоку (`947618e`).
 - [75. Поддержать Formula и её cache при заполнении диапазона](issues/75-fill-formula-cache.md) — ready-for-agent.
 - [76. Указывать операцию и координаты в ошибках адресов и размеров](issues/76-worksheet-address-error-context.md) — ready-for-agent.
 - [77. Запрашивать пересчёт формул после edit и render](issues/77-edited-formula-recalculation.md) — ready-for-agent.

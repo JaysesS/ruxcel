@@ -1,7 +1,7 @@
 # 74. Завершать итерацию BatchScanner сразу после close
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
