@@ -5,23 +5,20 @@ pub struct StyleData {
     pub fill: FillData,
     pub border: BorderData,
     pub alignment: AlignmentData,
-    pub source: SourceStyle,
+    pub source: Option<SourceStyle>,
 }
 
-// A patch retains these properties. A detached public Style has none of them.
+// Patches keep the original style and mark only the groups they override.
+// A detached public Style carries no source.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourceStyle {
-    pub base_style: usize,
-    pub quote_prefix: Option<bool>,
-    pub pivot_button: Option<bool>,
-    pub apply_protection: Option<bool>,
-    pub protection: Option<Protection>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Protection {
-    pub locked: Option<bool>,
-    pub hidden: Option<bool>,
+    pub id: usize,
+    pub number_format_changed: bool,
+    pub font_changed: bool,
+    pub fill_changed: bool,
+    pub border_changed: bool,
+    pub alignment_changed: bool,
+    pub alignment_reset: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

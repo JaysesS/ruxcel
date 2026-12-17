@@ -277,7 +277,7 @@ enum NumberFormatPatch {
     Set(String),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default, PartialEq)]
 struct FontPatch {
     name: Option<Option<String>>,
     size: Option<Option<f64>>,
@@ -295,7 +295,7 @@ enum FontStylePatch {
     Set(FontPatch),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default, PartialEq)]
 struct FillPatch {
     pattern: Option<Option<String>>,
     color: Option<Option<String>>,
@@ -337,7 +337,7 @@ enum BorderStylePatch {
     Set(Box<BorderPatch>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default, PartialEq)]
 struct AlignmentPatch {
     horizontal: Option<Option<String>>,
     vertical: Option<Option<String>>,
@@ -2319,25 +2319,54 @@ impl Style {
             NumberFormatPatch::Reset => style.number_format = default_style().number_format,
             NumberFormatPatch::Set(number_format) => style.number_format = number_format.clone(),
         }
-        match &self.font {
-            FontStylePatch::Unset => {}
-            FontStylePatch::Reset => style.font = default_font(),
-            FontStylePatch::Set(patch) => apply_font_patch(&mut style.font, patch),
-        }
-        match &self.fill {
-            FillStylePatch::Unset => {}
-            FillStylePatch::Reset => style.fill = default_fill(),
-            FillStylePatch::Set(patch) => apply_fill_patch(&mut style.fill, patch),
-        }
-        match &self.border {
-            BorderStylePatch::Unset => {}
-            BorderStylePatch::Reset => style.border = default_border(),
+        let font_changed = match &self.font {
+            FontStylePatch::Unset => false,
+            FontStylePatch::Reset => {
+                style.font = default_font();
+                true
+            }
+            FontStylePatch::Set(patch) => {
+                apply_font_patch(&mut style.font, patch);
+                *patch != FontPatch::default()
+            }
+        };
+        let fill_changed = match &self.fill {
+            FillStylePatch::Unset => false,
+            FillStylePatch::Reset => {
+                style.fill = default_fill();
+                true
+            }
+            FillStylePatch::Set(patch) => {
+                apply_fill_patch(&mut style.fill, patch);
+                *patch != FillPatch::default()
+            }
+        };
+        let border_changed = match &self.border {
+            BorderStylePatch::Unset => false,
+            BorderStylePatch::Reset => {
+                style.border = default_border();
+                true
+            }
             BorderStylePatch::Set(patch) => apply_border_patch(&mut style.border, patch),
-        }
-        match &self.alignment {
-            AlignmentStylePatch::Unset => {}
-            AlignmentStylePatch::Reset => style.alignment = default_alignment(),
-            AlignmentStylePatch::Set(patch) => apply_alignment_patch(&mut style.alignment, patch),
+        };
+        let alignment_changed = match &self.alignment {
+            AlignmentStylePatch::Unset => false,
+            AlignmentStylePatch::Reset => {
+                style.alignment = default_alignment();
+                true
+            }
+            AlignmentStylePatch::Set(patch) => {
+                apply_alignment_patch(&mut style.alignment, patch);
+                *patch != AlignmentPatch::default()
+            }
+        };
+        if let Some(source) = &mut style.source {
+            source.number_format_changed |= !matches!(self.patch, NumberFormatPatch::Unset);
+            source.font_changed |= font_changed;
+            source.fill_changed |= fill_changed;
+            source.border_changed |= border_changed;
+            source.alignment_changed |= alignment_changed;
+            source.alignment_reset |= matches!(self.alignment, AlignmentStylePatch::Reset);
         }
         style
     }
@@ -2414,11 +2443,12 @@ fn default_alignment() -> AlignmentData {
     }
 }
 
-fn style_with_number_format(style: StyleData, number_format: String) -> StyleData {
-    StyleData {
-        number_format,
-        ..style
+fn style_with_number_format(mut style: StyleData, number_format: String) -> StyleData {
+    if let Some(source) = &mut style.source {
+        source.number_format_changed = true;
     }
+    style.number_format = number_format;
+    style
 }
 
 const BORDER_STYLES: &[&str] = &[
@@ -2665,28 +2695,35 @@ fn full_border_patch(border: &BorderData) -> BorderPatch {
     }
 }
 
-fn apply_border_side_patch(side: &mut BorderSideData, patch: &BorderSideStylePatch) {
-    match patch {
-        BorderSideStylePatch::Unset => {}
-        BorderSideStylePatch::Reset => *side = default_border_side(),
-        BorderSideStylePatch::Set(patch) => {
-            if let Some(style) = &patch.style {
-                side.style = style.clone();
+fn apply_border_patch(border: &mut BorderData, patch: &BorderPatch) -> bool {
+    let mut changed = false;
+    for (side, part) in [
+        (&mut border.left, &patch.left),
+        (&mut border.right, &patch.right),
+        (&mut border.top, &patch.top),
+        (&mut border.bottom, &patch.bottom),
+        (&mut border.diagonal, &patch.diagonal),
+    ] {
+        match part {
+            BorderSideStylePatch::Unset => {}
+            BorderSideStylePatch::Reset => {
+                *side = default_border_side();
+                changed = true;
             }
-            if let Some(color) = &patch.color {
-                side.color = color.clone();
-                side.source_color = None;
+            BorderSideStylePatch::Set(patch) => {
+                if let Some(style) = &patch.style {
+                    side.style = style.clone();
+                    changed = true;
+                }
+                if let Some(color) = &patch.color {
+                    side.color = color.clone();
+                    side.source_color = None;
+                    changed = true;
+                }
             }
         }
     }
-}
-
-fn apply_border_patch(border: &mut BorderData, patch: &BorderPatch) {
-    apply_border_side_patch(&mut border.left, &patch.left);
-    apply_border_side_patch(&mut border.right, &patch.right);
-    apply_border_side_patch(&mut border.top, &patch.top);
-    apply_border_side_patch(&mut border.bottom, &patch.bottom);
-    apply_border_side_patch(&mut border.diagonal, &patch.diagonal);
+    changed
 }
 
 fn full_alignment_patch(alignment: &AlignmentData) -> AlignmentPatch {

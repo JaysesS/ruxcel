@@ -7854,6 +7854,163 @@ def test_open_edit_preserves_source_xf_flags_on_patch(prefixed: bool) -> None:
             assert font.bold is (address != "B1")
 
 
+def test_open_rejects_source_xf_id_outside_actual_base_styles() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", number=4, style=ruxcel.Style(number_format="0.00"))
+    created = workbook.to_bytes()
+    source_id = _xml_style_ids(created)["A1"]
+
+    def dangling_reference(xml: str) -> str:
+        styles = ElementTree.fromstring(xml)
+        bases = styles.find("{*}cellStyleXfs")
+        assert bases is not None
+        bases.set("count", "13")
+        styles.findall("{*}cellXfs/{*}xf")[source_id].set("xfId", "12")
+        return ElementTree.tostring(styles, encoding="unicode")
+
+    fixture = _replace_zip_part(created, "xl/styles.xml", dangling_reference)
+
+    # Act / Assert
+    with pytest.raises(OSError, match=r"^open_edit: .*xfId"):
+        ruxcel.Workbook.open_edit_bytes(fixture)
+    with pytest.raises(OSError, match=r"^open_read: .*xfId"):
+        ruxcel.Workbook.open_read_bytes(fixture)
+
+
+@pytest.mark.parametrize("with_bases", [True, False], ids=["no-xfId", "no-base-styles"])
+def test_open_edit_accepts_source_xf_without_base_style_reference(with_bases: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", number=4, style=ruxcel.Style(number_format="0.00"))
+
+    def omit_reference(xml: str) -> str:
+        styles = ElementTree.fromstring(xml)
+        for xf in styles.findall("{*}cellXfs/{*}xf"):
+            xf.attrib.pop("xfId", None)
+        if not with_bases:
+            for name in "cellStyles", "cellStyleXfs":
+                part = styles.find(f"{{*}}{name}")
+                assert part is not None
+                styles.remove(part)
+        return ElementTree.tostring(styles, encoding="unicode")
+
+    fixture = _replace_zip_part(workbook.to_bytes(), "xl/styles.xml", omit_reference)
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+    report = edited.worksheet("Report")
+
+    # Act
+    report.cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(italic=True)))
+    report.cell("B1").set_style(report.cell("A1").style)
+    saved = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    for address in "A1", "B1":
+        _, xf = _xml_direct_style(saved, address)
+        if address == "A1" or not with_bases:
+            assert xf.get("xfId") is None
+        style = restored.cell(address).style
+        assert style.number_format == "0.00"
+        assert style.font is not None and style.font.italic is True
+
+
+def test_open_edit_preserves_untouched_source_xf_parts() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    style = ruxcel.Style(
+        number_format="0.00",
+        fill=ruxcel.Fill(color=ruxcel.Color.hex("#123456")),
+        border=ruxcel.Border(left=ruxcel.BorderSide(style="thin")),
+        alignment=ruxcel.Alignment(wrap=True),
+    )
+    for address in "A1", "B1", "C1", "D1", "E1":
+        sheet.write(address, number=7, style=style)
+    created = workbook.to_bytes()
+    source_id = _xml_style_ids(created)["A1"]
+
+    def decorate(xml: str) -> str:
+        styles = ElementTree.fromstring(xml)
+        xf = styles.findall("{*}cellXfs/{*}xf")[source_id]
+        xf.attrib.update(
+            applyFont="0", applyFill="1", applyBorder="0", applyNumberFormat="0", applyAlignment="0"
+        )
+        alignment = xf.find("{*}alignment")
+        assert alignment is not None
+        alignment.set("readingOrder", "2")
+        fill = styles.findall("{*}fills/{*}fill")[int(xf.attrib["fillId"])]
+        pattern = fill.find("{*}patternFill")
+        background = fill.find("{*}patternFill/{*}bgColor")
+        assert pattern is not None and background is not None
+        pattern.set("patternType", "darkGrid")
+        background.attrib = {"theme": "4", "tint": "-0.5"}
+        return ElementTree.tostring(styles, encoding="unicode")
+
+    fixture = _replace_zip_part(created, "xl/styles.xml", decorate)
+    _, original = _xml_direct_style(fixture, "A1")
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+    report = edited.worksheet("Report")
+
+    # Act
+    report.cell("A1").patch_style(ruxcel.Style(font=ruxcel.Font(italic=True)))
+    report.range("C1:C1").patch_style(
+        ruxcel.Style(
+            number_format="0.000",
+            fill=ruxcel.Fill(pattern="solid", color=ruxcel.Color.hex("#ABCDEF")),
+            border=ruxcel.Border(right=ruxcel.BorderSide(style="double")),
+            alignment=ruxcel.Alignment(indent=3),
+        )
+    )
+    report.cell("D1").patch_style(
+        ruxcel.Style(
+            font=ruxcel.Font(),
+            fill=ruxcel.Fill(),
+            border=ruxcel.Border(left=ruxcel.BorderSide()),
+            alignment=ruxcel.Alignment(),
+        )
+    )
+    report.cell("E1").patch_style(ruxcel.Style(alignment=None))
+    edited.commit()
+    saved = edited.to_bytes()
+
+    # Assert
+    for data in saved, ruxcel.Workbook.open_edit_bytes(saved).to_bytes():
+        styles, updated = _xml_direct_style(data, "A1")
+        assert updated.get("fontId") != original.get("fontId")
+        assert updated.attrib == original.attrib | {
+            "applyFont": "1",
+            "fontId": updated.attrib["fontId"],
+        }
+        assert updated.find("{*}alignment[@wrapText='1'][@readingOrder='2']") is not None
+        fill = styles.findall("{*}fills/{*}fill")[int(updated.attrib["fillId"])]
+        background = fill.find("{*}patternFill[@patternType='darkGrid']/{*}bgColor")
+        assert background is not None and background.attrib == {"theme": "4", "tint": "-0.5"}
+        assert _xml_style_ids(data)["B1"] == source_id
+        _, neighbor = _xml_direct_style(data, "B1")
+        assert neighbor.attrib == original.attrib
+        _, untouched = _xml_direct_style(data, "D1")
+        assert untouched.attrib == original.attrib
+        assert untouched.find("{*}alignment[@readingOrder='2']") is not None
+        _, reset = _xml_direct_style(data, "E1")
+        assert reset.find("{*}alignment") is None
+        _, patched = _xml_direct_style(data, "C1")
+        assert patched.get("fontId") == original.get("fontId")
+        assert patched.get("applyFont") == "0"
+        assert patched.find("{*}alignment[@readingOrder='2'][@indent='3']") is not None
+        for flag in "applyNumberFormat", "applyFill", "applyBorder", "applyAlignment":
+            assert patched.get(flag) == "1"
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        font = restored.cell("A1").style.font
+        assert font is not None and font.italic is True
+        direct = restored.cell("C1").style
+        assert direct.number_format == "0.000"
+        assert direct.fill is not None and str(direct.fill.color) == "#ABCDEF"
+        assert direct.border is not None and direct.border.right is not None
+        assert direct.border.right.style == "double"
+        assert direct.alignment is not None and direct.alignment.indent == 3
+
+
 def test_open_edit_keeps_protection_and_flags_local_to_source_style() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -8062,6 +8219,16 @@ def test_open_edit_appends_style_to_empty_number_formats(section: str) -> None:
     assert _number_and_format(restored) == (7, "0.0000")
 
 
+def _xml_style_parts(
+    data: bytes, address: str
+) -> tuple[ElementTree.Element, ElementTree.Element, ElementTree.Element]:
+    styles, xf = _xml_direct_style(data, address)
+    font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
+    fill = styles.findall("{*}fills/{*}fill")[int(xf.attrib["fillId"])]
+    border = styles.findall("{*}borders/{*}border")[int(xf.attrib["borderId"])]
+    return font, fill, border
+
+
 @pytest.mark.parametrize("money", [False, True], ids=["patch", "money"])
 def test_open_edit_reuses_paired_style_colors(money: bool) -> None:
     # Arrange
@@ -8094,10 +8261,7 @@ def test_open_edit_reuses_paired_style_colors(money: bool) -> None:
     data = edited.to_bytes()
 
     # Assert
-    styles, xf = _xml_direct_style(data, "A1")
-    font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
-    fill = styles.findall("{*}fills/{*}fill")[int(xf.attrib["fillId"])]
-    border = styles.findall("{*}borders/{*}border")[int(xf.attrib["borderId"])]
+    font, fill, border = _xml_style_parts(data, "A1")
     assert font.find("{*}color[@rgb='FF112233']") is not None
     assert fill.find("{*}patternFill/{*}fgColor[@rgb='FF002244']") is not None
     assert border.find("{*}left/{*}color[@theme='4'][@tint='-0.5']") is not None
@@ -8111,11 +8275,15 @@ def test_open_edit_reuses_paired_style_colors(money: bool) -> None:
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
+        ({"indexed": "0"}, "#000000"),
+        ({"indexed": "1"}, "#FFFFFF"),
+        ({"indexed": "2", "tint": "-0.5"}, "#800000"),
+        ({"indexed": "7"}, "#00FFFF"),
         ({"indexed": "10"}, "#FF0000"),
         ({"indexed": "10", "tint": "-0.5"}, "#800000"),
         ({"theme": "4", "tint": "-0.5"}, "#254061"),
     ],
-    ids=["indexed", "indexed-tint", "theme-tint"],
+    ids=["black", "white", "red-tint", "cyan", "indexed", "indexed-tint", "theme-tint"],
 )
 @pytest.mark.parametrize("prefixed", [False, True], ids=["default", "prefixed"])
 def test_worksheet_normalizes_and_preserves_source_style_colors(
@@ -8160,10 +8328,7 @@ def test_worksheet_normalizes_and_preserves_source_style_colors(
         (patched, source, True),
         (materialized, rgb, True),
     ):
-        styles, xf = _xml_direct_style(data, "A1")
-        font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
-        fill = styles.findall("{*}fills/{*}fill")[int(xf.attrib["fillId"])]
-        border = styles.findall("{*}borders/{*}border")[int(xf.attrib["borderId"])]
+        font, fill, border = _xml_style_parts(data, "A1")
         for field in (
             font.find("{*}color"),
             fill.find("{*}patternFill/{*}fgColor"),
@@ -8177,6 +8342,76 @@ def test_worksheet_normalizes_and_preserves_source_style_colors(
         assert direct.border is not None and direct.border.left is not None
         assert str(direct.border.left.color) == expected
         assert direct.font.bold is bold
+
+
+def _source_font_color(attributes: str) -> bytes:
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    style = ruxcel.Style(font=ruxcel.Font(color=ruxcel.Color.hex("#112233")))
+    sheet.write("A1", number=7, style=style)
+    return _replace_zip_part(
+        workbook.to_bytes(), "xl/styles.xml", lambda xml: xml.replace('rgb="FF112233"', attributes)
+    )
+
+
+def _assert_materialized_font_color(saved: bytes, expected: str) -> None:
+    font, _, _ = _xml_style_parts(saved, "A1")
+    color = font.find("{*}color")
+    assert color is not None and color.attrib == {"rgb": "FF" + expected[1:]}
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report").cell("A1")
+    assert restored.style.font is not None and str(restored.style.font.color) == expected
+
+
+def test_style_resolves_indexed_color_in_workbook_palette() -> None:
+    # Arrange
+    palette = ["FF000000"] * 64
+    palette[10] = "FF00FF00"
+    entries = "".join(f'<rgbColor rgb="{value}"/>' for value in palette)
+    override = f"<colors><indexedColors>{entries}</indexedColors></colors>"
+    fixture = _replace_zip_part(
+        _source_font_color('indexed="10" tint="-0.5"'),
+        "xl/styles.xml",
+        lambda xml: xml.replace("</styleSheet>", override + "</styleSheet>"),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+    cell = edited.worksheet("Report").cell("A1")
+
+    # Act
+    direct = cell.style
+    cell.set_style(direct)
+    saved = edited.to_bytes()
+
+    # Assert
+    assert direct.font is not None and str(direct.font.color) == "#008000"
+    _assert_materialized_font_color(saved, "#008000")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (' lastClr="000000"', ""),
+        ('<a:srgbClr val="F79646"/>', '<a:prstClr val="blue"/>'),
+    ],
+    ids=["no-fallback-for-window-text", "preset-accent-six"],
+)
+def test_style_resolves_theme_color_independently_of_other_roles(before: str, after: str) -> None:
+    # Arrange
+    fixture = _replace_zip_part(
+        _source_font_color('theme="4" tint="-0.5"'),
+        "xl/theme/theme1.xml",
+        lambda xml: xml.replace(before, after),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(fixture)
+    cell = edited.worksheet("Report").cell("A1")
+
+    # Act
+    direct = cell.style
+    cell.set_style(direct)
+    saved = edited.to_bytes()
+
+    # Assert
+    assert direct.font is not None and str(direct.font.color) == "#254061"
+    _assert_materialized_font_color(saved, "#254061")
 
 
 def test_worksheet_serializes_layout_and_freeze_panes() -> None:

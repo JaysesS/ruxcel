@@ -11,7 +11,6 @@ use zip::{ZipArchive, ZipWriter};
 use ruxcel_domain::limits::{cell_position, cell_range_or_cell, MAX_COLUMNS, MAX_ROWS};
 use ruxcel_domain::styles::{
     AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, SourceColor,
-    StyleData,
 };
 use ruxcel_domain::values::{CachedValue, CellValue, LinkData};
 use ruxcel_domain::workbook::{FormulaGroup, FormulaGroupKind, TableData, WorkbookState};
@@ -137,8 +136,12 @@ pub fn patch_xlsx(
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<HashMap<_, _>, _>>()?;
-    let (style_ids, styles_xml) =
-        patch_xlsx_styles(origin, &state.styles, state.ooxml.source_style_ids.clone())?;
+    let (style_ids, styles_xml) = patch_xlsx_styles(
+        origin,
+        &state.styles,
+        state.ooxml.source_style_ids.clone(),
+        Some(&state.ooxml.source_xfs),
+    )?;
     let (link_ids, mut link_relationships) =
         patch_xlsx_links(origin, &state, &sheet_parts, relationship_ns)?;
     let mut cleared_table_parts =
@@ -1240,6 +1243,7 @@ pub(crate) fn patch_xlsx_styles(
     origin: &[u8],
     direct_styles: &DirectStyles,
     mut style_ids: CellStyleIds,
+    source_xfs: Option<&SourceXfs>,
 ) -> Result<(CellStyleIds, Option<String>), String> {
     if direct_styles.is_empty() {
         return Ok((style_ids, None));
@@ -1255,49 +1259,98 @@ pub(crate) fn patch_xlsx_styles(
     let mut positions = direct_styles.iter().collect::<Vec<_>>();
     positions.sort_by_key(|(position, _)| **position);
     for (position, style) in positions {
-        let format = if style.number_format == "General" {
-            0
-        } else if let Some(id) = formats.get(&style.number_format) {
-            *id
-        } else {
-            let id = available_formats.next().ok_or("no available numFmtId")?;
-            formats.insert(style.number_format.clone(), id);
-            xml_append_to_section(
-                &mut xml,
-                "numFmts",
-                format!(
-                    "<numFmt numFmtId=\"{id}\" formatCode=\"{}\"/>",
-                    xml_escape_attribute(&style.number_format)
-                ),
-            )?;
-            id
+        let source = style.source.as_ref();
+        let mut xf = match source {
+            Some(original) => source_xfs
+                .and_then(|xfs| xfs.records.get(original.id))
+                .ok_or("invalid styles.xml: missing source xf")?
+                .clone(),
+            None if source_xfs.is_some_and(|xfs| xfs.base_count.unwrap_or(0) == 0) => {
+                SourceXf::default()
+            }
+            None => SourceXf {
+                attributes: BTreeMap::from([("xfId".to_owned(), "0".to_owned())]),
+                ..Default::default()
+            },
         };
-        // Font zero can carry a theme color even when direct color was reset.
-        let font = style_part_id(
-            &mut xml,
-            "fonts",
-            &mut fonts,
-            &style.font,
-            None,
-            style_font_xml,
-        )?;
-        let fill = style_part_id(
-            &mut xml,
-            "fills",
-            &mut fills,
-            &style.fill,
-            Some(&default_fill()),
-            style_fill_xml,
-        )?;
-        let border = style_part_id(
-            &mut xml,
-            "borders",
-            &mut borders,
-            &style.border,
-            Some(&default_border()),
-            style_border_xml,
-        )?;
-        let xf = style_xf_xml(style, format, font, fill, border);
+        if source.is_none_or(|s| s.number_format_changed) {
+            let format = if style.number_format == "General" {
+                0
+            } else if let Some(id) = formats.get(&style.number_format) {
+                *id
+            } else {
+                let id = available_formats.next().ok_or("no available numFmtId")?;
+                formats.insert(style.number_format.clone(), id);
+                xml_append_to_section(
+                    &mut xml,
+                    "numFmts",
+                    format!(
+                        "<numFmt numFmtId=\"{id}\" formatCode=\"{}\"/>",
+                        xml_escape_attribute(&style.number_format)
+                    ),
+                )?;
+                id
+            };
+            xf.attributes
+                .insert("numFmtId".to_owned(), format.to_string());
+            xf.attributes
+                .insert("applyNumberFormat".to_owned(), "1".to_owned());
+        }
+        if source.is_none_or(|s| s.font_changed) {
+            // Font zero can carry a theme color even when direct color was reset.
+            let font = style_part_id(
+                &mut xml,
+                "fonts",
+                &mut fonts,
+                &style.font,
+                None,
+                style_font_xml,
+            )?;
+            xf.attributes.insert("fontId".to_owned(), font.to_string());
+            xf.attributes.insert("applyFont".to_owned(), "1".to_owned());
+        }
+        if source.is_none_or(|s| s.fill_changed) {
+            let fill = style_part_id(
+                &mut xml,
+                "fills",
+                &mut fills,
+                &style.fill,
+                Some(&default_fill()),
+                style_fill_xml,
+            )?;
+            xf.attributes.insert("fillId".to_owned(), fill.to_string());
+            if source.is_some() {
+                xf.attributes.insert("applyFill".to_owned(), "1".to_owned());
+            }
+        }
+        if source.is_none_or(|s| s.border_changed) {
+            let border = style_part_id(
+                &mut xml,
+                "borders",
+                &mut borders,
+                &style.border,
+                Some(&default_border()),
+                style_border_xml,
+            )?;
+            xf.attributes
+                .insert("borderId".to_owned(), border.to_string());
+            if source.is_some() {
+                xf.attributes
+                    .insert("applyBorder".to_owned(), "1".to_owned());
+            }
+        }
+        if source.is_none_or(|s| s.alignment_changed) {
+            let mut fields = xf.alignment.take().unwrap_or_default();
+            if source.is_some_and(|s| s.alignment_reset) {
+                fields.clear();
+            }
+            xf.alignment = style_alignment(&style.alignment, fields);
+            if xf.alignment.is_some() || source.is_some() {
+                xf.attributes
+                    .insert("applyAlignment".to_owned(), "1".to_owned());
+            }
+        }
+        let xf = style_xf_xml(&xf);
         let style = if let Some(id) = styles.get(&xf) {
             *id
         } else {
@@ -1396,71 +1449,65 @@ fn style_border_xml(border: &BorderData) -> String {
     )
 }
 
-fn style_xf_xml(style: &StyleData, format: u32, font: usize, fill: usize, border: usize) -> String {
-    let source = &style.source;
-    let mut xf = format!(
-        r#"<xf numFmtId="{format}" fontId="{font}" fillId="{fill}" borderId="{border}" xfId="{}" applyNumberFormat="1" applyFont="1""#,
-        source.base_style
-    );
-    let flag = |name: &str, value: Option<bool>| {
-        value
-            .map(|value| format!(r#" {name}="{}""#, u8::from(value)))
-            .unwrap_or_default()
+fn style_xf_xml(xf: &SourceXf) -> String {
+    let attributes = |values: &BTreeMap<String, String>| {
+        values
+            .iter()
+            .map(|(name, value)| format!(r#" {name}="{}""#, xml_escape_attribute(value)))
+            .collect::<String>()
     };
-    xf.push_str(&flag("quotePrefix", source.quote_prefix));
-    xf.push_str(&flag("pivotButton", source.pivot_button));
-    xf.push_str(&flag("applyProtection", source.apply_protection));
     let mut children = String::new();
-    if style.alignment != default_alignment() {
-        xf.push_str(r#" applyAlignment="1""#);
-        children.push_str(&style_alignment_xml(&style.alignment));
+    if let Some(alignment) = &xf.alignment {
+        children.push_str(&format!("<alignment{}/>", attributes(alignment)));
     }
-    if let Some(protection) = &source.protection {
-        children.push_str(&format!(
-            "<protection{}{}/>",
-            flag("locked", protection.locked),
-            flag("hidden", protection.hidden)
-        ));
+    if let Some(protection) = &xf.protection {
+        children.push_str(&format!("<protection{}/>", attributes(protection)));
     }
+    let properties = attributes(&xf.attributes);
     if children.is_empty() {
-        format!("{xf}/>")
+        format!("<xf{properties}/>")
     } else {
-        format!("{xf}>{children}</xf>")
+        format!("<xf{properties}>{children}</xf>")
     }
 }
 
-fn style_alignment_xml(alignment: &AlignmentData) -> String {
-    let horizontal = alignment
-        .horizontal
-        .as_ref()
-        .map(|value| format!(" horizontal=\"{value}\""))
-        .unwrap_or_default();
-    let vertical = alignment
-        .vertical
-        .as_ref()
-        .map(|value| format!(" vertical=\"{value}\""))
-        .unwrap_or_default();
-    let wrap = if alignment.wrap {
-        " wrapText=\"1\""
-    } else {
-        ""
-    };
-    let shrink = if alignment.shrink {
-        " shrinkToFit=\"1\""
-    } else {
-        ""
-    };
-    let indent = if alignment.indent != 0 {
-        format!(" indent=\"{}\"", alignment.indent)
-    } else {
-        String::new()
-    };
-    let rotation = match alignment.rotation {
-        0 => String::new(),
-        angle @ -90..=-1 => format!(" textRotation=\"{}\"", 90 - angle),
-        angle => format!(" textRotation=\"{angle}\""),
-    };
-    format!("<alignment{horizontal}{vertical}{wrap}{shrink}{indent}{rotation}/>")
+fn style_alignment(
+    alignment: &AlignmentData,
+    mut fields: BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    for key in [
+        "horizontal",
+        "vertical",
+        "wrapText",
+        "shrinkToFit",
+        "indent",
+        "textRotation",
+    ] {
+        fields.remove(key);
+    }
+    if let Some(value) = &alignment.horizontal {
+        fields.insert("horizontal".to_owned(), value.clone());
+    }
+    if let Some(value) = &alignment.vertical {
+        fields.insert("vertical".to_owned(), value.clone());
+    }
+    if alignment.wrap {
+        fields.insert("wrapText".to_owned(), "1".to_owned());
+    }
+    if alignment.shrink {
+        fields.insert("shrinkToFit".to_owned(), "1".to_owned());
+    }
+    if alignment.indent != 0 {
+        fields.insert("indent".to_owned(), alignment.indent.to_string());
+    }
+    if alignment.rotation != 0 {
+        let rotation = match alignment.rotation {
+            angle @ -90..=-1 => 90 - angle,
+            angle => angle,
+        };
+        fields.insert("textRotation".to_owned(), rotation.to_string());
+    }
+    (!fields.is_empty()).then_some(fields)
 }
 
 // A record's index is the number of preceding records. The optional count may be stale.

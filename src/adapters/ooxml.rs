@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod batch;
 use batch::scan_batch_rows;
@@ -22,8 +22,8 @@ use ruxcel_domain::formulas::translate_relative;
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::operations::{BlockBounds, Position};
 use ruxcel_domain::styles::{
-    AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, Protection,
-    SourceColor, SourceStyle, StyleData,
+    AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, SourceColor,
+    SourceStyle, StyleData,
 };
 use ruxcel_domain::template::{repeat_row_entries, TemplateBlock};
 use ruxcel_domain::values::{CachedValue, CellValue, DateTimeValue, DateValue, LinkData};
@@ -138,6 +138,7 @@ pub struct OoxmlMetadata {
     pub(crate) strict: bool,
     pub patches: HashMap<(usize, usize, usize), CellValue>,
     pub source_style_ids: CellStyleIds,
+    pub(crate) source_xfs: SourceXfs,
     // XML cells without an IR value, keyed by logical position. Keep the original row for templates.
     pub unmapped_cells: HashMap<Position, usize>,
     // Original hyperlink anchor -> surviving rectangles in current worksheet coordinates.
@@ -595,7 +596,7 @@ fn finalize_worksheets(
 ) -> Result<Vec<u8>, String> {
     let tables = state.map_or(&[][..], |state| state.tables.as_slice());
     let (style_ids, styles_xml) = match state {
-        Some(state) => patch_xlsx_styles(&bytes, &state.styles, CellStyleIds::new())?,
+        Some(state) => patch_xlsx_styles(&bytes, &state.styles, CellStyleIds::new(), None)?,
         None => (CellStyleIds::new(), None),
     };
     // rust_xlsxwriter drops an empty URL fragment. Two cells with the same base
@@ -1891,7 +1892,7 @@ pub fn has_unsupported_artifacts(bytes: &[u8]) -> Result<bool, String> {
     }))
 }
 
-pub fn read_theme_colors(bytes: &[u8]) -> Result<Vec<String>, String> {
+pub fn read_theme_colors(bytes: &[u8]) -> Result<Vec<Option<String>>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut xml = String::new();
     if let Ok(mut part) = archive.by_name("xl/theme/theme1.xml") {
@@ -1947,11 +1948,7 @@ pub fn read_theme_colors(bytes: &[u8]) -> Result<Vec<String>, String> {
                 .map_err(|error| error.to_string())?;
         }
     }
-    Ok(ROLES
-        .iter()
-        .map(|name| colors.remove(*name))
-        .collect::<Option<Vec<_>>>()
-        .unwrap_or_default())
+    Ok(ROLES.iter().map(|name| colors.remove(*name)).collect())
 }
 
 fn worksheet_root<R: std::io::BufRead>(
@@ -2124,6 +2121,20 @@ impl<'a> StyleElement<'a> {
         event_attribute(&self.tag, name)
     }
 
+    fn attributes(&self) -> BTreeMap<String, String> {
+        self.tag
+            .attributes()
+            .filter_map(Result::ok)
+            .filter(|attr| attr.key.prefix().is_none() && attr.key.as_ref() != b"xmlns")
+            .map(|attr| {
+                (
+                    String::from_utf8_lossy(attr.key.as_ref()).into_owned(),
+                    xml_unescape(&String::from_utf8_lossy(&attr.value)),
+                )
+            })
+            .collect()
+    }
+
     fn flag(&self, name: &[u8]) -> Option<bool> {
         match self.attr(name)?.trim() {
             "1" | "true" => Some(true),
@@ -2140,7 +2151,7 @@ impl<'a> StyleElement<'a> {
 fn read_style_records<T>(
     reader: &mut NsReader<&[u8]>,
     record: &[u8],
-    parse: impl Fn(&StyleElement<'_>) -> T,
+    mut parse: impl FnMut(&StyleElement<'_>) -> T,
 ) -> Result<Vec<T>, String> {
     let mut records = Vec::new();
     while let Event::Start(tag) = next_spreadsheet_tag(reader, |name| name == record)?.1 {
@@ -2149,78 +2160,146 @@ fn read_style_records<T>(
     Ok(records)
 }
 
-pub fn read_style_definitions(xml: &str, theme: &[String]) -> Result<Vec<StyleData>, String> {
+#[derive(Clone, Default)]
+pub(crate) struct SourceXf {
+    pub attributes: BTreeMap<String, String>,
+    pub alignment: Option<BTreeMap<String, String>>,
+    pub protection: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SourceXfs {
+    pub records: Vec<SourceXf>,
+    pub base_count: Option<usize>,
+}
+
+impl SourceXfs {
+    fn validate(&self) -> Result<(), String> {
+        for xf in &self.records {
+            let Some(value) = xf.attributes.get("xfId") else {
+                continue;
+            };
+            let id = value
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| "invalid styles.xml: invalid xfId")?;
+            // Some producers omit cellStyleXfs and refer to the implicit default.
+            if id >= self.base_count.unwrap_or(1) {
+                return Err(format!(
+                    "invalid styles.xml: xfId {id} outside cellStyleXfs"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+struct StyleColors<'a> {
+    theme: &'a [Option<String>],
+    indexed: Vec<Option<String>>,
+}
+
+fn read_indexed_colors(xml: &str) -> Result<Vec<Option<String>>, String> {
+    let mut reader = NsReader::from_str(xml);
+    reader.config_mut().expand_empty_elements = true;
+    for section in [b"styleSheet".as_slice(), b"colors", b"indexedColors"] {
+        let (_, event) = next_spreadsheet_tag(&mut reader, |name| name == section)?;
+        if !matches!(event, Event::Start(_)) {
+            return Ok(Vec::new());
+        }
+    }
+    read_style_records(&mut reader, b"rgbColor", |item| {
+        item.attr(b"rgb").and_then(|value| style_rgb(&value))
+    })
+}
+
+fn read_style_definitions(
+    xml: &str,
+    theme: &[Option<String>],
+) -> Result<(Vec<StyleData>, SourceXfs), String> {
     let number_formats = read_number_formats(xml)?;
+    let colors = StyleColors {
+        theme,
+        indexed: read_indexed_colors(xml)?,
+    };
     let mut reader = NsReader::from_str(xml);
     reader.config_mut().expand_empty_elements = true;
     let mut fonts = Vec::new();
     let mut fills = Vec::new();
     let mut borders = Vec::new();
+    let mut source = SourceXfs::default();
     loop {
         let (_, event) = next_spreadsheet_tag(&mut reader, |name| {
             matches!(
                 name,
-                b"styleSheet" | b"fonts" | b"fills" | b"borders" | b"cellXfs"
+                b"styleSheet" | b"fonts" | b"fills" | b"borders" | b"cellStyleXfs" | b"cellXfs"
             )
         })?;
         let section = match event {
             Event::Start(tag) => tag,
-            Event::Eof => return Ok(vec![default_style()]),
+            Event::Eof => return Ok((vec![default_style()], source)),
             _ => continue,
         };
         match section.local_name().as_ref() {
             b"fonts" => {
-                fonts = read_style_records(&mut reader, b"font", |item| read_font(item, theme))?
+                fonts = read_style_records(&mut reader, b"font", |item| read_font(item, &colors))?
             }
             b"fills" => {
-                fills = read_style_records(&mut reader, b"fill", |item| read_fill(item, theme))?
+                fills = read_style_records(&mut reader, b"fill", |item| read_fill(item, &colors))?
             }
             b"borders" => {
                 borders =
-                    read_style_records(&mut reader, b"border", |item| read_border(item, theme))?
+                    read_style_records(&mut reader, b"border", |item| read_border(item, &colors))?
+            }
+            b"cellStyleXfs" => {
+                source.base_count = Some(read_style_records(&mut reader, b"xf", |_| ())?.len());
             }
             b"cellXfs" => {
-                return read_style_records(&mut reader, b"xf", |item| StyleData {
-                    number_format: item
-                        .attr(b"numFmtId")
-                        .and_then(|value| value.trim().parse::<u32>().ok())
-                        .and_then(|id| {
-                            number_formats
-                                .get(&id)
-                                .cloned()
-                                .or_else(|| builtin_number_format(id))
-                        })
-                        .unwrap_or_else(|| "General".to_owned()),
-                    source: SourceStyle {
-                        base_style: item.index(b"xfId").unwrap_or(0),
-                        quote_prefix: item.flag(b"quotePrefix"),
-                        pivot_button: item.flag(b"pivotButton"),
-                        apply_protection: item.flag(b"applyProtection"),
-                        protection: item.child(b"protection").map(|protection| Protection {
-                            locked: protection.flag(b"locked"),
-                            hidden: protection.flag(b"hidden"),
+                let styles = read_style_records(&mut reader, b"xf", |item| {
+                    let id = source.records.len();
+                    source.records.push(SourceXf {
+                        attributes: item.attributes(),
+                        alignment: item.child(b"alignment").map(StyleElement::attributes),
+                        protection: item.child(b"protection").map(StyleElement::attributes),
+                    });
+                    StyleData {
+                        number_format: item
+                            .attr(b"numFmtId")
+                            .and_then(|value| value.trim().parse::<u32>().ok())
+                            .and_then(|id| {
+                                number_formats
+                                    .get(&id)
+                                    .cloned()
+                                    .or_else(|| builtin_number_format(id))
+                            })
+                            .unwrap_or_else(|| "General".to_owned()),
+                        source: Some(SourceStyle {
+                            id,
+                            ..Default::default()
                         }),
-                    },
-                    font: item
-                        .index(b"fontId")
-                        .and_then(|id| fonts.get(id))
-                        .cloned()
-                        .unwrap_or_else(default_font),
-                    fill: item
-                        .index(b"fillId")
-                        .and_then(|id| fills.get(id))
-                        .cloned()
-                        .unwrap_or_else(default_fill),
-                    border: item
-                        .index(b"borderId")
-                        .and_then(|id| borders.get(id))
-                        .cloned()
-                        .unwrap_or_else(default_border),
-                    alignment: item
-                        .child(b"alignment")
-                        .map(read_alignment)
-                        .unwrap_or_else(default_alignment),
-                });
+                        font: item
+                            .index(b"fontId")
+                            .and_then(|id| fonts.get(id))
+                            .cloned()
+                            .unwrap_or_else(default_font),
+                        fill: item
+                            .index(b"fillId")
+                            .and_then(|id| fills.get(id))
+                            .cloned()
+                            .unwrap_or_else(default_fill),
+                        border: item
+                            .index(b"borderId")
+                            .and_then(|id| borders.get(id))
+                            .cloned()
+                            .unwrap_or_else(default_border),
+                        alignment: item
+                            .child(b"alignment")
+                            .map(read_alignment)
+                            .unwrap_or_else(default_alignment),
+                    }
+                })?;
+                source.validate()?;
+                return Ok((styles, source));
             }
             _ => {}
         }
@@ -2241,7 +2320,7 @@ fn builtin_number_format(id: u32) -> Option<String> {
     }
 }
 
-fn read_font(element: &StyleElement<'_>, theme: &[String]) -> FontData {
+fn read_font(element: &StyleElement<'_>, colors: &StyleColors<'_>) -> FontData {
     let name = element
         .child(b"name")
         .and_then(|item| item.attr(b"val"))
@@ -2254,7 +2333,7 @@ fn read_font(element: &StyleElement<'_>, theme: &[String]) -> FontData {
     let underline = element
         .child(b"u")
         .map(|item| item.attr(b"val").unwrap_or_else(|| "single".to_owned()));
-    let (color, source_color) = read_color(element.child(b"color"), theme);
+    let (color, source_color) = read_color(element.child(b"color"), colors);
     let enabled = |name| {
         element
             .child(name)
@@ -2272,14 +2351,14 @@ fn read_font(element: &StyleElement<'_>, theme: &[String]) -> FontData {
     }
 }
 
-fn read_fill(element: &StyleElement<'_>, theme: &[String]) -> FillData {
+fn read_fill(element: &StyleElement<'_>, colors: &StyleColors<'_>) -> FillData {
     let Some(fill) = element.child(b"patternFill") else {
         return default_fill();
     };
     let pattern = fill
         .attr(b"patternType")
         .filter(|pattern| pattern != "none");
-    let (color, source_color) = read_color(fill.child(b"fgColor"), theme);
+    let (color, source_color) = read_color(fill.child(b"fgColor"), colors);
     FillData {
         color,
         pattern,
@@ -2287,12 +2366,12 @@ fn read_fill(element: &StyleElement<'_>, theme: &[String]) -> FillData {
     }
 }
 
-fn read_border(element: &StyleElement<'_>, theme: &[String]) -> BorderData {
+fn read_border(element: &StyleElement<'_>, colors: &StyleColors<'_>) -> BorderData {
     let side = |name| {
         let Some(side) = element.child(name) else {
             return default_border_side();
         };
-        let (color, source_color) = read_color(side.child(b"color"), theme);
+        let (color, source_color) = read_color(side.child(b"color"), colors);
         BorderSideData {
             style: side.attr(b"style"),
             color,
@@ -2329,9 +2408,14 @@ fn read_alignment(item: &StyleElement<'_>) -> AlignmentData {
     }
 }
 
+fn style_rgb(rgb: &str) -> Option<String> {
+    let value = rgb.get(rgb.len().saturating_sub(6)..)?;
+    normalize_color(&format!("#{value}")).ok()
+}
+
 fn read_color(
     item: Option<&StyleElement<'_>>,
-    theme: &[String],
+    colors: &StyleColors<'_>,
 ) -> (Option<String>, Option<SourceColor>) {
     let Some(item) = item else {
         return (None, None);
@@ -2349,11 +2433,13 @@ fn read_color(
         .attr(b"tint")
         .and_then(|value| value.trim().parse().ok());
     let mut color = match &value {
-        ColorValue::Rgb(rgb) => rgb
-            .get(rgb.len().saturating_sub(6)..)
-            .and_then(|value| normalize_color(&format!("#{value}")).ok()),
-        ColorValue::Theme(index) => theme.get(*index).cloned(),
-        ColorValue::Indexed(index) => indexed_color(*index),
+        ColorValue::Rgb(rgb) => style_rgb(rgb),
+        ColorValue::Theme(index) => colors.theme.get(*index).cloned().flatten(),
+        ColorValue::Indexed(index) => colors
+            .indexed
+            .get(*index)
+            .cloned()
+            .unwrap_or_else(|| indexed_color(*index)),
     };
     if let Some(tint) = tint {
         color = color.map(|rgb| tint_color(&rgb, tint));
@@ -2362,18 +2448,17 @@ fn read_color(
 }
 
 fn indexed_color(index: usize) -> Option<String> {
-    const COLORS: [&str; 56] = [
-        "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "800000",
-        "008000", "000080", "808000", "800080", "008080", "C0C0C0", "808080", "9999FF", "993366",
-        "FFFFCC", "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF", "000080", "FF00FF", "FFFF00",
-        "00FFFF", "800080", "800000", "008080", "000000", "0000FF", "00CCFF", "CCFFFF", "CCFFCC",
-        "FFFF99", "99CCFF", "FF99CC", "CC99FF", "FFCC99", "3366FF", "33CCCC", "99CC00", "FFCC00",
-        "FF9900", "FF6600", "666699", "969696", "003366", "339966", "003300", "333300", "993300",
-        "993366", "333399",
+    const COLORS: [&str; 64] = [
+        "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "000000",
+        "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "800000", "008000",
+        "000080", "808000", "800080", "008080", "C0C0C0", "808080", "9999FF", "993366", "FFFFCC",
+        "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF", "000080", "FF00FF", "FFFF00", "00FFFF",
+        "800080", "800000", "008080", "000000", "0000FF", "00CCFF", "CCFFFF", "CCFFCC", "FFFF99",
+        "99CCFF", "FF99CC", "CC99FF", "FFCC99", "3366FF", "33CCCC", "99CC00", "FFCC00", "FF9900",
+        "FF6600", "666699", "969696", "003366", "339966", "003300", "333300", "993300", "993366",
+        "333399",
     ];
-    COLORS
-        .get(index.checked_sub(8)?)
-        .map(|color| format!("#{color}"))
+    COLORS.get(index).map(|color| format!("#{color}"))
 }
 
 fn tint_color(color: &str, tint: f64) -> String {
@@ -2717,7 +2802,7 @@ mod tests {
         archive.write_all(b"<worksheet><sheetData><row r=\"2\"><c r=\"C2\" s=\"7\"/></row></sheetData></worksheet>").unwrap();
         let bytes = archive.finish().unwrap().into_inner();
         assert_eq!(super::read_styles_xml(&bytes).unwrap(), "<styleSheet/>");
-        let styles = super::read_style_definitions(
+        let (styles, _) = super::read_style_definitions(
             "<styleSheet><fonts><font><name val=\"Arial\"/><b/></font></fonts><fills><fill/></fills><borders><border/></borders><cellXfs><xf fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs></styleSheet>",
             &[],
         )
@@ -3380,7 +3465,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     let mut freeze_panes = HashMap::new();
     let mut merges = Vec::new();
 
-    let (source_styles, source_style_ids) = read_direct_styles(bytes, &parts)?;
+    let (source_styles, source_style_ids, source_xfs) = read_direct_styles(bytes, &parts)?;
     let mut formula_caches = HashMap::new();
     let mut unmapped_cells = HashMap::new();
     let mut grouped_links = HashMap::new();
@@ -3535,6 +3620,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             source_sheet_ids: sheets.sheet_ids,
             strict: sheets.strict,
             source_style_ids,
+            source_xfs,
             unmapped_cells,
             grouped_links,
             row_attribute_sources,
@@ -3550,10 +3636,10 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
 fn read_direct_styles(
     bytes: &[u8],
     parts: &[String],
-) -> Result<(DirectStyles, CellStyleIds), String> {
+) -> Result<(DirectStyles, CellStyleIds, SourceXfs), String> {
     let xml = read_styles_xml(bytes)?;
     let theme = read_theme_colors(bytes)?;
-    let styles = read_style_definitions(&xml, &theme)?;
+    let (styles, source_xfs) = read_style_definitions(&xml, &theme)?;
     let ids = read_cell_style_ids(bytes, parts)?;
     let values = ids
         .iter()
@@ -3564,7 +3650,7 @@ fn read_direct_styles(
                 .map(|style| (*position, style))
         })
         .collect();
-    Ok((values, ids))
+    Ok((values, ids, source_xfs))
 }
 
 fn serial_to_datetime(serial: f64, date_1904: bool) -> Option<DateTimeValue> {
