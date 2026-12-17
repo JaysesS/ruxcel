@@ -98,7 +98,7 @@
 
 ## Внутренние ссылки
 
-- [70. Сохранять внутренние Link при создании Workbook](issues/70-internal-link-writer.md) — ready-for-agent.
+- [70. Сохранять внутренние Link при создании Workbook](issues/70-internal-link-writer.md) — resolved. Проверены внутренние ссылки, подписи, исходные адреса и контекст отказа до изменения файла (`1ed690d`).
 
 ## Чтение XML листа
 

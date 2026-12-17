@@ -1,7 +1,7 @@
 # 70. Сохранять внутренние Link при создании Workbook
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 42, 63
 
 ## What to build
