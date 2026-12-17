@@ -4158,7 +4158,7 @@ fn write_batch(
     let last_column = first_column + width.saturating_sub(1);
     let mut state = state.borrow_mut();
     state.ensure_writable()?;
-    materialize_intersecting_write_blocks(
+    materialize_intersecting_values(
         &mut state,
         sheet,
         first_row,
@@ -4200,6 +4200,25 @@ fn materialize_intersecting_write_blocks(
     last_row: usize,
     last_column: usize,
 ) {
+    materialize_intersecting_values(state, sheet, first_row, first_column, last_row, last_column);
+    materialize_intersecting_style_blocks(
+        state,
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+    );
+}
+
+fn materialize_intersecting_values(
+    state: &mut WorkbookSession,
+    sheet: usize,
+    first_row: usize,
+    first_column: usize,
+    last_row: usize,
+    last_column: usize,
+) {
     let blocks = std::mem::take(&mut state.operation_log.write_blocks);
     for block in blocks {
         let (block_sheet, block_first_row, block_first_column, block_last_row, block_last_column) =
@@ -4215,14 +4234,6 @@ fn materialize_intersecting_write_blocks(
             state.operation_log.write_blocks.push(block);
         }
     }
-    materialize_intersecting_style_blocks(
-        state,
-        sheet,
-        first_row,
-        first_column,
-        last_row,
-        last_column,
-    );
 }
 
 fn write_block_bounds(block: &WriteBlock) -> (usize, usize, usize, usize, usize) {
@@ -4259,17 +4270,49 @@ fn materialize_intersecting_style_blocks(
     last_column: usize,
 ) {
     let blocks = std::mem::take(&mut state.operation_log.style_blocks);
-    for block in blocks {
-        if block.sheet == sheet
-            && block.first_row <= last_row
-            && first_row <= block.last_row
-            && block.first_column <= last_column
-            && first_column <= block.last_column
+    for mut block in blocks {
+        let pending = &mut state.operation_log.style_blocks;
+        if block.sheet != sheet
+            || block.first_row > last_row
+            || first_row > block.last_row
+            || block.first_column > last_column
+            || first_column > block.last_column
         {
-            materialize_style_block(state, block);
-        } else {
-            state.operation_log.style_blocks.push(block);
+            pending.push(block);
+            continue;
         }
+
+        // Keep the four possible margins in call order. Applying a whole block
+        // here could let an older pending style overwrite it outside the read.
+        if block.first_row < first_row {
+            pending.push(StyleBlock {
+                last_row: first_row - 1,
+                ..block.clone()
+            });
+            block.first_row = first_row;
+        }
+        if block.last_row > last_row {
+            pending.push(StyleBlock {
+                first_row: last_row + 1,
+                ..block.clone()
+            });
+            block.last_row = last_row;
+        }
+        if block.first_column < first_column {
+            pending.push(StyleBlock {
+                last_column: first_column - 1,
+                ..block.clone()
+            });
+            block.first_column = first_column;
+        }
+        if block.last_column > last_column {
+            pending.push(StyleBlock {
+                first_column: last_column + 1,
+                ..block.clone()
+            });
+            block.last_column = last_column;
+        }
+        materialize_style_block(state, block);
     }
 }
 
@@ -4386,6 +4429,14 @@ impl Range {
         let timezone = self.state.borrow().defaults.timezone.clone();
         let value = cell_value_from_python(value, &timezone)?;
         let mut state = self.state.borrow_mut();
+        materialize_intersecting_values(
+            &mut state,
+            self.sheet,
+            self.first_row,
+            self.first_column,
+            self.last_row,
+            self.last_column,
+        );
         prepare_write_range(
             &mut state,
             self.sheet,
@@ -4500,6 +4551,14 @@ fn enqueue_style_block(
         range.last_column,
         false,
     )?;
+    materialize_intersecting_values(
+        state,
+        range.sheet,
+        range.first_row,
+        range.first_column,
+        range.last_row,
+        range.last_column,
+    );
     state.operation_log.style_blocks.push(StyleBlock {
         sheet: range.sheet,
         first_row: range.first_row,

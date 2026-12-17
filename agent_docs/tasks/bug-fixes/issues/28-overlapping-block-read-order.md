@@ -1,7 +1,7 @@
 # 28. Чтение меняет результат пересекающихся fill и Style
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -22,11 +22,34 @@ B1. Повторить с двумя `set_style` с разными number format
 
 ## Acceptance criteria
 
-- [ ] В свежих книгах с порядком чтения C1→B1, A1→B1, B1 первой и без чтений
+- [x] В свежих книгах с порядком чтения C1→B1, A1→B1, B1 первой и без чтений
   совпадают A1, B1, C1 до и после `commit` и bytes round-trip.
-- [ ] Покрыты смешанные `write_matrix`, `fill`, `set_style` и `patch_style`,
+- [x] Покрыты смешанные `write_matrix`, `fill`, `set_style` и `patch_style`,
   в том числе цепочка из трёх пересечений и непересекающийся контроль.
-- [ ] Сохранены [правило WriteBlock](../../../adr/0007-writeblock-materialization.md),
+- [x] Сохранены [правило WriteBlock](../../../adr/0007-writeblock-materialization.md),
   ленивые Style blocks и лимит fill. Не требовать от пользователя `commit`.
 
 ## Comments
+
+## Answer
+
+На установленной сборке до исправления чтение C1→B1 возвращало в B1
+значение 1 вместо 2. После исправления `fill` тот же порядок отдельно
+воспроизвёл потерю последнего number format. Оба отказа затронули по 2
+из 8 вариантов. Неверный результат сохранялся и в XML.
+
+`fill`, batch-запись и назначение Range Style материализуют пересекающиеся
+WriteBlock целиком по ADR 0007. При чтении и изменении части диапазона
+Style применяется только к пересечению. Остальные части блока остаются
+ленивыми в порядке вызовов. Лимит `fill` не изменён.
+
+На переустановленном wheel CPython 3.14 прошли 34 проверки
+`python -m pytest -q tests/e2e/installed/workbook.py -k 'test_range_ or overlapping or write_matrix or worksheet_write or batch or formula_group'`.
+Новые тесты проверяют чтения до и после `commit`, прямое сохранение без
+чтений, bytes round-trip, XML значений и форматов, цепочку из трёх пересечений
+и отдельный диапазон. Дополнительно прошли все 6 порядков чтения для обоих
+порядков записи, Rust-тест `materializes_fill_as_all_cells`, `cargo fmt -- --check`,
+`cargo clippy --locked --offline --lib -- -D warnings` и mypy для scripts
+и нового кода тестов. При отдельном запуске mypy на всём `workbook.py`
+остались 10 ошибок вне изменений. Потеря стиля пустой ячейки при сохранении
+отслеживается отдельно в задаче 40.

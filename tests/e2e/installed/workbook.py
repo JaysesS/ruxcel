@@ -2472,6 +2472,98 @@ def test_range_fill_and_style_operations_preserve_order() -> None:
     assert worksheet.cell("C2").number == 2
 
 
+def _number_and_format(cell: ruxcel.Cell) -> tuple[float, str | None]:
+    return cell.number, cell.style.number_format
+
+
+@pytest.mark.parametrize(
+    "order",
+    [("C1", "B1", "A1"), ("A1", "B1", "C1"), ("B1", "A1", "C1"), ()],
+    ids=["right-first", "left-first", "overlap-first", "no-read"],
+)
+@pytest.mark.parametrize("commit", [False, True])
+def test_overlapping_fills_preserve_last_write_and_style(
+    order: tuple[str, ...], commit: bool
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    expected = {"A1": (1, "0.000"), "B1": (2, "0.0000"), "C1": (2, "0.0000")}
+
+    # Act
+    sheet.range("A1:B1").fill(1)
+    sheet.range("B1:C1").fill(2)
+    numbers = {address: sheet.cell(address).number for address in order}
+    sheet.range("A1:B1").set_style(ruxcel.Style(number_format="0.000"))
+    sheet.range("B1:C1").set_style(ruxcel.Style(number_format="0.0000"))
+    pending = {address: _number_and_format(sheet.cell(address)) for address in order}
+    committed = None
+    if commit:
+        workbook.commit()
+        committed = {address: _number_and_format(sheet.cell(address)) for address in expected}
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    if order:
+        assert numbers == {"A1": 1, "B1": 2, "C1": 2}
+        assert pending == expected
+    if commit:
+        assert committed == expected
+    assert {address: _number_and_format(restored.cell(address)) for address in expected} == expected
+    with ZipFile(BytesIO(data)) as archive:
+        styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    codes = {
+        fmt.attrib["numFmtId"]: fmt.attrib["formatCode"] for fmt in styles.findall(".//{*}numFmt")
+    }
+    formats = styles.findall("{*}cellXfs/{*}xf")
+    cells = {cell.attrib["r"]: cell for cell in xml.findall(".//{*}c")}
+    assert cells.keys() == expected.keys()
+    for address, (value, code) in expected.items():
+        cell = cells[address]
+        assert cell.findtext("{*}v") == str(value)
+        assert codes[formats[int(cell.attrib["s"])].attrib["numFmtId"]] == code
+
+
+def test_reading_middle_of_overlapping_ranges_preserves_neighboring_styles() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    expected = {
+        "A": (1, "0.000"),
+        "B": (2, "0.0000"),
+        "C": (3, "0.0000"),
+        "D": (4, "0.00000"),
+        "E": (4, "0.00000"),
+        "F": (4, "0.00000"),
+        "H": (8, "0.0"),
+    }
+
+    # Act
+    sheet.write_matrix("A1", [[1, 1], [1, 1], [1, 1]])
+    sheet.range("B1:C3").fill(2)
+    sheet.range("A1:B3").set_style(ruxcel.Style(number_format="0.000"))
+    sheet.write_matrix("C1", [[3, 3], [3, 3], [3, 3]])
+    sheet.range("B1:C3").set_style(ruxcel.Style(number_format="0.0000"))
+    sheet.range("C1:D3").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    sheet.range("D1:F3").fill(4)
+    sheet.range("D1:F3").patch_style(ruxcel.Style(number_format="0.00000"))
+    sheet.range("H1:H3").fill(8)
+    sheet.range("H1:H3").set_style(ruxcel.Style(number_format="0.0"))
+    pending = {col: _number_and_format(sheet.cell(f"{col}2")) for col in "EDCBAFH"}
+    restored = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert pending == expected
+    for row in (1, 2, 3):
+        for col, value in expected.items():
+            cell = restored.cell(f"{col}{row}")
+            assert _number_and_format(cell) == value
+            font = cell.style.font
+            assert bool(font and font.bold) == (col in "CD")
+
+
 def test_range_style_blocks_preserve_overlapping_order_before_and_after_commit() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
