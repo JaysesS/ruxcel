@@ -45,9 +45,17 @@ Blocked by: none
 явный заголовок матрицы входит в тот же WriteBlock, что и тело. Более
 ранний `fill` больше не затирает заголовок.
 
+После ревью воспроизведён выход соседней Table за границу при вставке
+заголовка. У итогов на последней строке может отсутствовать отдельная
+ячейка в Workbook IR. Перед сдвигом domain проверяет последнюю строку
+каждой смещаемой Table. В domain также перенесены определение исходной
+строки totals и проверка её занятости. Для ошибок границ, занятости
+totals и ключей сортировки при создании Table Python API указывает
+операцию, Worksheet и адрес или диапазон.
+
 Проверки на CPython 3.14 после установки пересобранного wheel
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'test_excel_table_overwrites_pending or test_excel_table_rejects or test_add_table_sorts_body'` — 32 passed. Новая и открытая Workbook, значения, прямой Style, Formula cache, состав Tables, commit, bytes round-trip и сверка ZIP/XML до и после отказа. Последняя строка проверена в XML без чтения плотного диапазона.
-- Та же команда с `-k 'table or sort or overlapping_fills'` — 56 passed, 3 прежних отказа по Style и totals в [задаче 39](39-table-spec-serialization.md).
-- `cargo test --manifest-path src/domain/Cargo.toml --locked --offline table_sort` — 4 passed. Прошли `rustfmt --check` изменённых файлов, корневые `cargo fmt -- --check`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `mypy scripts/*.py`.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'test_excel_table_overwrites_pending or test_excel_table_rejects or test_add_table_sorts_body or test_add_table_rejects_shift_past_last_row'` — 38 passed. Новая и открытая Workbook, значения, прямой Style, Formula cache, состав Tables, commit, bytes round-trip и сверка ZIP/XML до и после отказа. Последняя строка проверена в XML без чтения плотного диапазона.
+- Та же команда с `-k 'table or sort or overlapping_fills or insert_rows'` — 65 passed, 3 прежних отказа по Style и totals в [задаче 39](39-table-spec-serialization.md).
+- `cargo test --manifest-path src/domain/Cargo.toml --locked --offline table_sort` — 4 passed, с фильтром `operations` — 9 passed. Прошли `rustfmt --check` изменённых файлов, корневые `cargo fmt -- --check`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `mypy scripts/*.py`.
 - Дополнительно проверены неизменность заголовка при пересечении тела с array formula и сохранение числовых Formula caches при сортировке со смещённым началом.

@@ -32,7 +32,7 @@ fn sort_value(value: Option<&CellValue>) -> Result<SortValue, DomainError> {
         )),
         Some(CellValue::Formula(_) | CellValue::Error(_) | CellValue::Link(_)) => {
             return Err(DomainError::new(
-                "ExcelTable.apply_spec: Formula, Error, and Link cannot be sort keys",
+                "Formula, Error, and Link cannot be sort keys",
             ));
         }
     })
@@ -49,9 +49,7 @@ fn compare_values(left: &SortValue, right: &SortValue) -> Result<Ordering, Domai
         (SortValue::Date(left), SortValue::Date(right)) => left.cmp(right),
         (SortValue::DateTime(left), SortValue::DateTime(right)) => left.cmp(right),
         _ => {
-            return Err(DomainError::new(
-                "ExcelTable.apply_spec: sort key values must have one type",
-            ));
+            return Err(DomainError::new("sort key values must have one type"));
         }
     })
 }
@@ -80,14 +78,12 @@ pub fn prepare_table_sort<'table, 'cell>(
                 .iter()
                 .position(|candidate| candidate == header)
                 .map(|column| (table.first_column + column, key.descending))
-                .ok_or_else(|| DomainError::new("ExcelTable.apply_spec: unknown sort column")),
+                .ok_or_else(|| DomainError::new("unknown sort column")),
             SortColumn::Index(index) => index
                 .checked_sub(1)
                 .filter(|index| *index < table.headers.len())
                 .map(|index| (table.first_column + index, key.descending))
-                .ok_or_else(|| {
-                    DomainError::new("ExcelTable.apply_spec: sort index is out of bounds")
-                }),
+                .ok_or_else(|| DomainError::new("sort index is out of bounds")),
         })
         .collect::<Result<Vec<_>, _>>()?;
     let body_last_row = table.last_row - usize::from(table.totals.is_some());
@@ -383,7 +379,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "ExcelTable.apply_spec: Formula, Error, and Link cannot be sort keys"
+            "Formula, Error, and Link cannot be sort keys"
         );
         assert!(
             matches!(state.values.get(&(0, 1, 0)), Some(CellValue::Formula(value)) if value == "=1")

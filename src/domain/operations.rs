@@ -2,7 +2,7 @@ use super::error::DomainError;
 use super::formulas::shift_rows;
 use super::limits::{validate_range, MAX_COLUMNS, MAX_ROWS};
 use super::values::{CellValue, FormulaCacheRows};
-use super::workbook::{FormulaGroup, FormulaGroupKind, Merge, WorkbookState};
+use super::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
 
 pub type Position = (usize, usize, usize);
 
@@ -427,6 +427,27 @@ fn format_source_row(row: usize, format_from: &str) -> Option<usize> {
     }
 }
 
+pub fn table_totals_source_row(table: &TableData, header_shift: usize) -> Option<usize> {
+    // An inserted header pushes the row below the original body into the totals row.
+    table.totals.as_ref().map(|_| table.last_row - header_shift)
+}
+
+pub fn validate_table_totals(
+    state: &WorkbookState,
+    table: &TableData,
+    source_row: usize,
+) -> Result<(), DomainError> {
+    if (table.first_column..=table.last_column).any(|column| {
+        !matches!(
+            state.values.get(&(table.sheet, source_row, column)),
+            None | Some(CellValue::Blank)
+        )
+    }) {
+        return Err(DomainError::new("totals row is occupied"));
+    }
+    Ok(())
+}
+
 pub fn insert_rows(
     state: &mut WorkbookState,
     sheet: usize,
@@ -443,6 +464,8 @@ pub fn insert_rows(
         *height_sheet == sheet && *height_row >= row && exceeds_bounds(*height_row)
     }) || state.merges.iter().any(|merge| {
         merge.sheet == sheet && merge.last_row >= row && exceeds_bounds(merge.last_row)
+    }) || state.tables.iter().any(|table| {
+        table.sheet == sheet && table.first_row >= row && exceeds_bounds(table.last_row)
     }) || state.formula_groups.iter().any(|group| {
         group.sheet == sheet && group.last_row >= row && exceeds_bounds(group.last_row)
     }) {

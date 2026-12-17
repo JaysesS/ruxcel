@@ -795,10 +795,15 @@ def _table_parts(data: bytes) -> dict[str, bytes]:
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
-@pytest.mark.parametrize("header_first_row", [False, True], ids=["explicit", "first_row"])
+@pytest.mark.parametrize(
+    ("operation", "header_first_row"),
+    [("write_matrix", False), ("write_matrix", True), ("write_dataframe", True)],
+    ids=["explicit", "first_row", "dataframe"],
+)
 @pytest.mark.parametrize("totals", [False, True], ids=["body", "totals"])
 def test_excel_table_rejects_row_overflow(
     opened: bool,
+    operation: str,
     header_first_row: bool,
     totals: bool,
 ) -> None:
@@ -815,12 +820,19 @@ def test_excel_table_rejects_row_overflow(
         totals={"Value": "sum"} if totals else None,
     )
     rows: list[list[str | int]] = [["Value"], [2]] if header_first_row else [[2]]
+    if operation == "write_dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table({"Value": [2]})
 
     # Act
-    with pytest.raises(ValueError, match="range exceeds worksheet bounds"):
-        sheet.write_matrix(address, rows, table=spec)
+    with pytest.raises(ValueError, match="range exceeds worksheet bounds") as error:
+        if operation == "write_dataframe":
+            sheet.write_dataframe(address, frame, table=spec)
+        else:
+            sheet.write_matrix(address, rows, table=spec)
 
     # Assert
+    assert str(error.value).startswith(f"{operation}: Report!{address}:")
     assert sheet.cell(address).number == 41
     assert [table.name for table in sheet.tables()] == ["Stock"]
     workbook.commit()
@@ -896,7 +908,7 @@ def test_excel_table_rejects_sort_before_writing(
         frame = pyarrow.table({"Value": [5, 6], "Order": [1, 2]})
 
     # Act
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=message) as error:
         if operation == "dataframe":
             sheet.write_dataframe("A1", frame, table=spec)
         elif operation == "add":
@@ -905,6 +917,11 @@ def test_excel_table_rejects_sort_before_writing(
             sheet.write_matrix("A1", rows, table=spec)
 
     # Assert
+    context = {
+        "dataframe": "write_dataframe: Report!A1:",
+        "add": "add_table: Report!A1:B2:",
+    }.get(operation, "write_matrix: Report!A1:")
+    assert str(error.value).startswith(context)
     assert sheet.cell("A1").number == 11
     assert sheet.cell("A2").formula.cached_value == 42
     font = sheet.cell("A2").style.font
@@ -938,7 +955,7 @@ def test_excel_table_rejects_occupied_totals_row(opened: bool, operation: str) -
         spec = ruxcel.TableSpec(headers=["Value"], totals={"Value": "sum"})
 
     # Act
-    with pytest.raises(ValueError, match="totals row"):
+    with pytest.raises(ValueError, match="totals row") as error:
         if operation == "matrix":
             sheet.write_matrix("A1", [["Value"], [5]], table=spec)
         elif operation == "dataframe":
@@ -947,6 +964,11 @@ def test_excel_table_rejects_occupied_totals_row(opened: bool, operation: str) -
             sheet.add_table("A1:A2", spec)
 
     # Assert
+    context = {
+        "dataframe": "write_dataframe: Report!A1:",
+        "matrix": "write_matrix: Report!A1:",
+    }.get(operation, "add_table: Report!A1:A2:")
+    assert str(error.value).startswith(context)
     assert sheet.cell("A2").number == 11
     assert sheet.cell("A3").number == 7
     assert [table.name for table in sheet.tables()] == ["Stock"]
@@ -981,6 +1003,36 @@ def test_add_table_sorts_body_with_totals_on_last_row(opened: bool) -> None:
     cells = _xml_values_formats_and_bold(data)
     assert cells["B1048574"][0] == "1"
     assert cells["B1048575"][0] == "2"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_add_table_rejects_shift_past_last_row(opened: bool) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.write_matrix(
+        "D1048574",
+        [[1]],
+        table=ruxcel.TableSpec(headers=["Value"], name="Totals", totals={"Value": "sum"}),
+    )
+    sheet.write("A1", number=11)
+    workbook.commit()
+    before = _table_parts(workbook.to_bytes())
+
+    # Act
+    with pytest.raises(ValueError, match="exceeds worksheet bounds") as error:
+        sheet.add_table("A1:A1", ruxcel.TableSpec(headers=["Name"]))
+
+    # Assert
+    assert str(error.value).startswith("add_table: Report!A1:A1:")
+    workbook.commit()
+    saved = workbook.to_bytes()
+    parts = _table_parts(saved)
+    assert parts == before
+    assert ElementTree.fromstring(parts["xl/tables/table2.xml"]).get("ref") == "D1048574:D1048576"
+    cells = _xml_values_formats_and_bold(saved)
+    assert cells["A1"][0] == "11"
+    assert cells["D1048575"][0] == "1"
 
 
 def test_excel_table_column_formats_round_trip() -> None:

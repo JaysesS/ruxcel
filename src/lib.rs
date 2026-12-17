@@ -1226,7 +1226,13 @@ impl ExcelTable {
         let sort = prepare_table_sort(&updated, |row, col| {
             state.values.get(&(updated.sheet, row, col))
         })
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        .map_err(|error| {
+            PyValueError::new_err(format!(
+                "ExcelTable.apply_spec: {}!{}: {error}",
+                state.worksheets[updated.sheet],
+                cell_range_reference(&updated)
+            ))
+        })?;
         sort_table_rows(&mut state, &sort);
         apply_table_column_formats(&mut state, &current, &updated);
         if pivot_source && current.name != updated.name {
@@ -2765,8 +2771,8 @@ impl Worksheet {
 
     fn write_table(
         &self,
-        row: usize,
-        column: usize,
+        context: &str,
+        (row, column): (usize, usize),
         rows: Vec<Vec<CellValue>>,
         formula_caches: FormulaCacheRows,
         headers: Vec<String>,
@@ -2789,9 +2795,10 @@ impl Worksheet {
                 sort_by: spec.sort_by,
             },
             0,
+            context,
         )?;
         let sort = prepare_table_sort(&table, |r, c| Some(&rows[r - row][c - column]))
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         write_batch(self.index, &self.state, row, column, rows, formula_caches)?;
         let mut state = self.state.borrow_mut();
         materialize_intersecting_write_blocks(
@@ -2918,6 +2925,7 @@ impl Worksheet {
             ));
         }
         insert_rows(&mut state, self.index, row - 1, count, &format_from)
+            .map_err(PyValueError::new_err)
     }
 
     fn add_table(&self, range: String, spec: PyRef<'_, TableSpec>) -> PyResult<ExcelTable> {
@@ -2959,6 +2967,7 @@ impl Worksheet {
         };
         let last_row = last_row + usize::from(spec.totals.is_some());
         let header_shift = usize::from(spec.headers.is_some());
+        let context = format!("add_table: {}!{range}", state.worksheets[self.index]);
         let table = prepare_table(
             &mut state,
             TableData {
@@ -2976,11 +2985,12 @@ impl Worksheet {
                 sort_by: spec.sort_by.clone(),
             },
             header_shift,
+            &context,
         )?;
         let sort = prepare_table_sort(&table, |row, col| {
             state.values.get(&(self.index, row - header_shift, col))
         })
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         if let Some(headers) = &spec.headers {
             materialize_intersecting_write_blocks(
                 &mut state,
@@ -2990,7 +3000,8 @@ impl Worksheet {
                 1_048_575,
                 16_383,
             );
-            insert_rows(&mut state, self.index, first_row, 1, "above")?;
+            insert_rows(&mut state, self.index, first_row, 1, "above")
+                .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
             for (column, header) in headers.iter().enumerate() {
                 let position = (self.index, first_row, first_column + column);
                 let value = CellValue::Text(header.clone());
@@ -3523,7 +3534,8 @@ impl Worksheet {
                 "write_matrix: table requires headers or header_first_row=True",
             ));
         };
-        self.write_table(row, column, rows, formula_caches, headers, spec)
+        let context = format!("write_matrix: {}!{address}", self.name());
+        self.write_table(&context, (row, column), rows, formula_caches, headers, spec)
             .map(Some)
     }
 
@@ -3608,7 +3620,8 @@ impl Worksheet {
             ));
         };
         let formula_caches = empty_formula_caches(&rows);
-        self.write_table(row, column, rows, formula_caches, headers, spec)
+        let context = format!("write_dataframe: {}!{address}", self.name());
+        self.write_table(&context, (row, column), rows, formula_caches, headers, spec)
             .map(Some)
     }
 }
@@ -3901,7 +3914,7 @@ fn insert_rows(
     row: usize,
     count: usize,
     format_from: &str,
-) -> PyResult<()> {
+) -> Result<(), String> {
     let exceeds_bounds = |value_row: usize| value_row >= 1_048_576 - count;
     if state
         .ooxml
@@ -3922,9 +3935,7 @@ fn insert_rows(
             bounds.sheet == sheet && bounds.last_row >= row && exceeds_bounds(bounds.last_row)
         })
     {
-        return Err(PyValueError::new_err(
-            "insert_rows: insertion exceeds worksheet bounds",
-        ));
+        return Err("insert_rows: insertion exceeds worksheet bounds".to_owned());
     }
     if state.ooxml.pivots.iter().any(|pivot| {
         pivot
@@ -3936,25 +3947,20 @@ fn insert_rows(
                 && pivot.output_range.0 < row
                 && row <= pivot.output_range.2)
     }) {
-        return Err(PyValueError::new_err(
-            "insert_rows: range intersects a Pivot source or output",
-        ));
+        return Err("insert_rows: range intersects a Pivot source or output".to_owned());
     }
     let target_sheet = state.worksheets[sheet].clone();
     let mut patches = HashMap::new();
     for (&position, value) in &state.ooxml.patches {
         let value = match value {
-            CellValue::Formula(formula) => CellValue::Formula(
-                shift_formula_rows(
-                    formula,
-                    &state.worksheets[position.0],
-                    &target_sheet,
-                    row,
-                    count,
-                    &state.worksheets,
-                )
-                .map_err(PyValueError::new_err)?,
-            ),
+            CellValue::Formula(formula) => CellValue::Formula(shift_formula_rows(
+                formula,
+                &state.worksheets[position.0],
+                &target_sheet,
+                row,
+                count,
+                &state.worksheets,
+            )?),
             value => value.clone(),
         };
         let (patch_sheet, patch_row, column) = position;
@@ -3983,7 +3989,7 @@ fn insert_rows(
         .collect();
     let moved_tables =
         domain::operations::insert_rows(&mut state.state, sheet, row, count, format_from)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| error.to_string())?;
     for style in &mut state.operation_log.style_blocks {
         style.bounds.insert_rows(sheet, row, count, format_from);
     }
@@ -4001,9 +4007,10 @@ fn prepare_table(
     state: &mut WorkbookSession,
     mut table: TableData,
     header_shift: usize,
+    context: &str,
 ) -> PyResult<TableData> {
     domain::limits::validate_range(
-        "add_table",
+        context,
         table.first_row,
         table.first_column,
         table.last_row,
@@ -4079,8 +4086,7 @@ fn prepare_table(
             "add_table: range intersects a merge or table",
         ));
     }
-    if table.totals.is_some() {
-        let row = table.last_row - header_shift;
+    if let Some(row) = domain::operations::table_totals_source_row(&table, header_shift) {
         materialize_intersecting_values(
             state,
             table.sheet,
@@ -4089,14 +4095,8 @@ fn prepare_table(
             row,
             table.last_column,
         );
-        if (table.first_column..=table.last_column).any(|column| {
-            !matches!(
-                state.values.get(&(table.sheet, row, column)),
-                None | Some(CellValue::Blank)
-            )
-        }) {
-            return Err(PyValueError::new_err("add_table: totals row is occupied"));
-        }
+        domain::operations::validate_table_totals(state, &table, row)
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
     }
     Ok(table)
 }
