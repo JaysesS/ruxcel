@@ -2893,10 +2893,12 @@ fn read_style_definitions(
                         alignment: item.child(b"alignment").map(StyleElement::attributes),
                         protection: item.child(b"protection").map(StyleElement::attributes),
                     });
+                    let number_format = item.number_format(&number_formats);
                     StyleData {
-                        number_format: item.number_format(&number_formats).to_owned(),
-                        // Unknown built-ins also read as General. Keep their source XF intact.
-                        number_format_explicit: item.index(b"numFmtId").is_some_and(|id| id != 0),
+                        number_format: number_format.to_owned(),
+                        // Only General can hide a distinct source format behind the same code.
+                        number_format_explicit: number_format == "General"
+                            && item.index(b"numFmtId").is_some_and(|id| id != 0),
                         source: Some(SourceStyle {
                             id,
                             ..Default::default()

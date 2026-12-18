@@ -1,6 +1,7 @@
 #[derive(Clone, Debug)]
 pub struct StyleData {
     pub number_format: String,
+    // A direct format patch or a nonzero source numFmtId read as General.
     pub number_format_explicit: bool,
     pub font: FontData,
     pub fill: FillData,
@@ -11,12 +12,7 @@ pub struct StyleData {
 
 impl StyleData {
     pub fn has_explicit_number_format(&self) -> bool {
-        self.number_format != "General"
-            || self.number_format_explicit
-            || self
-                .source
-                .as_ref()
-                .is_some_and(|s| s.number_format_changed)
+        self.number_format != "General" || self.number_format_explicit
     }
 }
 

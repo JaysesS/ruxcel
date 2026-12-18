@@ -2552,6 +2552,7 @@ impl Style {
             }
         };
         let format_changed = !matches!(self.patch, NumberFormatPatch::Unset);
+        style.number_format_explicit |= format_changed;
         if let Some(source) = &mut style.source {
             source.number_format_changed |= format_changed;
             source.font_changed |= font_changed;
@@ -2559,8 +2560,6 @@ impl Style {
             source.border_changed |= border_changed;
             source.alignment_changed |= alignment_changed;
             source.alignment_reset |= matches!(self.alignment, AlignmentStylePatch::Reset);
-        } else {
-            style.number_format_explicit |= format_changed;
         }
         style
     }

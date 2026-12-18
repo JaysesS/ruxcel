@@ -534,6 +534,7 @@ pub fn style_with_number_format(mut style: StyleData, number_format: String) -> 
         source.number_format_changed = true;
     }
     style.number_format = number_format;
+    style.number_format_explicit = false;
     style
 }
 
@@ -559,11 +560,11 @@ pub fn apply_inferred_format(
     if matches!(value, CellValue::Number(_)) && existing.is_some() {
         return;
     }
-    if matches!(origin, FormatOrigin::Template) {
+    if let (FormatOrigin::Template, Some(style)) = (origin, existing) {
         let (sheet, row, column) = position;
-        // A Table can identify an explicit General even after saving. Do not
-        // reapply its other formats over a changed or cleared direct style.
-        if existing.is_some_and(StyleData::has_explicit_number_format)
+        // A Table identifies an explicit General after saving only while the
+        // cell still has its style. Clearing the cell removes that style.
+        if style.has_explicit_number_format()
             || state.tables.iter().any(|table| {
                 table.sheet == sheet && table.body_format_at(row, column) == Some("General")
             })
@@ -606,19 +607,28 @@ pub fn apply_table_column_formats(
             let position = (table.sheet, row, column);
             let source = state.source_styles.get(&position);
             let style = state.styles.get(&position).or(source);
-            let code = match format {
-                Some(code) => code.clone(),
-                None if style.map(|s| &s.number_format) == prior => source
-                    .map(|s| &s.number_format)
-                    .filter(|code| Some(*code) != prior)
-                    .cloned()
-                    .unwrap_or_else(|| default_style().number_format),
-                None => continue,
+            let updated = if let Some(code) = format {
+                style_with_number_format(style.cloned().unwrap_or_else(default_style), code.clone())
+            } else {
+                let inherited =
+                    |s: &StyleData| Some(&s.number_format) == prior && !s.number_format_explicit;
+                let Some(style) = style.filter(|s| inherited(s)) else {
+                    continue;
+                };
+                if let Some(original) = source.filter(|s| !inherited(s)) {
+                    // Reuse the original XF number format without undoing other patches.
+                    let mut restored = style.clone();
+                    restored.number_format.clone_from(&original.number_format);
+                    restored.number_format_explicit = original.number_format_explicit;
+                    if let Some(xf) = &mut restored.source {
+                        xf.number_format_changed = false;
+                    }
+                    restored
+                } else {
+                    style_with_number_format(style.clone(), default_style().number_format)
+                }
             };
-            let style = style.cloned().unwrap_or_else(default_style);
-            state
-                .styles
-                .insert(position, style_with_number_format(style, code));
+            state.styles.insert(position, updated);
         }
     }
 }

@@ -11107,15 +11107,8 @@ def test_template_dates_keep_formats_in_repeated_rows(opened: bool, bold: bool) 
     assert restored.cell("D3").number == 46023
 
 
-@pytest.mark.parametrize("format_id", [11, 20, 37, 46, 49, 164])
-@pytest.mark.parametrize("patch_font", [False, True], ids=["opened", "compiled-patch"])
-def test_template_preserves_source_number_format_id(format_id: int, patch_font: bool) -> None:
-    # Arrange
-    workbook = ruxcel.Workbook.new()
-    sheet = workbook.add_worksheet("Report")
-    sheet.write("A1", text="{{ root.when }}", style=ruxcel.Style(number_format="0.000"))
-    data = workbook.to_bytes()
-    style_id = _xml_style_ids(data)["A1"]
+def _with_template_number_format(data: bytes, address: str, format_id: int) -> bytes:
+    style_id = _xml_style_ids(data)[address]
 
     def set_source_format(xml: str) -> str:
         styles = ElementTree.fromstring(xml)
@@ -11125,7 +11118,17 @@ def test_template_preserves_source_number_format_id(format_id: int, patch_font: 
         custom.attrib.update(numFmtId="164", formatCode="General")
         return ElementTree.tostring(styles, encoding="unicode")
 
-    source = _replace_zip_part(data, "xl/styles.xml", set_source_format)
+    return _replace_zip_part(data, "xl/styles.xml", set_source_format)
+
+
+@pytest.mark.parametrize("format_id", [11, 20, 37, 46, 49, 164])
+@pytest.mark.parametrize("patch_font", [False, True], ids=["opened", "compiled-patch"])
+def test_template_preserves_source_number_format_id(format_id: int, patch_font: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", text="{{ root.when }}", style=ruxcel.Style(number_format="0.000"))
+    source = _with_template_number_format(workbook.to_bytes(), "A1", format_id)
     if patch_font:
         edited = ruxcel.Workbook.open_edit_bytes(source)
         edited.worksheet("Report").range("A1:A1").patch_style(
@@ -11154,6 +11157,51 @@ def test_template_preserves_source_number_format_id(format_id: int, patch_font: 
         assert cell.type is ruxcel.CellType.NUMBER
         assert cell.number == 46023.5
         assert _cell_font(cell).bold is patch_font
+
+
+@pytest.mark.parametrize("format_id", [11, 20, 37, 46, 49, 164])
+@pytest.mark.parametrize("temporary", [None, "0.000", "General"])
+def test_template_preserves_source_xf_after_removing_table_format(
+    format_id: int, temporary: str | None
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    spec = ruxcel.TableSpec(
+        name="Events",
+        headers=["Date"],
+        column_formats={"Date": "General"} if temporary is None else {},
+    )
+    sheet.write_matrix("A1", [["{{ root.when }}"]], table=spec)
+    sheet.cell("A2").set_style(ruxcel.Style(number_format="0.000"))
+    source = _with_template_number_format(workbook.to_bytes(), "A2", format_id)
+    edited = ruxcel.Workbook.open_edit_bytes(source)
+    report = edited.worksheet("Report")
+    table = report.table("Events")
+    updated = table.spec
+    if temporary is not None:
+        updated.column_formats = {"Date": temporary}
+        table.apply_spec(updated)
+    report.cell("A2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    updated.column_formats = {}
+    values = {"when": datetime.combine(date(2026, 1, 1), time(12))}
+
+    # Act
+    table.apply_spec(updated)
+    serialized = edited.to_bytes()
+    compiled = ruxcel.Template.compile(edited).render(values).to_bytes()
+    opened = ruxcel.Workbook.open_template_bytes(serialized).render(values).to_bytes()
+
+    # Assert
+    for package in serialized, compiled, opened:
+        assert_package_relationships(package)
+        _, xf = _xml_direct_style(package, "A2")
+        assert xf.get("numFmtId") == str(format_id)
+        assert xf.get("quotePrefix") == xf.get("pivotButton") == "1"
+    for package in compiled, opened:
+        cell = ruxcel.Workbook.open_read_bytes(package).worksheet("Report").cell("A2")
+        assert cell.number == 46023.5
+        assert _cell_font(cell).bold is True
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])
@@ -11215,7 +11263,7 @@ def test_template_explicit_general_without_styles_part() -> None:
 @pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
 def test_template_respects_general_table_column_without_restoring_overrides(opened: bool) -> None:
     # Arrange
-    workbook = ruxcel.Workbook.new()
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(date="dd/mm/yyyy"))
     sheet = workbook.add_worksheet("Report")
     formats = {"Date": "General", "When": "General", "Serial": "0.000"}
     spec = ruxcel.TableSpec(
@@ -11224,10 +11272,17 @@ def test_template_respects_general_table_column_without_restoring_overrides(open
     row = ["{{ root.day }}", "{{ root.when }}", "{{ root.day }}"]
     sheet.write_matrix("B2", [row, row], table=spec)
     sheet.cell("C3").patch_style(ruxcel.Style(number_format="dd/mm/yyyy hh:mm:ss"))
+    sheet.cell("B4").clear()
+    sheet.write("B4", text="{{ root.day }}")
     sheet.range("D3:D4").clear()
     sheet.write("D3", text="{{ root.day }}")
     sheet.write("B5", text="{{ root.day }}")
+    table = sheet.table("Events")
+    renamed = table.spec
+    renamed.name = "Renamed"
+    table.apply_spec(renamed)
     template = _report_template(workbook, opened)
+    date_format = "yyyy-mm-dd" if opened else "dd/mm/yyyy"
     day = date(2026, 1, 1)
     moment = datetime.combine(day, time(12))
 
@@ -11241,10 +11296,12 @@ def test_template_respects_general_table_column_without_restoring_overrides(open
     assert _number_and_format(restored.cell("B3")) == (46023, "General")
     assert _number_and_format(restored.cell("C4")) == (46023.5, "General")
     for current in rendered.worksheet("Report"), restored:
-        assert current.table("Events").spec.column_formats == formats
+        assert current.table("Renamed").spec.column_formats == formats
         assert current.cell("C3").datetime == moment
         assert current.cell("C3").style.number_format == "dd/mm/yyyy hh:mm:ss"
-        assert current.cell("D3").date == current.cell("B5").date == day
+        for address in ("B4", "D3", "B5"):
+            assert current.cell(address).date == day
+            assert current.cell(address).style.number_format == date_format
         assert current.cell("D4").type is ruxcel.CellType.EMPTY
         assert current.cell("D4").style.number_format == "General"
     for address in ("B3", "C4"):
@@ -11252,7 +11309,56 @@ def test_template_respects_general_table_column_without_restoring_overrides(open
         assert xf.get("numFmtId") == "0"
     xml = _xml_values_formats_and_bold(saved)
     assert xml["C3"][:2] == ("46023.5", "dd/mm/yyyy hh:mm:ss")
-    assert xml["D3"][:2] == ("46023", "yyyy-mm-dd")
+    assert xml["B4"][:2] == xml["D3"][:2] == ("46023", date_format)
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["new", "edited"])
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+def test_template_dates_after_removing_table_column_formats(edited: bool, opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    spec = ruxcel.TableSpec(
+        name="Events",
+        headers=["Date", "Serial", "Reset", "Direct"],
+        column_formats={
+            "Date": "General",
+            "Serial": "0.000",
+            "Reset": "General",
+            "Direct": "0.000",
+        },
+    )
+    sheet.write_matrix("A1", [["{{ root.day }}"] * 4], table=spec)
+    if edited:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    sheet.cell("C2").patch_style(ruxcel.Style(number_format=None))
+    sheet.cell("D2").patch_style(ruxcel.Style(number_format="0.000"))
+    table = sheet.table("Events")
+    updated = table.spec
+    updated.column_formats = {}
+    day = date(2026, 1, 1)
+
+    # Act
+    table.apply_spec(updated)
+    rendered = _report_template(workbook, opened).render({"day": day})
+    saved = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(saved)
+    xml = _xml_values_formats_and_bold(saved)
+    for address in ("A2", "B2"):
+        assert rendered.worksheet("Report").cell(address).style.number_format == "yyyy-mm-dd"
+        assert xml[address][:2] == ("46023", "yyyy-mm-dd")
+        assert restored.cell(address).date == day
+    assert _number_and_format(restored.cell("D2")) == (46023, "0.000")
+    assert xml["D2"][:2] == ("46023", "0.000")
+    # An explicit reset is distinguishable from a plain XF 0 only before saving.
+    if opened:
+        assert restored.cell("C2").date == day
+    else:
+        assert _number_and_format(restored.cell("C2")) == (46023, "General")
 
 
 def _xml_report_text(data: bytes) -> dict[str, str | None]:
