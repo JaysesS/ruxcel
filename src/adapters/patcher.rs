@@ -1971,6 +1971,16 @@ fn patch_cell(
     }
     if let Some(cell) = &existing {
         attributes.push_str(&cell.namespace);
+        // Keep extension attributes and their local xmlns:prefix declarations.
+        // The raw values already contain XML entities, but may be single-quoted.
+        for attribute in cell.tag.attributes() {
+            let attribute = attribute.map_err(|error| error.to_string())?;
+            if attribute.key.prefix().is_some() {
+                let name = String::from_utf8_lossy(attribute.key.as_ref());
+                let value = String::from_utf8_lossy(&attribute.value).replace('"', "&quot;");
+                attributes.push_str(&format!(r#" {name}="{value}""#));
+            }
+        }
     }
     let replacement = match value {
         CellValue::Text(value) => format!(

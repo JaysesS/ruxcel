@@ -933,7 +933,8 @@ pub(crate) fn visit_worksheet_cells(
             _ => return Err("incomplete sheet data".to_owned()),
         };
         if !in_row {
-            worksheet_row_number(tag, &mut row_number);
+            worksheet_row_number(tag, &mut row_number)
+                .ok_or_else(|| format!("{part}: invalid row or row outside worksheet bounds"))?;
             next_column = 0;
             in_row = matches!(event, Event::Start(_));
             continue;
@@ -941,15 +942,12 @@ pub(crate) fn visit_worksheet_cells(
         // A styled blank may omit r and follow the preceding cell in the row.
         let address = event_attribute(tag, b"r");
         let position = match &address {
-            Some(address) => match cell_position(address) {
-                Ok(position) => Some(position),
-                Err(error) if cell_style_id(tag).is_some() => return Err(error.to_string()),
-                Err(_) => None,
-            },
-            None if matches!(event, Event::Empty(_))
-                && next_column < ruxcel_domain::limits::MAX_COLUMNS =>
-            {
-                row_number.checked_sub(1).map(|row| (row, next_column))
+            Some(address) => Some(cell_position(address).map_err(|error| error.to_string())?),
+            None if matches!(event, Event::Empty(_)) => {
+                if next_column >= ruxcel_domain::limits::MAX_COLUMNS {
+                    return Err(format!("{part}: column outside worksheet bounds"));
+                }
+                Some((row_number - 1, next_column))
             }
             None => None,
         };

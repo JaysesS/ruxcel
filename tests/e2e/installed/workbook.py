@@ -3690,6 +3690,12 @@ def _implicit_styled_blank() -> bytes:
     return _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace('<c r="C2" ', "<c "))
 
 
+def _checked_sheet_xml(data: bytes) -> bytes:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        return archive.read("xl/worksheets/sheet1.xml")
+
+
 def test_read_implicit_styled_blank() -> None:
     # Arrange
     data = _implicit_styled_blank()
@@ -3705,8 +3711,7 @@ def test_read_implicit_styled_blank() -> None:
         assert sheet.cell("B2").value == "start"
         assert sheet.cell("C2").type is ruxcel.CellType.EMPTY
         assert sheet.cell("C2").style.number_format == "0.00"
-    with ZipFile(BytesIO(data)) as original, ZipFile(BytesIO(unchanged)) as saved:
-        assert saved.read("xl/worksheets/sheet1.xml") == original.read("xl/worksheets/sheet1.xml")
+    assert _checked_sheet_xml(unchanged) == _checked_sheet_xml(data)
 
 
 @pytest.mark.parametrize(
@@ -3741,7 +3746,6 @@ def test_edit_implicit_styled_blank(
     # Assert
     assert current_format == sheet.cell("C2").style.number_format == number_format
     for data in outputs:
-        assert_package_relationships(data)
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Input")
         assert restored.cell("B2").value == ("" if operation == "clear_before" else "start")
         assert restored.cell("C2").style.number_format == number_format
@@ -3749,10 +3753,31 @@ def test_edit_implicit_styled_blank(
             assert restored.cell("C2").number == 6
         else:
             assert restored.cell("C2").type is ruxcel.CellType.EMPTY
-        with ZipFile(BytesIO(data)) as archive:
-            root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        root = ElementTree.fromstring(_checked_sheet_xml(data))
         assert [c.get("r") for c in root.findall("{*}sheetData/{*}row/{*}c")] == addresses
         assert root.find(f"{{*}}dimension[@ref='{dimension}']") is not None
+
+
+def test_write_implicit_styled_blank_preserves_extension_attributes() -> None:
+    # Arrange
+    attributes = """xmlns:x="urn:other" x:r="kept" x:note='kept &amp; "checked"'"""
+    data = _replace_sheet_xml(
+        _implicit_styled_blank(), lambda xml: xml.replace("<c s=", f"<c {attributes} s=")
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    workbook.worksheet("Input").write("C2", number=6)
+    output = workbook.to_bytes()
+
+    # Assert
+    root = ElementTree.fromstring(_checked_sheet_xml(output))
+    (cell,) = root.findall("{*}sheetData/{*}row/{*}c[@r='C2']")
+    assert cell.get("{urn:other}r") == "kept"
+    assert cell.get("{urn:other}note") == 'kept & "checked"'
+    assert cell.findtext("{*}v") == "6"
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    assert _number_and_format(restored.cell("C2")) == (6, "0.00")
 
 
 @pytest.mark.parametrize("compile_book", [False, True], ids=["open-template", "compile"])
@@ -3778,15 +3803,13 @@ def test_template_repeats_implicit_styled_blank(compile_book: bool, count: int) 
     output = result.to_bytes()
 
     # Assert
-    assert_package_relationships(output)
     for book in result, ruxcel.Workbook.open_read_bytes(output):
         rendered = book.worksheet("Input")
         for row in range(2, 2 + count):
             assert rendered.cell(f"B{row}").value == "Ada"
             assert rendered.cell(f"C{row}").style.number_format == "0.00"
         assert rendered.cell(f"C{2 + count}").style.number_format == "General"
-    with ZipFile(BytesIO(output)) as archive:
-        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    root = ElementTree.fromstring(_checked_sheet_xml(output))
     cells = root.findall("{*}sheetData/{*}row/{*}c")
     assert [c.get("r") for c in cells] == [f"{col}{r}" for r in range(2, 2 + count) for col in "BC"]
     assert [c.get("{urn:other}note") for c in cells[1::2]] == ["kept"] * count
@@ -3829,8 +3852,7 @@ def test_insert_rows_then_edit_implicit_styled_blanks() -> None:
         assert _number_and_format(current.cell("D3")) == (4, "0.000")
         assert current.cell("E3").value == "end"
         assert current.cell("F3").style.number_format == "0%"
-    with ZipFile(BytesIO(output)) as archive:
-        xml = archive.read("xl/worksheets/sheet1.xml").decode()
+    xml = _checked_sheet_xml(output).decode()
     assert foreign in xml
     root = ElementTree.fromstring(xml)
     cells = root.findall(f"{{*}}sheetData/{{*}}row/{{{main}}}c")
@@ -3861,8 +3883,7 @@ def test_implicit_styled_blank_at_worksheet_limit() -> None:
     unchanged = workbook.to_bytes()
     restored = ruxcel.Workbook.open_read_bytes(unchanged).worksheet("Input")
     assert restored.cell("XFD1048576").style.number_format == "0.00"
-    with ZipFile(BytesIO(unchanged)) as archive:
-        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    root = ElementTree.fromstring(_checked_sheet_xml(unchanged))
     cells = root.findall("{*}sheetData/{*}row/{*}c")
     assert [c.get("r") for c in cells] == ["XFC1048575", "XFD1048576"]
     assert root.find("{*}dimension[@ref='XFC1048575:XFD1048576']") is not None
@@ -3876,10 +3897,62 @@ def test_implicit_styled_blank_at_worksheet_limit() -> None:
     # Assert
     moved = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
     assert moved.cell("XFC1048576").value == "start"
-    with ZipFile(BytesIO(output)) as archive:
-        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    root = ElementTree.fromstring(_checked_sheet_xml(output))
     assert [c.get("r") for c in root.findall("{*}sheetData/{*}row/{*}c")] == ["XFC1048576"]
     assert root.find("{*}dimension[@ref='XFC1048576']") is not None
+
+
+@pytest.mark.parametrize(
+    ("rows", "error"),
+    [
+        pytest.param(
+            '<row r="1"><c r="A1"><v>7</v></c></row><row r="1048577"><c s="2"/></row>',
+            "worksheet bounds",
+            id="invalid-row",
+        ),
+        pytest.param('<row r="4294967297"><c s="2"/></row>', "worksheet bounds", id="row-overflow"),
+        pytest.param(
+            '<row r="1048576"><c r="A1048576"><v>7</v></c></row><row><c s="2"/></row>',
+            "worksheet bounds",
+            id="implicit-row",
+        ),
+        pytest.param(
+            '<row r="1"><c r="XFD1"><v>7</v></c><c s="2"/></row>',
+            "worksheet bounds",
+            id="implicit-column",
+        ),
+        pytest.param(
+            '<row r="1"><c r="A4294967297"><v>7</v></c><c s="2"/></row>',
+            "invalid address: A4294967297",
+            id="cell-row-overflow",
+        ),
+        pytest.param(
+            '<row r="1"><c r="ZZZZZZZZ1"><v>7</v></c><c s="2"/></row>',
+            "invalid address: ZZZZZZZZ1",
+            id="cell-column-overflow",
+        ),
+        pytest.param(
+            '<row r="1"><c r="XFE1"/><c s="2"/></row>',
+            "invalid address: XFE1",
+            id="invalid-blank-neighbour",
+        ),
+    ],
+)
+def test_reject_implicit_styled_blank_outside_worksheet(rows: str, error: str) -> None:
+    # Arrange
+    def replace_rows(xml: str) -> str:
+        start = xml.index("<sheetData>") + len("<sheetData>")
+        return xml[:start] + rows + xml[xml.index("</sheetData>") :]
+
+    data = _replace_sheet_xml(_implicit_styled_blank(), replace_rows)
+
+    # Act / Assert
+    with pytest.raises(OSError, match=error):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match=error):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with pytest.raises(OSError, match=error):
+        ruxcel.Workbook.open_template_bytes(data)
 
 
 @pytest.mark.parametrize("content", ["<v>6</v>", "<f>1+2</f>"], ids=["value", "formula"])
