@@ -1,7 +1,7 @@
 # 59. Согласовать ошибки числовых границ Worksheet и BatchConfig
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 48
 
 ## What to build
