@@ -50,7 +50,10 @@ Ruxcel as `None`, `pd.NA` or `pd.NaT` become blank cells. For a numeric
 column with a blank, use `pd.Series([1, pd.NA], dtype="Float64")`.
 
 For Arrow decimal columns, use `Decimal128` or `Decimal256` with values up
-to 15 significant digits. `Decimal32` and `Decimal64` are unsupported.
+to 15 significant digits. In `Decimal32` and `Decimal64` columns, any
+non-null value, including zero, raises `ValueError`. When writing without
+an Excel table, a column with no rows produces just a header. A column of
+nulls produces a header and blank cells.
 
 ## Styles and tables
 

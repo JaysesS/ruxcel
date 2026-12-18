@@ -528,8 +528,10 @@ Polars проходят через Arrow; индекс DataFrame и Polars row i
 пропусками подходит `pd.Series([1, pd.NA], dtype="Float64")`.
 
 Для десятичных чисел Arrow поддерживаются схемы `Decimal128` и `Decimal256`
-с общим ограничением в 15 значащих цифр. Схемы `Decimal32` и `Decimal64`
-не поддерживаются и вызывают `ValueError`.
+с общим ограничением в 15 значащих цифр. В столбцах `Decimal32` и `Decimal64`
+любое значение, отличное от `null`, включая число 0, вызывает `ValueError`.
+При записи без Excel Table столбец без строк даёт только заголовок,
+а столбец из одних `null` — заголовок и пустые ячейки.
 
 MultiIndex, nested Arrow types, object/string/datetime64 buffers, non-contiguous
 или big-endian NumPy/memoryview buffers завершаются `ValueError`. Поддерживается

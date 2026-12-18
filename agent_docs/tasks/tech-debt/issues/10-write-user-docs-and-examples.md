@@ -110,7 +110,10 @@ Reference уточнено правило `commit()` перед сортиров
 пропуски pandas и поддерживаемые типы Arrow. На pandas 3.1.2 подтверждены
 отказ для числового NaN после преобразования `[1, None]` в float64 и Blank
 для nullable Float64 с `pd.NA`. На pyarrow 26.0.1 проверены запись Decimal128
-и Decimal256 и отказ для Decimal32 и Decimal64.
+и Decimal256 и отказ для числа в Decimal32 и Decimal64.
+Для Decimal32 и Decimal64 в 10 проверках с повторным чтением и ZIP/XML
+подтверждены заголовок без строк, Blank для `null` и `ValueError` для
+чисел, включая ноль после `null`, с сохранением прежних данных при отказе.
 
 `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'apply_spec_moves_totals_below_sorted_body or excel_table_apply_spec_sorts_body_atomically or named_styles_mapping_snapshot or range_applies_named_style or pandas_numeric or unsupported_arrow_schema or dataframe_numeric_error or arrow_record_batch_maps'`
 — 66 passed. Прошли `scripts/check_api_docstrings.py`, Ruff и

@@ -1023,7 +1023,10 @@ class Worksheet:
         numeric column, use pd.Series([1, pd.NA], dtype="Float64").
 
         Ruxcel accepts Arrow Decimal128 and Decimal256 values with up to
-        15 significant digits. Decimal32 and Decimal64 schemas are unsupported.
+        15 significant digits. For Decimal32 and Decimal64, any non-null
+        value, including zero, raises ValueError. Without an Excel table,
+        a column with no rows writes only a header. A column of nulls
+        writes a header and blank cells.
 
         Returns:
             The created table when a table specification is supplied; otherwise None.
