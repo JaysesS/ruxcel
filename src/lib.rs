@@ -4423,21 +4423,42 @@ fn buffer_matrix(
             "write_matrix: datetime64 and timedelta64 buffers are not supported",
         ));
     }
-    let format = view.getattr("format")?.extract::<String>()?;
+    let invalid_buffer = || {
+        PyValueError::new_err(format!(
+            "{context}: buffer must be two-dimensional C-contiguous native-endian bool, integer, float32, or float64"
+        ))
+    };
     if view.getattr("ndim")?.extract::<usize>()? != 2
         || !view.getattr("c_contiguous")?.extract::<bool>()?
-        || !supported_buffer_format(&format)
     {
-        return Err(PyValueError::new_err(format!(
-            "{context}: buffer must be two-dimensional C-contiguous native-endian bool, integer, float32, or float64"
-        )));
+        return Err(invalid_buffer());
     }
-    view.call_method0("tolist")
-        .and_then(|rows| {
-            rows.try_iter()?
-                .map(|row| batch_cell_values(&row?, "UTC", context, None).map(|(values, _)| values))
-                .collect()
-        })
+    let format = view.getattr("format")?.extract::<String>()?;
+    let (order, code) = native_buffer_format(&format).ok_or_else(invalid_buffer)?;
+    let (height, width) = view.getattr("shape")?.extract::<(usize, usize)>()?;
+    if height == 0 || width == 0 {
+        // Empty rows still count towards worksheet bounds, even though there are no bytes.
+        domain::limits::validate_range(context, 0, 0, height.saturating_sub(1), 0)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        return Ok(Some(vec![Vec::new(); height]));
+    }
+    let rows = if matches!(order, "" | "@") {
+        view.call_method0("tolist")?
+    } else {
+        // memoryview.tolist() cannot decode an explicit byte order, even a native one.
+        let row = PyModule::import(values.py(), "struct")?
+            .getattr("Struct")?
+            .call1((format!("{order}{width}{code}"),))?;
+        if row.getattr("size")?.extract::<usize>()?
+            != width * view.getattr("itemsize")?.extract::<usize>()?
+        {
+            return Err(invalid_buffer());
+        }
+        row.call_method1("iter_unpack", (view,))?
+    };
+    rows.try_iter()?
+        .map(|row| batch_cell_values(&row?, "UTC", context, None).map(|(values, _)| values))
+        .collect::<PyResult<_>>()
         .map(Some)
 }
 
@@ -4457,7 +4478,7 @@ fn has_temporal_dtype(value: &Bound<'_, PyAny>) -> PyResult<bool> {
         .is_ok_and(|kind| kind == "M" || kind == "m"))
 }
 
-fn supported_buffer_format(format: &str) -> bool {
+fn native_buffer_format(format: &str) -> Option<(&str, &str)> {
     let (byte_order, code) = match format.as_bytes().first() {
         Some(b'@' | b'=' | b'<' | b'>' | b'!') => (&format[..1], &format[1..]),
         _ => ("", format),
@@ -4465,12 +4486,15 @@ fn supported_buffer_format(format: &str) -> bool {
     if (byte_order == "<" && cfg!(target_endian = "big"))
         || ((byte_order == ">" || byte_order == "!") && cfg!(target_endian = "little"))
     {
-        return false;
+        return None;
     }
-    matches!(
-        code,
-        "?" | "b" | "B" | "h" | "H" | "i" | "I" | "l" | "L" | "q" | "Q" | "f" | "d"
-    )
+    match code {
+        "n" | "N" if matches!(byte_order, "" | "@") => Some((byte_order, code)),
+        "?" | "b" | "B" | "h" | "H" | "i" | "I" | "l" | "L" | "q" | "Q" | "f" | "d" => {
+            Some((byte_order, code))
+        }
+        _ => None,
+    }
 }
 
 fn checked_formula(

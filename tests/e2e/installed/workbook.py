@@ -1,3 +1,4 @@
+import ctypes
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from io import BytesIO
 from math import ceil
 from pathlib import Path
 from posixpath import dirname, join, normpath
+from struct import pack
 from types import MappingProxyType
 from typing import Any, Literal, NamedTuple
 from xml.etree import ElementTree
@@ -21223,6 +21225,158 @@ def test_worksheet_writes_two_dimensional_memoryview() -> None:
     assert opened.cell("B1").number == 2
     assert opened.cell("A2").number == 3
     assert opened.cell("B2").number == 4
+
+
+def _native_size_matrix(code: Literal["n", "N"], first: int) -> memoryview:
+    source = memoryview(bytearray(pack(f"4{code}", first, 1, 2, 3)))
+    view: memoryview = source.cast(code, (2, 2))  # type: ignore[call-overload]  # typeshed omits n/N
+    return view
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(
+            lambda: memoryview(((ctypes.c_int * 2) * 2).from_buffer_copy(pack("4i", -2, 3, 4, 5))),
+            (-2, 3, 4, 5),
+            id="signed",
+        ),
+        pytest.param(
+            lambda: memoryview(
+                ((ctypes.c_uint * 2) * 2).from_buffer_copy(pack("4I", 2**31, 3, 4, 5))
+            ),
+            (2**31, 3, 4, 5),
+            id="unsigned",
+        ),
+        pytest.param(
+            lambda: memoryview(
+                ((ctypes.c_float * 2) * 2).from_buffer_copy(pack("4f", -1.25, 2, 3, 4))
+            ),
+            (-1.25, 2, 3, 4),
+            id="float32",
+        ),
+        pytest.param(
+            lambda: memoryview(
+                ((ctypes.c_double * 2) * 2).from_buffer_copy(pack("4d", 1.5, 2, 3, 4.25))
+            ),
+            (1.5, 2, 3, 4.25),
+            id="float64",
+        ),
+        pytest.param(
+            lambda: memoryview(((ctypes.c_bool * 2) * 2).from_buffer_copy(b"\1\0\0\1")),
+            (True, False, False, True),
+            id="bool",
+        ),
+        pytest.param(lambda: _native_size_matrix("n", -7), (-7, 1, 2, 3), id="ssize_t"),
+        pytest.param(lambda: _native_size_matrix("N", 2**31), (2**31, 1, 2, 3), id="size_t"),
+        pytest.param(
+            lambda: memoryview(
+                numpy.ndarray(
+                    (2, 2),
+                    dtype=numpy.int32,
+                    buffer=bytearray(pack("=x4i", -5, 6, 7, 8)),
+                    offset=1,
+                )
+            ),
+            (-5, 6, 7, 8),
+            id="unaligned-native",
+        ),
+    ],
+)
+def test_write_matrix_snapshots_native_memoryview(
+    opened: bool, source: Callable[[], memoryview], expected: tuple[int | float | bool, ...]
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    values = source()
+    addresses = ("A1", "B1", "A2", "B2")
+
+    # Act
+    sheet.write_matrix("A1", values)
+    values.cast("B")[:] = bytes(values.nbytes)
+    pending = tuple(sheet.cell(address).value for address in addresses)
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert pending == tuple(str(value).upper() for value in expected)
+    xml = ElementTree.fromstring(_checked_sheet_xml(data))
+    for address, value in zip(addresses, expected, strict=True):
+        cell = xml.find(f".//{{*}}c[@r='{address}']")
+        assert cell is not None
+        if isinstance(value, bool):
+            assert cell.get("t") == "b"
+            assert cell.findtext("{*}v") == str(int(value))
+            assert sheet.cell(address).boolean is restored.cell(address).boolean is value
+        else:
+            assert cell.get("t", "n") == "n"
+            assert cell.findtext("{*}v") == str(value)
+            assert sheet.cell(address).number == restored.cell(address).number == value
+
+
+def test_write_matrix_empty_native_memoryview_preserves_row_bounds() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", number=7)
+    no_rows = memoryview(((ctypes.c_int * 2) * 0)())
+    no_columns = memoryview(((ctypes.c_int * 0) * 2)())
+
+    # Act
+    sheet.write_matrix("A1", no_rows)
+    sheet.write_matrix("A1", no_columns)
+    with pytest.raises(ValueError, match="worksheet bounds"):
+        sheet.write_matrix("B1048576", no_columns)
+    workbook.commit()
+
+    # Assert
+    assert sheet.cell("A1").number == 7
+    assert sheet.cell("B1048576").type is ruxcel.CellType.EMPTY
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(memoryview(((ctypes.c_char * 2) * 2)()), id="char"),
+        pytest.param(memoryview(numpy.ones((2, 2), dtype="float16")), id="float16"),
+        pytest.param(
+            memoryview(numpy.ones((2, 2), dtype=numpy.dtype("i4").newbyteorder("S"))),
+            id="swapped",
+        ),
+        pytest.param(memoryview(numpy.ones((1, 2, 2))), id="three-dimensions"),
+        pytest.param(memoryview(numpy.ones((2, 2))[:, ::-1]), id="non-contiguous"),
+        pytest.param(
+            memoryview(
+                ((ctypes.c_double * 2) * 2).from_buffer_copy(pack("4d", 1, 2, 3, float("nan")))
+            ),
+            id="nonfinite-last",
+        ),
+    ],
+)
+def test_write_matrix_rejects_invalid_memoryview_atomically(values: memoryview) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", number=7)
+
+    # Act
+    with pytest.raises(ValueError, match="write_matrix: Report!A1:"):
+        sheet.write_matrix("A1", values)
+    pending = sheet.cell("A1").number
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert pending == restored.cell("A1").number == 7
+    xml = ElementTree.fromstring(_checked_sheet_xml(data))
+    assert [cell.get("r") for cell in xml.findall(".//{*}c")] == ["A1"]
 
 
 def test_worksheet_writes_arrow_pandas_and_polars_dataframes() -> None:
