@@ -10,7 +10,13 @@ import pyarrow
 
 import ruxcel
 
-options = ruxcel.OpenOptions(warn_on_unsupported_artifacts=False)
+limits = ruxcel.LoadLimits(
+    max_compressed_bytes=65_536,
+    max_uncompressed_bytes=262_144,
+    max_compression_ratio=10,
+    max_xml_depth=16,
+)
+options = ruxcel.OpenOptions(warn_on_unsupported_artifacts=False, load_limits=limits)
 color = ruxcel.Color.hex("#112233")
 font = ruxcel.Font(bold=True, color=color)
 font = ruxcel.Font(bold=ruxcel.UNSET, color=ruxcel.UNSET)
@@ -133,7 +139,10 @@ assert_type(worksheet.write_dataframe("A1", polars.DataFrame({"value": [1]})), N
 config = ruxcel.BatchConfig(2, "B", end_column="C")
 assert_type(ruxcel.BatchConfig(start_column=None, end_column="C", batch_size=10), ruxcel.BatchConfig)
 scanner = ruxcel.scan_batches(b"", sheet="Report", config=config)
+assert_type(scanner, ruxcel.BatchScanner)
 scanner.close()
+with ruxcel.scan_batches(Path("report.xlsx"), sheet="Report", config=config) as batches:
+    assert_type(batches, ruxcel.BatchScanner)
 spec = ruxcel.TableSpec()
 spec.sort_by = [ruxcel.SortKey("value")]
 assert_type(ruxcel.SortKey(1).column, str | int)
@@ -143,7 +152,11 @@ workbook.save(Path("report.xlsx"))
 workbook.commit()
 assert_type(ruxcel.Workbook.open_read_bytes(workbook.to_bytes()), ruxcel.ReadWorkbook)
 assert_type(ruxcel.Workbook.open_read(Path("report.xlsx")), ruxcel.ReadWorkbook)
+assert_type(ruxcel.Workbook.open_read_bytes(workbook.to_bytes(), options), ruxcel.ReadWorkbook)
+assert_type(ruxcel.Workbook.open_read(Path("report.xlsx"), options), ruxcel.ReadWorkbook)
 assert_type(
     ruxcel.Workbook.open_edit_bytes(workbook.to_bytes(), options), ruxcel.Workbook
 )
 assert_type(ruxcel.Workbook.open_edit(Path("report.xlsx"), options), ruxcel.Workbook)
+assert_type(ruxcel.Workbook.open_template_bytes(workbook.to_bytes(), options), ruxcel.Template)
+assert_type(ruxcel.Workbook.open_template(Path("report.xlsx"), options), ruxcel.Template)

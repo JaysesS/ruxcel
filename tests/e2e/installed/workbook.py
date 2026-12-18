@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from importlib.metadata import version
 from io import BytesIO
+from math import ceil
 from pathlib import Path
 from posixpath import dirname, join, normpath
 from types import MappingProxyType
@@ -13685,7 +13686,7 @@ def _depth_17_extension(leaf: str = "<c/>") -> str:
 
 
 def _load_limit_package(
-    *, extension: str = "xml", leaf: str = "<c/>", extra_byte: bool = False
+    *, extension: str = "xml", leaf: str = "<c/>", ratio: int = 10, extra_byte: bool = False
 ) -> bytes:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Sales").write("B2", text="Original")
@@ -13706,13 +13707,13 @@ def _load_limit_package(
                     b'<Default Extension="bin" ContentType="application/octet-stream"/></Types>',
                 )
             after.writestr(name, contents)
-        # Other parts are stored. Choose an exact 10:1 ratio for the local DEFLATE encoder.
-        for size in range(40, 161, 10):
+        # Other parts are stored. Choose the exact ratio for the local DEFLATE encoder.
+        for size in range(4 * ratio, 17 * ratio, ratio):
             payload = b"<" * (size + extra_byte)
-            if len(zlib.compress(payload, wbits=-15)) * 10 == size:
+            if len(zlib.compress(payload, wbits=-15)) * ratio == size:
                 break
         else:
-            raise AssertionError("Could not construct a 10:1 ZIP entry")
+            raise AssertionError(f"Could not construct a {ratio}:1 ZIP entry")
         after.writestr("payload.bin", payload, compress_type=ZIP_DEFLATED)
     return output.getvalue()
 
@@ -13758,6 +13759,66 @@ def test_open_load_limits(
         lower = ruxcel.LoadLimits(**(limits | {parameter: limits[parameter] - 1}))
         with pytest.raises(OSError, match=rf"^{operation}: {reason}$"):
             open_workbook(source, ruxcel.OpenOptions(load_limits=lower))
+
+
+@pytest.mark.parametrize("operation", ["open_read", "open_edit", "open_template"])
+@pytest.mark.parametrize("as_path", [False, True], ids=["bytes", "path"])
+def test_default_load_limits_reject_highly_compressed_text(
+    operation: str, as_path: bool, tmp_path: Path
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    text = "a" * 32_767
+    workbook.add_worksheet("Data").write("A1", text=text)
+    data = workbook.to_bytes()
+    with ZipFile(BytesIO(data)) as archive:
+        strings = archive.getinfo("xl/sharedStrings.xml")
+        ratio = ceil(strings.file_size / strings.compress_size)
+        assert ratio > 100
+        assert ElementTree.fromstring(archive.read(strings)).findtext("{*}si/{*}t") == text
+    source: bytes | Path = data
+    if as_path:
+        source = tmp_path / "source.xlsx"
+        source.write_bytes(data)
+    open_workbook = getattr(ruxcel.Workbook, operation if as_path else f"{operation}_bytes")
+    quiet = ruxcel.OpenOptions(warn_on_unsupported_artifacts=False, load_limits=None)
+    trusted = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_compression_ratio=ratio))
+    error = rf"^{operation}: XLSX exceeds compression ratio limit$"
+
+    # Act / Assert
+    with pytest.raises(OSError, match=error):
+        open_workbook(source)
+    with pytest.raises(OSError, match=error):
+        open_workbook(source, quiet)
+
+    # Act
+    opened = open_workbook(source, trusted)
+    restored = opened.render({}) if operation == "open_template" else opened
+
+    # Assert
+    assert restored.worksheet("Data").cell("A1").value == text
+
+
+def test_load_limits_keep_default_ratio_and_xml_depth() -> None:
+    # Arrange
+    extra_levels = 128 - 17  # The fixture places its leaf at depth 17.
+    leaf = "<c>" * extra_levels + "<c/>" + "</c>" * extra_levels
+    data = _load_limit_package(leaf=leaf, ratio=100)
+    deeper = _load_limit_package(leaf=f"<c>{leaf}</c>", ratio=100)
+    higher_ratio = _load_limit_package(leaf=leaf, ratio=100, extra_byte=True)
+    options = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_compressed_bytes=65_536))
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(data, options)
+
+    # Assert
+    assert opened.worksheet("Sales").cell("B2").value == "Original"
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
+        ruxcel.Workbook.open_read_bytes(deeper, options)
+    with pytest.raises(OSError, match="^open_read: XLSX exceeds compression ratio limit$"):
+        ruxcel.Workbook.open_read_bytes(higher_ratio, options)
 
 
 def test_open_load_limits_count_actual_part_bytes() -> None:
@@ -17421,7 +17482,10 @@ def test_scan_batches_reads_formula_and_closes_early() -> None:
         formula.value = "changed"  # type: ignore[misc]  # BatchCell is immutable
 
 
-def _two_batch_sources() -> tuple[bytes, bytes]:
+@pytest.fixture(params=["bytes", "path"])
+def two_batch_sources(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> tuple[bytes | Path, bytes | Path]:
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Data")
     sheet.write("A1", text="first")
@@ -17431,21 +17495,33 @@ def _two_batch_sources() -> tuple[bytes, bytes]:
         data,
         lambda xml: xml.replace('<c r="A2" t="s"><v>1</v></c>', '<c r="A2" t="s"><v>99</v></c>'),
     )
+    if request.param == "path":
+        valid_path = tmp_path / "valid.xlsx"
+        invalid_path = tmp_path / "invalid.xlsx"
+        valid_path.write_bytes(data)
+        invalid_path.write_bytes(invalid)
+        return valid_path, invalid_path
     return data, invalid
 
 
 @pytest.mark.parametrize("metadata", [False, True])
 @pytest.mark.parametrize("late_error", [False, True], ids=["data", "error"])
-def test_scan_batches_closed_iterator(metadata: bool, late_error: bool) -> None:
+def test_scan_batches_closed_iterator(
+    two_batch_sources: tuple[bytes | Path, bytes | Path], metadata: bool, late_error: bool
+) -> None:
     # Arrange
-    data, invalid = _two_batch_sources()
+    data, invalid = two_batch_sources
     source = invalid if late_error else data
     config = ruxcel.BatchConfig(end_column="A", batch_size=1, metadata=metadata)
 
     # Act
     with ruxcel.scan_batches(source, sheet="Data", config=config) as batches:
         first = next(batches)
-        reopened = ruxcel.Workbook.open_read_bytes(data).worksheet("Data")
+        reopened = (
+            ruxcel.Workbook.open_read(data)
+            if isinstance(data, Path)
+            else ruxcel.Workbook.open_read_bytes(data)
+        )
         batches.close()
         after_close = next(batches, None)
         batches.close()
@@ -17455,16 +17531,18 @@ def test_scan_batches_closed_iterator(metadata: bool, late_error: bool) -> None:
 
     # Assert
     assert first.rows[0][0].value == first_in_context.rows[0][0].value == "first"
-    assert first.rows[0][0].value == reopened.cell("A1").value
+    assert first.rows[0][0].value == reopened.worksheet("Data").cell("A1").value
     assert after_close is None
     assert after_second_close is None
     assert next(context, None) is None
 
 
 @pytest.mark.parametrize("metadata", [False, True])
-def test_scan_batches_open_iterator_reports_late_error(metadata: bool) -> None:
+def test_scan_batches_open_iterator_reports_late_error(
+    two_batch_sources: tuple[bytes | Path, bytes | Path], metadata: bool
+) -> None:
     # Arrange
-    data, invalid = _two_batch_sources()
+    data, invalid = two_batch_sources
     config = ruxcel.BatchConfig(end_column="A", batch_size=1, metadata=metadata)
 
     # Act
