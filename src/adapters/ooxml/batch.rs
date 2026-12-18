@@ -590,7 +590,7 @@ fn read_links_part<R: Read + std::io::Seek>(
     last_column: usize,
 ) -> Result<BatchLinks, String> {
     let part = RelationshipParts::new(archive).for_owner(sheet_part)?;
-    let relationships = zip_text(archive, &part).unwrap_or_default();
+    let targets = hyperlink_targets(&zip_text(archive, &part).unwrap_or_default())?;
     let sheet = archive
         .by_name(sheet_part)
         .map_err(|error| error.to_string())?;
@@ -621,8 +621,7 @@ fn read_links_part<R: Read + std::io::Seek>(
                     continue;
                 }
                 let id = relationship_id(&reader, &tag)?;
-                let Some(target) =
-                    hyperlink_target(&tag, id.as_deref(), &relationships, sheet_part)?
+                let Some(target) = hyperlink_target(&tag, id.as_deref(), &targets, sheet_part)?
                 else {
                     continue;
                 };

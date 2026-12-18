@@ -697,6 +697,18 @@ fn finalize_worksheets(
             let xml = tags.patch(&xml, table, dxfs.columns(table), 0)?;
             contents = xml.into_bytes();
         }
+        // The writer can strip the entire file URL while separating its fragment.
+        // Check the final relationship after any empty fragment was restored.
+        if state.is_some() && name.starts_with("xl/worksheets/_rels/") && name.ends_with(".rels") {
+            let xml = std::str::from_utf8(&contents).map_err(|error| error.to_string())?;
+            if hyperlink_targets(xml)?
+                .values()
+                .flatten()
+                .any(|url| url.trim().is_empty())
+            {
+                return Err(format!("{name}: empty hyperlink target"));
+            }
+        }
         output
             .start_file(name, SimpleFileOptions::default())
             .map_err(|error| error.to_string())?;
@@ -1138,11 +1150,11 @@ fn read_sheet_links(
 ) -> Result<Vec<(BlockBounds, LinkData)>, String> {
     let xml = zip_text(archive, sheet_part)?;
     let relationships = zip_text(archive, &parts.for_owner(sheet_part)?).unwrap_or_default();
+    let targets = hyperlink_targets(&relationships)?;
     let mut links = Vec::new();
     let mut reader = NsReader::from_str(&xml);
     while let Some((tag, id)) = next_worksheet_hyperlink(&mut reader)? {
-        let Some(target) = hyperlink_target(&tag, id.as_deref(), &relationships, sheet_part)?
-        else {
+        let Some(target) = hyperlink_target(&tag, id.as_deref(), &targets, sheet_part)? else {
             continue;
         };
         if let Some(bounds) = hyperlink_bounds(&tag, sheet) {
@@ -1152,10 +1164,42 @@ fn read_sheet_links(
     Ok(links)
 }
 
+fn hyperlink_targets(xml: &str) -> Result<HashMap<String, Option<String>>, String> {
+    let mut targets = HashMap::new();
+    let mut reader = NsReader::from_str(xml);
+    loop {
+        let tag = match next_relationship_tag(&mut reader)?.1 {
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"Relationship" =>
+            {
+                tag
+            }
+            Event::Eof => return Ok(targets),
+            _ => continue,
+        };
+        let Some(id) = event_attribute(&tag, b"Id").filter(|id| !id.trim().is_empty()) else {
+            continue;
+        };
+        let target = match event_attribute(&tag, b"Type")
+            .as_deref()
+            .and_then(office_relationship_name)
+        {
+            Some("hyperlink") => Some(event_attribute(&tag, b"Target").unwrap_or_default()),
+            _ => None,
+        };
+        // IDs are shared across relationship types. Reject an ambiguous ID only
+        // when a hyperlink in the requested area actually refers to it.
+        targets
+            .entry(id)
+            .and_modify(|old| *old = None)
+            .or_insert(target);
+    }
+}
+
 fn hyperlink_target(
     tag: &BytesStart<'_>,
     id: Option<&str>,
-    relationships: &str,
+    targets: &HashMap<String, Option<String>>,
     sheet_part: &str,
 ) -> Result<Option<LinkData>, String> {
     let location = event_attribute(tag, b"location");
@@ -1167,18 +1211,13 @@ fn hyperlink_target(
             internal: true,
         }));
     };
-    let url = relationship_by_id(relationships, id)
-        .filter(|relation| {
-            event_attribute(relation, b"Type")
-                .as_deref()
-                .and_then(office_relationship_name)
-                == Some("hyperlink")
-        })
-        .and_then(|relation| event_attribute(&relation, b"Target"))
-        .filter(|target| !target.trim().is_empty())
+    let url = targets
+        .get(id)
+        .and_then(Option::as_ref)
+        .filter(|url| !url.trim().is_empty())
         .ok_or_else(|| format!("{sheet_part}: invalid hyperlink relationship {id}"))?;
     let mut target = LinkData {
-        url,
+        url: url.clone(),
         display_text: None,
         internal: false,
     };
@@ -5098,10 +5137,16 @@ mod codec_tests {
 }
 
 pub fn validate_external_link(link: &LinkData) -> Result<(), DomainError> {
-    if !link.internal && link.url.contains(invalid_xml_character) {
+    if link.internal {
+        return Ok(());
+    }
+    if link.url.contains(invalid_xml_character) {
         return Err(DomainError::new(
             "external link contains an invalid XML character",
         ));
+    }
+    if link.url.trim().is_empty() {
+        return Err(DomainError::new("external link target is empty"));
     }
     Ok(())
 }

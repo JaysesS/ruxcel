@@ -42,3 +42,26 @@ Reader пропускал оборванный `r:id` или принимал `l
 - `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'link or invalid_relationship'` — 200 тестов.
 - `cargo test --locked --offline --manifest-path src/adapters/Cargo.toml hyperlink` — 2 теста.
 - `cargo fmt` в режиме проверки, Clippy с `-D warnings` для adapters и `ruff-check` для installed E2E.
+
+### Доработка после ревью
+
+При поиске первого совпадения reader пропускал вторую запись с тем же
+ID. Теперь каждому используемому непустому `r:id` соответствует ровно одно
+отношение. Две ячейки могут ссылаться на него. Обычное открытие и поток с
+`metadata=True` отклоняют пустой и пробельный ID, а также дубликаты с тем
+же и с другим типом. Для потока действует прежняя граница выбранных колонок.
+
+Пустой или пробельный внешний URL отклоняется до изменения книги с
+`ValueError`, операцией, листом и адресом. Если writer новой Workbook при
+преобразовании файловой ссылки оставляет пустой `Target`, то `to_bytes()` и
+`save()` завершаются `OSError`. Проверены сохранность целевого файла и
+отсутствие временных файлов после отказа. Патчер сохраняет непустой
+исходный URL. Для обеих ветвей сверены ZIP/XML, внутренняя ссылка рядом
+с файловой и повторное открытие.
+
+До исправления на `7b11edb` воспроизведены 4 ошибки проверки ID,
+12 ошибок записи и 4 ошибки сериализации. После пересборки прошли 272 теста
+`target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'link or invalid_relationship or workbook_save_invalid_cell or workbook_save_cell_length_limits'`,
+2 Rust-теста `hyperlink`, Clippy, cargo fmt, Ruff и точечный mypy для
+изменённых E2E с их вспомогательными функциями. Дополнительно проверена
+граница потока при дубликате ID, записанном с числовой ссылкой XML.

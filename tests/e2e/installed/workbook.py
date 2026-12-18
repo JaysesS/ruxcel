@@ -14901,13 +14901,15 @@ def _link_xml(data: bytes) -> dict[str, tuple[str | None, str | None]]:
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize(
-    "url",
+    ("url", "problem"),
     [
-        "https://example.com/a\x01b",
-        "https://example.com/#p\x01",
-        "https://example.com/\x00",
-        "https://example.com/\ufffe",
-        "https://example.com/#\uffff",
+        ("https://example.com/a\x01b", "XML"),
+        ("https://example.com/#p\x01", "XML"),
+        ("https://example.com/\x00", "XML"),
+        ("https://example.com/\ufffe", "XML"),
+        ("https://example.com/#\uffff", "XML"),
+        ("", "empty"),
+        (" \t", "empty"),
     ],
 )
 @pytest.mark.parametrize(
@@ -14925,6 +14927,7 @@ def _link_xml(data: bytes) -> dict[str, tuple[str | None, str | None]]:
 def test_invalid_external_link_preserves_cells(
     opened: bool,
     url: str,
+    problem: str,
     write: Callable[[ruxcel.Worksheet, ruxcel.Link], None],
     context: str,
 ) -> None:
@@ -14938,7 +14941,7 @@ def test_invalid_external_link_preserves_cells(
     invalid = ruxcel.Link(url, "jump")
 
     # Act / Assert
-    with pytest.raises(ValueError, match=f"{context}.*link.*XML"):
+    with pytest.raises(ValueError, match=f"{context}.*link.*{problem}"):
         write(report, invalid)
 
     # Assert
@@ -14951,6 +14954,58 @@ def test_invalid_external_link_preserves_cells(
         for name in archive.namelist():
             if name.endswith(".xml"):
                 ElementTree.fromstring(archive.read(name))
+
+
+@pytest.mark.parametrize("url", ["file://", "file:///", "file://#d", "file:///#d"])
+def test_new_workbook_rejects_empty_file_link_target(tmp_path: Path, url: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write("A1", link="#Report!C1")
+    original = workbook.to_bytes()
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(original)
+    report.write("B1", link=ruxcel.Link(url, "Jump"))
+
+    # Act / Assert
+    with pytest.raises(OSError, match="^to_bytes:.*empty hyperlink target"):
+        workbook.to_bytes()
+    with pytest.raises(OSError, match="^save:.*empty hyperlink target"):
+        workbook.save(path)
+
+    # Assert
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+    assert report.cell("B1").link.url == url
+    assert report.cell("A1").link.url == "#Report!C1"
+
+
+@pytest.mark.parametrize(
+    ("opened", "url", "target", "location"),
+    [
+        (False, "file:///report.xlsx#d", "report.xlsx", "d"),
+        (True, "file://#d", "file://#d", None),
+    ],
+)
+def test_nonempty_file_link_target_beside_internal_link(
+    opened: bool, url: str, target: str, location: str | None
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", link="#Report!C1")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+
+    # Act
+    workbook.worksheet("Report").write("B1", link=ruxcel.Link(url, "Jump"))
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert _link_xml(saved) == {"A1": (None, "#Report!C1"), "B1": (target, location)}
+    assert reopened.cell("A1").link.url == "#Report!C1"
+    assert reopened.cell("B1").link.display_text == "Jump"
+    assert reopened.cell("B1").link.url == (url if opened else "report.xlsx#d")
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["new", "edited"])
@@ -16193,15 +16248,39 @@ def test_open_rejects_broken_hyperlink_relationship_with_location(reference: str
         ruxcel.Workbook.open_edit_bytes(data)
 
 
-def test_scan_batches_checks_broken_hyperlink_relationship_only_with_metadata() -> None:
+@pytest.mark.parametrize(
+    ("identifier", "kind", "duplicate_kind"),
+    [
+        ("rId1", _TABLE_REL_TYPE, None),
+        ("", _HYPERLINK_REL_TYPE, None),
+        ("   ", _HYPERLINK_REL_TYPE, None),
+        ("rId1", _HYPERLINK_REL_TYPE, _HYPERLINK_REL_TYPE),
+        ("rId1", _HYPERLINK_REL_TYPE, _TABLE_REL_TYPE),
+    ],
+    ids=["wrong-type", "empty-id", "blank-id", "duplicate-link", "duplicate-table"],
+)
+def test_broken_hyperlink_relationship_is_checked_only_when_reading_links(
+    identifier: str, kind: str, duplicate_kind: str | None
+) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     link = ruxcel.Link("https://old.example/#section", "Keep me")
     workbook.add_worksheet("Data").write("A1", link=link)
+    data = _replace_sheet_xml(
+        workbook.to_bytes(), lambda xml: xml.replace('r:id="rId1"', f'r:id="{identifier}"')
+    )
+    duplicate = ""
+    if duplicate_kind:
+        duplicate = (
+            f'<Relationship Id="rId1" Type="{duplicate_kind}" '
+            'Target="https://other.example/" TargetMode="External"/>'
+        )
     data = _replace_zip_part(
-        workbook.to_bytes(),
+        data,
         _REPORT_RELS,
-        lambda xml: xml.replace(_HYPERLINK_REL_TYPE, _TABLE_REL_TYPE),
+        lambda xml: xml.replace('Id="rId1"', f'Id="{identifier}"')
+        .replace(_HYPERLINK_REL_TYPE, kind)
+        .replace("</Relationships>", f"{duplicate}</Relationships>"),
     )
     plain = ruxcel.BatchConfig(end_column="A")
     metadata = ruxcel.BatchConfig(end_column="A", metadata=True)
@@ -16215,9 +16294,13 @@ def test_scan_batches_checks_broken_hyperlink_relationship_only_with_metadata() 
     assert cell.value == "Keep me"
 
     # Act / Assert
+    with pytest.raises(OSError, match="hyperlink relationship"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with pytest.raises(OSError, match="hyperlink relationship"):
+        ruxcel.Workbook.open_read_bytes(data)
     with (
         ruxcel.scan_batches(data, sheet="Data", config=metadata) as batches,
-        pytest.raises(ValueError, match="hyperlink relationship rId1"),
+        pytest.raises(ValueError, match="hyperlink relationship"),
     ):
         next(batches)
 
