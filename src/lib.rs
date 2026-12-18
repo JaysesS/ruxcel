@@ -3561,7 +3561,7 @@ impl Worksheet {
             .map(|table| table.name.clone())
             .collect::<HashSet<_>>();
         if state.ooxml.pivots.iter().any(|pivot| {
-            pivot.output_sheet != self.index
+            pivot.output_range.sheet != self.index
                 && pivot
                     .source_table
                     .as_deref()
@@ -3606,7 +3606,7 @@ impl Worksheet {
         state
             .ooxml
             .pivots
-            .retain(|pivot| pivot.output_sheet != self.index);
+            .retain(|pivot| pivot.output_range.sheet != self.index);
         state.pivot_sources = state
             .ooxml
             .pivots
@@ -4593,11 +4593,6 @@ fn insert_rows(
             .any(|&(index, source_row)| {
                 index == sheet && source_row >= row && exceeds_bounds(source_row)
             })
-        || state.ooxml.pivots.iter().any(|pivot| {
-            pivot.output_sheet == sheet
-                && pivot.output_range.0 >= row
-                && exceeds_bounds(pivot.output_range.2)
-        })
         || state
             .operation_log
             .style_blocks
@@ -4616,18 +4611,21 @@ fn insert_rows(
     {
         return Err("insert_rows: insertion exceeds worksheet bounds".to_owned());
     }
-    if state.ooxml.pivots.iter().any(|pivot| {
-        pivot
-            .source_range
-            .is_some_and(|(source_sheet, _, _, last_row, _)| {
-                source_sheet == sheet && row <= last_row
-            })
-            || (pivot.output_sheet == sheet
-                && pivot.output_range.0 < row
-                && row <= pivot.output_range.2)
-    }) {
-        return Err("insert_rows: range intersects a Pivot source or output".to_owned());
-    }
+    let pivot_outputs = state
+        .ooxml
+        .pivots
+        .iter()
+        .map(|pivot| {
+            domain::operations::pivot_output_after_insert(
+                pivot.source_range,
+                pivot.output_range,
+                sheet,
+                row,
+                count,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
     let shift_row = |index, source_row| {
         if index == sheet && source_row >= row {
             source_row + count
@@ -4669,9 +4667,8 @@ fn insert_rows(
     for style in &mut state.operation_log.style_blocks {
         style.bounds.insert_rows(sheet, row, count, format_from);
     }
-    for pivot in &mut state.ooxml.pivots {
-        pivot.output_range.0 = shift_row(pivot.output_sheet, pivot.output_range.0);
-        pivot.output_range.2 = shift_row(pivot.output_sheet, pivot.output_range.2);
+    for (pivot, output) in state.ooxml.pivots.iter_mut().zip(pivot_outputs) {
+        pivot.output_range = output;
     }
     for area in state
         .ooxml

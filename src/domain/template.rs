@@ -1,3 +1,4 @@
+use crate::formulas::cell_reference;
 use crate::limits::MAX_ROWS;
 use crate::operations::BlockBounds;
 use crate::values::CellValue;
@@ -175,6 +176,53 @@ pub fn shifted_row(block: &TemplateBlock, row: usize, count: usize) -> Result<us
         .ok_or_else(|| "Template: invalid repeating rows".to_owned())
 }
 
+pub fn pivot_output_after_repeats(
+    source: Option<BlockBounds>,
+    output: BlockBounds,
+    sheets: &[String],
+    repeats: &[(&TemplateBlock, usize)],
+) -> Result<BlockBounds, String> {
+    let error = |range: BlockBounds, reason: &str| {
+        format!(
+            "Template.render: {}!{}:{} {reason}",
+            sheets[range.sheet],
+            cell_reference(range.first_row, range.first_column),
+            cell_reference(range.last_row, range.last_column)
+        )
+    };
+    // Blocks above a Pivot can cancel each other's shifts. An intersection
+    // changes its structure even if the final height is unchanged.
+    let shifted_first = |range: BlockBounds| -> Result<Option<usize>, String> {
+        let mut row = range.first_row;
+        for &(block, count) in repeats {
+            if block.sheet == range.sheet && block.first_row <= range.last_row {
+                if block.last_row >= range.first_row {
+                    return Ok(None);
+                }
+                row = shifted_row(block, row, count)?;
+            }
+        }
+        Ok(Some(row))
+    };
+    if let Some(source) = source {
+        if shifted_first(source)? != Some(source.first_row) {
+            return Err(error(source, "repeating rows conflict with a Pivot source"));
+        }
+    }
+    let Some(first_row) = shifted_first(output)? else {
+        return Err(error(output, "repeating rows intersect a Pivot output"));
+    };
+    let last_row = first_row + (output.last_row - output.first_row);
+    if last_row >= MAX_ROWS {
+        return Err(error(output, "Pivot output exceeds worksheet bounds"));
+    }
+    Ok(BlockBounds {
+        first_row,
+        last_row,
+        ..output
+    })
+}
+
 use std::collections::{HashMap, HashSet};
 
 pub fn repeat_entries<T: Clone>(
@@ -221,8 +269,47 @@ pub fn repeat_row_entries<T: Copy>(
 
 #[cfg(test)]
 mod tests {
-    use super::TemplateBlock;
+    use super::{pivot_output_after_repeats, TemplateBlock};
     use crate::operations::BlockBounds;
+
+    #[test]
+    fn balanced_blocks_move_only_the_pivot_output_between_them() {
+        let upper = TemplateBlock {
+            sheet: 0,
+            first_row: 0,
+            last_row: 2,
+            name: "items".to_owned(),
+        };
+        let lower = TemplateBlock {
+            sheet: 0,
+            first_row: 5,
+            last_row: 7,
+            name: "fees".to_owned(),
+        };
+        let output = BlockBounds {
+            sheet: 0,
+            first_row: 3,
+            first_column: 0,
+            last_row: 4,
+            last_column: 1,
+        };
+        let source = BlockBounds {
+            first_row: 8,
+            last_row: 9,
+            ..output
+        };
+        let sheets = ["Sales".to_owned()];
+        let repeats = [(&lower, 2), (&upper, 4)];
+
+        assert_eq!(
+            pivot_output_after_repeats(Some(source), output, &sheets, &repeats).unwrap(),
+            BlockBounds {
+                first_row: 4,
+                last_row: 5,
+                ..output
+            }
+        );
+    }
 
     #[test]
     fn repeating_all_styled_rows_keeps_one_rectangle() {

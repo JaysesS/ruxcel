@@ -530,13 +530,13 @@ pub fn patch_xlsx(
             .find(|pivot| pivot.table_part == name)
         {
             let mut xml = xml_for_patch(contents)?;
-            let original = pivot_definition(&xml)?;
-            if original.output_range != pivot.output_range {
-                let (first, left, last, right) = pivot.output_range;
+            let range = pivot.output_range;
+            let original = pivot_definition(&xml, range.sheet)?;
+            if original.output_range != range {
                 let reference = format!(
                     "{}:{}",
-                    cell_reference(first, left),
-                    cell_reference(last, right)
+                    cell_reference(range.first_row, range.first_column),
+                    cell_reference(range.last_row, range.last_column)
                 );
                 let updated = tag_with_attributes(&original.location, &[("ref", &reference)])?;
                 let start = original.location_start;

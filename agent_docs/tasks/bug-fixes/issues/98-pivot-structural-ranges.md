@@ -44,3 +44,15 @@ Template проверяет пересечения и итоговое смещ�
 - `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'pivot or template_moves_table or template_preserves_formula_groups_above_repeating_rows or template_rejects_empty_formula_group_member_at_marker or template_rejects_table_inside_repeating_rows or template_styles_follow_repeated_and_inserted_rows or insert_rows and (table or bounds)'` — 191 passed.
 - `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline pivot` — 1 passed.
 - `cargo fmt -- --check` для корня, adapters и application, `ruff-check` и `mypy` для `tests/e2e/installed/workbook.py` прошли.
+
+После ревью по ADR 0006 правила вставки и повторения строк вынесены в
+`domain/operations.rs` и `domain/template.rs`. Обе функции принимают
+`BlockBounds` и возвращают новый диапазон вывода. При вставке диапазоны
+применяются только после успешных проверок всей книги. Чтение и запись
+OOXML, сведения о частях пакета и связях остаются в адаптере.
+
+На базе `178b178` та же выборка pytest дала 192 passed до переноса и после
+переустановки пакета. `cargo test --manifest-path src/domain/Cargo.toml --locked --offline pivot`
+прошёл для двух сценариев, включая вывод между взаимно компенсирующими
+блоками. Повторно прошли тест адаптера (1 passed) и `cargo fmt -- --check`
+для корня, domain и adapters.

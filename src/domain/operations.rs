@@ -858,6 +858,36 @@ pub struct RowInsertion {
     pub inherited_source_styles: HashMap<usize, StyleData>,
 }
 
+pub fn pivot_output_after_insert(
+    source: Option<BlockBounds>,
+    output: BlockBounds,
+    sheet: usize,
+    row: usize,
+    count: usize,
+) -> Result<BlockBounds, DomainError> {
+    let moves = output.sheet == sheet && row <= output.first_row;
+    if moves && count >= MAX_ROWS - output.last_row {
+        return Err(DomainError::new(
+            "insert_rows: insertion exceeds worksheet bounds",
+        ));
+    }
+    if source.is_some_and(|range| range.sheet == sheet && row <= range.last_row)
+        || (output.sheet == sheet && output.first_row < row && row <= output.last_row)
+    {
+        return Err(DomainError::new(
+            "insert_rows: range intersects a Pivot source or output",
+        ));
+    }
+    if !moves {
+        return Ok(output);
+    }
+    Ok(BlockBounds {
+        first_row: output.first_row + count,
+        last_row: output.last_row + count,
+        ..output
+    })
+}
+
 pub fn insert_rows(
     state: &mut WorkbookState,
     sheet: usize,
@@ -1169,7 +1199,10 @@ fn matches(
 
 #[cfg(test)]
 mod tests {
-    use super::{clear_range, clear_worksheet, insert_rows, merge, validate_formula_group_change};
+    use super::{
+        clear_range, clear_worksheet, insert_rows, merge, pivot_output_after_insert,
+        validate_formula_group_change, BlockBounds,
+    };
     use crate::values::CellValue;
     use crate::workbook::{FormulaGroup, FormulaGroupKind, Merge, WorkbookDefaults, WorkbookState};
 
@@ -1177,6 +1210,31 @@ mod tests {
         let mut state = WorkbookState::empty(Default::default(), WorkbookDefaults::default());
         state.worksheets.push("Sheet1".to_owned());
         state
+    }
+
+    #[test]
+    fn pivot_insertion_protects_the_source_and_moves_the_whole_output() {
+        let output = BlockBounds {
+            sheet: 1,
+            first_row: 3,
+            first_column: 2,
+            last_row: 6,
+            last_column: 4,
+        };
+        let source = BlockBounds { sheet: 0, ..output };
+        let insert = |sheet, row| pivot_output_after_insert(Some(source), output, sheet, row, 2);
+
+        assert!(insert(0, 3).is_err());
+        assert!(insert(1, 4).is_err());
+        assert_eq!(insert(0, 7).unwrap(), output);
+        assert_eq!(
+            insert(1, 3).unwrap(),
+            BlockBounds {
+                first_row: 5,
+                last_row: 8,
+                ..output
+            }
+        );
     }
 
     #[test]

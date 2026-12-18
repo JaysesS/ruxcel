@@ -33,14 +33,16 @@ use ruxcel_application::workbook_service::{
 use ruxcel_domain::error::DomainError;
 pub use ruxcel_domain::formulas::cell_reference;
 use ruxcel_domain::formulas::{translate_relative, StoredFormulaLength};
-use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell, MAX_ROWS};
+use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::operations::{BlockBounds, Position};
 use ruxcel_domain::styles::{
     AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, NumberFormatOrigin,
     SourceColor, SourceStyle, StyleData,
 };
 use ruxcel_domain::table_sort::TableSort;
-use ruxcel_domain::template::{repeat_row_entries, shifted_row, TemplateBlock};
+use ruxcel_domain::template::{
+    pivot_output_after_repeats, repeat_row_entries, shifted_row, TemplateBlock,
+};
 use ruxcel_domain::values::{CachedValue, CellValue, DateTimeValue, DateValue, LinkData};
 use ruxcel_domain::workbook::{
     FormulaGroup, FormulaGroupKind, TableData, WorkbookDefaults, WorkbookState,
@@ -277,70 +279,11 @@ pub struct TablePart {
 pub struct PivotData {
     pub source_table: Option<String>,
     pub source_renamed: bool,
-    pub source_range: Option<(usize, usize, usize, usize, usize)>,
-    pub output_sheet: usize,
-    pub output_range: (usize, usize, usize, usize),
+    pub source_range: Option<BlockBounds>,
+    pub output_range: BlockBounds,
     pub cache_part: String,
     pub cache_records: Vec<String>,
     pub table_part: String,
-}
-
-impl PivotData {
-    fn repeat_rows(
-        &mut self,
-        sheets: &[String],
-        repeats: &[(&TemplateBlock, usize)],
-    ) -> Result<(), String> {
-        let error = |sheet: usize, (first, left, last, right), reason: &str| {
-            format!(
-                "Template.render: {}!{}:{} {reason}",
-                sheets[sheet],
-                cell_reference(first, left),
-                cell_reference(last, right)
-            )
-        };
-        // Blocks above a Pivot can cancel each other's shifts. An intersection
-        // changes its structure even if the final height is unchanged.
-        let shifted_first = |sheet, first, last| -> Result<Option<usize>, String> {
-            let mut row = first;
-            for &(block, count) in repeats {
-                if block.sheet == sheet && block.first_row <= last {
-                    if block.last_row >= first {
-                        return Ok(None);
-                    }
-                    row = shifted_row(block, row, count)?;
-                }
-            }
-            Ok(Some(row))
-        };
-        if let Some((sheet, first, left, last, right)) = self.source_range {
-            if shifted_first(sheet, first, last)? != Some(first) {
-                return Err(error(
-                    sheet,
-                    (first, left, last, right),
-                    "repeating rows conflict with a Pivot source",
-                ));
-            }
-        }
-        let (first, left, last, right) = self.output_range;
-        let Some(row) = shifted_first(self.output_sheet, first, last)? else {
-            return Err(error(
-                self.output_sheet,
-                self.output_range,
-                "repeating rows intersect a Pivot output",
-            ));
-        };
-        let end = row + (last - first);
-        if end >= MAX_ROWS {
-            return Err(error(
-                self.output_sheet,
-                self.output_range,
-                "Pivot output exceeds worksheet bounds",
-            ));
-        }
-        self.output_range = (row, left, end, right);
-        Ok(())
-    }
 }
 
 pub struct FormulaXmlCell {
@@ -3976,12 +3919,24 @@ fn pivot_cache_parts(
 
 pub(crate) struct PivotDefinition<'a> {
     cache_id: String,
-    pub output_range: (usize, usize, usize, usize),
+    pub output_range: BlockBounds,
     pub location: BytesStart<'a>,
     pub location_start: usize,
 }
 
-pub(crate) fn pivot_definition(xml: &str) -> Result<PivotDefinition<'_>, String> {
+fn pivot_bounds(sheet: usize, range: &str) -> Result<BlockBounds, String> {
+    let (first_row, first_column, last_row, last_column) =
+        cell_range(range).map_err(|error| error.to_string())?;
+    Ok(BlockBounds {
+        sheet,
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+    })
+}
+
+pub(crate) fn pivot_definition(xml: &str, sheet: usize) -> Result<PivotDefinition<'_>, String> {
     let mut reader = NsReader::from_str(xml);
     let (_, root) = pivot_root(&mut reader, "pivotTableDefinition", SPREADSHEET_NAMESPACES)?;
     let cache_id =
@@ -4000,7 +3955,7 @@ pub(crate) fn pivot_definition(xml: &str) -> Result<PivotDefinition<'_>, String>
     check_pivot_eof(&mut reader)?;
     Ok(PivotDefinition {
         cache_id,
-        output_range: cell_range(&range).map_err(|error| error.to_string())?,
+        output_range: pivot_bounds(sheet, &range)?,
         location,
         location_start: start + 1,
     })
@@ -4050,9 +4005,7 @@ pub fn read_pivots(
                     .iter()
                     .position(|name| name == &sheet)
                     .ok_or_else(|| String::from("invalid Pivot package: source sheet"))?;
-                let (first_row, first_column, last_row, last_column) =
-                    cell_range(&range).map_err(|error| error.to_string())?;
-                Some((sheet, first_row, first_column, last_row, last_column))
+                Some(pivot_bounds(sheet, &range)?)
             }
             _ => None,
         };
@@ -4103,7 +4056,7 @@ pub fn read_pivots(
                 cache_id,
                 output_range,
                 ..
-            } = pivot_definition(&table_xml)?;
+            } = pivot_definition(&table_xml, output_sheet)?;
             let (source_table, source_range, cache_part, cache_records) = caches
                 .get(&cache_id)
                 .ok_or_else(|| String::from("invalid Pivot package: table cache"))?;
@@ -4119,7 +4072,6 @@ pub fn read_pivots(
                 source_table: source_table.clone(),
                 source_renamed: false,
                 source_range: *source_range,
-                output_sheet,
                 output_range,
                 cache_part: cache_part.clone(),
                 cache_records: cache_records.clone(),
@@ -4211,9 +4163,26 @@ mod pivot_tests {
         ];
         let pivots = super::read_pivots(&package(), &sheets, &parts).unwrap();
         assert_eq!(pivots.len(), 1);
-        assert_eq!(pivots[0].source_range, Some((0, 0, 0, 1, 1)));
-        assert_eq!(pivots[0].output_sheet, 1);
-        assert_eq!(pivots[0].output_range, (3, 3, 7, 5));
+        assert_eq!(
+            pivots[0].source_range,
+            Some(super::BlockBounds {
+                sheet: 0,
+                first_row: 0,
+                first_column: 0,
+                last_row: 1,
+                last_column: 1,
+            })
+        );
+        assert_eq!(
+            pivots[0].output_range,
+            super::BlockBounds {
+                sheet: 1,
+                first_row: 3,
+                first_column: 3,
+                last_row: 7,
+                last_column: 5,
+            }
+        );
         assert_eq!(
             pivots[0].cache_records,
             ["xl/pivotCache/pivotCacheRecords1.xml"]
@@ -5744,7 +5713,12 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
         repeats: &[(&TemplateBlock, usize)],
     ) -> Result<(), String> {
         for pivot in &mut self.pivots {
-            pivot.repeat_rows(&state.worksheets, repeats)?;
+            pivot.output_range = pivot_output_after_repeats(
+                pivot.source_range,
+                pivot.output_range,
+                &state.worksheets,
+                repeats,
+            )?;
         }
         // Even a template without placeholders produces a new workbook.
         self.recalculate_on_open = true;
