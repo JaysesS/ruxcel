@@ -12692,6 +12692,49 @@ def test_template_repeats_rows() -> None:
         ruxcel.Template.compile(formula_source).render({"items": [{"name": "Ada"}]})
 
 
+@pytest.mark.parametrize("origin", ["open_template", "compile_edit", "compile_new"])
+@pytest.mark.parametrize(("count", "expected"), [(0, "A2:A4"), (1, "A3:A5"), (4, "A6:A8")])
+def test_template_moves_table_with_repeating_rows(origin: str, count: int, expected: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write_column("A1", ["{{#items}}", "{{item.a}}", "{{/items}}"])
+    spec = ruxcel.TableSpec(
+        name="Items", headers=["V"], style="TableStyleDark3", column_formats={"V": "0.00"}
+    )
+    sheet.write_matrix("A5", [[11], [22]], table=spec)
+    if origin == "compile_edit":
+        source = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    template = _report_template(source, origin == "open_template")
+    first, last = expected.split(":")
+
+    # Act
+    rendered = template.render({"items": [{"a": 8}] * count})
+    pending = rendered.worksheet("Report").table("Items").spec.range
+    rendered.commit()
+    saved = rendered.to_bytes()
+    repeated = rendered.to_bytes()
+
+    # Assert
+    assert pending == expected
+    parts = _table_parts(saved)
+    assert _table_parts(repeated) == parts
+    definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    assert definition.get("ref") == expected
+    assert definition.find(f"{{*}}autoFilter[@ref='{expected}']") is not None
+    worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert worksheet.findtext(f".//{{*}}c[@r='{last}']/{{*}}v") == "22"
+    for book in rendered, ruxcel.Workbook.open_read_bytes(saved):
+        current = book.worksheet("Report")
+        table = current.table("Items")
+        assert table.spec.range == expected
+        assert table.spec.style == "TableStyleDark3"
+        assert table.spec.column_formats == {"V": "0.00"}
+        assert table.top_left.value == current.cell(first).value == "V"
+        assert current.cell(last).number == 22
+    assert source.worksheet("Report").table("Items").spec.range == "A5:A7"
+
+
 def _write_repeating_rows(data: ruxcel.Worksheet) -> None:
     data.write("A3", text="{{#items}}")
     data.write("A4", text="{{ item.name }}")
@@ -12703,6 +12746,94 @@ def _workbook_with_repeating_rows(sheet: str) -> ruxcel.Workbook:
     _write_repeating_rows(source.add_worksheet(sheet))
     source.add_worksheet("Other")
     return source
+
+
+@pytest.mark.parametrize(
+    ("filter_xml", "expected_filters"),
+    [("", []), ("<autoFilter/>", ["B4:B5"])],
+    ids=["disabled", "implicit"],
+)
+def test_template_moves_tables_across_multiple_blocks(
+    filter_xml: str, expected_filters: list[str]
+) -> None:
+    # Arrange
+    source = _workbook_with_repeating_rows("Report")
+    sheet = source.worksheet("Report")
+    sheet.write_matrix("A1", [[1]], table=ruxcel.TableSpec(name="Fixed", headers=["V"]))
+    sheet.write_matrix(
+        "B6", [[2]], table=ruxcel.TableSpec(name="Items", headers=["V"], style="TableStyleDark2")
+    )
+    sheet.write_column("A8", ["{{#fees}}", "{{item.fee}}", "{{/fees}}"])
+    sheet.write_matrix("C11", [[3], ["Total"]], table=ruxcel.TableSpec(name="Fees", headers=["V"]))
+    data = _replace_zip_part(
+        source.to_bytes(),
+        "xl/tables/table2.xml",
+        lambda xml: xml.replace('<autoFilter ref="B6:B7"/>', filter_xml).replace(
+            'showFirstColumn="0"', 'showFirstColumn="1"'
+        ),
+    )
+    # The source has a totals label without a formula below the repeated rows.
+    data = _replace_zip_part(
+        data,
+        "xl/tables/table3.xml",
+        lambda xml: xml.replace('totalsRowShown="0"', 'totalsRowShown="1"')
+        .replace('totalsRowCount="0"', 'totalsRowCount="1"')
+        .replace('<autoFilter ref="C11:C13"/>', '<autoFilter ref="C11:C12"/>')
+        .replace('name="V"', 'name="V" totalsRowLabel="Total"'),
+    )
+    template = ruxcel.Workbook.open_template_bytes(data)
+    original = _table_parts(data)
+
+    # Act
+    moved = template.render({"items": [{"name": "Ada"}], "fees": [{"fee": 4}] * 4})
+    balanced = template.render({"items": [{"name": "Lin"}] * 4, "fees": [{"fee": 5}] * 2})
+    table = balanced.worksheet("Report").table("Items")
+    spec = table.spec
+    spec.style = "TableStyleLight3"
+    table.apply_spec(spec)
+    saved = moved.to_bytes()
+    second = balanced.to_bytes()
+
+    # Assert
+    parts = _table_parts(saved)
+    assert parts["xl/tables/table1.xml"] == original["xl/tables/table1.xml"]
+    items = ElementTree.fromstring(parts["xl/tables/table2.xml"])
+    assert items.get("ref") == "B4:B5"
+    assert [f.get("ref") for f in items.findall("{*}autoFilter")] == expected_filters
+    assert items.find("{*}tableStyleInfo[@showFirstColumn='1']") is not None
+    fees = ElementTree.fromstring(parts["xl/tables/table3.xml"])
+    assert fees.get("ref") == "C10:C12"
+    assert fees.find("{*}autoFilter[@ref='C10:C11']") is not None
+    assert fees.find(".//{*}tableColumn[@totalsRowLabel='Total']") is not None
+    for book in moved, ruxcel.Workbook.open_read_bytes(saved):
+        report = book.worksheet("Report")
+        assert report.table("Fixed").spec.range == "A1:A2"
+        assert report.table("Items").spec.range == "B4:B5"
+        assert report.table("Items").spec.style == "TableStyleDark2"
+        assert report.cell("B5").number == 2
+        assert report.table("Fees").spec.range == "C10:C12"
+        assert report.cell("C12").value == "Total"
+    assert _table_parts(second)["xl/tables/table3.xml"] == original["xl/tables/table3.xml"]
+    edited = ruxcel.Workbook.open_read_bytes(second).worksheet("Report").table("Items")
+    assert edited.spec.range == "B7:B8"
+    assert edited.spec.style == "TableStyleLight3"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_template_rejects_table_inside_repeating_rows(opened: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write("A1", text="{{#items}}")
+    sheet.write_matrix("A2", [[11]], table=ruxcel.TableSpec(name="Items", headers=["V"]))
+    sheet.write("A4", text="{{/items}}")
+    template = _report_template(source, opened)
+    before = _table_parts(source.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="repeating rows cannot intersect .*table"):
+        template.render({"items": []})
+    assert _table_parts(source.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])

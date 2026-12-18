@@ -59,6 +59,13 @@ impl TableElement<'_> {
         let start = self.span.start + 1;
         start..start + self.tag.len()
     }
+
+    fn reference_edit(&self, reference: &str) -> Result<(Range<usize>, String), String> {
+        Ok((
+            self.opening(),
+            tag_with_attributes(&self.tag, &[("ref", reference)])?,
+        ))
+    }
 }
 
 pub(crate) struct TableXml<'a> {
@@ -142,6 +149,20 @@ impl<'a> TableXml<'a> {
         })
     }
 
+    // Repeating rows can move a table without changing its specification.
+    // Keep the original columns, styling and absence of an optional filter.
+    pub fn patch_range(&self, xml: &str, table: &TableData) -> Result<String, String> {
+        let reference = cell_range_reference(table);
+        if self.root.attr(b"ref").as_deref() == Some(&reference) {
+            return Ok(xml.to_owned());
+        }
+        let mut edits = vec![self.root.reference_edit(&reference)?];
+        if let Some(filter) = &self.filter {
+            edits.push(filter.reference_edit(&table_filter_reference(table))?);
+        }
+        Self::apply_edits(xml, edits)
+    }
+
     pub fn patch(
         &self,
         xml: &str,
@@ -163,10 +184,7 @@ impl<'a> TableXml<'a> {
         let mut edits = vec![(self.root.opening(), root)];
         let reference = table_filter_reference(table);
         if let Some(filter) = &self.filter {
-            edits.push((
-                filter.opening(),
-                tag_with_attributes(&filter.tag, &[("ref", &reference)])?,
-            ));
+            edits.push(filter.reference_edit(&reference)?);
         } else if table.has_header_row {
             let end = self.root.span.end;
             edits.push((
@@ -242,6 +260,10 @@ impl<'a> TableXml<'a> {
             (_, None) => {}
         }
 
+        Self::apply_edits(xml, edits)
+    }
+
+    fn apply_edits(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Result<String, String> {
         edits.sort_by_key(|(span, _)| (span.start, span.end));
         let mut output = String::new();
         let mut copied = 0;

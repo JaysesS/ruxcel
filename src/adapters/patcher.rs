@@ -548,16 +548,20 @@ pub fn patch_xlsx(
                 .filter(|_| pivot.source_renamed);
             patch_pivot_cache(&mut xml, renamed)?;
             contents = xml.into_bytes();
-        } else if let Some(table) = state.tables.iter().find(|table| {
-            state
-                .ooxml
-                .tables
-                .get(&table_key(table))
-                .is_some_and(|metadata| metadata.part.as_deref() == Some(&name) && metadata.dirty)
+        } else if let Some((table, dirty)) = state.tables.iter().find_map(|table| {
+            let original = metadata.tables.get(&table_key(table))?;
+            (original.part.as_deref() == Some(&name)
+                && (original.dirty || metadata.repeated_sheets.contains(&table.sheet)))
+            .then_some((table, original.dirty))
         }) {
             let xml = xml_for_patch(contents)?;
-            let xml = TableXml::parse(&xml)?.patch(&xml, table, dxfs.columns(table))?;
-            contents = xml.into_bytes();
+            let tags = TableXml::parse(&xml)?;
+            contents = if dirty {
+                tags.patch(&xml, table, dxfs.columns(table))?
+            } else {
+                tags.patch_range(&xml, table)?
+            }
+            .into_bytes();
         }
         // Check surviving links after removing the Pivot and Table relationships.
         // A vendor relationship may still need a part scheduled for deletion.
