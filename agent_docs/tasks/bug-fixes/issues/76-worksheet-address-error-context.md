@@ -1,7 +1,7 @@
 # 76. Указывать операцию и координаты в ошибках адресов и размеров
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 59
 
 ## What to build
