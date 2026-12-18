@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use ruxcel_domain::formulas::references_rows;
+use ruxcel_domain::formulas::{references_rows, validate_length_at};
 use ruxcel_domain::template::{
     find_blocks, repeat_entries, repeat_row_entries, shifted_row, target_rows, TemplateBlock,
 };
@@ -64,11 +64,6 @@ impl TemplateService {
                         continue;
                     }
                     let rendered = context.render_text(text, None)?;
-                    if matches!(rendered, CellValue::Formula(_)) {
-                        if let Some(cache) = context.formula_cache(text)? {
-                            workbook.state.formula_caches.insert(*position, cache);
-                        }
-                    }
                     (rendered, text.contains("{{") || text.contains("}}"))
                 }
                 CellValue::Formula(formula)
@@ -78,6 +73,16 @@ impl TemplateService {
                 }
                 _ => continue,
             };
+            if let CellValue::Formula(expression) = &rendered {
+                let (sheet, row, column) = *position;
+                validate_length_at(expression, &workbook.state.worksheets[sheet], row, column)
+                    .map_err(|error| context.error(format!("Template.render: {error}")))?;
+                if let CellValue::Text(text) = value {
+                    if let Some(cache) = context.formula_cache(text)? {
+                        workbook.state.formula_caches.insert(*position, cache);
+                    }
+                }
+            }
             if workbook.metadata.has_origin() && patch_origin {
                 workbook.metadata.insert_patch(*position, rendered.clone());
             }

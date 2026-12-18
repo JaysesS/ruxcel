@@ -439,6 +439,10 @@ struct Style {
 #[pyclass(name = "_Unset", frozen)]
 struct Unset;
 
+/// A formula expression with an optional cached result.
+///
+/// Writing a new expression longer than 8192 Unicode characters, excluding
+/// one leading '=', raises ValueError before the workbook changes.
 #[derive(Clone)]
 #[pyclass(name = "Formula", skip_from_py_object)]
 struct FormulaValue {
@@ -1283,15 +1287,18 @@ impl ExcelTable {
             state.worksheets[updated.sheet],
             cell_range_reference(&updated)
         );
-        if updated.totals.is_some() {
-            state.validate_table_totals(&updated, updated.last_row, Some(&current), &target)?;
-        } else if updated.has_header_row
-            && (current.first_row != updated.first_row
-                || current.first_column != updated.first_column
-                || current.headers != updated.headers)
-        {
-            state.ensure_formula_groups()?;
-        }
+        let totals = if updated.totals.is_some() {
+            state.prepare_table_totals(&updated, updated.last_row, Some(&current), &target)?
+        } else {
+            if updated.has_header_row
+                && (current.first_row != updated.first_row
+                    || current.first_column != updated.first_column
+                    || current.headers != updated.headers)
+            {
+                state.ensure_formula_groups()?;
+            }
+            Vec::new()
+        };
         let headers = domain::operations::prepare_table_headers(
             &current,
             &updated,
@@ -1323,10 +1330,9 @@ impl ExcelTable {
                 }
             }
         }
-        for (position, header) in headers {
-            write_cell_value(&mut state, position, header);
+        for (position, value) in headers.into_iter().chain(totals) {
+            write_cell_value(&mut state, position, value);
         }
-        write_table_totals(&mut state, &updated, Some(&current));
         let mut metadata = state
             .ooxml
             .tables
@@ -2918,19 +2924,21 @@ impl Workbook {
     }
 }
 
+type TableTotals = Vec<(domain::operations::Position, CellValue)>;
+
 impl WorkbookSession {
     fn ensure_writable(&self) -> PyResult<()> {
         domain::operations::ensure_writable(self.read_only)
             .map_err(|error| PyTypeError::new_err(error.to_string()))
     }
 
-    fn validate_table_totals(
+    fn prepare_table_totals(
         &mut self,
         table: &TableData,
         source_row: usize,
         current: Option<&TableData>,
         context: &str,
-    ) -> PyResult<()> {
+    ) -> PyResult<TableTotals> {
         self.ensure_formula_groups()?;
         domain::operations::validate_table_totals(
             table,
@@ -2939,7 +2947,26 @@ impl WorkbookSession {
             &self.formula_groups,
             |position| self.ooxml.cell_value(self, position),
         )
-        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))
+        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        let mut totals = Vec::new();
+        for (column, formula) in domain::formulas::table_subtotals(table) {
+            let position = (table.sheet, table.last_row, column);
+            // The source may use A1 or a qualified structured reference for the same total.
+            if current.is_some_and(|old| table.keeps_total(old, column))
+                && matches!(self.values.get(&position), Some(CellValue::Formula(_)))
+            {
+                continue;
+            }
+            domain::formulas::validate_length_at(
+                &formula,
+                &self.worksheets[table.sheet],
+                table.last_row,
+                column,
+            )
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+            totals.push((position, CellValue::Formula(formula)));
+        }
+        Ok(totals)
     }
 
     fn validate_formula_group_change(
@@ -3028,9 +3055,16 @@ impl Worksheet {
         }
     }
 
-    fn attach_table(&self, state: &mut WorkbookSession, table: TableData) -> ExcelTable {
+    fn attach_table(
+        &self,
+        state: &mut WorkbookSession,
+        table: TableData,
+        totals: TableTotals,
+    ) -> ExcelTable {
         let handle = self.table_handle(&table);
-        write_table_totals(state, &table, None);
+        for (position, value) in totals {
+            write_cell_value(state, position, value);
+        }
         state.tables.push(table);
         handle
     }
@@ -3056,7 +3090,7 @@ impl Worksheet {
                 "{context}: table requires headers or header_first_row=True"
             )));
         };
-        let table = prepare_table(
+        let (table, totals) = prepare_table(
             &mut self.state.borrow_mut(),
             TableData {
                 id: TableId::default(),
@@ -3098,7 +3132,7 @@ impl Worksheet {
         );
         apply_table_column_formats(&mut state.state, &table, None, default_style);
         sort_table_rows(&mut state, &sort);
-        Ok(self.attach_table(&mut state, table))
+        Ok(self.attach_table(&mut state, table, totals))
     }
 }
 
@@ -3274,7 +3308,7 @@ impl Worksheet {
         };
         let last_row = last_row + usize::from(spec.totals.is_some());
         let header_shift = usize::from(spec.headers.is_some());
-        let table = prepare_table(
+        let (table, totals) = prepare_table(
             &mut state,
             TableData {
                 id: TableId::default(),
@@ -3319,7 +3353,7 @@ impl Worksheet {
         }
         apply_table_column_formats(&mut state.state, &table, None, default_style);
         sort_table_rows(&mut state, &sort);
-        Ok(self.attach_table(&mut state, table))
+        Ok(self.attach_table(&mut state, table, totals))
     }
 
     fn tables(&self) -> Vec<ExcelTable> {
@@ -3650,6 +3684,10 @@ impl Worksheet {
         })
     }
 
+    /// Write one semantic value to a cell.
+    ///
+    /// The formula alias accepts a string or Formula with at most 8192 Unicode
+    /// characters excluding one leading '='. Longer expressions raise ValueError.
     #[pyo3(signature = (address, **aliases))]
     fn write(&self, address: AddressArgument, aliases: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
         let (address, context) = self.write_address("write", "address", address)?;
@@ -3706,11 +3744,12 @@ impl Worksheet {
             )?),
             "time" => CellValue::Number(time_from_python(&value)?),
             "formula" => {
-                if let Some(formula) = &formula {
-                    CellValue::Formula(formula.expression.clone())
+                let expression = if let Some(formula) = &formula {
+                    formula.expression.clone()
                 } else {
-                    CellValue::Formula(value.extract::<String>()?)
-                }
+                    value.extract::<String>()?
+                };
+                checked_formula(expression, &context)?
             }
             "link" => CellValue::Link(link_from_python(&value)?),
             "error" => CellValue::Error(error_from_python(&value)?),
@@ -4157,6 +4196,12 @@ fn supported_buffer_format(format: &str) -> bool {
     )
 }
 
+fn checked_formula(expression: String, context: &str) -> PyResult<CellValue> {
+    domain::formulas::validate_length(&expression)
+        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+    Ok(CellValue::Formula(expression))
+}
+
 fn batch_cell_values(
     values: &Bound<'_, PyAny>,
     timezone: &str,
@@ -4177,7 +4222,7 @@ fn batch_cell_value_from_python(
 ) -> PyResult<(CellValue, FormulaCache)> {
     if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
         return Ok((
-            CellValue::Formula(value.expression.clone()),
+            checked_formula(value.expression.clone(), context)?,
             value.cached_value.clone(),
         ));
     }
@@ -4394,7 +4439,7 @@ fn prepare_table(
     mut table: TableData,
     header_shift: usize,
     context: &str,
-) -> PyResult<TableData> {
+) -> PyResult<(TableData, TableTotals)> {
     domain::limits::validate_range(
         context,
         table.first_row,
@@ -4472,18 +4517,21 @@ fn prepare_table(
             "{context}: range intersects a merge or table"
         )));
     }
-    if let Some(row) = domain::operations::table_totals_source_row(&table, header_shift) {
-        materialize_intersecting_values(
-            state,
-            table.sheet,
-            row,
-            table.first_column,
-            row,
-            table.last_column,
-        );
-        state.validate_table_totals(&table, row, None, context)?;
-    }
-    Ok(table)
+    let totals =
+        if let Some(row) = domain::operations::table_totals_source_row(&table, header_shift) {
+            materialize_intersecting_values(
+                state,
+                table.sheet,
+                row,
+                table.first_column,
+                row,
+                table.last_column,
+            );
+            state.prepare_table_totals(&table, row, None, context)?
+        } else {
+            Vec::new()
+        };
+    Ok((table, totals))
 }
 
 fn is_builtin_table_style(style: &str) -> bool {
@@ -4516,23 +4564,6 @@ fn remove_obsolete_totals(state: &mut WorkbookSession, current: &TableData, upda
         {
             write_cell_value(state, position, CellValue::Blank);
         }
-    }
-}
-
-fn write_table_totals(
-    state: &mut WorkbookSession,
-    table: &TableData,
-    previous: Option<&TableData>,
-) {
-    for (column, formula) in domain::formulas::table_subtotals(table) {
-        let position = (table.sheet, table.last_row, column);
-        // The source may use A1 or a qualified structured reference for the same total.
-        if previous.is_some_and(|old| table.keeps_total(old, column))
-            && matches!(state.values.get(&position), Some(CellValue::Formula(_)))
-        {
-            continue;
-        }
-        write_cell_value(state, position, CellValue::Formula(formula));
     }
 }
 

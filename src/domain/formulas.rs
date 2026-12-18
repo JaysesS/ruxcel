@@ -7,6 +7,30 @@ use super::limits::{MAX_COLUMNS, MAX_ROWS};
 use super::template::TemplateBlock;
 use super::workbook::TableData;
 
+const MAX_EXPRESSION_CHARS: usize = 8_192;
+
+pub fn validate_length(expression: &str) -> Result<(), DomainError> {
+    let body = expression.strip_prefix('=').unwrap_or(expression);
+    if body.chars().count() > MAX_EXPRESSION_CHARS {
+        return Err(DomainError::new(format!(
+            "formula exceeds {MAX_EXPRESSION_CHARS} characters"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_length_at(
+    expression: &str,
+    sheet: &str,
+    row: usize,
+    column: usize,
+) -> Result<(), DomainError> {
+    validate_length(expression).map_err(|error| {
+        let letters = column_letters(column + 1, false);
+        DomainError::new(format!("{sheet}!{letters}{}: {error}", row + 1))
+    })
+}
+
 pub fn table_subtotals(table: &TableData) -> impl Iterator<Item = (usize, String)> + '_ {
     table
         .headers

@@ -61,7 +61,11 @@ class ExcelError(Enum):
 
 
 class Formula:
-    """A formula expression with an optional cached result."""
+    """A formula expression with an optional cached result.
+
+    Writing a new expression longer than 8192 Unicode characters, excluding
+    one leading '=', raises ValueError before the workbook changes.
+    """
 
     def __init__(
         self,
@@ -752,7 +756,8 @@ class Template:
         """Render placeholders using context values and return a workbook.
 
         Raises:
-            ValueError: A placeholder is malformed or a required value is missing.
+            ValueError: A placeholder is malformed, a required value is missing,
+                or a rendered formula exceeds the expression length limit.
         """
 
 
@@ -829,7 +834,8 @@ class Worksheet:
 
         Raises:
             TypeError: The row or count is not an integer or is a bool.
-            ValueError: Bounds or format are invalid, or pending writes need commit().
+            ValueError: Bounds or format are invalid, a shifted formula is too
+                long, or pending writes need commit().
         """
     def add_table(self, range: str, spec: TableSpec) -> ExcelTable:
         """Create a table over an A1 range using the supplied specification.
@@ -873,7 +879,7 @@ class Worksheet:
         """Fill every cell in an A1 range with the same value.
 
         Raises:
-            ValueError: The number or range is invalid, the fill limit is exceeded,
+            ValueError: The number, formula or range is invalid, the fill limit is exceeded,
                 or the range intersects a table header or totals row.
         """
     def cell(self, address: str) -> Cell:
@@ -898,6 +904,9 @@ class Worksheet:
         A nonzero Decimal that would round to zero or lose significant digits
         as a subnormal float raises ValueError. The same limits apply to batch
         writes and fills, where strings remain text and bool values remain booleans.
+
+        The formula alias accepts a string or Formula with at most 8192 Unicode
+        characters excluding one leading '='. Longer expressions raise ValueError.
 
         Use ExcelTable.apply_spec to change table headers or totals. Direct
         styles can still be set on those rows through Cell or Range.
@@ -949,14 +958,14 @@ class Worksheet:
         None, pandas.NA and pandas.NaT write blanks and preserve direct styles.
 
         Raises:
-            ValueError: A number is invalid, the write exceeds worksheet bounds,
+            ValueError: A number or formula is invalid, the write exceeds worksheet bounds,
                 or it intersects a table header or totals row.
         """
     def write_column(self, address: str, values: Iterable[_Scalar]) -> None:
         """Write values downward starting at an A1 cell.
 
         Raises:
-            ValueError: A number is invalid, the write exceeds worksheet bounds,
+            ValueError: A number or formula is invalid, the write exceeds worksheet bounds,
                 or it intersects a table header or totals row.
         """
     @overload
@@ -972,7 +981,7 @@ class Worksheet:
             The created table when a table specification is supplied; otherwise None.
 
         Raises:
-            ValueError: A number is invalid, rows are ragged, bounds are exceeded,
+            ValueError: A number or formula is invalid, rows are ragged, bounds are exceeded,
                 or table data is invalid.
         """
     @overload
@@ -985,7 +994,7 @@ class Worksheet:
         """Write matrix data without creating an Excel table.
 
         Raises:
-            ValueError: The matrix intersects a table header or totals row.
+            ValueError: A formula is too long or the matrix intersects a table header or totals row.
         """
     @overload
     def write_dataframe(
@@ -1022,7 +1031,7 @@ class Range:
         """Fill each cell with one value, subject to the public fill limit.
 
         Raises:
-            ValueError: A number is invalid, the range exceeds the fill limit,
+            ValueError: A number or formula is invalid, the range exceeds the fill limit,
                 or it intersects a table header or totals row.
         """
     def clear(self) -> None:

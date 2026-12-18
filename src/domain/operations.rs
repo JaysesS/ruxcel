@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::error::DomainError;
-use super::formulas::shift_rows;
+use super::formulas::{shift_rows, validate_length_at};
 use super::limits::{validate_range, validate_range_bounds, MAX_COLUMNS, MAX_ROWS};
 use super::styles::StyleData;
 use super::values::{CellValue, FormulaCache, FormulaCacheRows};
@@ -773,6 +773,13 @@ pub fn insert_rows(
                     &state.tables,
                 )?;
                 if shifted != *formula {
+                    validate_length_at(
+                        &shifted,
+                        &state.worksheets[position.0],
+                        position.1,
+                        position.2,
+                    )
+                    .map_err(|error| DomainError::new(format!("insert_rows: {error}")))?;
                     changed_formulas.insert(destination);
                 }
                 CellValue::Formula(shifted)
