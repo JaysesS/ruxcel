@@ -10781,22 +10781,51 @@ def test_table_totals_patch_utf8_bom(header: str, declaration: bool) -> None:
     assert sheet.cell("A3").formula.expression == "=SUBTOTAL(109,[Total])"
 
 
+def _resize_table(table: ruxcel.ExcelTable, target: str) -> None:
+    spec = table.spec
+    spec.range = target
+    table.apply_spec(spec)
+
+
 @pytest.mark.parametrize(
-    ("items", "insert", "expected", "body", "by_price", "by_id"),
+    ("items", "resize_before", "insert", "resize_after", "expected", "body", "by_price", "by_id"),
     [
-        (None, 5, "A11:B13", "A12:B13", "B12:B13", "A12:A13"),
-        (1, 0, "A4:B6", "A5:B6", "B5:B6", "A5:A6"),
-        (5, 0, "A8:B10", "A9:B10", "B9:B10", "A9:A10"),
-        (1, 2, "A6:B8", "A7:B8", "B7:B8", "A7:A8"),
+        (None, None, 5, None, "A11:B13", "A12:B13", "B12:B13", "A12:A13"),
+        (1, None, 0, None, "A4:B6", "A5:B6", "B5:B6", "A5:A6"),
+        (5, None, 0, None, "A8:B10", "A9:B10", "B9:B10", "A9:A10"),
+        (1, None, 2, None, "A6:B8", "A7:B8", "B7:B8", "A7:A8"),
+        (None, "A3:B8", 0, None, "A3:B8", "A7:B8", "B7:B8", "A7:A8"),
+        (None, "A3:B8", 5, None, "A8:B13", "A12:B13", "B12:B13", "A12:A13"),
+        (None, None, 5, "A6:B13", "A6:B13", "A12:B13", "B12:B13", "A12:A13"),
+        (None, "A3:B8", 5, "A6:B13", "A6:B13", "A12:B13", "B12:B13", "A12:A13"),
+        (1, None, 0, "A3:B6", "A3:B6", "A5:B6", "B5:B6", "A5:A6"),
     ],
-    ids=["insert", "shrink", "grow", "render-insert"],
+    ids=[
+        "insert",
+        "shrink",
+        "grow",
+        "render-insert",
+        "resize",
+        "resize-insert",
+        "insert-resize",
+        "resize-insert-resize",
+        "render-resize",
+    ],
 )
 def test_row_shift_moves_table_sort_state(
-    items: int | None, insert: int, expected: str, body: str, by_price: str, by_id: str
+    items: int | None,
+    resize_before: str | None,
+    insert: int,
+    resize_after: str | None,
+    expected: str,
+    body: str,
+    by_price: str,
+    by_id: str,
 ) -> None:
     # Arrange
-    source = _workbook_with_repeating_rows("Report")
-    sheet = source.worksheet("Report")
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write_column("C3", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
     sheet.write_matrix("A1", [[1]], table=ruxcel.TableSpec(name="Fixed", headers=["V"]))
     sheet.write_matrix(
         "A6", [[1, 8], [2, 4]], table=ruxcel.TableSpec(name="Items", headers=["ID", "Price"])
@@ -10823,9 +10852,15 @@ def test_row_shift_moves_table_sort_state(
     else:
         template = ruxcel.Workbook.open_template_bytes(data)
         book = template.render({"items": [{"name": "Ada"}] * items})
+    report = book.worksheet("Report")
+    if resize_before:
+        _resize_table(report.table("Items"), resize_before)
     if insert:
         book.commit()
-        book.worksheet("Report").insert_rows(3, count=insert)
+        report.insert_rows(3, count=insert)
+    if resize_after:
+        book.commit()
+        _resize_table(report.table("Items"), resize_after)
     saved = book.to_bytes()
     repeated = book.to_bytes()
     reopened = ruxcel.Workbook.open_edit_bytes(saved)
@@ -10850,7 +10885,9 @@ def test_row_shift_moves_table_sort_state(
         report = current.worksheet("Report")
         assert report.table("Fixed").spec.range == "A1:A2"
         assert report.table("Items").spec.range == expected
-        assert report.cell(expected.split(":")[1]).number == 4
+        first, last = by_price.split(":")
+        assert report.cell(first).number == 8
+        assert report.cell(last).number == 4
 
 
 def test_insert_rows_moves_only_table_sort_references() -> None:

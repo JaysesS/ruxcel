@@ -543,16 +543,16 @@ pub fn patch_xlsx(
                 xml.replace_range(start..start + original.location.len(), &updated);
             }
             contents = xml.into_bytes();
-        } else if let Some((table, dirty)) = state.tables.iter().find_map(|table| {
+        } else if let Some((table, original)) = state.tables.iter().find_map(|table| {
             let original = metadata.tables.get(&table_key(table))?;
             (original.part.as_deref() == Some(&name)
                 && (original.dirty || metadata.repeated_sheets.contains(&table.sheet)))
-            .then_some((table, original.dirty))
+            .then_some((table, original))
         }) {
             let xml = xml_for_patch(contents)?;
             let tags = TableXml::parse(&xml)?;
-            contents = if dirty {
-                tags.patch(&xml, table, dxfs.columns(table))?
+            contents = if original.dirty {
+                tags.patch(&xml, table, dxfs.columns(table), original.resize_row_delta)?
             } else {
                 tags.patch_range(&xml, table)?
             }

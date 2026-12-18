@@ -178,6 +178,7 @@ impl<'a> TableXml<'a> {
     fn move_sort_refs(
         &self,
         table: &TableData,
+        resize_row_delta: isize,
         edits: &mut Vec<(Range<usize>, String)>,
     ) -> Result<(), String> {
         let Some((top, left, bottom, right)) = self
@@ -187,7 +188,8 @@ impl<'a> TableXml<'a> {
         else {
             return Ok(());
         };
-        if top == table.first_row {
+        let shift = table.first_row as isize - top as isize - resize_row_delta;
+        if shift == 0 {
             return Ok(());
         }
         // The source XML stays immutable across saves. Map each address from
@@ -200,8 +202,10 @@ impl<'a> TableXml<'a> {
             if !(top..=bottom).contains(&row) || !(left..=right).contains(&column) {
                 return None;
             }
-            let target = table.first_row + (row - top);
-            (target <= table.last_row).then(|| format!("{prefix}{}", target + 1))
+            let target = row.checked_add_signed(shift)?;
+            (table.first_row..=table.last_row)
+                .contains(&target)
+                .then(|| format!("{prefix}{}", target + 1))
         };
         for element in &self.sort_refs {
             let Some(reference) = element.attr(b"ref") else {
@@ -231,7 +235,7 @@ impl<'a> TableXml<'a> {
             return Ok(xml.to_owned());
         }
         let mut edits = vec![self.root.reference_edit(&reference)?];
-        self.move_sort_refs(table, &mut edits)?;
+        self.move_sort_refs(table, 0, &mut edits)?;
         if let Some(filter) = &self.filter {
             edits.push(filter.reference_edit(&table_filter_reference(table))?);
         }
@@ -243,6 +247,7 @@ impl<'a> TableXml<'a> {
         xml: &str,
         table: &TableData,
         dxfs: &[Option<usize>],
+        resize_row_delta: isize,
     ) -> Result<String, String> {
         let prefix = self.root.prefix();
         let totals = if table.totals.is_some() { "1" } else { "0" };
@@ -257,7 +262,7 @@ impl<'a> TableXml<'a> {
             ],
         )?;
         let mut edits = vec![(self.root.opening(), root)];
-        self.move_sort_refs(table, &mut edits)?;
+        self.move_sort_refs(table, resize_row_delta, &mut edits)?;
         let reference = table_filter_reference(table);
         if let Some(filter) = &self.filter {
             edits.push(filter.reference_edit(&reference)?);

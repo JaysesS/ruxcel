@@ -258,6 +258,8 @@ pub struct TableMetadata {
     pub(crate) columns: Vec<(String, Option<usize>)>,
     pub part: Option<String>,
     pub dirty: bool,
+    // Changes to the top edge by apply_spec leave the underlying cells in place.
+    pub resize_row_delta: isize,
 }
 
 #[derive(Clone)]
@@ -612,7 +614,7 @@ fn table_columns_with_dxfs(table: &TableData, dxfs: &[Option<usize>]) -> String 
 }
 
 pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String> {
-    *xml = TableXml::parse(xml)?.patch(xml, table, &[])?;
+    *xml = TableXml::parse(xml)?.patch(xml, table, &[], 0)?;
     Ok(())
 }
 
@@ -692,7 +694,7 @@ fn finalize_worksheets(
                 .attr(b"displayName")
                 .and_then(|name| tables.iter().find(|table| table.name == name))
                 .ok_or_else(|| format!("unknown table in {name}"))?;
-            let xml = tags.patch(&xml, table, dxfs.columns(table))?;
+            let xml = tags.patch(&xml, table, dxfs.columns(table), 0)?;
             contents = xml.into_bytes();
         }
         output
@@ -3448,6 +3450,7 @@ fn read_tables(
                     columns,
                     part: Some(normalize_part(directory, &target)),
                     dirty: false,
+                    resize_row_delta: 0,
                 },
             );
             tables.push(table);

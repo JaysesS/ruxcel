@@ -1356,6 +1356,7 @@ impl ExcelTable {
             .remove(&table_key(&current))
             .unwrap_or_default();
         metadata.dirty = true;
+        metadata.resize_row_delta += updated.first_row as isize - current.first_row as isize;
         state.ooxml.tables.insert(table_key(&updated), metadata);
         state.tables[index] = updated;
         Ok(())
