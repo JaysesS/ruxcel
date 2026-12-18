@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::error::DomainError;
-use super::formulas::{shift_rows, validate_length_at, StoredFormulaLength};
+use super::formulas::{cell_reference, shift_rows, validate_length_at, StoredFormulaLength};
 use super::limits::{validate_range, validate_range_bounds, MAX_COLUMNS, MAX_ROWS};
 use super::styles::{NumberFormatOrigin, StyleData};
 use super::values::{CellValue, FormulaCache, FormulaCacheRows};
@@ -522,16 +522,24 @@ fn clear_formula_groups(
     Ok(apply_validated_groups(state, &groups))
 }
 
-pub fn prepare_table_formula_groups(
+pub fn prepare_table_changes(
     state: &mut WorkbookState,
     sorted_body: Option<BlockBounds>,
     header_shift: usize,
     changed_totals: &[Position],
+    unmapped_value_in: impl Fn(BlockBounds) -> Option<Position>,
 ) -> Result<FormulaGroupChange, DomainError> {
     let mut changes = Vec::new();
     if let Some(mut body) = sorted_body {
+        // Validate existing cells before add_table inserts the header.
         body.first_row -= header_shift;
         body.last_row -= header_shift;
+        if let Some((_, row, column)) = unmapped_value_in(body) {
+            let address = cell_reference(row, column);
+            return Err(DomainError::new(format!(
+                "cannot sort unsupported source value at {address}"
+            )));
+        }
         changes.push(body);
     }
     for &(sheet, row, column) in changed_totals {
@@ -778,11 +786,17 @@ pub fn table_totals_source_row(table: &TableData, header_shift: usize) -> Option
     table.totals.as_ref().map(|_| table.last_row - header_shift)
 }
 
+pub enum TableCell {
+    Blank,
+    Value(CellValue),
+    Unmapped,
+}
+
 pub fn prepare_table_headers(
     current: &TableData,
     updated: &TableData,
     groups: &[FormulaGroup],
-    value_at: impl Fn(Position) -> Option<CellValue>,
+    value_at: impl Fn(Position) -> TableCell,
 ) -> Result<Vec<(Position, CellValue)>, DomainError> {
     if !updated.has_header_row {
         return Ok(Vec::new());
@@ -804,10 +818,10 @@ pub fn prepare_table_headers(
         }
         validate_formula_group_change(groups, updated.sheet, row, column, row, column, false)?;
         match value_at(position) {
-            Some(CellValue::Text(text)) if text == *header => continue,
-            None | Some(CellValue::Blank) => {}
-            Some(CellValue::Text(text)) if previous == Some(&text) => {}
-            Some(CellValue::Formula(_)) if current.total_at(row, column).is_some() => {}
+            TableCell::Value(CellValue::Text(text)) if text == *header => continue,
+            TableCell::Blank => {}
+            TableCell::Value(CellValue::Text(text)) if previous == Some(&text) => {}
+            TableCell::Value(CellValue::Formula(_)) if current.total_at(row, column).is_some() => {}
             _ => return Err(DomainError::new("header row is occupied")),
         }
         writes.push((position, CellValue::Text(header.clone())));
@@ -820,15 +834,18 @@ pub fn validate_table_totals(
     source_row: usize,
     current: Option<&TableData>,
     groups: &[FormulaGroup],
-    value_at: impl Fn(Position) -> Option<CellValue>,
+    value_at: impl Fn(Position) -> TableCell,
 ) -> Result<(), DomainError> {
     let existing_totals = current.filter(|old| old.totals.is_some() && old.last_row == source_row);
     for column in table.first_column..=table.last_column {
-        // Inside the old totals row only a newly assigned function can replace other data.
+        let cell = value_at((table.sheet, source_row, column));
+        // A declared total can cover an unsupported source value instead of a formula.
         if existing_totals.is_some_and(|old| {
             (old.first_column..=old.last_column).contains(&column)
                 && (table.total_at(table.last_row, column).is_none()
-                    || old.total_at(source_row, column).is_some())
+                    || table.keeps_total(old, column)
+                    || (old.total_at(source_row, column).is_some()
+                        && !matches!(cell, TableCell::Unmapped)))
         }) {
             continue;
         }
@@ -841,10 +858,7 @@ pub fn validate_table_totals(
             column,
             false,
         )?;
-        if !matches!(
-            value_at((table.sheet, source_row, column)),
-            None | Some(CellValue::Blank)
-        ) {
+        if !matches!(cell, TableCell::Blank) {
             return Err(DomainError::new("totals row is occupied"));
         }
     }

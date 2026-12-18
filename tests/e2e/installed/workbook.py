@@ -7817,6 +7817,304 @@ def test_excel_table_rejects_sort_before_writing(
     assert restored.table("Stock").spec.range == "D1:D2"
 
 
+def _with_xml_date(source: ruxcel.Workbook, address: str, *, linked: bool = False) -> bytes:
+    numeric = f'<c r="{address}"><v>99</v></c>'
+    dated = f'<c r="{address}" t="d"><v>2026-12-17</v></c>'
+
+    def replace(xml: str) -> str:
+        assert numeric in xml
+        if linked:
+            links = f'<hyperlinks><hyperlink ref="{address}" location="Data!A1"/></hyperlinks>'
+            xml = xml.replace("</sheetData>", "</sheetData>" + links)
+        return xml.replace(numeric, dated)
+
+    return _replace_sheet_xml(source.to_bytes(), replace)
+
+
+def _assert_xml_date(data: bytes, address: str) -> None:
+    root = ElementTree.fromstring(_checked_sheet_xml(data))
+    (cell,) = root.findall(f".//{{*}}c[@r='{address}']")
+    assert cell.get("t") == "d"
+    assert cell.findtext("{*}v") == "2026-12-17"
+    assert cell.find("{*}f") is None
+
+
+@pytest.mark.parametrize(("row", "target"), [("totals", "A1:A3"), ("header", "A3:A5")])
+def test_apply_spec_protects_xml_date(row: str, target: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    sheet.write_matrix("A1", [[1]], table=ruxcel.TableSpec(headers=["Value"], name="DataTbl"))
+    sheet.write_matrix("A3", [[99]])
+    workbook = ruxcel.Workbook.open_edit_bytes(_with_xml_date(source, "A3"))
+    table = workbook.worksheet("Data").table("DataTbl")
+    spec = table.spec
+    spec.name = "Changed"
+    if row == "totals":
+        spec.totals = {"Value": "sum"}
+    else:
+        spec.range = target
+    before = _table_parts(workbook.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(
+        ValueError, match=rf"ExcelTable.apply_spec: Data!{target}: {row} row is occupied"
+    ):
+        table.apply_spec(spec)
+
+    # Assert
+    assert table.name == "DataTbl"
+    assert table.spec.range == "A1:A2"
+    assert table.spec.totals is None
+    assert workbook.worksheet("Data").cell("A2").number == 1
+
+    # Act
+    workbook.commit()
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_edit_bytes(saved).worksheet("Data")
+
+    # Assert
+    assert _table_parts(saved) == before
+    _assert_xml_date(saved, "A3")
+    assert restored.table("DataTbl").spec.range == "A1:A2"
+    assert restored.table("DataTbl").spec.totals is None
+    assert restored.cell("A2").number == 1
+
+
+@pytest.mark.parametrize(
+    ("operation", "context"),
+    [
+        ("matrix", "write_matrix: Data!A1:"),
+        ("dataframe", "write_dataframe: Data!A1:"),
+        ("add", "add_table: Data!A1:A2:"),
+        ("insert", "add_table: Data!A2:A2:"),
+    ],
+)
+def test_table_creation_rejects_totals_over_xml_date(operation: str, context: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Data").write_matrix("A1", [["Value"], [1], [99]])
+    workbook = ruxcel.Workbook.open_edit_bytes(_with_xml_date(source, "A3"))
+    sheet = workbook.worksheet("Data")
+    spec = ruxcel.TableSpec(header_first_row=True, totals={"Value": "sum"})
+    if operation == "insert":
+        spec = ruxcel.TableSpec(headers=["Value"], totals={"Value": "sum"})
+    elif operation == "dataframe":
+        frame = pytest.importorskip("pyarrow").table({"Value": [5]})
+    before = _table_parts(workbook.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"{context} totals row is occupied"):
+        if operation == "matrix":
+            sheet.write_matrix("A1", [["Value"], [5]], table=spec)
+        elif operation == "dataframe":
+            sheet.write_dataframe("A1", frame, table=spec)
+        else:
+            sheet.add_table("A2:A2" if operation == "insert" else "A1:A2", spec)
+
+    # Assert
+    assert sheet.tables() == []
+    assert sheet.cell("A2").number == 1
+
+    # Act
+    workbook.commit()
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Data")
+
+    # Assert
+    assert _table_parts(saved) == before
+    _assert_xml_date(saved, "A3")
+    assert restored.tables() == []
+    assert restored.cell("A2").number == 1
+
+
+def test_apply_spec_preserves_xml_date_under_existing_total() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Data").write_matrix(
+        "A1",
+        [[1]],
+        table=ruxcel.TableSpec(headers=["Value"], name="DataTbl", totals={"Value": "sum"}),
+    )
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace(
+            '<c r="A3"><f>SUBTOTAL(109,[Value])</f></c>',
+            '<c r="A3" t="d"><v>2026-12-17</v></c>',
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    table = workbook.worksheet("Data").table("DataTbl")
+    spec = table.spec
+    spec.totals = {"Value": "max"}
+    before = _table_parts(workbook.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="totals row is occupied"):
+        table.apply_spec(spec)
+
+    # Assert
+    assert _table_parts(workbook.to_bytes()) == before
+    assert table.spec.totals == {"Value": "sum"}
+
+    # Arrange
+    spec = table.spec
+    spec.style = "TableStyleDark2"
+
+    # Act
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Data")
+
+    # Assert
+    assert restored.table("DataTbl").spec.style == "TableStyleDark2"
+    _assert_xml_date(saved, "A3")
+
+
+@pytest.mark.parametrize(("key", "linked"), [("Label", False), ("Value", False), ("Value", True)])
+@pytest.mark.parametrize(
+    ("operation", "context"),
+    [
+        ("apply", "ExcelTable.apply_spec: Data!A1:B4:"),
+        ("add", "add_table: Data!A1:B3:"),
+        ("insert", "add_table: Data!A2:B3:"),
+    ],
+)
+def test_table_sort_rejects_xml_date(operation: str, context: str, key: str, linked: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    spec = ruxcel.TableSpec(header_first_row=True, name="DataTbl")
+    sheet.write_matrix("A1", [["Value", "Label"], [2, 99], [1, 11]])
+    if operation == "apply":
+        sheet.add_table("A1:B3", spec)
+    data = _with_xml_date(source, "B2", linked=linked)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Data")
+    if operation == "apply":
+        spec = sheet.table("DataTbl").spec
+    elif operation == "insert":
+        spec = ruxcel.TableSpec(headers=["Value", "Label"])
+    spec.sort_by = [ruxcel.SortKey(key)]
+    spec.name = "Sorted"
+    spec.totals = {"Value": "sum"}
+    before = _table_parts(workbook.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"{context} .*B2"):
+        if operation == "apply":
+            sheet.table("DataTbl").apply_spec(spec)
+        else:
+            sheet.add_table("A2:B3" if operation == "insert" else "A1:B3", spec)
+
+    # Assert
+    names = ["DataTbl"] if operation == "apply" else []
+    assert [table.name for table in sheet.tables()] == names
+    assert sheet.cell("A2").number == 2
+    assert sheet.cell("B3").number == 11
+
+    # Act
+    workbook.commit()
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_edit_bytes(saved).worksheet("Data")
+
+    # Assert
+    assert _table_parts(saved) == before
+    _assert_xml_date(saved, "B2")
+    assert [table.name for table in restored.tables()] == names
+    assert restored.cell("A2").number == 2
+    assert restored.cell("A3").number == 1
+    assert restored.cell("B3").number == 11
+    if linked:
+        assert restored.cell("B2").link.url == "Data!A1"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_table_sort_protects_xml_date_after_render_and_insert(linked: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    sheet.write_column("A1", ["{{#rows}}", "{{ item.id }}", "{{/rows}}"])
+    sheet.write_matrix(
+        "A4",
+        [["Value", "Label"], [2, 99], [1, 11]],
+        table=ruxcel.TableSpec(header_first_row=True, name="DataTbl"),
+    )
+    template = ruxcel.Workbook.open_template_bytes(_with_xml_date(source, "B5", linked=linked))
+    workbook = template.render({"rows": [{"id": 7}]})
+    sheet = workbook.worksheet("Data")
+    sheet.insert_rows(1)
+    sheet.cell("B4").set_style(ruxcel.Style(number_format="yyyy-mm-dd"))
+    workbook.commit()
+    table = sheet.table("DataTbl")
+    spec = table.spec
+    spec.sort_by = [ruxcel.SortKey("Value")]
+    before = _table_parts(workbook.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"ExcelTable.apply_spec: Data!A3:B5: .*B4"):
+        table.apply_spec(spec)
+
+    # Act
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+    repeated = reopened.to_bytes()
+
+    # Assert
+    assert _table_parts(saved) == before
+    for data in saved, repeated:
+        _assert_xml_date(data, "B4")
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Data")
+        assert restored.table("DataTbl").spec.range == "A3:B5"
+        assert restored.cell("B4").style.number_format == "yyyy-mm-dd"
+        if linked:
+            assert restored.cell("B4").link.url == "Data!A1"
+
+
+@pytest.mark.parametrize("operation", ["styled_blank", "clear", "blank", "replace"])
+def test_table_sort_uses_current_value_after_xml_date(operation: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    sheet.write_matrix("A1", [["Value", "Label"], [2, 99], [1, 11]])
+    if operation == "styled_blank":
+        sheet.write("B2", blank=True, style=ruxcel.Style(number_format="0.000"))
+        data = source.to_bytes()
+    else:
+        data = _with_xml_date(source, "B2")
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Data")
+    if operation == "clear":
+        sheet.cell("B2").clear()
+    elif operation == "blank":
+        sheet.write_matrix("B2", [[None]])
+    elif operation == "replace":
+        sheet.write_matrix("B2", [[6]])
+    workbook.commit()
+    spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Label")])
+
+    # Act
+    table = sheet.add_table("A1:B3", spec)
+    workbook.commit()
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Data")
+
+    # Assert
+    assert b"2026-12-17" not in _checked_sheet_xml(saved)
+    for current in sheet, restored:
+        if operation == "replace":
+            assert current.cell("A2").number == 2
+            assert current.cell("B2").number == 6
+            assert current.cell("B3").number == 11
+        else:
+            assert current.cell("A2").number == 1
+            assert current.cell("B2").number == 11
+            assert current.cell("B3").type is ruxcel.CellType.EMPTY
+        if operation == "styled_blank":
+            assert current.cell("B3").style.number_format == "0.000"
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 @pytest.mark.parametrize("operation", ["matrix", "dataframe", "add", "add_with_headers"])
 def test_excel_table_rejects_occupied_totals_row(opened: bool, operation: str) -> None:

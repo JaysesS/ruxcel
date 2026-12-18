@@ -1352,7 +1352,7 @@ impl ExcelTable {
             &current,
             &updated,
             &state.formula_groups,
-            |position| state.ooxml.cell_value(&state, position),
+            |position| state.ooxml.table_cell(&state, position),
         )
         .map_err(|error| PyValueError::new_err(format!("{target}: {error}")))?;
         let sort = prepare_table_sort(&updated, |row, col| {
@@ -1371,7 +1371,7 @@ impl ExcelTable {
             .copied()
             .chain(totals.iter().map(|(position, _)| *position))
             .collect::<Vec<_>>();
-        state.prepare_table_formula_groups(&sort, 0, &changed_totals, &target)?;
+        state.prepare_table_changes(&sort, 0, &changed_totals, &target)?;
         for position in obsolete {
             write_cell_value(&mut state, position, CellValue::Blank);
         }
@@ -3086,15 +3086,16 @@ impl WorkbookSession {
             source_row,
             current,
             &self.formula_groups,
-            |position| self.ooxml.cell_value(self, position),
+            |position| self.ooxml.table_cell(self, position),
         )
         .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         let mut totals = Vec::new();
         for (column, formula) in domain::formulas::table_subtotals(table) {
             let position = (table.sheet, table.last_row, column);
-            // The source may use A1 or a qualified structured reference for the same total.
+            // Preserve the original expression or an unsupported source value.
             if current.is_some_and(|old| table.keeps_total(old, column))
-                && matches!(self.values.get(&position), Some(CellValue::Formula(_)))
+                && (matches!(self.values.get(&position), Some(CellValue::Formula(_)))
+                    || self.ooxml.has_unmapped_value(position))
             {
                 continue;
             }
@@ -3111,7 +3112,7 @@ impl WorkbookSession {
         Ok(totals)
     }
 
-    fn prepare_table_formula_groups(
+    fn prepare_table_changes(
         &mut self,
         sort: &TableSort<'_>,
         header_shift: usize,
@@ -3124,11 +3125,12 @@ impl WorkbookSession {
         }
         self.hydrate_formula_groups()
             .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
-        let change = domain::operations::prepare_table_formula_groups(
+        let change = domain::operations::prepare_table_changes(
             &mut self.state,
             body,
             header_shift,
             changed_totals,
+            |bounds| self.ooxml.unmapped_value_in(bounds),
         )
         .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         record_formula_group_change(self, change);
@@ -3503,7 +3505,7 @@ impl Worksheet {
                 .cell_value(&state, (self.index, row - header_shift, col))
         })
         .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
-        state.prepare_table_formula_groups(&sort, header_shift, &[], &context)?;
+        state.prepare_table_changes(&sort, header_shift, &[], &context)?;
         if let Some(headers) = &spec.headers {
             materialize_intersecting_write_blocks(
                 &mut state,
@@ -5300,15 +5302,17 @@ fn clear_cells(state: &mut WorkbookSession, range: BlockBounds, operation: &str)
 
 fn clear_cell_metadata(metadata: &mut OoxmlMetadata, range: BlockBounds) {
     metadata.clear_grouped_links(range);
-    for cells in [&mut metadata.unmapped_cells, &mut metadata.source_style_ids] {
-        cells.retain(|&position, _| {
-            if range.contains(position) {
-                metadata.clears.insert(position);
-                return false;
-            }
-            true
-        });
-    }
+    let mut keep = |&position: &domain::operations::Position| {
+        if range.contains(position) {
+            metadata.clears.insert(position);
+            return false;
+        }
+        true
+    };
+    metadata.unmapped_cells.retain(|position, _| keep(position));
+    metadata
+        .source_style_ids
+        .retain(|position, _| keep(position));
     metadata
         .patches
         .retain(|&position, _| !range.contains(position));

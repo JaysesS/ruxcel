@@ -298,12 +298,12 @@ pub fn patch_xlsx(
             anchor_implicit_blanks(&mut xml, worksheet, &state, first_shifted)?;
             let mut repeated_cells = Vec::new();
             if repeated {
-                for (&(sheet, row, column), &source_row) in &state.ooxml.unmapped_cells {
+                for (&(sheet, row, column), source) in &state.ooxml.unmapped_cells {
                     if sheet != worksheet {
                         continue;
                     }
                     // Copy raw cells before insertions and template clears change the source rows.
-                    let raw = copy_template_cell(&xml, source_row, row, column)?;
+                    let raw = copy_template_cell(&xml, source.source_row, row, column)?;
                     repeated_cells.push((row, column, raw));
                 }
             }

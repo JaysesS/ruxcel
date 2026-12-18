@@ -34,7 +34,7 @@ use ruxcel_domain::error::DomainError;
 pub use ruxcel_domain::formulas::cell_reference;
 use ruxcel_domain::formulas::{translate_relative, StoredFormulaLength};
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
-use ruxcel_domain::operations::{BlockBounds, Position};
+use ruxcel_domain::operations::{BlockBounds, Position, TableCell};
 use ruxcel_domain::styles::{
     AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, NumberFormatOrigin,
     SourceColor, SourceStyle, StyleData,
@@ -141,6 +141,12 @@ pub struct GroupedLink {
     pub areas: Vec<BlockBounds>,
 }
 
+#[derive(Clone, Copy)]
+pub struct UnmappedCell {
+    pub(crate) source_row: usize,
+    has_value: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct OoxmlMetadata {
     // Added worksheets follow the original sheets in the IR and have no source XML.
@@ -153,7 +159,7 @@ pub struct OoxmlMetadata {
     pub(crate) source_xfs: SourceXfs,
     // XML cells without an IR value at open. Keep the source row across writes
     // so Template copies the original attributes before applying value patches.
-    pub unmapped_cells: HashMap<Position, usize>,
+    pub unmapped_cells: HashMap<Position, UnmappedCell>,
     // Original hyperlink anchor -> surviving rectangles in current worksheet coordinates.
     pub grouped_links: HashMap<Position, GroupedLink>,
     pub pivots: Vec<PivotData>,
@@ -198,6 +204,32 @@ impl OoxmlMetadata {
             }
         }
         value.cloned()
+    }
+
+    pub fn table_cell(&self, state: &WorkbookState, position: Position) -> TableCell {
+        if self.has_unmapped_value(position) {
+            return TableCell::Unmapped;
+        }
+        match self.cell_value(state, position) {
+            None | Some(CellValue::Blank) => TableCell::Blank,
+            Some(value) => TableCell::Value(value),
+        }
+    }
+
+    pub fn has_unmapped_value(&self, position: Position) -> bool {
+        self.unmapped_cells
+            .get(&position)
+            .is_some_and(|cell| cell.has_value)
+            && !self.patches.contains_key(&position)
+            && !self.clears.contains(&position)
+    }
+
+    pub fn unmapped_value_in(&self, bounds: BlockBounds) -> Option<Position> {
+        self.unmapped_cells
+            .keys()
+            .copied()
+            .filter(|&position| bounds.contains(position) && self.has_unmapped_value(position))
+            .min()
     }
 
     fn moved_cell_patch(&self, position: Position, value: &CellValue) -> CellValue {
@@ -4831,8 +4863,12 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         }
     }
     let mut unmapped_cells = HashMap::new();
+    let blank = |position: Position| UnmappedCell {
+        source_row: position.1,
+        has_value: false,
+    };
     let ids = read_cell_metadata(bytes, &sheets.parts, |position| {
-        unmapped_cells.insert(position, position.1);
+        unmapped_cells.insert(position, blank(position));
     })?;
     let (source_styles, source_style_ids, source_xfs) =
         read_direct_styles(bytes, &mut archive, &sheets, ids)?;
@@ -4876,6 +4912,16 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
                     let style = source_styles.get(&position);
                     if let Some(value) = calamine_cell_value(cell.get_value(), date_1904, style) {
                         values.insert(position, value);
+                    } else if let DataRef::DateTimeIso(text) | DataRef::DurationIso(text) =
+                        cell.get_value()
+                    {
+                        unmapped_cells.insert(
+                            position,
+                            UnmappedCell {
+                                source_row: position.1,
+                                has_value: !text.is_empty(),
+                            },
+                        );
                     }
                 }
                 true
@@ -4890,7 +4936,9 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         };
         let has_shared = read_formula_caches(&xml, worksheet, &mut formula_caches, |position| {
             if !values.contains_key(&position) {
-                unmapped_cells.insert(position, position.1);
+                unmapped_cells
+                    .entry(position)
+                    .or_insert_with(|| blank(position));
             }
         })?;
         if has_shared {
@@ -4925,10 +4973,13 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             worksheet,
         )? {
             let position = (worksheet, bounds.first_row, bounds.first_column);
-            // Keep the expression available for shared formula expansion, even for
-            // a single-cell hyperlink. Cell reads still expose the link.
-            let formula = matches!(values.get(&position), Some(CellValue::Formula(_)));
-            if formula
+            // A link can cover a formula or a value only present in the source XML.
+            // Keep the underlying content separate, even for a single-cell link.
+            let keep_value = matches!(values.get(&position), Some(CellValue::Formula(_)))
+                || unmapped_cells
+                    .get(&position)
+                    .is_some_and(|cell| cell.has_value);
+            if keep_value
                 || bounds.first_row != bounds.last_row
                 || bounds.first_column != bounds.last_column
             {
@@ -4940,7 +4991,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
                     },
                 );
             }
-            if !formula {
+            if !keep_value {
                 values.insert(position, link_cell(target, values.get(&position)));
             }
         }
