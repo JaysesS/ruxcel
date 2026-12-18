@@ -16,7 +16,9 @@ use domain::operations::{
     apply_inferred_format, apply_table_column_formats, style_with_number_format, BlockBounds,
     FormatOrigin, WriteBlock,
 };
-use domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData};
+use domain::styles::{
+    AlignmentData, BorderData, BorderSideData, FillData, FontData, NumberFormatOrigin, StyleData,
+};
 use domain::table_sort::{prepare_table_sort, TableSort};
 use domain::values::{
     CachedValue, CellValue, DateTimeValue, DateValue, FormulaCache, FormulaCacheRows, LinkData,
@@ -2552,7 +2554,9 @@ impl Style {
             }
         };
         let format_changed = !matches!(self.patch, NumberFormatPatch::Unset);
-        style.number_format_explicit |= format_changed;
+        if format_changed {
+            style.number_format_origin = NumberFormatOrigin::Explicit;
+        }
         if let Some(source) = &mut style.source {
             source.number_format_changed |= format_changed;
             source.font_changed |= font_changed;
@@ -2578,7 +2582,7 @@ impl Style {
 fn default_style() -> StyleData {
     StyleData {
         number_format: "General".to_owned(),
-        number_format_explicit: false,
+        number_format_origin: NumberFormatOrigin::Automatic,
         source: Default::default(),
         font: default_font(),
         fill: default_fill(),

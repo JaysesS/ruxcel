@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use super::error::DomainError;
 use super::formulas::{shift_rows, validate_length_at, StoredFormulaLength};
 use super::limits::{validate_range, validate_range_bounds, MAX_COLUMNS, MAX_ROWS};
-use super::styles::StyleData;
+use super::styles::{NumberFormatOrigin, StyleData};
 use super::values::{CellValue, FormulaCache, FormulaCacheRows};
 use super::workbook::{FormulaGroup, FormulaGroupKind, Merge, TableData, WorkbookState};
 
@@ -534,7 +534,7 @@ pub fn style_with_number_format(mut style: StyleData, number_format: String) -> 
         source.number_format_changed = true;
     }
     style.number_format = number_format;
-    style.number_format_explicit = false;
+    style.number_format_origin = NumberFormatOrigin::Automatic;
     style
 }
 
@@ -562,12 +562,15 @@ pub fn apply_inferred_format(
     }
     if let (FormatOrigin::Template, Some(style)) = (origin, existing) {
         let (sheet, row, column) = position;
-        // A Table identifies an explicit General after saving only while the
-        // cell still has its style. Clearing the cell removes that style.
+        // After clear(), a font-only patch has neither a Table format nor a
+        // source XF. With an XF, XLSX cannot distinguish the two General codes.
+        let table_format =
+            style.number_format_origin == NumberFormatOrigin::Table || style.source.is_some();
         if style.has_explicit_number_format()
-            || state.tables.iter().any(|table| {
-                table.sheet == sheet && table.body_format_at(row, column) == Some("General")
-            })
+            || table_format
+                && state.tables.iter().any(|table| {
+                    table.sheet == sheet && table.body_format_at(row, column) == Some("General")
+                })
         {
             return;
         }
@@ -608,10 +611,17 @@ pub fn apply_table_column_formats(
             let source = state.source_styles.get(&position);
             let style = state.styles.get(&position).or(source);
             let updated = if let Some(code) = format {
-                style_with_number_format(style.cloned().unwrap_or_else(default_style), code.clone())
+                let mut updated = style_with_number_format(
+                    style.cloned().unwrap_or_else(default_style),
+                    code.clone(),
+                );
+                updated.number_format_origin = NumberFormatOrigin::Table;
+                updated
             } else {
-                let inherited =
-                    |s: &StyleData| Some(&s.number_format) == prior && !s.number_format_explicit;
+                let inherited = |s: &StyleData| {
+                    Some(&s.number_format) == prior
+                        && s.number_format_origin != NumberFormatOrigin::Explicit
+                };
                 let Some(style) = style.filter(|s| inherited(s)) else {
                     continue;
                 };
@@ -619,7 +629,7 @@ pub fn apply_table_column_formats(
                     // Reuse the original XF number format without undoing other patches.
                     let mut restored = style.clone();
                     restored.number_format.clone_from(&original.number_format);
-                    restored.number_format_explicit = original.number_format_explicit;
+                    restored.number_format_origin = original.number_format_origin;
                     if let Some(xf) = &mut restored.source {
                         xf.number_format_changed = false;
                     }

@@ -1,8 +1,15 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberFormatOrigin {
+    Automatic,
+    Table,
+    // A direct format patch or a nonzero source numFmtId read as General.
+    Explicit,
+}
+
 #[derive(Clone, Debug)]
 pub struct StyleData {
     pub number_format: String,
-    // A direct format patch or a nonzero source numFmtId read as General.
-    pub number_format_explicit: bool,
+    pub number_format_origin: NumberFormatOrigin,
     pub font: FontData,
     pub fill: FillData,
     pub border: BorderData,
@@ -12,11 +19,11 @@ pub struct StyleData {
 
 impl StyleData {
     pub fn has_explicit_number_format(&self) -> bool {
-        self.number_format != "General" || self.number_format_explicit
+        self.number_format != "General" || self.number_format_origin == NumberFormatOrigin::Explicit
     }
 }
 
-// Explicitness guides typed template replacements, but does not change the
+// The format origin guides typed template replacements, but does not change the
 // formatting itself. An explicit General can still equal the default Style.
 impl PartialEq for StyleData {
     fn eq(&self, other: &Self) -> bool {

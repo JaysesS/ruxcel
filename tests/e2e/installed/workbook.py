@@ -11472,6 +11472,44 @@ def test_template_respects_general_table_column_without_restoring_overrides(open
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["new", "edited"])
+def test_template_date_after_clearing_table_format_and_patching_font(edited: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(date="dd/mm/yyyy"))
+    sheet = workbook.add_worksheet("Report")
+    spec = ruxcel.TableSpec(name="Events", headers=["Date"], column_formats={"Date": "General"})
+    placeholder = "{{ root.day }}"
+    sheet.write_matrix("A1", [[placeholder], [placeholder]], table=spec)
+    if edited:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    sheet.cell("A2").clear()
+    sheet.write("A2", text=placeholder)
+    sheet.range("A2:A3").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    day = date(2026, 1, 1)
+    date_format = "yyyy-mm-dd" if edited else "dd/mm/yyyy"
+
+    # Act
+    compiled = ruxcel.Template.compile(workbook).render({"day": day})
+    saved = compiled.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    source = workbook.to_bytes()
+    opened = ruxcel.Workbook.open_template_bytes(source).render({"day": day})
+    reopened = ruxcel.Workbook.open_read_bytes(opened.to_bytes()).worksheet("Report")
+
+    # Assert
+    assert compiled.worksheet("Report").cell("A2").style.number_format == date_format
+    assert _xml_values_formats_and_bold(saved)["A2"] == ("46023", date_format, True)
+    assert restored.cell("A2").date == day
+    assert _number_and_format(restored.cell("A3")) == (46023, "General")
+    # XLSX records the same number format for both cells, losing the clear history.
+    for address in ("A2", "A3"):
+        _, xf = _xml_direct_style(source, address)
+        assert xf.get("numFmtId") == "0"
+        assert _number_and_format(reopened.cell(address)) == (46023, "General")
+        assert _cell_font(reopened.cell(address)).bold is True
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["new", "edited"])
 @pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
 def test_template_dates_after_removing_table_column_formats(edited: bool, opened: bool) -> None:
     # Arrange

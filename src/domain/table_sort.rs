@@ -181,7 +181,10 @@ pub fn apply_table_sort(state: &mut WorkbookState, sort: &TableSort<'_>) {
 #[cfg(test)]
 mod tests {
     use super::{apply_table_sort, prepare_table_sort, DomainError};
-    use crate::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData};
+    use crate::styles::{
+        AlignmentData, BorderData, BorderSideData, FillData, FontData, NumberFormatOrigin,
+        StyleData,
+    };
     use crate::values::{CachedValue, CellValue, LinkData};
     use crate::workbook::{SortColumn, SortKeyData, TableData, WorkbookDefaults, WorkbookState};
 
@@ -222,7 +225,7 @@ mod tests {
         };
         StyleData {
             number_format: "General".to_owned(),
-            number_format_explicit: false,
+            number_format_origin: NumberFormatOrigin::Automatic,
             source: Default::default(),
             font: FontData {
                 name: "Calibri".to_owned(),

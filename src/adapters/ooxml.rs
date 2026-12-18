@@ -35,8 +35,8 @@ use ruxcel_domain::formulas::{translate_relative, StoredFormulaLength};
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::operations::{BlockBounds, Position};
 use ruxcel_domain::styles::{
-    AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, SourceColor,
-    SourceStyle, StyleData,
+    AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, NumberFormatOrigin,
+    SourceColor, SourceStyle, StyleData,
 };
 use ruxcel_domain::template::{repeat_row_entries, TemplateBlock};
 use ruxcel_domain::values::{CachedValue, CellValue, DateTimeValue, DateValue, LinkData};
@@ -2662,7 +2662,7 @@ pub(crate) fn read_styles_part<R: Read + std::io::Seek>(
 pub(crate) fn default_style() -> StyleData {
     StyleData {
         number_format: "General".to_owned(),
-        number_format_explicit: false,
+        number_format_origin: NumberFormatOrigin::Automatic,
         source: Default::default(),
         font: default_font(),
         fill: default_fill(),
@@ -2976,8 +2976,13 @@ fn read_style_definitions(
                     StyleData {
                         number_format: number_format.to_owned(),
                         // Only General can hide a distinct source format behind the same code.
-                        number_format_explicit: number_format == "General"
-                            && item.index(b"numFmtId").is_some_and(|id| id != 0),
+                        number_format_origin: if number_format == "General"
+                            && item.index(b"numFmtId").is_some_and(|id| id != 0)
+                        {
+                            NumberFormatOrigin::Explicit
+                        } else {
+                            NumberFormatOrigin::Automatic
+                        },
                         source: Some(SourceStyle {
                             id,
                             ..Default::default()
