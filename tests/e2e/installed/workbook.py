@@ -10781,6 +10781,108 @@ def test_table_totals_patch_utf8_bom(header: str, declaration: bool) -> None:
     assert sheet.cell("A3").formula.expression == "=SUBTOTAL(109,[Total])"
 
 
+@pytest.mark.parametrize(
+    ("items", "insert", "expected", "body", "by_price", "by_id"),
+    [
+        (None, 5, "A11:B13", "A12:B13", "B12:B13", "A12:A13"),
+        (1, 0, "A4:B6", "A5:B6", "B5:B6", "A5:A6"),
+        (5, 0, "A8:B10", "A9:B10", "B9:B10", "A9:A10"),
+        (1, 2, "A6:B8", "A7:B8", "B7:B8", "A7:A8"),
+    ],
+    ids=["insert", "shrink", "grow", "render-insert"],
+)
+def test_row_shift_moves_table_sort_state(
+    items: int | None, insert: int, expected: str, body: str, by_price: str, by_id: str
+) -> None:
+    # Arrange
+    source = _workbook_with_repeating_rows("Report")
+    sheet = source.worksheet("Report")
+    sheet.write_matrix("A1", [[1]], table=ruxcel.TableSpec(name="Fixed", headers=["V"]))
+    sheet.write_matrix(
+        "A6", [[1, 8], [2, 4]], table=ruxcel.TableSpec(name="Items", headers=["ID", "Price"])
+    )
+    sort = (
+        '<sortState ref="A7:B8" caseSensitive="1">'
+        '<sortCondition descending="1" ref="B7:B8"/>'
+        '<sortCondition ref="A7:A8"/>'
+        '</sortState>'
+    )
+    part = "xl/tables/table2.xml"
+    data = _replace_zip_part(
+        source.to_bytes(),
+        part,
+        lambda xml: xml.replace(
+            '<autoFilter ref="A6:B8"/>', f'<autoFilter ref="A6:B8">{sort}</autoFilter>{sort}'
+        ),
+    )
+    original = _table_parts(data)
+
+    # Act
+    if items is None:
+        book = ruxcel.Workbook.open_edit_bytes(data)
+    else:
+        template = ruxcel.Workbook.open_template_bytes(data)
+        book = template.render({"items": [{"name": "Ada"}] * items})
+    if insert:
+        book.commit()
+        book.worksheet("Report").insert_rows(3, count=insert)
+    saved = book.to_bytes()
+    repeated = book.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+    resaved = reopened.to_bytes()
+
+    # Assert
+    parts = _table_parts(saved)
+    assert _table_parts(repeated) == parts
+    assert _table_parts(resaved)[part] == parts[part]
+    assert parts["xl/tables/table1.xml"] == original["xl/tables/table1.xml"]
+    table = ElementTree.fromstring(parts[part])
+    assert table.get("ref") == expected
+    assert table.find(f"{{*}}autoFilter[@ref='{expected}']") is not None
+    for path in "{*}sortState", "{*}autoFilter/{*}sortState":
+        (state,) = table.findall(path)
+        assert state.attrib == {"ref": body, "caseSensitive": "1"}
+        assert [item.attrib for item in state.findall("{*}sortCondition")] == [
+            {"ref": by_price, "descending": "1"},
+            {"ref": by_id},
+        ]
+    for current in book, reopened:
+        report = current.worksheet("Report")
+        assert report.table("Fixed").spec.range == "A1:A2"
+        assert report.table("Items").spec.range == expected
+        assert report.cell(expected.split(":")[1]).number == 4
+
+
+def test_insert_rows_moves_only_table_sort_references() -> None:
+    # Arrange
+    part = "xl/tables/table1.xml"
+    sort = (
+        '<m:sortState xmlns:m="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:x="urn:extra" ref="$D2:D$2" x:ref="D2">'
+        '<m:sortCondition ref="D2" descending="1"></m:sortCondition>'
+        '<m:extLst><m:ext uri="urn:test"><x:extra>'
+        '<m:sortCondition ref="D2"/>'
+        '</x:extra></m:ext></m:extLst></m:sortState>'
+    )
+    data = _replace_zip_part(
+        _table_workbook(False).to_bytes(),
+        part,
+        lambda xml: xml.replace("<tableColumns", f"{sort}<tableColumns"),
+    )
+    book = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    book.worksheet("Report").insert_rows(1)
+    saved = book.to_bytes()
+
+    # Assert
+    table = ElementTree.fromstring(_table_parts(saved)[part])
+    (state,) = table.findall("{*}sortState")
+    assert state.attrib == {"ref": "$D3:D$3", "{urn:extra}ref": "D2"}
+    assert state.find("{*}sortCondition[@ref='D3'][@descending='1']") is not None
+    assert state.find(".//{urn:extra}extra/{*}sortCondition[@ref='D2']") is not None
+
+
 @pytest.mark.parametrize("with_filter", [True, False], ids=["existing", "missing"])
 def test_table_totals_patch_prefixed_xml_preserves_sort_state(with_filter: bool) -> None:
     # Arrange

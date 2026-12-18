@@ -3,9 +3,10 @@ use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::NsReader;
+use ruxcel_domain::limits::{cell_range, column_index};
 
 use super::{
-    cell_range_reference, decode_xstring, event_attribute, next_spreadsheet_tag,
+    cell_range_reference, decode_xstring, event_attribute, next_spreadsheet_tag, skip_xml_element,
     spreadsheet_namespace, table_column_attributes, table_filter_reference, table_style_xml,
     TableData,
 };
@@ -71,6 +72,7 @@ impl TableElement<'_> {
 pub(crate) struct TableXml<'a> {
     pub(super) root: TableElement<'a>,
     filter: Option<TableElement<'a>>,
+    sort_refs: Vec<TableElement<'a>>,
     container: TableElement<'a>,
     pub(super) columns: Vec<TableElement<'a>>,
     pub(super) style: Option<TableElement<'a>>,
@@ -90,6 +92,9 @@ impl<'a> TableXml<'a> {
             span: start..reader.buffer_position() as usize,
         };
         let mut filter = None;
+        let mut sort_refs = Vec::new();
+        let mut in_filter = false;
+        let mut in_sort = false;
         let mut columns = Vec::new();
         let mut style = None;
         let mut container = None;
@@ -98,13 +103,28 @@ impl<'a> TableXml<'a> {
             let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
                 if columns_start.is_some() {
                     name == b"tableColumn"
+                } else if in_sort {
+                    name == b"sortCondition"
+                } else if in_filter {
+                    name == b"sortState"
                 } else {
-                    matches!(name, b"tableColumns" | b"tableStyleInfo" | b"autoFilter")
+                    matches!(
+                        name,
+                        b"tableColumns" | b"tableStyleInfo" | b"autoFilter" | b"sortState"
+                    )
                 }
             })?;
             let (tag, empty) = match event {
                 Event::Start(tag) => (tag, false),
                 Event::Empty(tag) => (tag, true),
+                Event::End(_) if in_sort => {
+                    in_sort = false;
+                    continue;
+                }
+                Event::End(_) if in_filter => {
+                    in_filter = false;
+                    continue;
+                }
                 Event::End(_) => {
                     let Some((open, tag)) = columns_start.take() else {
                         break;
@@ -118,14 +138,18 @@ impl<'a> TableXml<'a> {
                 _ => return Err("incomplete table definition".into()),
             };
             let direct = spreadsheet_namespace(&reader, &tag) == namespace;
-            if direct && tag.local_name().as_ref() == b"tableColumns" && !empty {
-                columns_start = Some((start, tag));
-                continue;
-            }
             if !empty {
-                reader
-                    .read_to_end(tag.name())
-                    .map_err(|error| error.to_string())?;
+                match tag.local_name().as_ref() {
+                    b"tableColumns" if direct => {
+                        columns_start = Some((start, tag));
+                        continue;
+                    }
+                    b"autoFilter" if direct => in_filter = true,
+                    b"sortState" if direct => in_sort = true,
+                    _ => {
+                        skip_xml_element(&mut reader)?;
+                    }
+                }
             }
             if direct {
                 let element = TableElement {
@@ -135,6 +159,7 @@ impl<'a> TableXml<'a> {
                 match element.tag.local_name().as_ref() {
                     b"tableColumn" => columns.push(element),
                     b"autoFilter" => filter = Some(element),
+                    b"sortState" | b"sortCondition" => sort_refs.push(element),
                     b"tableStyleInfo" => style = Some(element),
                     _ => {}
                 }
@@ -143,10 +168,59 @@ impl<'a> TableXml<'a> {
         Ok(Self {
             root,
             filter,
+            sort_refs,
             container: container.ok_or("invalid table columns")?,
             columns,
             style,
         })
+    }
+
+    fn move_sort_refs(
+        &self,
+        table: &TableData,
+        edits: &mut Vec<(Range<usize>, String)>,
+    ) -> Result<(), String> {
+        let Some((top, left, bottom, right)) = self
+            .root
+            .attr(b"ref")
+            .and_then(|value| cell_range(&value).ok())
+        else {
+            return Ok(());
+        };
+        if top == table.first_row {
+            return Ok(());
+        }
+        // The source XML stays immutable across saves. Map each address from
+        // that original table to its final row, retaining any A1 anchors.
+        let moved = |address: &str| {
+            let digits = address.find(|c: char| c.is_ascii_digit())?;
+            let (prefix, number) = address.split_at(digits);
+            let column = column_index(&prefix.trim_matches('$').to_ascii_uppercase())?;
+            let row = number.parse::<usize>().ok()?.checked_sub(1)?;
+            if !(top..=bottom).contains(&row) || !(left..=right).contains(&column) {
+                return None;
+            }
+            let target = table.first_row + (row - top);
+            (target <= table.last_row).then(|| format!("{prefix}{}", target + 1))
+        };
+        for element in &self.sort_refs {
+            let Some(reference) = element.attr(b"ref") else {
+                continue;
+            };
+            let mut cells = reference.splitn(2, ':');
+            let Some(mut updated) = cells.next().and_then(moved) else {
+                continue;
+            };
+            if let Some(last) = cells.next() {
+                let Some(last) = moved(last) else {
+                    continue;
+                };
+                updated.push(':');
+                updated.push_str(&last);
+            }
+            edits.push(element.reference_edit(&updated)?);
+        }
+        Ok(())
     }
 
     // Repeating rows can move a table without changing its specification.
@@ -157,6 +231,7 @@ impl<'a> TableXml<'a> {
             return Ok(xml.to_owned());
         }
         let mut edits = vec![self.root.reference_edit(&reference)?];
+        self.move_sort_refs(table, &mut edits)?;
         if let Some(filter) = &self.filter {
             edits.push(filter.reference_edit(&table_filter_reference(table))?);
         }
@@ -182,6 +257,7 @@ impl<'a> TableXml<'a> {
             ],
         )?;
         let mut edits = vec![(self.root.opening(), root)];
+        self.move_sort_refs(table, &mut edits)?;
         let reference = table_filter_reference(table);
         if let Some(filter) = &self.filter {
             edits.push(filter.reference_edit(&reference)?);
