@@ -1,7 +1,7 @@
 # 82. Разрешать выходной лист Pivot по фактической связи
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 15, 45, 72
 
 ## What to build
