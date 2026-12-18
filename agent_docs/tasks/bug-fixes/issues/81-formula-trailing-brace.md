@@ -1,7 +1,7 @@
 # 81. Сохранять завершающую фигурную скобку в выражении Formula
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -14,11 +14,37 @@ Blocked by: none
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Воспроизвести на формуле с завершающим placeholder и на обычном выражении с литералом массива в конце. Проверить новую и открытую книгу, bytes, XML, read, streaming, Template.compile и повторное открытие с render_formulas=True.
-- [ ] Сохранить поддержанные особенности writer, XML-экранирование, переводы строк и cache. Проверить смежные примеры, отсутствие изменения выражений с фигурными скобками внутри. Не пересчитывать формулы.
+- [x] Воспроизвести на формуле с завершающим placeholder и на обычном выражении с литералом массива в конце. Проверить новую и открытую книгу, bytes, XML, read, streaming, Template.compile и повторное открытие с render_formulas=True.
+- [x] Сохранить поддержанные особенности writer, XML-экранирование, переводы строк и cache. Проверить смежные примеры, отсутствие изменения выражений с фигурными скобками внутри. Не пересчитывать формулы.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+На установленной сборке `b9f0a84` подтверждены потеря `}` у `={1,2}` и
+`Template: malformed placeholder` для `=1+{{ root.f }}` после открытия из bytes.
+`rust_xlsxwriter` снимает последнюю скобку даже без начального `{=`.
+`writer_formula` теперь передаёт такие выражения в дополнительной паре
+скобок, которую снимает writer. Обработка `{=…}` осталась прежней.
+При подсчёте длины и записи используется одно выражение. С префиксом
+`_xlfn.` и завершающей `}` сохраняются 8192 символа, 8193 отклоняются до
+изменения ячейки. До исправления терялся символ и проверка пропускала 8193.
+
+После `bash target/ruxcel-rebuild.sh` тест
+`test_template_renders_only_original_formula_placeholders` прошёл в обоих
+режимах (до исправления 1 failed, 1 passed).
+`target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k formula`
+дал 229 passed. Проверены XML и связи, read, streaming, оба способа
+создания Template, CR/LF, кавычки, cache и метаданные динамической Formula.
+В памяти дополнительно проверены по 13 выражений для новой и открытой книги
+при двух сохранениях и повторном открытии без изменений.
+
+`cargo test --manifest-path src/adapters/Cargo.toml --locked --offline formula`
+дал 2 passed. Прошли `cargo fmt -- --check` и
+`cargo clippy --locked --offline --all-targets -- -D warnings` в корне и
+для adapters, а также hook `ruff-check`. Штатная конфигурация mypy исключает
+`tests/`. Прямой запуск на `workbook.py` показал те же 34 ошибки, что и на `7b87e65`.

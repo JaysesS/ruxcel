@@ -4597,12 +4597,19 @@ fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), 
 }
 
 fn writer_formula(value: &str) -> Formula {
+    // rust_xlsxwriter strips a final '}' even without a matching '{='.
+    // Give it an outer pair to strip, leaving legacy {=...} syntax alone.
+    let value = if value.ends_with('}') && !value.starts_with("{=") {
+        Cow::Owned(format!("{{{value}}}"))
+    } else {
+        Cow::Borrowed(value)
+    };
     // rust_xlsxwriter turns CR into a literal _x000D_.
     // Keep one LF per line break until the final XML pass.
     if value.contains('\r') {
         Formula::new(value.replace('\r', "\n"))
     } else {
-        Formula::new(value)
+        Formula::new(value.as_ref())
     }
 }
 

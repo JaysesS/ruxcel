@@ -1182,19 +1182,27 @@ def test_numeric_scalars_keep_values_and_formats_despite_custom_text(opened: boo
     assert cells["A3"][1] == "0.00%"
 
 
-def test_worksheet_writes_formula() -> None:
+@pytest.mark.parametrize(
+    ("expression", "restored"),
+    [
+        ("=SUM(1, 2)", "=SUM(1, 2)"),
+        ("{=SUM(1, 2)}", "=SUM(1, 2)"),
+        ("{1,2}", "={1,2}"),
+    ],
+)
+def test_worksheet_writes_formula(expression: str, restored: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
 
     # Act
-    worksheet.write("A1", formula="=SUM(1, 2)")
+    worksheet.write("A1", formula=expression)
     reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
 
     # Assert
     assert worksheet.cell("A1").type is ruxcel.CellType.FORMULA
-    assert worksheet.cell("A1").formula.expression == "=SUM(1, 2)"
-    assert reopened.worksheet("Report").cell("A1").formula.expression == "=SUM(1, 2)"
+    assert worksheet.cell("A1").formula.expression == expression
+    assert reopened.worksheet("Report").cell("A1").formula.expression == restored
 
 
 _formula_cache_cases = pytest.mark.parametrize(
@@ -1272,16 +1280,17 @@ def test_write_formula_length_before_replacing_cell(opened: bool, cached: bool) 
     [
         ("IFS(TRUE,1)" + "+1" * 4087 + "0", "_xlfn."),
         ("LET(x,2,x)" + "+1" * 4088, "_xlfn."),
+        ("LET(x,2,x)" + "+1" * 4085 + "+{1,2}", "_xlfn."),
         ("FILTER(A1,A1)" + "+1" * 4083 + "0", "_xlfn._xlws."),
     ],
-    ids=["ifs", "let", "filter"],
+    ids=["ifs", "let", "let-array-literal", "filter"],
 )
 def test_stored_formula_length_includes_writer_prefixes(body: str, prefix: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
     sheet.write("B2", formula=ruxcel.Formula("=" + body, 42))
-    overflow = "=" + body + "1"
+    overflow = "=+" + body
 
     # Act / Assert
     with pytest.raises(ValueError, match="write: Report!B2.*formula.*8192"):
@@ -1298,7 +1307,7 @@ def test_stored_formula_length_includes_writer_prefixes(body: str, prefix: str) 
     assert stored.cached_value == 42
     _assert_report_formula(saved, "B2", prefix + body, "42")
     _assert_report_formula(workbook.to_bytes(), "C2", prefix + body, "42")
-    _assert_report_formula(opened.to_bytes(), "C2", body + "1", None)
+    _assert_report_formula(opened.to_bytes(), "C2", "+" + body, None)
 
 
 @pytest.mark.parametrize(
@@ -2315,7 +2324,18 @@ def test_edit_preserves_worksheet_cdata_and_shared_formula() -> None:
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
-@pytest.mark.parametrize("expression", ['="_x0041_"', '="A\rB"', '="_x000D_\r&#xD;"'])
+@pytest.mark.parametrize(
+    "expression",
+    [
+        '="_x0041_"',
+        '="A\rB"',
+        '="_x000D_\r&#xD;"',
+        "=1+{{ root.f }}",
+        "={1,2}",
+        "=SUM({1,2})",
+        '="A""<x>&\r\n"&{"α","β"}',
+    ],
+)
 def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool, expression: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -10016,24 +10036,28 @@ def test_template_renders_only_original_formula_placeholders(opened: bool) -> No
     sheet = source.add_worksheet("Report")
     sheet.write("A1", text="{{ root.total }}")
     sheet.write("B1", formula="=LEN({{ root.n }})")
+    sheet.write("B2", formula="=1+{{ root.f }}")
     template = _report_template(source, opened, render_formulas=True)
     total = ruxcel.Formula('=LEN("{{ root.n }}")', 12)
 
     # Act
-    rendered = template.render({"total": total, "n": None})
-    data, stages = _report_round_trip(rendered, "A1", "B1")
+    rendered = template.render({"total": total, "n": None, "f": 2})
+    data, stages = _report_round_trip(rendered, "A1", "B1", "B2")
 
     # Assert
     for cells in stages:
         assert cells["A1"].expression == '=LEN("{{ root.n }}")'
         assert cells["A1"].cache == 12
         assert cells["B1"].expression == '=LEN("")'
+        assert cells["B2"].expression == "=1+2"
+        assert cells["B2"].cache is None
     assert_package_relationships(data)
     with ZipFile(BytesIO(data)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
     assert xml.findtext(".//{*}c[@r='A1']/{*}f") == 'LEN("{{ root.n }}")'
     assert xml.findtext(".//{*}c[@r='A1']/{*}v") == "12"
     assert xml.findtext(".//{*}c[@r='B1']/{*}f") == 'LEN("")'
+    _assert_formula_xml(xml, "B2", "1+2", "n", None)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -14375,7 +14399,7 @@ def test_open_edit_write_after_clear_does_not_restore_style(clear_range: bool) -
     assert cells["D1"] == (None, "0.000", False)
 
 
-@pytest.mark.parametrize("suffix", ["", '+LEN("A\r\nB_x000D_")'])
+@pytest.mark.parametrize("suffix", ["", '+LEN("A\r\nB_x000D_")', '+LEN("A\r\nB")+{1,2}'])
 def test_styled_dynamic_formula_keeps_array_metadata_and_cache(suffix: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
