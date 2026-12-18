@@ -4708,9 +4708,9 @@ fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), 
 }
 
 fn writer_formula(value: &str) -> Formula {
-    // rust_xlsxwriter strips a final '}' even without a matching '{='.
+    // rust_xlsxwriter strips leading '{' and trailing '}' independently.
     // Give it an outer pair to strip, leaving legacy {=...} syntax alone.
-    let value = if value.ends_with('}') && !value.starts_with("{=") {
+    let value = if !value.starts_with("{=") && (value.starts_with('{') || value.ends_with('}')) {
         Cow::Owned(format!("{{{value}}}"))
     } else {
         Cow::Borrowed(value)

@@ -1311,6 +1311,30 @@ def test_stored_formula_length_includes_writer_prefixes(body: str, prefix: str) 
 
 
 @pytest.mark.parametrize(
+    ("body", "prefix"),
+    [
+        ("LET(x,2,x)" + "+1" * 4085, "_xlfn."),
+        ("FILTER(A1,A1)" + "+1" * 4080 + "0", "_xlfn._xlws."),
+    ],
+    ids=["let", "filter"],
+)
+def test_formula_length_includes_leading_array_literal(body: str, prefix: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    expression = "{1,2}+" + body
+    sheet.write("B2", formula=ruxcel.Formula(expression, 42))
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="write: Report!B2.*formula.*8192"):
+        sheet.write("B2", formula=expression + "0")
+
+    # Assert
+    assert sheet.cell("B2").formula.expression == expression
+    _assert_report_formula(workbook.to_bytes(), "B2", "{1,2}+" + prefix + body, "42")
+
+
+@pytest.mark.parametrize(
     ("opened", "overflow"),
     [
         (False, _formula_at_limit + "1"),
@@ -2331,9 +2355,11 @@ def test_edit_preserves_worksheet_cdata_and_shared_formula() -> None:
         '="A\rB"',
         '="_x000D_\r&#xD;"',
         "=1+{{ root.f }}",
+        "{{ root.f }}+1",
         "={1,2}",
+        "{1,2}+1",
         "=SUM({1,2})",
-        '="A""<x>&\r\n"&{"α","β"}',
+        pytest.param('="A""<x>&\r\n"&{"α","β"}', id="escaped-array"),
     ],
 )
 def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool, expression: str) -> None:
@@ -2343,6 +2369,7 @@ def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool, expressi
     if opened:
         workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
     cache = "a\x01b\r_x0041_ &amp;"
+    body = expression.removeprefix("=")
 
     # Act
     workbook.worksheet("Report").write("A1", formula=ruxcel.Formula(expression, cache))
@@ -2354,16 +2381,16 @@ def test_formula_decodes_only_the_cached_spreadsheet_text(opened: bool, expressi
         assert_package_relationships(data)
         with ZipFile(BytesIO(data)) as archive:
             xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-        assert xml.findtext(".//{*}c[@r='A1']/{*}f") == expression[1:]
+        assert xml.findtext(".//{*}c[@r='A1']/{*}f") == body
         assert xml.findtext(".//{*}c[@r='A1']/{*}v") == "a_x0001_b\r_x005F_x0041_ &amp;"
         formula = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1").formula
-        assert formula.expression == expression
+        assert formula.expression == "=" + body
         assert formula.cached_value == cache
         with ruxcel.scan_batches(
             data, sheet="Report", config=ruxcel.BatchConfig(end_column="A")
         ) as batches:
             cell = next(batches).rows[0][0]
-        assert cell.formula == expression
+        assert cell.formula == "=" + body
         assert cell.cached_value == cache
 
 
@@ -10252,12 +10279,13 @@ def test_template_renders_only_original_formula_placeholders(opened: bool) -> No
     sheet.write("A1", text="{{ root.total }}")
     sheet.write("B1", formula="=LEN({{ root.n }})")
     sheet.write("B2", formula="=1+{{ root.f }}")
+    sheet.write("B3", formula="{{ root.f }}+1")
     template = _report_template(source, opened, render_formulas=True)
     total = ruxcel.Formula('=LEN("{{ root.n }}")', 12)
 
     # Act
     rendered = template.render({"total": total, "n": None, "f": 2})
-    data, stages = _report_round_trip(rendered, "A1", "B1", "B2")
+    data, stages = _report_round_trip(rendered, "A1", "B1", "B2", "B3")
 
     # Assert
     for cells in stages:
@@ -10266,6 +10294,7 @@ def test_template_renders_only_original_formula_placeholders(opened: bool) -> No
         assert cells["B1"].expression == '=LEN("")'
         assert cells["B2"].expression == "=1+2"
         assert cells["B2"].cache is None
+    assert stages[-1]["B3"].expression == "=2+1"
     assert_package_relationships(data)
     with ZipFile(BytesIO(data)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
@@ -10273,6 +10302,7 @@ def test_template_renders_only_original_formula_placeholders(opened: bool) -> No
     assert xml.findtext(".//{*}c[@r='A1']/{*}v") == "12"
     assert xml.findtext(".//{*}c[@r='B1']/{*}f") == 'LEN("")'
     _assert_formula_xml(xml, "B2", "1+2", "n", None)
+    _assert_formula_xml(xml, "B3", "2+1", "n", None)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -14614,7 +14644,10 @@ def test_open_edit_write_after_clear_does_not_restore_style(clear_range: bool) -
     assert cells["D1"] == (None, "0.000", False)
 
 
-@pytest.mark.parametrize("suffix", ["", '+LEN("A\r\nB_x000D_")', '+LEN("A\r\nB")+{1,2}'])
+@pytest.mark.parametrize(
+    "suffix",
+    ["", '+LEN("A\r\nB_x000D_")', pytest.param('+LEN("A\r\nB")+{1,2}', id="crlf-array")],
+)
 def test_styled_dynamic_formula_keeps_array_metadata_and_cache(suffix: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
