@@ -1,7 +1,7 @@
 # 78. Предупреждать о неподдерживаемых частях при каждом способе открытия
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -14,11 +14,23 @@ Blocked by: none
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить path и bytes во всех трёх режимах с предупреждением по умолчанию и явным отключением. Имя операции должно соответствовать вызову. Исключить повторное предупреждение при одном открытии.
-- [ ] Проверить обычную книгу без предупреждения и сохранность поддержанных данных, не расширять перечень поддерживаемых видов XLSX и не менять streaming.
+- [x] Проверить path и bytes во всех трёх режимах с предупреждением по умолчанию и явным отключением. Имя операции должно соответствовать вызову. Исключить повторное предупреждение при одном открытии.
+- [x] Проверить обычную книгу без предупреждения и сохранность поддержанных данных, не расширять перечень поддерживаемых видов XLSX и не менять streaming.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+На установленной сборке `1324a7c` проверка `test_open_unsupported_ooxml_warning` выявила 5 отказов из 18. Оба метода чтения игнорировали признак неподдерживаемых частей. Для остальных методов предупреждение всегда называло `open_edit`.
+
+В `src/lib.rs` все шесть методов используют общий `open_session`. После успешного открытия он учитывает существующий признак и `OpenOptions`, выдаёт одно `UserWarning` с именем вызванного метода, включая суффикс `_bytes`. Префиксы `OSError`, список неподдерживаемых частей и streaming сохранены.
+
+После `bash target/ruxcel-rebuild.sh` на CPython 3.14 прошли проверки
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k open_unsupported_ooxml_warning` — 18 passed. Для path и bytes во всех режимах проверены одна запись при двух неподдерживаемых частях, отключение предупреждения, обычная книга и значение A1, в том числе после render.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py` — 1726 passed.
+- `cargo fmt --check`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `target/ruxcel-check/bin/pre-commit run ruff-check --files tests/e2e/installed/workbook.py` прошли.

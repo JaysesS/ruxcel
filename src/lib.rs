@@ -173,6 +173,36 @@ fn session_from_ooxml_path(
     ))
 }
 
+enum WorkbookSource<'a> {
+    Bytes(&'a [u8]),
+    Path(&'a Path),
+}
+
+fn open_session(
+    py: Python<'_>,
+    source: WorkbookSource<'_>,
+    operation: &str,
+    options: Option<&OpenOptions>,
+) -> PyResult<WorkbookSession> {
+    let default = LoadLimits::default();
+    let limits = options.map_or(&default, |options| &options.load_limits);
+    let (opened, suffix) = match source {
+        WorkbookSource::Bytes(bytes) => (session_from_ooxml(bytes, limits), "_bytes"),
+        WorkbookSource::Path(path) => (session_from_ooxml_path(path, limits), ""),
+    };
+    let (state, has_unsupported_artifacts) =
+        opened.map_err(|error| PyOSError::new_err(format!("{operation}: {error}")))?;
+    if has_unsupported_artifacts
+        && options.is_none_or(|options| options.warn_on_unsupported_artifacts)
+    {
+        PyModule::import(py, "warnings")?.getattr("warn")?.call1((
+            format!("{operation}{suffix}: unsupported OOXML artifacts may not round-trip"),
+            PyUserWarning::type_object(py),
+        ))?;
+    }
+    Ok(state)
+}
+
 #[derive(Clone)]
 struct StyleBlock {
     bounds: BlockBounds,
@@ -565,11 +595,9 @@ impl Workbook {
         _: &Bound<'_, PyType>,
         bytes: &[u8],
         options: Option<&OpenOptions>,
+        py: Python<'_>,
     ) -> PyResult<ReadWorkbook> {
-        let default = LoadLimits::default();
-        let limits = options.map_or(&default, |options| &options.load_limits);
-        let (mut state, _) = session_from_ooxml(bytes, limits)
-            .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
+        let mut state = open_session(py, WorkbookSource::Bytes(bytes), "open_read", options)?;
         state.read_only = true;
         Ok(ReadWorkbook {
             state: Rc::new(RefCell::new(state)),
@@ -582,11 +610,9 @@ impl Workbook {
         _: &Bound<'_, PyType>,
         path: PathBuf,
         options: Option<&OpenOptions>,
+        py: Python<'_>,
     ) -> PyResult<ReadWorkbook> {
-        let default = LoadLimits::default();
-        let limits = options.map_or(&default, |options| &options.load_limits);
-        let (mut state, _) = session_from_ooxml_path(&path, limits)
-            .map_err(|error| PyOSError::new_err(format!("open_read: {error}")))?;
+        let mut state = open_session(py, WorkbookSource::Path(&path), "open_read", options)?;
         state.read_only = true;
         Ok(ReadWorkbook {
             state: Rc::new(RefCell::new(state)),
@@ -602,15 +628,7 @@ impl Workbook {
         named_styles: Option<&Bound<'_, PyAny>>,
         py: Python<'_>,
     ) -> PyResult<Self> {
-        let default = LoadLimits::default();
-        let limits = options.map_or(&default, |options| &options.load_limits);
-        let (mut state, has_unsupported_artifacts) = session_from_ooxml(bytes, limits)
-            .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
-        warn_unsupported_artifacts(
-            py,
-            has_unsupported_artifacts,
-            options.is_none_or(|options| options.warn_on_unsupported_artifacts),
-        )?;
+        let mut state = open_session(py, WorkbookSource::Bytes(bytes), "open_edit", options)?;
         state.named_styles = named_styles_from_python(named_styles)?;
         Ok(Self {
             state: Rc::new(RefCell::new(state)),
@@ -626,15 +644,7 @@ impl Workbook {
         named_styles: Option<&Bound<'_, PyAny>>,
         py: Python<'_>,
     ) -> PyResult<Self> {
-        let default = LoadLimits::default();
-        let limits = options.map_or(&default, |options| &options.load_limits);
-        let (mut state, has_unsupported_artifacts) = session_from_ooxml_path(&path, limits)
-            .map_err(|error| PyOSError::new_err(format!("open_edit: {error}")))?;
-        warn_unsupported_artifacts(
-            py,
-            has_unsupported_artifacts,
-            options.is_none_or(|options| options.warn_on_unsupported_artifacts),
-        )?;
+        let mut state = open_session(py, WorkbookSource::Path(&path), "open_edit", options)?;
         state.named_styles = named_styles_from_python(named_styles)?;
         Ok(Self {
             state: Rc::new(RefCell::new(state)),
@@ -650,15 +660,7 @@ impl Workbook {
         render_formulas: bool,
         py: Python<'_>,
     ) -> PyResult<Template> {
-        let default = LoadLimits::default();
-        let limits = options.map_or(&default, |options| &options.load_limits);
-        let (state, has_unsupported_artifacts) = session_from_ooxml(bytes, limits)
-            .map_err(|error| PyOSError::new_err(format!("open_template: {error}")))?;
-        warn_unsupported_artifacts(
-            py,
-            has_unsupported_artifacts,
-            options.is_none_or(|options| options.warn_on_unsupported_artifacts),
-        )?;
+        let state = open_session(py, WorkbookSource::Bytes(bytes), "open_template", options)?;
         Ok(Template {
             state,
             render_formulas,
@@ -674,15 +676,7 @@ impl Workbook {
         render_formulas: bool,
         py: Python<'_>,
     ) -> PyResult<Template> {
-        let default = LoadLimits::default();
-        let limits = options.map_or(&default, |options| &options.load_limits);
-        let (state, has_unsupported_artifacts) = session_from_ooxml_path(&path, limits)
-            .map_err(|error| PyOSError::new_err(format!("open_template: {error}")))?;
-        warn_unsupported_artifacts(
-            py,
-            has_unsupported_artifacts,
-            options.is_none_or(|options| options.warn_on_unsupported_artifacts),
-        )?;
+        let state = open_session(py, WorkbookSource::Path(&path), "open_template", options)?;
         Ok(Template {
             state,
             render_formulas,
@@ -2981,21 +2975,6 @@ impl WorkbookSession {
         self.ooxml = workbook.metadata;
         Ok(())
     }
-}
-
-fn warn_unsupported_artifacts(
-    py: Python<'_>,
-    has_unsupported_artifacts: bool,
-    enabled: bool,
-) -> PyResult<()> {
-    if !enabled || !has_unsupported_artifacts {
-        return Ok(());
-    }
-    PyModule::import(py, "warnings")?.getattr("warn")?.call1((
-        "open_edit: unsupported OOXML artifacts may not round-trip",
-        PyUserWarning::type_object(py),
-    ))?;
-    Ok(())
 }
 
 #[pymethods]

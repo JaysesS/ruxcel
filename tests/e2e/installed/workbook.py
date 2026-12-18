@@ -12045,23 +12045,44 @@ def test_open_edit_adds_missing_cells_for_all_value_types() -> None:
     )
 
 
-def test_open_edit_warns_for_unsupported_ooxml_artifacts() -> None:
+@pytest.mark.parametrize("operation", ["open_read", "open_edit", "open_template"])
+@pytest.mark.parametrize("as_path", [False, True], ids=["bytes", "path"])
+@pytest.mark.parametrize("case", ["unsupported", "disabled", "plain"])
+def test_open_unsupported_ooxml_warning(
+    operation: str, as_path: bool, case: str, tmp_path: Path
+) -> None:
     # Arrange
-    source = ruxcel.Workbook.new()
-    source.add_worksheet("Report")
-    package = BytesIO(source.to_bytes())
-    with ZipFile(package, "a") as archive:
-        archive.writestr("xl/charts/chart1.xml", "<chartSpace/>")
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("A1", text="Original")
+    package = BytesIO(workbook.to_bytes())
+    if case != "plain":
+        with ZipFile(package, "a") as archive:
+            archive.writestr("xl/charts/chart1.xml", "<chartSpace/>")
+            archive.writestr("xl/drawings/drawing1.xml", "<wsDr/>")
 
-    # Act / Assert
-    with pytest.warns(UserWarning, match="unsupported OOXML"):
-        ruxcel.Workbook.open_edit_bytes(package.getvalue())
-    with warnings.catch_warnings(record=True) as captured:
-        ruxcel.Workbook.open_edit_bytes(
-            package.getvalue(),
-            ruxcel.OpenOptions(warn_on_unsupported_artifacts=False),
-        )
-    assert not captured
+    source: bytes | Path = package.getvalue()
+    if as_path:
+        source = tmp_path / "source.xlsx"
+        source.write_bytes(package.getvalue())
+    method = operation if as_path else f"{operation}_bytes"
+    open_workbook = getattr(ruxcel.Workbook, method)
+    options: tuple[ruxcel.OpenOptions, ...] = ()
+    if case == "disabled":
+        options = (ruxcel.OpenOptions(warn_on_unsupported_artifacts=False),)
+
+    # Act
+    with warnings.catch_warnings(record=True, action="always") as captured:
+        opened = open_workbook(source, *options)
+    restored = opened.render({}) if operation == "open_template" else opened
+
+    # Assert
+    if case == "unsupported":
+        (warning,) = captured
+        assert warning.category is UserWarning
+        assert str(warning.message).startswith(f"{method}: unsupported OOXML")
+    else:
+        assert not captured
+    assert restored.worksheet("Report").cell("A1").value == "Original"
 
 
 def _isolated_ruxcel_command(script: str, *args: str) -> list[str]:
