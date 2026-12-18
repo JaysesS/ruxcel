@@ -120,7 +120,7 @@
 - [83. Учитывать числовые ссылки XML в пространстве имён атрибута связи](issues/83-relationship-attribute-namespace.md) — resolved. Подтверждена равнозначность URI для связей Workbook, Link, Table и Pivot (`1322c5b`).
 - [84. Учитывать часовой пояс Workbook для timestamp из DataFrame](issues/84-dataframe-timestamp-timezone.md) — resolved. Подтверждена единая нормализация времени через UTC и сохранность данных при выходе за диапазон (`445498a`).
 - [85. Предупреждать при открытии книги с внешними подключениями](issues/85-external-connections-warning.md) — resolved. Проверены предупреждения и сохранность подключений при разных путях и регистре букв (`b4139d5`).
-- [86. Сохранять даты и форматы Workbook при пакетной записи](issues/86-batch-date-formats.md) — ready-for-agent.
+- [86. Сохранять даты и форматы Workbook при пакетной записи](issues/86-batch-date-formats.md) — resolved. Проверены типы дат в пакетных записях и шаблонах, включая очистку ячейки, изменение шрифта и снятие формата Table (`3b24266`).
 - [87. Обновлять границы данных открытого листа при сохранении](issues/87-edited-sheet-dimension.md) — ready-for-agent.
 
 ## Решены

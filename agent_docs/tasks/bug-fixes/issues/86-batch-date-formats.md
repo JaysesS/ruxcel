@@ -1,7 +1,7 @@
 # 86. Сохранять даты и форматы Workbook при пакетной записи
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 28, 40, 43, 75, 84
 
 ## What to build
