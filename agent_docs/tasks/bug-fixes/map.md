@@ -136,6 +136,11 @@
 - [95. Отклонять недопустимые в XML символы внешних ссылок](issues/95-external-link-xml.md) — ready-for-agent.
 - [96. Сохранять внутреннюю ссылку без решётки при копировании](issues/96-internal-link-origin.md) — ready-for-agent.
 - [97. Сохранять нетронутые группы Formula над повторяемым блоком](issues/97-template-formula-groups.md) — ready-for-agent.
+- [98. Сохранить границы источника и вывода Pivot при сдвиге строк](issues/98-pivot-structural-ranges.md) — ready-for-agent.
+- [99. Переносить диапазоны исходного sortState при сдвиге Table](issues/99-table-sort-state-shift.md) — ready-for-agent.
+- [100. Не переназначать оборванные гиперссылки при записи соседней ячейки](issues/100-hyperlink-relationship-target.md) — ready-for-agent.
+- [101. Принимать заявленные числовые форматы native memoryview](issues/101-native-memoryview-formats.md) — ready-for-agent.
+- [102. Принимать Mapping согласно аннотациям Python API](issues/102-python-mapping-inputs.md) — ready-for-agent.
 
 ## Решены
 

@@ -128,3 +128,8 @@ A1-адреса, функции и структурированные ссылк
 - [95. Отклонять недопустимые в XML символы внешних ссылок](issues/95-external-link-xml.md)
 - [96. Сохранять внутреннюю ссылку без решётки при копировании](issues/96-internal-link-origin.md)
 - [97. Сохранять нетронутые группы Formula над повторяемым блоком](issues/97-template-formula-groups.md)
+- [98. Сохранить границы источника и вывода Pivot при сдвиге строк](issues/98-pivot-structural-ranges.md)
+- [99. Переносить диапазоны исходного sortState при сдвиге Table](issues/99-table-sort-state-shift.md)
+- [100. Не переназначать оборванные гиперссылки при записи соседней ячейки](issues/100-hyperlink-relationship-target.md)
+- [101. Принимать заявленные числовые форматы native memoryview](issues/101-native-memoryview-formats.md)
+- [102. Принимать Mapping согласно аннотациям Python API](issues/102-python-mapping-inputs.md)
