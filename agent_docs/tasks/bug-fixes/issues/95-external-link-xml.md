@@ -1,7 +1,7 @@
 # 95. Отклонять недопустимые в XML символы внешних ссылок
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 63, 70
 
 ## What to build

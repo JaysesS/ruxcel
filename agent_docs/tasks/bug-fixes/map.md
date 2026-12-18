@@ -133,7 +133,7 @@
 - [92. Не изменять заголовки и итоги Table через подстановку](issues/92-template-table-protected-rows.md) — resolved. Подстановки в заголовок и итоги отклоняются с адресом исходной ячейки, проверены допустимые замены в теле и рядом с Table (`1ca5e9b`).
 - [93. Учитывать диапазоны гиперссылок при сортировке и удалении Table](issues/93-table-grouped-hyperlinks.md) — resolved. Проверены перенос ссылок при сортировке, пересечение с границей таблицы, ключи сортировки и удаление (`0909d87`).
 - [94. Учитывать группы Formula при изменении и удалении Table](issues/94-table-formula-groups.md) — ready-for-agent.
-- [95. Отклонять недопустимые в XML символы внешних ссылок](issues/95-external-link-xml.md) — ready-for-agent.
+- [95. Отклонять недопустимые в XML символы внешних ссылок](issues/95-external-link-xml.md) — resolved. Проверены допустимые URL, отказ до изменения при запрещённых в XML символах адреса или фрагмента и сохранность ячеек (`3014a47`).
 - [96. Сохранять внутреннюю ссылку без решётки при копировании](issues/96-internal-link-origin.md) — ready-for-agent.
 - [97. Сохранять нетронутые группы Formula над повторяемым блоком](issues/97-template-formula-groups.md) — ready-for-agent.
 - [98. Сохранить границы источника и вывода Pivot при сдвиге строк](issues/98-pivot-structural-ranges.md) — ready-for-agent.
