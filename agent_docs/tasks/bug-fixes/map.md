@@ -117,6 +117,7 @@
 - [80. Проверять имена новых таблиц и переименования до изменения Workbook](issues/80-table-name-validation.md) — ready-for-agent.
 - [81. Сохранять завершающую фигурную скобку в выражении Formula](issues/81-formula-trailing-brace.md) — ready-for-agent.
 - [82. Разрешать выходной лист Pivot по фактической связи](issues/82-pivot-output-relationships.md) — ready-for-agent.
+- [83. Учитывать числовые ссылки XML в пространстве имён атрибута связи](issues/83-relationship-attribute-namespace.md) — ready-for-agent.
 
 ## Решены
 

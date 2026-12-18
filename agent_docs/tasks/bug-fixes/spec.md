@@ -101,6 +101,7 @@ A1-адреса, функции и структурированные ссылк
 длины выражения и имени Table ([79](issues/79-formula-length-before-mutation.md), [80](issues/80-table-name-validation.md)).
 Сохранение фигурной скобки в конце Formula проверяется в [81](issues/81-formula-trailing-brace.md).
 Проверка листа Pivot по связи с определением таблицы описана в [82](issues/82-pivot-output-relationships.md).
+Распознавание атрибутов r:id с разным написанием URI проверяется в [83](issues/83-relationship-attribute-namespace.md).
 Исследование [57](issues/57-range-style-materialization.md) разделяет
 промежуточное состояние Style и размер итогового XLSX. Поведение при
 выходе за границы классического ZIP требует [решения владельца](issues/57-range-style-materialization.md#q4-поведение-при-выходе-xlsx-за-границы-классического-zip).
