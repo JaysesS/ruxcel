@@ -34,3 +34,14 @@ Blocked by: 37, 56
 - После `bash target/ruxcel-rebuild.sh` все 6 исходных вариантов прошли. В расширенной выборке `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'merge or formula_group or shared_formula or spill or array_formula or range_clear'` прошли 124 теста, включая 18 новых.
 - `cargo test --manifest-path src/domain/Cargo.toml --locked --offline operations::tests` — 12 тестов прошли.
 - Прошли `cargo fmt -- --check` для основного и domain crates, `cargo clippy --locked --offline --all-targets -- -D warnings`, `ruff-check` через pre-commit для установленного набора тестов и `mypy scripts/*.py` для трёх файлов.
+
+### После ревью `c9c8ee6`
+
+На базе `eeeef49` воспроизведены и исправлены четыре случая. Пять новых вариантов E2E сначала упали, затем прошли после пересборки.
+
+- У одиночной и диапазонной гиперссылки над B2 терялась shared Formula. После удаления B1 книга открывалась с ошибкой. Reader теперь хранит выражение отдельно от ссылки. В XML остаются `C2+1`, кеш `22` и связь с URL, а публичное чтение возвращает Link. Проверены повторное открытие и явная перезапись B2.
+- Для array без `ref` в ошибке указаны операция, диапазон merge и адрес ошибочной ячейки.
+- Даты ISO из XML без значения в Workbook IR сохранялись после удаления anchor spill. Теперь очищаются и эти результаты, включая ячейки с прямым стилем. Стиль и соседняя дата вне группы сохраняются.
+- При сдвиге ссылки `C9` на `C10` длина выражения B2 увеличивалась с 8 192 до 8 193 символов. Проверка длины оставшихся самостоятельных выражений выполняется до изменения листа. Удаляемые участники и незатронутые группы не мешают merge.
+
+После `bash target/ruxcel-rebuild.sh` прошли 217 тестов командой `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'merge or formula_group or shared_formula or spill or array_formula or range_clear or hyperlink or formula_length or link_with_prefixed'`. Также прошли 12 тестов `operations::tests`, 3 теста адаптера OOXML для гиперссылок, shared и кешей, форматирование Rust, Clippy, Ruff и проверка типов трёх скриптов.

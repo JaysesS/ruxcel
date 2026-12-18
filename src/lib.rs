@@ -3443,7 +3443,9 @@ impl Worksheet {
             last_row,
             last_column,
         };
-        state.ensure_formula_groups()?;
+        state
+            .hydrate_formula_groups()
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         materialize_intersecting_values(
             state,
             self.index,
@@ -4947,7 +4949,22 @@ fn record_formula_group_change(
                 .insert(position, CellValue::Formula(formula));
         }
     }
-    for position in change.cleared_spills {
+    let mut cleared_spills = change.cleared_spills;
+    // Some source results (e.g. ISO dates) have no value in the Workbook IR.
+    if !change.spill_ranges.is_empty() {
+        state.ooxml.unmapped_cells.retain(|&position, _| {
+            if change
+                .spill_ranges
+                .iter()
+                .any(|area| area.contains(position))
+            {
+                cleared_spills.push(position);
+                return false;
+            }
+            true
+        });
+    }
+    for position in cleared_spills {
         // Only the anchor is cleared. Its results lose their values, not their styles.
         if state.ooxml.source_style_ids.contains_key(&position) {
             state.ooxml.patches.insert(position, CellValue::Blank);

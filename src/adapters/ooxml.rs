@@ -179,15 +179,17 @@ impl OoxmlMetadata {
         Some(|expression| writer_formula(expression).to_string_value().chars().count())
     }
 
+    pub(crate) fn grouped_link_at(&self, position: Position) -> Option<&GroupedLink> {
+        self.grouped_links
+            .values()
+            .find(|link| link.areas.iter().any(|area| area.contains(position)))
+    }
+
     pub fn cell_value(&self, state: &WorkbookState, position: Position) -> Option<CellValue> {
         let value = state.values.get(&position);
-        // Only the original anchor is materialized. Other cells keep their own text.
+        // A hyperlink can cover a cell with its own text or formula.
         if !matches!(value, Some(CellValue::Link(_))) {
-            if let Some(link) = self
-                .grouped_links
-                .values()
-                .find(|link| link.areas.iter().any(|area| area.contains(position)))
-            {
+            if let Some(link) = self.grouped_link_at(position) {
                 return Some(link_cell(link.url.clone(), value));
             }
         }
@@ -4765,7 +4767,13 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             worksheet,
         )? {
             let position = (worksheet, bounds.first_row, bounds.first_column);
-            if bounds.first_row != bounds.last_row || bounds.first_column != bounds.last_column {
+            // Keep the expression available for shared formula expansion, even for
+            // a single-cell hyperlink. Cell reads still expose the link.
+            let formula = matches!(values.get(&position), Some(CellValue::Formula(_)));
+            if formula
+                || bounds.first_row != bounds.last_row
+                || bounds.first_column != bounds.last_column
+            {
                 grouped_links.insert(
                     position,
                     GroupedLink {
@@ -4774,7 +4782,9 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
                     },
                 );
             }
-            values.insert(position, link_cell(url, values.get(&position)));
+            if !formula {
+                values.insert(position, link_cell(url, values.get(&position)));
+            }
         }
         let (columns, rows, panes) =
             parse_layout_rows(&layout_xml(bytes, &parts[worksheet])?, |row| {

@@ -383,6 +383,13 @@ pub fn patch_xlsx(
                         };
                         patch_hyperlink(&mut xml, &cell_reference(row, column), &link)?;
                     }
+                    // Materializing a shared formula preserves its source link.
+                    // Explicit writes already removed the cell from the link areas.
+                    CellValue::Formula(_)
+                        if state
+                            .ooxml
+                            .grouped_link_at((worksheet, row, column))
+                            .is_some() => {}
                     _ => remove_hyperlink(&mut xml, &cell_reference(row, column))?,
                 }
             }

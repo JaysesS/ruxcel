@@ -102,6 +102,7 @@ impl BlockBounds {
 pub struct FormulaGroupChange {
     pub materialized_shared: Vec<Position>,
     pub cleared_spills: Vec<Position>,
+    pub spill_ranges: Vec<BlockBounds>,
 }
 
 #[derive(Clone)]
@@ -476,6 +477,7 @@ pub fn merge(
     let (_, interior) = bounds
         .split_intersection(anchor)
         .expect("anchor is in merge");
+    let clears = |position| bounds.contains(position) && !anchor.contains(position);
     let mut groups = Vec::new();
     for group in state
         .formula_groups
@@ -495,8 +497,7 @@ pub fn merge(
         }
         // Validate the entire affected part of the group, even when it spans both areas.
         // Keeping an array's anchor prevents a full clear even if all its cells overlap.
-        let clears_anchor = bounds.contains((group.sheet, group.anchor.0, group.anchor.1))
-            && group.anchor != (merge.first_row, merge.first_column);
+        let clears_anchor = clears((group.sheet, group.anchor.0, group.anchor.1));
         validate_formula_group_change(
             std::slice::from_ref(group),
             merge.sheet,
@@ -506,14 +507,28 @@ pub fn merge(
             merge.last_column.min(group.last_column),
             clears_anchor,
         )?;
+        if let FormulaGroupKind::Shared(members) = &group.kind {
+            for &(row, column) in members {
+                let position = (group.sheet, row, column);
+                if clears(position) {
+                    continue;
+                }
+                if let Some(CellValue::Formula(expression)) = state.values.get(&position) {
+                    // Shared groups only come from opened workbooks, patched verbatim.
+                    validate_length_at(
+                        expression,
+                        &state.worksheets[group.sheet],
+                        row,
+                        column,
+                        None,
+                    )?;
+                }
+            }
+        }
         groups.push(group.clone());
     }
     let change = apply_validated_groups(state, &groups);
-    clear_cells(
-        state,
-        |position| bounds.contains(position) && !anchor.contains(position),
-        removed,
-    );
+    clear_cells(state, clears, removed);
     state.merges.push(merge);
     Ok((interior, change))
 }
@@ -1038,6 +1053,7 @@ fn apply_validated_groups(
                     last_column: group.last_column,
                 };
                 let anchor = (sheet, group.anchor.0, group.anchor.1);
+                change.spill_ranges.push(spill);
                 clear_values(
                     state,
                     |position| position != anchor && spill.contains(position),

@@ -19037,6 +19037,142 @@ def test_merge_materializes_surviving_shared_formula(
         assert reopened.cell(removed).type is ruxcel.CellType.EMPTY
 
 
+@pytest.mark.parametrize("reference", ["B2", "B2:C2"])
+def test_merge_keeps_shared_formula_under_hyperlink(reference: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A1", number=1)
+    report.write("B1", formula=ruxcel.Formula("=C1+1", 11))
+    url = "https://example.com/report"
+    report.write("B2", link=url)
+    shared = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: (
+            xml.replace("<f>C1+1</f>", '<f t="shared" ref="B1:B2" si="0">C1+1</f>')
+            .replace(' t="s"><v>0</v>', '><f t="shared" si="0"/><v>22</v>')
+            .replace('<hyperlink ref="B2"', f'<hyperlink ref="{reference}"')
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(shared)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.merge("A1:B1")
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert _link_xml(data) == {reference: (url, None)}
+    xml = ElementTree.fromstring(_checked_sheet_xml(data))
+    assert xml.find(".//{*}f[@t='shared']") is None
+    _assert_formula_xml(xml, "B2", "C2+1", "n", "22")
+    for current in sheet, restored:
+        assert current.cell("B2").link.url == url
+
+    # Act
+    sheet.write("B2", formula=ruxcel.Formula("=42", 42))
+    changed = workbook.to_bytes()
+
+    # Assert
+    assert _link_xml(changed) == ({} if reference == "B2" else {"C2": (url, None)})
+    _assert_report_formula(changed, "B2", "42", "42")
+
+
+def test_merge_reports_array_without_range() -> None:
+    # Arrange
+    workbook = _report_with_array(None)
+    sheet = workbook.worksheet("Report")
+    before = _checked_sheet_xml(workbook.to_bytes())
+
+    # Act
+    with pytest.raises(ValueError) as error:
+        sheet.range("A2:B2").merge()
+
+    # Assert
+    assert str(error.value) == (
+        "merge: Report!A2:B2: Report!B2: formula group: array formula has no range"
+    )
+    assert sheet.cell("A2").number == 7
+    assert _checked_sheet_xml(workbook.to_bytes()) == before
+
+
+def test_merge_clears_iso_date_spill_results_and_keeps_style() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("B1", formula="=SEQUENCE(3)")
+    report.write("B3", number=3, style=ruxcel.Style(number_format="yyyy-mm-dd"))
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: (
+            xml.replace('ref="B1"', 'ref="B1:B3"')
+            .replace(
+                '<row r="3"',
+                '<row r="2"><c r="B2" t="d"><v>2026-12-16</v></c></row><row r="3"',
+            )
+            .replace('<c r="B3"', '<c r="B3" t="d"')
+            .replace("<v>3</v></c>", '<v>2026-12-17</v></c><c r="C3" t="d"><v>2026-12-18</v></c>')
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.merge("A1:B1")
+    workbook.commit()
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+    assert xml.find(".//{*}c[@r='B2']") is None
+    assert xml.find(".//{*}c[@r='B3']/{*}v") is None
+    assert xml.findtext(".//{*}c[@r='C3']/{*}v") == "2026-12-18"
+    for current in sheet, restored:
+        assert current.cell("B3").type is ruxcel.CellType.EMPTY
+        assert current.cell("B3").style.number_format == "yyyy-mm-dd"
+
+
+def test_merge_validates_only_surviving_shared_formula_lengths() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    expression = "1+" * 4095 + "C9"
+    report.write("B1", formula=ruxcel.Formula("=" + expression, 11))
+    report.write("B2", formula=ruxcel.Formula("=0", 22))
+    shared = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace("<f>", '<f t="shared" ref="B1:B2" si="0">', 1).replace(
+            "<f>0</f>", '<f t="shared" si="0"/>'
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(shared)
+    sheet = workbook.worksheet("Report")
+    sheet.merge("D1:E1")
+    before = _checked_sheet_xml(workbook.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="merge: Report!A1:B1: Report!B2: formula.*8192"):
+        sheet.merge("A1:B1")
+
+    # Assert
+    assert sheet.cell("B1").formula.cached_value == 11
+    assert sheet.cell("B2").formula.cached_value == 22
+    assert _checked_sheet_xml(workbook.to_bytes()) == before
+    assert ElementTree.fromstring(before).find(".//{*}f[@t='shared'][@ref='B1:B2']") is not None
+
+    # Act
+    sheet.merge("A2:B2")
+    saved = workbook.to_bytes()
+
+    # Assert
+    _assert_report_formula(saved, "B1", expression, "11")
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.cell("B1").formula.expression == "=" + expression
+    assert restored.cell("B2").type is ruxcel.CellType.EMPTY
+
+
 def _report_with_merge_formula_groups(kind: str) -> ruxcel.Workbook:
     source = ruxcel.Workbook.new()
     report = source.add_worksheet("Report")
