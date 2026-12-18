@@ -3113,7 +3113,8 @@ impl Worksheet {
                 "set_column_width: width must be positive ({sheet})"
             )));
         }
-        state.column_widths.insert((self.index, column), width);
+        let previous = state.column_widths.insert((self.index, column), width);
+        state.ooxml.recalculate_on_open |= previous != Some(width);
         Ok(())
     }
 
@@ -3127,7 +3128,8 @@ impl Worksheet {
                 "set_row_height: invalid height ({sheet}!{row})"
             )));
         }
-        state.row_heights.insert((self.index, row - 1), height);
+        let previous = state.row_heights.insert((self.index, row - 1), height);
+        state.ooxml.recalculate_on_open |= previous != Some(height);
         Ok(())
     }
 
@@ -3332,6 +3334,7 @@ impl Worksheet {
         );
         let removed = domain::operations::merge(&mut state.state, merge)
             .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        state.ooxml.recalculate_on_open = true;
         state.ooxml.clears.extend(removed);
         // XML-only cells and hyperlink ranges need not have an entry in the domain.
         let bounds = BlockBounds {
@@ -3377,6 +3380,7 @@ impl Worksheet {
             last_column,
         )
         .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        state.ooxml.recalculate_on_open = true;
         Ok(())
     }
 
@@ -5417,6 +5421,7 @@ impl Cell {
             },
             "Cell.clear",
         )?;
+        let original_merges = state.merges.len();
         state.merges.retain(|merge| {
             merge.sheet != sheet
                 || row < merge.first_row
@@ -5424,6 +5429,7 @@ impl Cell {
                 || column < merge.first_column
                 || column > merge.last_column
         });
+        state.ooxml.recalculate_on_open |= state.merges.len() != original_merges;
         Ok(())
     }
 

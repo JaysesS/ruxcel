@@ -1223,6 +1223,227 @@ def _assert_formula_xml(
     assert cell.findtext("{*}v") == value
 
 
+def _formula_report(value: str | int = "{{ root.n }}") -> bytes:
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_row("A1", [value, ruxcel.Formula("=A1+1", 42)])
+    return workbook.to_bytes()
+
+
+def _with_calculation_properties(data: bytes, properties: str) -> bytes:
+    def replace(xml: str) -> str:
+        start = xml.index("<calcPr ")
+        end = xml.index("/>", start) + 2
+        return xml[:start] + properties + xml[end:]
+
+    return _replace_zip_part(data, "xl/workbook.xml", replace)
+
+
+def _assert_recalculation(archive: ZipFile) -> tuple[ElementTree.Element, ElementTree.Element]:
+    root = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+    (settings,) = root.findall("{*}calcPr")
+    assert settings.tag == "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}calcPr"
+    assert settings.get("fullCalcOnLoad") == "1"
+    return root, settings
+
+
+def _assert_formula_report(data: bytes) -> tuple[ElementTree.Element, ElementTree.Element]:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        root, settings = _assert_recalculation(archive)
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        _assert_formula_xml(sheet, "B1", "A1+1", "n", "42")
+    report = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    assert report.cell("A1").number == 10
+    assert report.cell("B1").formula.expression == "=A1+1"
+    assert report.cell("B1").formula.cached_value == 42
+    return root, settings
+
+
+def test_new_workbook_requests_recalculation() -> None:
+    # Act
+    data = _formula_report(10)
+
+    # Assert
+    _assert_formula_report(data)
+
+
+@pytest.mark.parametrize(
+    "properties",
+    ["", '<calcPr calcId="777" fullCalcOnLoad="0" forceFullCalc="0"/>'],
+    ids=["absent", "disabled"],
+)
+def test_no_op_preserves_recalculation_settings(properties: str) -> None:
+    # Arrange
+    data = _with_calculation_properties(_formula_report(10), properties)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    formula = workbook.worksheet("Report").cell("B1").formula
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert formula.cached_value == 42
+    with ZipFile(BytesIO(data)) as original, ZipFile(BytesIO(saved)) as archive:
+        assert sorted(archive.namelist()) == sorted(original.namelist())
+        for name in original.namelist():
+            assert archive.read(name) == original.read(name)
+
+
+@pytest.mark.parametrize("flag", ["", ' fullCalcOnLoad="0"'], ids=["default", "disabled"])
+def test_value_edit_requests_recalculation(flag: str) -> None:
+    # Arrange
+    data = _with_calculation_properties(
+        _formula_report(),
+        f'<calcPr calcId="777" calcMode="manual"{flag} forceFullCalc="0"/>',
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    workbook.worksheet("Report").write("A1", number=10)
+    saved = workbook.to_bytes()
+    workbook.commit()
+    repeated = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for output in (saved, repeated, reopened):
+        _, settings = _assert_formula_report(output)
+        assert settings.attrib == {
+            "calcId": "777",
+            "calcMode": "manual",
+            "fullCalcOnLoad": "1",
+            "forceFullCalc": "0",
+        }
+
+
+def test_formula_edit_requests_recalculation_before_pivot_caches() -> None:
+    # Arrange
+    data = _with_calculation_properties(
+        _sales_pivot_package(),
+        '<definedNames><definedName name="Amount">Report!$A$2</definedName></definedNames>',
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    workbook.worksheet("Report").write("B2", formula=ruxcel.Formula("=A2+2", 53))
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    for output in (saved, reopened):
+        _assert_sales_pivot(output, "Sales")
+        with ZipFile(BytesIO(data)) as original, ZipFile(BytesIO(output)) as archive:
+            root, _ = _assert_recalculation(archive)
+            namespace = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+            assert [item.tag for item in root[-3:]] == [
+                f"{namespace}definedNames",
+                f"{namespace}calcPr",
+                f"{namespace}pivotCaches",
+            ]
+            assert root.findtext("{*}definedNames/{*}definedName") == "Report!$A$2"
+            for name in (
+                "xl/_rels/workbook.xml.rels",
+                "xl/pivotCache/pivotCacheRecords1.xml",
+                "xl/pivotTables/pivotTable1.xml",
+            ):
+                assert archive.read(name) == original.read(name)
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            _assert_formula_xml(sheet, "B2", "A2+2", "n", "53")
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda sheet: sheet.insert_rows(3), id="insert-rows"),
+        pytest.param(lambda sheet: sheet.set_column_width("A", 18), id="width"),
+        pytest.param(lambda sheet: sheet.set_row_height(2, 26), id="height"),
+        pytest.param(lambda sheet: sheet.freeze_panes(1, 0), id="freeze"),
+        pytest.param(lambda sheet: sheet.merge("C1:D1"), id="merge"),
+        pytest.param(lambda sheet: sheet.unmerge("C2:D2"), id="unmerge"),
+        pytest.param(lambda sheet: sheet.cell("D2").clear(), id="clear-merged-blank"),
+        pytest.param(lambda sheet: sheet.range("F2:G2").clear(), id="clear-range-link"),
+        pytest.param(lambda sheet: sheet.cell("A2").clear(), id="clear-cell"),
+        pytest.param(lambda sheet: sheet.clear(), id="clear-sheet"),
+        pytest.param(
+            lambda sheet: sheet.cell("A2").set_style(ruxcel.Style(number_format="0.000")),
+            id="style",
+        ),
+        pytest.param(
+            lambda sheet: sheet.add_table("B1:B2", ruxcel.TableSpec(header_first_row=True)),
+            id="add-table",
+        ),
+        pytest.param(lambda sheet: _rename_table(sheet.table("Sales"), "Costs"), id="rename-table"),
+        pytest.param(lambda sheet: sheet.table("Sales").delete(), id="delete-table"),
+    ],
+)
+def test_worksheet_edit_requests_recalculation(
+    edit: Callable[[ruxcel.Worksheet], ruxcel.ExcelTable | None],
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    sheet.write_matrix("A1", [["Sales", "Units"], [5, 2], [7, 3]])
+    sheet.add_table("A1:A2", ruxcel.TableSpec(header_first_row=True, name="Sales"))
+    sheet.merge("C2:D2")
+    sheet.write("E2", link="https://example.com")
+    source.add_worksheet("Report").write("A1", formula=ruxcel.Formula("=Data!A2", 5))
+    data = _with_calculation_properties(source.to_bytes(), "")
+    data = _replace_sheet_xml(data, lambda xml: xml.replace('ref="E2" r:id', 'ref="E2:H2" r:id'))
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    edit(workbook.worksheet("Data"))
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        _assert_recalculation(archive)
+        report = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        _assert_formula_xml(report, "A1", "Data!A2", "n", "5")
+    formula = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report").cell("A1").formula
+    assert formula.expression == "=Data!A2"
+    assert formula.cached_value == 5
+
+
+@pytest.mark.parametrize("value", ["{{ root.n }}", 10], ids=["placeholder", "static"])
+@pytest.mark.parametrize(
+    "properties",
+    ["", '<calcPr fullCalcOnLoad="false" forceFullCalc="1"></calcPr>'],
+    ids=["absent", "disabled"],
+)
+def test_render_requests_recalculation(value: str | int, properties: str) -> None:
+    # Arrange
+    data = _with_calculation_properties(
+        _formula_report(value),
+        properties + '<extLst><ext uri="custom"><calcPr fullCalcOnLoad="0"/></ext></extLst>',
+    )
+
+    def prefixed(xml: str) -> str:
+        return ElementTree.tostring(
+            ElementTree.fromstring(xml), encoding="unicode", short_empty_elements=False
+        )
+
+    data = _replace_zip_part(data, "xl/workbook.xml", prefixed)
+    template = ruxcel.Workbook.open_template_bytes(data)
+
+    # Act
+    workbook = template.render({"n": 10})
+    saved = workbook.to_bytes()
+    repeated = workbook.to_bytes()
+
+    # Assert
+    for output in (saved, repeated):
+        root, settings = _assert_formula_report(output)
+        assert settings.get("forceFullCalc") == ("1" if properties else None)
+        assert root[-2].tag == settings.tag
+        (extension,) = root.findall("{*}extLst/{*}ext/{*}calcPr")
+        assert extension.attrib == {"fullCalcOnLoad": "0"}
+
+
 @_formula_cache_cases
 def test_write_preserves_formula_cache(
     cache: str | float | bool | ruxcel.ExcelError | None, kind: str, value: str | None

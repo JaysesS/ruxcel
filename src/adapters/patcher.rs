@@ -172,6 +172,18 @@ pub fn patch_xlsx(
     }
     let cleared_pivot_cache_ids = pivot_cache_ids(origin, &cleared_pivot_cache_parts)?;
     let table_parts = new_table_parts(origin, &state, &sheet_parts, &link_relationships)?;
+    // Workbook.commit() drains pending writes, but their patches survive every save.
+    let recalculate = metadata.recalculate_on_open
+        || !metadata.patches.is_empty()
+        || !metadata.clears.is_empty()
+        || !metadata.clear_sheets.is_empty()
+        || !metadata.row_insertions.is_empty()
+        || !metadata.changed_panes.is_empty()
+        || !workbook.styles.is_empty()
+        || !added.is_empty()
+        || !table_parts.is_empty()
+        || !deleted_parts.is_empty()
+        || metadata.tables.values().any(|table| table.dirty);
     let mut new_relationships = BTreeMap::new();
     // The final sheet determines which source hyperlink IDs are still in use.
     let mut order = (0..archive.len()).collect::<Vec<_>>();
@@ -486,9 +498,7 @@ pub fn patch_xlsx(
                 )?;
             }
             contents = xml.into_bytes();
-        } else if name == "xl/workbook.xml"
-            && (!cleared_pivot_cache_ids.is_empty() || !added.is_empty())
-        {
+        } else if name == "xl/workbook.xml" && recalculate {
             let mut xml = xml_for_patch(contents)?;
             if !cleared_pivot_cache_ids.is_empty() {
                 remove_pivot_cache_entries(&mut xml, &cleared_pivot_cache_ids)?;
@@ -496,6 +506,7 @@ pub fn patch_xlsx(
             if !added.is_empty() {
                 add_workbook_sheets(&mut xml, &added, relationship_ns)?;
             }
+            request_recalculation(&mut xml)?;
             contents = xml.into_bytes();
         } else if let Some(pivot) = metadata
             .pivots
@@ -691,6 +702,31 @@ fn check_part_reference(parts: &[NewPart<'_>], source: &str, part: &str) -> Resu
             error.push_str(&format!(" for worksheet {name}"));
         }
         return Err(error);
+    }
+    Ok(())
+}
+
+fn request_recalculation(xml: &mut String) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    let (prefix, start, event) = spreadsheet_section(&mut reader, "workbook", b"calcPr", |name| {
+        matches!(
+            name,
+            b"oleSize"
+                | b"customWorkbookViews"
+                | b"pivotCaches"
+                | b"smartTagPr"
+                | b"smartTagTypes"
+                | b"webPublishing"
+                | b"fileRecoveryPr"
+                | b"webPublishObjects"
+                | b"extLst"
+        )
+    })?;
+    if let Event::Start(tag) | Event::Empty(tag) = event {
+        let updated = tag_with_attributes(&tag, &[("fullCalcOnLoad", "1")])?;
+        xml.replace_range(start + 1..start + 1 + tag.len(), &updated);
+    } else {
+        xml.insert_str(start, &format!(r#"<{prefix}calcPr fullCalcOnLoad="1"/>"#));
     }
     Ok(())
 }

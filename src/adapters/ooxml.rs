@@ -156,6 +156,9 @@ pub struct OoxmlMetadata {
     pub clears: HashSet<(usize, usize, usize)>,
     pub clear_sheets: HashSet<usize>,
     pub changed_panes: HashSet<usize>,
+    // A render or an in-place change to the original layout or link areas
+    // may leave no cell or part patches to signal a change on save.
+    pub recalculate_on_open: bool,
     pub tables: HashMap<(usize, String), TableMetadata>,
     pub deleted_tables: Vec<DeletedTable>,
     pub template_clears: HashSet<(usize, usize, usize)>,
@@ -185,6 +188,7 @@ impl OoxmlMetadata {
             let mut pieces = Vec::new();
             areas.retain(|area| {
                 if let Some((_, outside)) = area.split_intersection(range) {
+                    self.recalculate_on_open = true;
                     pieces.extend(outside);
                     return false;
                 }
@@ -741,15 +745,26 @@ fn spreadsheet_namespace(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>) -> Opti
         .find(|ns| *ns == uri.as_ref())
 }
 
-// Skip sheetData and extensions as entire subtrees. Their text can contain
-// markup that must never be treated as a direct worksheet child.
 pub(crate) fn worksheet_section<'a>(
     reader: &mut NsReader<&'a [u8]>,
     section: &[u8],
     follows: impl Fn(&[u8]) -> bool,
 ) -> Result<(String, usize, Event<'a>), String> {
-    let (_, Event::Start(root)) = next_spreadsheet_tag(reader, |name| name == b"worksheet")? else {
-        return Err("invalid worksheet".to_owned());
+    spreadsheet_section(reader, "worksheet", section, follows)
+}
+
+// Skip sheetData and extensions as entire subtrees. Their contents must
+// never be treated as direct children of the worksheet or workbook.
+pub(crate) fn spreadsheet_section<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+    root_name: &str,
+    section: &[u8],
+    follows: impl Fn(&[u8]) -> bool,
+) -> Result<(String, usize, Event<'a>), String> {
+    let (_, Event::Start(root)) =
+        next_spreadsheet_tag(reader, |name| name == root_name.as_bytes())?
+    else {
+        return Err(format!("invalid {root_name}"));
     };
     let namespace = spreadsheet_namespace(reader, &root);
     let prefix = root
@@ -775,7 +790,7 @@ pub(crate) fn worksheet_section<'a>(
                 }
             }
             Event::End(_) => return Ok((prefix, insertion.unwrap_or(start), event)),
-            _ => return Err("incomplete worksheet".to_owned()),
+            _ => return Err(format!("incomplete {root_name}")),
         }
     }
 }
@@ -5115,6 +5130,8 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
     }
 
     fn finish_template(&mut self, state: &WorkbookState, sheets: &HashSet<usize>) {
+        // Even a template without placeholders produces a new workbook.
+        self.recalculate_on_open = true;
         self.patches.extend(
             state
                 .values

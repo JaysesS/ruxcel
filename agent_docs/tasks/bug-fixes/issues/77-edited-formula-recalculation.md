@@ -1,7 +1,7 @@
 # 77. Запрашивать пересчёт формул после edit и render
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -14,11 +14,41 @@ Blocked by: none
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить новый writer и patch для изменения значения, формулы, структурной правки и Template.render. Проверить отсутствующий и выключенный calcPr, повторное сохранение и открытие, независимый разбор XML.
-- [ ] Не дублировать calcPr и не портить порядок элементов, пространства имён, прочие настройки расчёта, cache, Pivot и соседние части. Проверить сохранность неизменённого исходника при no-op. Фактический пересчёт оставить для desktop Excel.
+- [x] Проверить новый writer и patch для изменения значения, формулы, структурной правки и Template.render. Проверить отсутствующий и выключенный calcPr, повторное сохранение и открытие, независимый разбор XML.
+- [x] Не дублировать calcPr и не портить порядок элементов, пространства имён, прочие настройки расчёта, cache, Pivot и соседние части. Проверить сохранность неизменённого исходника при no-op. Фактический пересчёт оставить для desktop Excel.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+На `adda0a7` тест изменения числа воспроизвёл `fullCalcOnLoad="0"` после save.
+Новый writer уже задавал `fullCalcOnLoad="1"`. Патчер правил `xl/workbook.xml`
+только при добавлении листа или удалении Pivot cache и не обновлял `calcPr`.
+
+После правок патчер выставляет только `fullCalcOnLoad="1"` в прямом дочернем
+`calcPr` либо вставляет его в пространстве имён Workbook с учётом порядка OOXML.
+Сохраняются `calcMode`, `calcId`, `forceFullCalc`, выражение и исходный cache.
+Для определения правок используются данные патчера, сохраняемые после `commit()`,
+и явный признак для изменений размеров, merge и областей Link. По
+[контракту](../../excel-engine/spec.md#implementation-decisions) каждый результат
+`Template.render` считается сгенерированной Workbook, включая шаблон без подстановок.
+При обычном открытии и сохранении без правок проверено равенство содержимого всех
+ZIP parts на примерах с отсутствующим и выключенным `calcPr`.
+
+После пересборки установленного wheel (`bash target/ruxcel-rebuild.sh`) прошли
+24 случая `-k recalculation`, включая независимую проверку XML, Pivot,
+relationships и повторное сохранение. Вместе со смежными случаями прошли 98
+тестов следующей выборки.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'recalculation or write_preserves_formula_cache or open_edit_insert_rows_preserves_dependent_formula or open_edit_add_worksheet or pivot or no_op or worksheet_merges or clear_keeps_both_parts_of_range_hyperlink'
+```
+
+Прошли `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline --lib`
+(21 тест), `cargo fmt --check` и `cargo clippy --locked --offline --all-targets -- -D warnings`
+для корневого crate и adapters, `pre-commit run ruff-check --files tests/e2e/installed/workbook.py`.
+Фактический пересчёт при открытии в desktop Excel не проверялся.
