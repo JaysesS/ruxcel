@@ -1,7 +1,7 @@
 # 84. Учитывать часовой пояс Workbook для timestamp из DataFrame
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: none
 
 ## What to build
@@ -21,12 +21,49 @@ Blocked by: none
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить UTC и другой пояс книги, переход через полночь и сезонный сдвиг, timestamp с поясом и без него, сохранность пропусков и существующую точность на поддержанных единицах. Сопоставить scalar и matrix с PyArrow, pandas и Polars в пределах поддерживаемых входов.
-- [ ] Проверить видимые типы и значения сразу, после commit, в XLSX и при обычном и потоковом чтении. Сверить ZIP/XML, шаблон или открытую книгу для действующих defaults и отсутствие частичной записи при выходе за поддержанный диапазон. Не менять публичные сигнатуры, независимость IR и поведение типа date.
-- [ ] При выходе за диапазон представимого datetime до или после сдвига возвращать `ValueError` с именем операции и доступным контекстом, до записи заголовков или части блока. Сверить scalar, matrix и DataFrame на одном граничном значении. Неверный тип аргумента должен по-прежнему давать `TypeError`.
+- [x] Проверить UTC и другой пояс книги, переход через полночь и сезонный сдвиг, timestamp с поясом и без него, сохранность пропусков и существующую точность на поддержанных единицах. Сопоставить scalar и matrix с PyArrow, pandas и Polars в пределах поддерживаемых входов.
+- [x] Проверить видимые типы и значения сразу, после commit, в XLSX и при обычном и потоковом чтении. Сверить ZIP/XML, шаблон или открытую книгу для действующих defaults и отсутствие частичной записи при выходе за поддержанный диапазон. Не менять публичные сигнатуры, независимость IR и поведение типа date.
+- [x] При выходе за диапазон представимого datetime до или после сдвига возвращать `ValueError` с именем операции и доступным контекстом, до записи заголовков или части блока. Сверить scalar, matrix и DataFrame на одном граничном значении. Неверный тип аргумента должен по-прежнему давать `TypeError`.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+На установленной сборке `15f43f1` расходились 6 из 9 примеров времени.
+Адаптер разбирал timestamp в UTC и пропускал перевод в пояс Workbook.
+У matrix ошибка сдвига терялась при попытке прочитать значение как число.
+
+В `src/lib.rs` адаптер получает один `ZoneInfo` на таблицу для пояса,
+отличного от UTC. При разборе Arrow в Rust для каждого непустого timestamp
+в этом случае вызывается `ZoneInfo.fromutc` с теми же правилами часового
+пояса, что у обычного ввода. Данные по-прежнему поступают через Arrow C
+Data Interface и записываются одним блоком без отдельных вызовов
+`Worksheet.write`. Сохранены обработка date, пропуски и точность до
+микросекунд, включая округление отрицательных наносекунд вниз.
+
+Годы вне 1–9999, переполнение единиц и выход за диапазон при сдвиге
+отклоняются до изменения Workbook. `ValueError` содержит операцию, лист
+и адрес. Проверены обе границы для scalar, matrix и DataFrame, неверный
+тип, выход за диапазон у pandas.Timestamp и ошибка во втором пакете Arrow.
+Форматы batch остаются в [86](86-batch-date-formats.md).
+
+После `bash target/ruxcel-rebuild.sh` на CPython 3.14 совпали 9 из 9
+сценариев `bash target/ruxcel-b84.sh`. Все 10 проверок
+`bash target/ruxcel-b84edge.sh` дали ожидаемый отказ с сохранением данных.
+В installed e2e проверены PyArrow Table и RecordBatch, pandas, Polars,
+UTC, Москва и зимнее и летнее время Нью-Йорка, Template, единицы
+s/ms/us/ns, dictionary, commit, ZIP/XML, обычное и потоковое чтение.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'timestamp or datetime or dataframe or arrow or pandas or polars or batch_writes_common_scalar_values or numpy_matrix or nullable or missing_scalar'
+target/ruxcel-check/bin/python -m mypy --strict tests/e2e/installed/workbook.py
+target/ruxcel-check/bin/pre-commit run ruff-check --files tests/e2e/installed/workbook.py
+cargo fmt -- --check
+cargo clippy --locked --offline --all-targets -- -D warnings
+```
+
+Прошли 127 тестов, mypy, Ruff, форматирование Rust и Clippy.

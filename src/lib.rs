@@ -29,7 +29,9 @@ use pyo3::exceptions::{
     PyValueError,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyFloat, PyInt, PyString, PyType};
+use pyo3::types::{
+    PyAny, PyBool, PyBytes, PyDateTime, PyDict, PyFloat, PyInt, PyString, PyType, PyTzInfo,
+};
 use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
 use ruxcel_adapters::filesystem::FileSystemStorage;
@@ -883,9 +885,7 @@ impl WorkbookDefaults {
             ));
         }
         Python::attach(|py| {
-            PyModule::import(py, "zoneinfo")?
-                .getattr("ZoneInfo")?
-                .call1((&timezone,))?;
+            zone_info(py, &timezone)?;
             Ok(Self {
                 data: WorkbookDefaultsData {
                     timezone,
@@ -3748,6 +3748,7 @@ impl Worksheet {
             "datetime" => CellValue::DateTime(datetime_from_python_in_timezone(
                 &value,
                 &defaults.timezone,
+                &context,
             )?),
             "time" => CellValue::Number(time_from_python(&value)?),
             "formula" => {
@@ -3956,7 +3957,12 @@ impl Worksheet {
                 "write_dataframe: expected pyarrow.Table or RecordBatch, pandas.DataFrame, or polars.DataFrame",
             ));
         };
-        let mut rows = arrow_table_values(dataframe.extract::<PyTable>()?, &context)?;
+        let timezone = self.state.borrow().defaults.timezone.clone();
+        let zone = (timezone != "UTC")
+            .then(|| zone_info(values.py(), &timezone))
+            .transpose()?;
+        let mut rows =
+            arrow_table_values(dataframe.extract::<PyTable>()?, &context, zone.as_ref())?;
         let Some(spec) = table else {
             let formula_caches = empty_formula_caches(&rows);
             write_batch(
@@ -3981,7 +3987,11 @@ impl Worksheet {
     }
 }
 
-fn arrow_table_values(table: PyTable, context: &str) -> PyResult<Vec<Vec<CellValue>>> {
+fn arrow_table_values(
+    table: PyTable,
+    context: &str,
+    zone: Option<&Bound<'_, PyTzInfo>>,
+) -> PyResult<Vec<Vec<CellValue>>> {
     let (batches, schema) = table.into_inner();
     if schema.fields().is_empty() {
         return Err(PyValueError::new_err(format!(
@@ -4000,7 +4010,9 @@ fn arrow_table_values(table: PyTable, context: &str) -> PyResult<Vec<Vec<CellVal
                     .columns()
                     .iter()
                     .zip(schema.fields())
-                    .map(|(array, field)| arrow_cell_value(array, field.data_type(), row))
+                    .map(|(array, field)| {
+                        arrow_cell_value(array, field.data_type(), row, zone, context)
+                    })
                     .collect::<PyResult<Vec<_>>>()?,
             );
         }
@@ -4008,7 +4020,13 @@ fn arrow_table_values(table: PyTable, context: &str) -> PyResult<Vec<Vec<CellVal
     Ok(rows)
 }
 
-fn arrow_cell_value(array: &ArrayRef, data_type: &DataType, row: usize) -> PyResult<CellValue> {
+fn arrow_cell_value(
+    array: &ArrayRef,
+    data_type: &DataType,
+    row: usize,
+    zone: Option<&Bound<'_, PyTzInfo>>,
+    context: &str,
+) -> PyResult<CellValue> {
     if array.is_null(row) {
         return Ok(CellValue::Blank);
     }
@@ -4043,7 +4061,9 @@ fn arrow_cell_value(array: &ArrayRef, data_type: &DataType, row: usize) -> PyRes
                 .value(row)
                 .div_euclid(86_400_000),
         ),
-        DataType::Timestamp(unit, _) => datetime_from_arrow_timestamp(array, *unit, row),
+        DataType::Timestamp(unit, _) => {
+            datetime_from_arrow_timestamp(array, *unit, row, zone, context)
+        }
         DataType::Decimal128(_, scale) => arrow_decimal(
             &arrow_array::<Decimal128Array>(array)?
                 .value(row)
@@ -4059,7 +4079,7 @@ fn arrow_cell_value(array: &ArrayRef, data_type: &DataType, row: usize) -> PyRes
         DataType::Dictionary(_, value_type) => {
             let flattened = cast(array, value_type.as_ref())
                 .map_err(|error| PyValueError::new_err(error.to_string()))?;
-            arrow_cell_value(&flattened, value_type, row)
+            arrow_cell_value(&flattened, value_type, row, zone, context)
         }
         _ => Err(PyValueError::new_err(format!(
             "write_dataframe: unsupported Arrow type: {data_type}"
@@ -4116,6 +4136,8 @@ fn datetime_from_arrow_timestamp(
     array: &ArrayRef,
     unit: TimeUnit,
     row: usize,
+    zone: Option<&Bound<'_, PyTzInfo>>,
+    context: &str,
 ) -> PyResult<CellValue> {
     let micros = match unit {
         TimeUnit::Second => arrow_array::<TimestampSecondArray>(array)?
@@ -4131,17 +4153,38 @@ fn datetime_from_arrow_timestamp(
                 .div_euclid(1_000),
         ),
     }
-    .ok_or_else(|| PyValueError::new_err("write_dataframe: timestamp is out of range"))?;
+    .ok_or_else(|| datetime_out_of_range(context))?;
     let days = micros.div_euclid(86_400_000_000);
     let time = micros.rem_euclid(86_400_000_000);
     let (year, month, day) = civil_from_days(days_from_civil(1970, 1, 1) + days);
-    Ok(CellValue::DateTime(DateTimeValue {
+    checked_datetime_year(year, context)?;
+    let utc = DateTimeValue {
         date: DateValue { year, month, day },
         hour: (time / 3_600_000_000) as u8,
         minute: ((time / 60_000_000) % 60) as u8,
         second: ((time / 1_000_000) % 60) as u8,
         microsecond: (time % 1_000_000) as u32,
-    }))
+    };
+    let Some(zone) = zone else {
+        return Ok(CellValue::DateTime(utc));
+    };
+    // Arrow stores instants as UTC ticks. Naive timestamps also mean UTC in Ruxcel.
+    // ZoneInfo.fromutc expects UTC fields tagged with the destination zone.
+    let tagged = PyDateTime::new(
+        zone.py(),
+        year,
+        month,
+        day,
+        utc.hour,
+        utc.minute,
+        utc.second,
+        utc.microsecond,
+        Some(zone),
+    )?;
+    let local = zone
+        .call_method1("fromutc", (tagged,))
+        .map_err(|error| datetime_error(zone.py(), error, context))?;
+    datetime_parts(&local, context).map(CellValue::DateTime)
 }
 
 fn buffer_matrix(
@@ -4282,8 +4325,8 @@ fn cell_value_from_python(
     if let Ok(value) = error_from_python(value) {
         return Ok(CellValue::Error(value));
     }
-    if let Ok(value) = datetime_from_python_in_timezone(value, timezone) {
-        return Ok(CellValue::DateTime(value));
+    if value.is_instance_of::<PyDateTime>() {
+        return datetime_from_python_in_timezone(value, timezone, context).map(CellValue::DateTime);
     }
     if let Ok(value) = date_from_python(value) {
         return Ok(CellValue::Date(value));
@@ -5249,12 +5292,39 @@ fn link_from_python(value: &Bound<'_, PyAny>) -> PyResult<LinkData> {
 }
 
 fn datetime_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateTimeValue> {
-    datetime_from_python_in_timezone(value, "UTC")
+    datetime_from_python_in_timezone(value, "UTC", "Template")
+}
+
+fn zone_info<'py>(py: Python<'py>, timezone: &str) -> PyResult<Bound<'py, PyTzInfo>> {
+    Ok(PyModule::import(py, "zoneinfo")?
+        .getattr("ZoneInfo")?
+        .call1((timezone,))?
+        .cast_into::<PyTzInfo>()?)
+}
+
+fn datetime_out_of_range(context: &str) -> PyErr {
+    PyValueError::new_err(format!("{context}: datetime is out of range"))
+}
+
+fn checked_datetime_year(year: i32, context: &str) -> PyResult<i32> {
+    if !(1..=9999).contains(&year) {
+        return Err(datetime_out_of_range(context));
+    }
+    Ok(year)
+}
+
+fn datetime_error(py: Python<'_>, error: PyErr, context: &str) -> PyErr {
+    if error.is_instance_of::<PyOverflowError>(py) {
+        datetime_out_of_range(context)
+    } else {
+        error
+    }
 }
 
 fn datetime_from_python_in_timezone(
     value: &Bound<'_, PyAny>,
     timezone: &str,
+    context: &str,
 ) -> PyResult<DateTimeValue> {
     let datetime = PyModule::import(value.py(), "datetime")?;
     if !value.is_instance(&datetime.getattr("datetime")?)? {
@@ -5262,6 +5332,8 @@ fn datetime_from_python_in_timezone(
             "write: datetime must be datetime.datetime",
         ));
     }
+    // datetime subclasses such as pandas.Timestamp can represent years outside 1..=9999.
+    checked_datetime_year(value.getattr("year")?.extract()?, context)?;
     let utc = datetime.getattr("timezone")?.getattr("utc")?;
     let value = if value.getattr("tzinfo")?.is_none() {
         let kwargs = PyDict::new(value.py());
@@ -5270,15 +5342,15 @@ fn datetime_from_python_in_timezone(
     } else {
         value.clone()
     }
-    .call_method1(
-        "astimezone",
-        (PyModule::import(value.py(), "zoneinfo")?
-            .getattr("ZoneInfo")?
-            .call1((timezone,))?,),
-    )?;
+    .call_method1("astimezone", (zone_info(value.py(), timezone)?,))
+    .map_err(|error| datetime_error(value.py(), error, context))?;
+    datetime_parts(&value, context)
+}
+
+fn datetime_parts(value: &Bound<'_, PyAny>, context: &str) -> PyResult<DateTimeValue> {
     Ok(DateTimeValue {
         date: DateValue {
-            year: value.getattr("year")?.extract()?,
+            year: checked_datetime_year(value.getattr("year")?.extract()?, context)?,
             month: value.getattr("month")?.extract()?,
             day: value.getattr("day")?.extract()?,
         },
