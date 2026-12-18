@@ -1,7 +1,7 @@
 # 88. Сохранять позицию пустой оформленной ячейки без явного адреса
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 61, 87
 
 ## What to build
