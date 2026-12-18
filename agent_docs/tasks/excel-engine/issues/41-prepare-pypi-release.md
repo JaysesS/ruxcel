@@ -95,37 +95,71 @@ maturin build --release --locked --offline --manifest-path "$d/source/Cargo.toml
   --compatibility pypi --auditwheel check --out "$d/release" -i python3.14 python3.12
 
 python -I - "$d" <<'PY'
+import csv
 import sys
 import tarfile
+from base64 import urlsafe_b64encode
+from email.parser import BytesParser
+from hashlib import sha256
 from pathlib import Path
 from zipfile import ZipFile
 
 import markdown
 from packaging.metadata import Metadata
+from packaging.utils import parse_wheel_filename
 
 # Arrange
 d = Path(sys.argv[1])
 source = d / "source"
-with tarfile.open(d / "dist/ruxcel-0.1.0.tar.gz") as archive:
-    info = archive.extractfile("ruxcel-0.1.0/PKG-INFO").read()
-    for path in ("LICENSE", "README.md", "ruxcel.pyi", "py.typed"):
-        assert archive.extractfile(f"ruxcel-0.1.0/{path}").read() == (source / path).read_bytes()
+wheels = [*d.glob("dist/*.whl"), *d.glob("release/*.whl")]
+paths = ("LICENSE", "README.md", "ruxcel.pyi", "py.typed")
+dist_info = "ruxcel-0.1.0.dist-info"
 
 # Act
+with tarfile.open(d / "dist/ruxcel-0.1.0.tar.gz") as archive:
+    info = archive.extractfile("ruxcel-0.1.0/PKG-INFO").read()
+    files = {path: archive.extractfile(f"ruxcel-0.1.0/{path}").read() for path in paths}
 metadata = Metadata.from_email(info, validate=True)
 html = markdown.markdown(metadata.description, extensions=["fenced_code", "tables"])
 
 # Assert
+for path in paths:
+    assert files[path] == (source / path).read_bytes()
 assert (metadata.name, str(metadata.version), str(metadata.requires_python)) == ("ruxcel", "0.1.0", ">=3.12")
+assert metadata.metadata_version == "2.4" and metadata.description_content_type.startswith("text/markdown")
+assert set(metadata.provides_extra) == {"arrow", "pandas", "polars"}
 assert metadata.license_expression == "MIT" and metadata.license_files == ["LICENSE"]
 assert metadata.description.rstrip("\n") == (source / "README.md").read_text().rstrip("\n")
 assert "<h1>Ruxcel</h1>" in html and "<table>" in html and 'class="language-python"' in html
-for wheel in [*d.glob("dist/*.whl"), *d.glob("release/*.whl")]:
+assert len(wheels) == 3
+for wheel in wheels:
+    # Act
+    name, version, _, tags = parse_wheel_filename(wheel.name)
     with ZipFile(wheel) as archive:
-        assert archive.read("ruxcel-0.1.0.dist-info/METADATA") == info
-        assert archive.read("ruxcel-0.1.0.dist-info/licenses/LICENSE") == (source / "LICENSE").read_bytes()
-        assert archive.read("ruxcel/__init__.pyi") == (source / "ruxcel.pyi").read_bytes()
-        assert archive.read("ruxcel/py.typed") == (source / "py.typed").read_bytes()
+        headers = BytesParser().parsebytes(archive.read(f"{dist_info}/WHEEL"))
+        record = f"{dist_info}/RECORD"
+        rows = list(csv.reader(archive.read(record).decode().splitlines()))
+
+        # Assert
+        assert (name, version) == (metadata.name, metadata.version)
+        assert set(headers.get_all("Tag")) == {str(tag) for tag in tags}
+        for tag in tags:
+            assert tag.interpreter == tag.abi and tag.interpreter in {"cp312", "cp314"}
+            assert tag.platform.endswith("_x86_64")
+            if wheel.parent.name == "release":
+                assert tag.platform.startswith("manylinux")
+        assert archive.read(f"{dist_info}/METADATA") == info
+        assert archive.read(f"{dist_info}/licenses/LICENSE") == files["LICENSE"]
+        assert archive.read("ruxcel/__init__.pyi") == files["ruxcel.pyi"]
+        assert archive.read("ruxcel/py.typed") == files["py.typed"]
+        assert {row[0] for row in rows} == {p for p in archive.namelist() if not p.endswith("/")}
+        for path, digest, size in rows:
+            if path == record:
+                assert digest == size == ""
+                continue
+            data = archive.read(path)
+            checksum = urlsafe_b64encode(sha256(data).digest()).rstrip(b"=").decode()
+            assert digest == f"sha256={checksum}" and int(size) == len(data)
 PY
 
 check_package() {
@@ -135,24 +169,47 @@ check_package() {
   uv pip check --offline --python "$venv/bin/python"
   (cd "$venv" && bin/python -I - <<'PY'
 from importlib.metadata import distributions
+from io import BytesIO
 from pathlib import Path
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import ruxcel
 
 # Arrange
 book = ruxcel.Workbook.new()
 book.add_worksheet("Report").write("A1", text="Hello, Ruxcel!")
-book.save("report.xlsx")
 
 # Act
-edited = ruxcel.Workbook.open_edit_bytes(Path("report.xlsx").read_bytes())
+book.save("report.xlsx")
+original = Path("report.xlsx").read_bytes()
+edited = ruxcel.Workbook.open_edit_bytes(original)
 edited.worksheet("Report").write("B1", number=42)
-sheet = ruxcel.Workbook.open_read_bytes(edited.to_bytes()).worksheet("Report")
+result = edited.to_bytes()
+sheet = ruxcel.Workbook.open_read_bytes(result).worksheet("Report")
 
 # Assert
 assert [(p.name, p.version) for p in distributions()] == [("ruxcel", "0.1.0")]
 assert ruxcel.__version__ == "0.1.0"
 assert (sheet.cell("A1").value, sheet.cell("B1").number) == ("Hello, Ruxcel!", 42)
+for data, expected_b1 in ((original, None), (result, "42")):
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert xml.find(".//{*}c[@r='A1']") is not None
+        assert xml.findtext(".//{*}c[@r='B1']/{*}v") == expected_b1
+
+# Arrange
+adapters = (("builtins", "arrow"), ("pandas.core.frame", "pandas"), ("polars.dataframe.frame", "polars"))
+for module, extra in adapters:
+    frame = type("DataFrame", (), {"__module__": module})()
+
+    # Act / Assert
+    try:
+        edited.worksheet("Report").write_dataframe("A2", frame)
+    except ImportError as error:
+        assert f"write_dataframe: install ruxcel[{extra}]" in str(error)
+    else:
+        raise AssertionError(f"Missing ImportError for {extra}")
 PY
   )
 }
