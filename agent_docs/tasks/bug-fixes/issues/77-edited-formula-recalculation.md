@@ -52,3 +52,18 @@ target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k '
 (21 тест), `cargo fmt --check` и `cargo clippy --locked --offline --all-targets -- -D warnings`
 для корневого crate и adapters, `pre-commit run ruff-check --files tests/e2e/installed/workbook.py`.
 Фактический пересчёт при открытии в desktop Excel не проверялся.
+
+### Исправление по ревью
+
+На `01a0902` при `ma&#105;n` в URI пространства имён патчер дублировал `calcPr`,
+а при `ma&#x69;n` у `extLst` вставлял `calcPr` после него. Теперь URI сравниваются
+после раскрытия XML character references. Исходный `xmlns` сохраняется. Проверены
+также Strict Workbook и добавление листа без повторного экранирования URI.
+
+No-op означает открытие и сохранение без правок. Явные вызовы `freeze_panes(0, 0)`
+без закреплений и `write_row` с прежними значениями запрашивают пересчёт.
+
+После пересборки прошли 28 тестов `-k recalculation`, 216 тестов предыдущей
+расширенной выборки с добавлением `or namespace or prefixed or load_limit` и 76
+тестов `-k 'depth_limit or content_type'`. Повторно прошли 21 тест adapters,
+fmt, clippy и Ruff по указанным выше командам.

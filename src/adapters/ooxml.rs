@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod batch;
@@ -739,10 +740,11 @@ fn spreadsheet_namespace(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>) -> Opti
     let ResolveResult::Bound(uri) = reader.resolve_element(tag.name()).0 else {
         return None;
     };
+    let namespace = namespace_uri(uri.as_ref());
     SPREADSHEET_NAMESPACES
         .iter()
         .copied()
-        .find(|ns| *ns == uri.as_ref())
+        .find(|ns| *ns == namespace.as_ref())
 }
 
 pub(crate) fn worksheet_section<'a>(
@@ -1305,13 +1307,22 @@ pub(crate) fn next_content_type_tag<'a>(
     )
 }
 
+// NsReader returns the raw xmlns value. Character references affect URI
+// equality, but the original declaration must survive an edit unchanged.
+pub(crate) fn namespace_uri(uri: &[u8]) -> Cow<'_, [u8]> {
+    if uri.contains(&b'&') {
+        return Cow::Owned(xml_unescape(&String::from_utf8_lossy(uri)).into_bytes());
+    }
+    Cow::Borrowed(uri)
+}
+
 fn matches_namespace<R: std::io::BufRead>(
     reader: &NsReader<R>,
     tag: &BytesStart<'_>,
     namespaces: &[&[u8]],
 ) -> bool {
     match reader.resolve_element(tag.name()).0 {
-        ResolveResult::Bound(uri) => namespaces.contains(&uri.as_ref()),
+        ResolveResult::Bound(uri) => namespaces.contains(&namespace_uri(uri.as_ref()).as_ref()),
         ResolveResult::Unbound => true,
         ResolveResult::Unknown(_) => false,
     }
@@ -2207,10 +2218,8 @@ fn workbook_sheets<R: Read + std::io::Seek>(
             Event::Start(tag) | Event::Empty(tag) => {
                 let local = tag.local_name();
                 if parents.is_empty() {
-                    sheets.strict = matches!(
-                        reader.resolve_element(tag.name()).0,
-                        ResolveResult::Bound(uri) if uri.as_ref() == STRICT_MAIN_NS.as_bytes()
-                    );
+                    sheets.strict =
+                        spreadsheet_namespace(&reader, tag) == Some(STRICT_MAIN_NS.as_bytes());
                 }
                 if parents.as_slice() == [true]
                     && local.as_ref() == b"workbookPr"

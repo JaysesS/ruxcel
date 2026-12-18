@@ -2131,7 +2131,7 @@ fn namespace_attribute(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>) -> Result
     let ResolveResult::Bound(uri) = reader.resolve_element(tag.name()).0 else {
         return Err("unbound worksheet namespace".to_owned());
     };
-    let namespace = xml_escape_attribute(&String::from_utf8_lossy(uri.as_ref()));
+    let namespace = xml_escape_attribute(&String::from_utf8_lossy(&namespace_uri(uri.as_ref())));
     Ok(format!(r#" xmlns="{namespace}""#))
 }
 

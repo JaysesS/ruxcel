@@ -1318,6 +1318,44 @@ def test_value_edit_requests_recalculation(flag: str) -> None:
         }
 
 
+@pytest.mark.parametrize(
+    ("reference", "element"),
+    [
+        ("&#105;", 'calcPr calcId="777" fullCalcOnLoad="0"'),
+        ("&#x69;", "extLst"),
+    ],
+    ids=["existing-calc-pr", "before-ext-lst"],
+)
+def test_recalculation_resolves_namespace_references(reference: str, element: str) -> None:
+    # Arrange
+    uri = f"http://schemas.openxmlformats.org/spreadsheetml/2006/ma{reference}n"
+    data = _with_calculation_properties(_formula_report(), f'<p:{element} xmlns:p="{uri}"/>')
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    unchanged = workbook.to_bytes()
+    workbook.worksheet("Report").write("A1", number=10)
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+    reopened.worksheet("Report").write_row("A1", [10])
+    repeated = reopened.to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(data)) as original, ZipFile(BytesIO(unchanged)) as archive:
+        assert archive.read("xl/workbook.xml") == original.read("xl/workbook.xml")
+    for output in (saved, repeated):
+        root, settings = _assert_formula_report(output)
+        if element == "extLst":
+            assert root[-2].tag == settings.tag
+            assert root[-1].tag == (
+                "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}extLst"
+            )
+        else:
+            assert settings.get("calcId") == "777"
+        with ZipFile(BytesIO(output)) as archive:
+            assert f'xmlns:p="{uri}"'.encode() in archive.read("xl/workbook.xml")
+
+
 def test_formula_edit_requests_recalculation_before_pivot_caches() -> None:
     # Arrange
     data = _with_calculation_properties(
@@ -1360,6 +1398,8 @@ def test_formula_edit_requests_recalculation_before_pivot_caches() -> None:
         pytest.param(lambda sheet: sheet.set_column_width("A", 18), id="width"),
         pytest.param(lambda sheet: sheet.set_row_height(2, 26), id="height"),
         pytest.param(lambda sheet: sheet.freeze_panes(1, 0), id="freeze"),
+        pytest.param(lambda sheet: sheet.freeze_panes(0, 0), id="unfreeze-already-unfrozen"),
+        pytest.param(lambda sheet: sheet.write_row("A3", [7, 3]), id="rewrite-same-values"),
         pytest.param(lambda sheet: sheet.merge("C1:D1"), id="merge"),
         pytest.param(lambda sheet: sheet.unmerge("C2:D2"), id="unmerge"),
         pytest.param(lambda sheet: sheet.cell("D2").clear(), id="clear-merged-blank"),
@@ -2447,7 +2487,8 @@ def test_open_edit_add_worksheet_registers_relationship_content_type() -> None:
     assert restored.worksheet("Extra").cell("A1").link.url == "https://example.com"
 
 
-def test_open_edit_add_worksheet_to_prefixed_strict_workbook() -> None:
+@pytest.mark.parametrize("escaped", [False, True], ids=["literal", "character-reference"])
+def test_open_edit_add_worksheet_to_prefixed_strict_workbook(escaped: bool) -> None:
     # Arrange
     main = "http://purl.oclc.org/ooxml/spreadsheetml/main"
     rel = "http://purl.oclc.org/ooxml/officeDocument/relationships"
@@ -2463,6 +2504,8 @@ def test_open_edit_add_worksheet_to_prefixed_strict_workbook() -> None:
             )
             if name in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels", "[Content_Types].xml"):
                 xml = ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode")
+            if name == "xl/workbook.xml" and escaped:
+                xml = xml.replace(main, main.replace("main", "ma&#105;n"))
             after.writestr(name, xml)
     edited = ruxcel.Workbook.open_edit_bytes(output.getvalue())
 
@@ -2485,6 +2528,8 @@ def test_open_edit_add_worksheet_to_prefixed_strict_workbook() -> None:
     with ZipFile(BytesIO(saved)) as archive:
         workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
         relationships = ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+        (settings,) = workbook.findall(f"{{{main}}}calcPr")
+        assert settings.get("fullCalcOnLoad") == "1"
         sheet = workbook.find(f"{{{main}}}sheets/{{{main}}}sheet[@name='Extra']")
         assert sheet is not None
         identifier = sheet.attrib[f"{{{rel}}}id"]
