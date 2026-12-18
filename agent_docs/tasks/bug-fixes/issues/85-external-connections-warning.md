@@ -1,7 +1,7 @@
 # 85. Предупреждать при открытии книги с внешними подключениями
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 78
 
 ## What to build
