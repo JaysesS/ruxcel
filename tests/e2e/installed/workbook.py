@@ -15297,7 +15297,7 @@ def test_invalid_external_link_preserves_cells(
                 ElementTree.fromstring(archive.read(name))
 
 
-@pytest.mark.parametrize("url", ["file://", "file:///", "file://#d", "file:///#d"])
+@pytest.mark.parametrize("url", ["file://", "file:///", "file://#d", "file:///#d", "file:///#%2F"])
 def test_new_workbook_rejects_empty_file_link_target(tmp_path: Path, url: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -15325,6 +15325,7 @@ def test_new_workbook_rejects_empty_file_link_target(tmp_path: Path, url: str) -
     ("opened", "url", "target", "location"),
     [
         (False, "file:///report.xlsx#d", "report.xlsx", "d"),
+        (False, "file:///a%2Fb.xlsx#p%25", "a%2Fb.xlsx", "p%25"),
         (True, "file://#d", "file://#d", None),
     ],
 )
@@ -15346,7 +15347,7 @@ def test_nonempty_file_link_target_beside_internal_link(
     assert _link_xml(saved) == {"A1": (None, "#Report!C1"), "B1": (target, location)}
     assert reopened.cell("A1").link.url == "#Report!C1"
     assert reopened.cell("B1").link.display_text == "Jump"
-    assert reopened.cell("B1").link.url == (url if opened else "report.xlsx#d")
+    assert reopened.cell("B1").link.url == (url if opened else f"{target}#{location}")
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["new", "edited"])
@@ -15355,6 +15356,9 @@ def test_nonempty_file_link_target_beside_internal_link(
     [
         ("https://example.com/doc?id=1&x=2#section", None),
         ("https://example.com/doc?id=1&x=2#section", "A & B"),
+        ("https://example.com/doc?id=1&x=%2F#ref", "keep"),
+        ("https://example.com/%C3%A9/%2f?q=%01&x=%23", None),
+        ("https://example.com/100%25%20off?q=%2F", "Discount"),
         ("https://example.com/doc?id=1&x=2#p%01&z", "A\x01 & B"),
         ("https://example.com/doc#section", "A\rB"),
         ("https://example.com/doc#section", "_x0041_"),
@@ -15416,6 +15420,44 @@ def test_link_round_trip(tmp_path: Path, edited: bool, url: str, label: str | No
     expected = (base, fragment) if not edited and fragment else (url, None)
     for output in (data, repeated):
         assert _link_xml(output) == {"A1": expected}
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_distinct_encoded_link_targets(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = workbook.worksheet("Report")
+    slash = "https://example.com/%2F#"
+    literal = "https://example.com/%252F#"
+    mixed = 'https://example.com/a b"%2F%2Z?x=1&y=100%'
+    internal = "#Report!A1"
+
+    # Act
+    report.write("A1", link=slash)
+    report.write("B1", link=literal)
+    report.write("C1", link=ruxcel.Link(mixed, "A & B"))
+    report.write("D1", link=internal)
+    saved = workbook.to_bytes()
+    repeated = ruxcel.Workbook.open_edit_bytes(saved).to_bytes()
+
+    # Assert
+    assert report.cell("C1").link.url == mixed
+    target = mixed if opened else "https://example.com/a%20b%22%2F%252Z?x=1&y=100%25"
+    for data in saved, repeated:
+        assert _link_xml(data) == {
+            "A1": (slash, None),
+            "B1": (literal, None),
+            "C1": (target, None),
+            "D1": (None, internal),
+        }
+        sheet = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        for address, url in (("A1", slash), ("B1", literal), ("C1", target), ("D1", internal)):
+            cell = sheet.cell(address)
+            assert cell.value == cell.link.url == url
+            assert cell.link.display_text == ("A & B" if address == "C1" else None)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])

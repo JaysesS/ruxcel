@@ -635,20 +635,20 @@ fn finalize_worksheets(
         Some(state) => patch_xlsx_styles(&bytes, state, CellStyleIds::new(), None)?,
         None => (CellStyleIds::new(), None, TableDxfIds::default()),
     };
-    // rust_xlsxwriter drops an empty URL fragment. Two cells with the same base
-    // URL can differ only by a final '#', so restore it by cell and relationship ID.
-    let mut empty_fragments = HashMap::<String, (String, HashSet<String>)>::new();
+    // Different URLs can produce the same writer target (e.g. %2F and %252F).
+    // Match the source by cell and relationship ID.
+    let mut link_sources = HashMap::<String, (String, HashMap<String, &str>)>::new();
     if let Some(state) = state {
         for (&(sheet, row, column), value) in &state.values {
             let CellValue::Link(link) = value else {
                 continue;
             };
-            if let Some((_, "")) = link.url.split_once('#') {
+            if !link.internal && (link.url.contains('%') || link.url.ends_with('#')) {
                 let part = format!("xl/worksheets/sheet{}.xml", sheet + 1);
-                let (_, refs) = empty_fragments
+                let (_, refs) = link_sources
                     .entry(part_relationship_part(&part)?)
-                    .or_insert_with(|| (part, HashSet::new()));
-                refs.insert(cell_reference(row, column));
+                    .or_insert_with(|| (part, HashMap::new()));
+                refs.insert(cell_reference(row, column), &link.url);
             }
         }
     }
@@ -674,11 +674,11 @@ fn finalize_worksheets(
             }
             patch_merges(&mut xml, sheet - 1, merges)?;
             contents = xml.into_bytes();
-        } else if let Some((sheet, refs)) = empty_fragments.get(&name) {
+        } else if let Some((sheet, refs)) = link_sources.get(&name) {
             let xml = zip_text(&mut archive, sheet)?;
             let relationships =
                 std::str::from_utf8(&contents).map_err(|error| error.to_string())?;
-            contents = restore_empty_fragments(&xml, refs, relationships)?.into_bytes();
+            contents = restore_link_targets(&xml, refs, relationships)?.into_bytes();
         } else if name == "xl/workbook.xml" && contents.iter().any(|b| matches!(b, b'\t' | b'\r')) {
             let xml = std::str::from_utf8(&contents).map_err(|error| error.to_string())?;
             contents = preserve_sheet_name_whitespace(xml)?.into_bytes();
@@ -754,16 +754,45 @@ fn preserve_sheet_name_whitespace(xml: &str) -> Result<String, String> {
     Ok(output)
 }
 
-fn restore_empty_fragments(
+fn restore_link_target(url: &str, target: &str) -> String {
+    let (base, fragment) = match url.split_once('#') {
+        Some((base, fragment)) if !target.contains('#') => (base, Some(fragment)),
+        _ => (url, None),
+    };
+    let mut restored = String::new();
+    let mut copied = 0;
+    // rust_xlsxwriter skips escaping the entire target when it recognizes %25.
+    // Otherwise undo only the extra "25" in %25HH, keeping literal '%' escaped.
+    if !base.contains("%25") {
+        for (start, _) in target.match_indices("%25") {
+            if target
+                .as_bytes()
+                .get(start + 3..start + 5)
+                .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+            {
+                restored.push_str(&target[copied..=start]);
+                copied = start + 3;
+            }
+        }
+    }
+    restored.push_str(&target[copied..]);
+    if fragment == Some("") {
+        restored.push('#');
+    }
+    restored
+}
+
+fn restore_link_targets(
     sheet: &str,
-    refs: &HashSet<String>,
+    refs: &HashMap<String, &str>,
     relationships: &str,
 ) -> Result<String, String> {
     let mut reader = NsReader::from_str(sheet);
-    let mut ids = HashSet::new();
+    let mut ids = HashMap::new();
     while let Some((tag, id)) = next_worksheet_hyperlink(&mut reader)? {
-        if event_attribute(&tag, b"ref").is_some_and(|reference| refs.contains(&reference)) {
-            ids.extend(id);
+        let url = event_attribute(&tag, b"ref").and_then(|reference| refs.get(&reference));
+        if let (Some(id), Some(url)) = (id, url) {
+            ids.insert(id, *url);
         }
     }
     let mut reader = NsReader::from_str(relationships);
@@ -780,14 +809,12 @@ fn restore_empty_fragments(
             Event::Eof => return Err("missing hyperlink relationship".to_owned()),
             _ => continue,
         };
-        if event_attribute(&tag, b"Id").is_some_and(|id| ids.remove(&id)) {
+        if let Some(url) = event_attribute(&tag, b"Id").and_then(|id| ids.remove(&id)) {
             let target = event_attribute(&tag, b"Target").ok_or("missing hyperlink target")?;
-            if !target.contains('#') {
+            let restored = restore_link_target(url, &target);
+            if restored != target {
                 output.push_str(&relationships[copied..start + 1]);
-                output.push_str(&tag_with_attributes(
-                    &tag,
-                    &[("Target", &format!("{target}#"))],
-                )?);
+                output.push_str(&tag_with_attributes(&tag, &[("Target", &restored)])?);
                 copied = start + 1 + tag.len();
             }
         }
