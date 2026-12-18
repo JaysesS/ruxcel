@@ -26,7 +26,7 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
   date/datetime в полночь, системы дат 1900/1904, serial 60, форматы,
   кеши Formula, Unicode и snapshot входа. Зафиксировать ожидаемый тип по
   контракту до генерации сравнительных данных.
-- [ ] Для writer, patcher и render проверить значения, Formula, Style, layout,
+- [x] Для writer, patcher и render проверить значения, Formula, Style, layout,
   Tables, Pivot/sortState, conditional formatting в пределах scope. Покрыть
   no-op, два сохранения одного объекта и повторное открытие, независимую
   ZIP/XML-проверку обязательных parts, content types, relationships и целей.
@@ -42,3 +42,44 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
 Внешние публикации и производительность не являются критериями этой задачи.
 
 ## Comments
+
+## Answer
+
+Подготовительная часть на базе `83d3908`. [Матрица](../acceptance-matrix.md)
+связывает 34 сценария и восемь строк scope с исходными данными,
+проверками и результатами. Использован установленный Ruxcel 0.1.0 из
+`15f43f1`, CPython 3.14.0. Между этими ревизиями код и stub не менялись.
+
+- [x] Подтверждены Blank и пустая строка, Unicode, cache, snapshot входа,
+  scalar в полночь, системы дат и serial 60. Для batch и открытого
+  Template обнаружено расхождение форматов. Подробности в B86.
+- [x] Проверены диагностика Workbook и B34, адреса, имена, диапазоны,
+  размер Formula, атомарность, правки B73–B83. Лимиты потока ожидают
+  [E48](48-streaming-load-contract.md) и [E49](49-enforce-streaming-limits.md).
+- [x] Подготовлены [входы и ожидаемые наблюдения E46](../acceptance-matrix.md#входы-для-desktop-excel).
+  На старом синтетическом Pivot три случая отклонил новый тест из-за
+  отсутствия поля Amount. Расширенная fixture содержит определение,
+  поле, две записи cache и связи. Семь сценариев прошли ZIP/XML и
+  повторное открытие, включая вставку и межлистовые формулы.
+  Проверка в desktop Excel ещё не проводилась.
+- [x] Проверена граница [IR](../../tech-debt/issues/07-workbook-domain-boundary.md).
+  `cargo tree --manifest-path src/application/Cargo.toml --locked --offline`
+  показывает только application → domain → unicase.
+  [Сервис](../../../../src/application/workbook_service.rs) использует
+  WorkbookStorage и WorkbookCodec. Тесты двух crates независимы от PyO3,
+  файловых и XLSX-адаптеров.
+
+### Проверки
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -rs` — 1 998 passed, без пропусков.
+- `cargo test --manifest-path src/domain/Cargo.toml --locked --offline` — 27 passed.
+- `cargo test --manifest-path src/application/Cargo.toml --locked --offline` — 4 passed.
+- `target/ruxcel-check/bin/python -m mypy --strict tests/e2e/installed/workbook.py` — без ошибок.
+- `target/ruxcel-check/bin/pre-commit run ruff-check --files tests/e2e/installed/workbook.py` — пройдено.
+- `target/ruxcel-check/bin/python scripts/check_api_docstrings.py` — complete.
+  Установленный `ruxcel/__init__.pyi` совпадает с `ruxcel.pyi`.
+
+Остаются B84–B86, решение по Table без body в B53, лимиты потока
+и вопрос Q5 о позиционных аргументах LoadLimits. После исправлений
+повторить проверку актуальной сборки. Общие `make lint`, `make test`,
+установка wheel и sdist и installed typing в этот этап не входили.

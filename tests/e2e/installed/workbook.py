@@ -3972,12 +3972,25 @@ def test_scan_batches_ignores_extension_text_in_shared_formula_and_number() -> N
     # Act
     with ruxcel.scan_batches(data, sheet="Report", config=config) as batches:
         rows = next(batches).rows
+    original = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = edited.worksheet("Report")
+    sheet.write("C1", number=10)
+    saved = edited.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
 
     # Assert
+    assert_package_relationships(saved)
     assert rows[0][0].formula == "=LOG10(C1)"
     assert rows[0][0].cached_value == "0"
     assert rows[0][1].number == 7
     assert rows[1][0].formula == "=LOG10(C2)"
+    for report in original, sheet, restored:
+        assert report.cell("A1").formula.expression == "=LOG10(C1)"
+        assert report.cell("A1").formula.cached_value == 0
+        assert report.cell("B1").number == 7
+        assert report.cell("A2").formula.expression == "=LOG10(C2)"
+    assert restored.cell("C1").number == 10
 
 
 @pytest.mark.parametrize("inline", [False, True], ids=["shared", "inline"])
@@ -14256,6 +14269,289 @@ def test_worksheet_depth_limit_follows_relationship(part: str) -> None:
     assert ruxcel.Workbook.open_read_bytes(data).worksheet("Sales").cell("A1").number == 24
 
 
+def _desktop_report() -> ruxcel.Workbook:
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write_matrix(
+        "A1",
+        [[10], [20]],
+        table=ruxcel.TableSpec(
+            name="Sales",
+            headers=["Amount"],
+            style="TableStyleMedium2",
+            sort_by=[ruxcel.SortKey("Amount", descending=True)],
+        ),
+    )
+    report.range("A2:A3").set_style(ruxcel.Style(number_format="0.00"))
+    report.write("C1", text="Total", style=ruxcel.Style(font=ruxcel.Font(bold=True)))
+    report.merge("C1:D1")
+    report.write("C2", formula=ruxcel.Formula("=SUM(A2:A3)", 30))
+    report.set_column_width("A", 18)
+    report.set_row_height(1, 24)
+    report.freeze_panes(1, 0)
+    workbook.add_worksheet("Summary").write_column("A1", ["Total", 30])
+    return workbook
+
+
+def _desktop_pivot(data: bytes) -> bytes:
+    package = _with_pivot_package(data, source='name="Sales"', output_sheet=2)
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    cache = (
+        f'<pivotCacheDefinition xmlns="{main}" xmlns:r="{relationships}" r:id="rId1" '
+        'recordCount="2" refreshedVersion="6" createdVersion="6" minRefreshableVersion="3">'
+        '<cacheSource type="worksheet"><worksheetSource name="Sales"/></cacheSource>'
+        '<cacheFields count="1"><cacheField name="Amount" numFmtId="0">'
+        '<sharedItems containsSemiMixedTypes="0" containsString="0" containsNumber="1" '
+        'containsInteger="1" minValue="10" maxValue="20"/>'
+        '</cacheField></cacheFields></pivotCacheDefinition>'
+    )
+    records = (
+        f'<pivotCacheRecords xmlns="{main}" count="2">'
+        '<r><n v="20"/></r><r><n v="10"/></r></pivotCacheRecords>'
+    )
+    definition = (
+        f'<pivotTableDefinition xmlns="{main}" name="SalesPivot" cacheId="1" '
+        'dataCaption="Values" updatedVersion="6" createdVersion="6" minRefreshableVersion="3">'
+        '<location ref="A1:A2" firstHeaderRow="1" firstDataRow="1" firstDataCol="0"/>'
+        '<pivotFields count="1"><pivotField dataField="1" showAll="0"/></pivotFields>'
+        '<rowItems count="1"><i><x/></i></rowItems><colItems count="1"><i><x/></i></colItems>'
+        '<dataFields count="1"><dataField name="Total" fld="0" subtotal="sum"/></dataFields>'
+        '</pivotTableDefinition>'
+    )
+    rule = (
+        '<conditionalFormatting sqref="A2:A3"><cfRule type="colorScale" priority="1">'
+        '<colorScale><cfvo type="num" val="10"/><cfvo type="num" val="40"/>'
+        '<color rgb="FFFF0000"/><color rgb="FF00FF00"/></colorScale>'
+        '</cfRule></conditionalFormatting>'
+    )
+    sort = '<sortState ref="A2:A3"><sortCondition ref="A2:A3" descending="1"/></sortState>'
+    package = _replace_zip_part(
+        package, "xl/pivotCache/pivotCacheDefinition1.xml", lambda _: cache
+    )
+    package = _replace_zip_part(
+        package, "xl/pivotCache/pivotCacheRecords1.xml", lambda _: records
+    )
+    package = _replace_zip_part(package, "xl/pivotTables/pivotTable1.xml", lambda _: definition)
+    package = _replace_zip_part(
+        package, "xl/worksheets/sheet2.xml", lambda xml: xml.replace(_PIVOT_PARTS, "")
+    )
+    package = _replace_zip_part(
+        package,
+        "xl/tables/table1.xml",
+        lambda xml: xml.replace(
+            '<autoFilter ref="A1:A3"/>', f'<autoFilter ref="A1:A3">{sort}</autoFilter>'
+        ),
+    )
+    return _replace_sheet_xml(
+        package, lambda xml: xml.replace("</mergeCells>", f"</mergeCells>{rule}")
+    )
+
+
+def _assert_desktop_bindings(
+    archive: ZipFile,
+    workbook: ElementTree.Element,
+    sheet: ElementTree.Element,
+    *,
+    pivot: bool,
+) -> None:
+    namespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    key = f"{{{namespace}}}id"
+
+    def link(part: str, kind: str, target: str) -> str:
+        root = ElementTree.fromstring(archive.read(part))
+        (relation,) = root.findall(
+            f"{{*}}Relationship[@Type='{namespace}/{kind}'][@Target='{target}']"
+        )
+        assert relation.get("TargetMode", "Internal") == "Internal"
+        return relation.attrib["Id"]
+
+    types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    expected = {
+        "/xl/workbook.xml": "sheet.main",
+        "/xl/worksheets/sheet1.xml": "worksheet",
+        "/xl/worksheets/sheet2.xml": "worksheet",
+        "/xl/tables/table1.xml": "table",
+        "/xl/styles.xml": "styles",
+        "/xl/sharedStrings.xml": "sharedStrings",
+    }
+    if pivot:
+        expected["/xl/pivotTables/pivotTable1.xml"] = "pivotTable"
+        expected["/xl/pivotCache/pivotCacheDefinition1.xml"] = "pivotCacheDefinition"
+        expected["/xl/pivotCache/pivotCacheRecords1.xml"] = "pivotCacheRecords"
+    for name, kind in expected.items():
+        (override,) = types.findall(f"{{*}}Override[@PartName='{name}']")
+        assert override.get("ContentType") == f"{mime}{kind}+xml"
+
+    link("_rels/.rels", "officeDocument", "xl/workbook.xml")
+    rels = "xl/_rels/workbook.xml.rels"
+    link(rels, "styles", "styles.xml")
+    link(rels, "sharedStrings", "sharedStrings.xml")
+    for idx, name in enumerate(("Report", "Summary"), 1):
+        (tab,) = workbook.findall(f"{{*}}sheets/{{*}}sheet[@name='{name}']")
+        assert tab.get(key) == link(rels, "worksheet", f"worksheets/sheet{idx}.xml")
+    (table,) = sheet.findall("{*}tableParts/{*}tablePart")
+    assert table.get(key) == link(
+        "xl/worksheets/_rels/sheet1.xml.rels", "table", "../tables/table1.xml"
+    )
+    if pivot:
+        (entry,) = workbook.findall("{*}pivotCaches/{*}pivotCache[@cacheId='1']")
+        cache = "pivotCache/pivotCacheDefinition1.xml"
+        assert entry.get(key) == link(rels, "pivotCacheDefinition", cache)
+        link(_PIVOT_RELATIONSHIPS, "pivotTable", "../pivotTables/pivotTable1.xml")
+        link(_PIVOT_CACHE_LINK, "pivotCacheDefinition", "../" + cache)
+        definition = ElementTree.fromstring(archive.read("xl/" + cache))
+        assert definition.get(key) == link(
+            _PIVOT_RECORDS_LINK, "pivotCacheRecords", "pivotCacheRecords1.xml"
+        )
+
+
+def _assert_desktop_pivot(archive: ZipFile, report: ElementTree.Element) -> None:
+    cache = ElementTree.fromstring(archive.read("xl/pivotCache/pivotCacheDefinition1.xml"))
+    records = ElementTree.fromstring(archive.read("xl/pivotCache/pivotCacheRecords1.xml"))
+    pivot = ElementTree.fromstring(archive.read("xl/pivotTables/pivotTable1.xml"))
+    assert cache.get("refreshOnLoad") == "1"
+    assert cache.find("{*}cacheSource/{*}worksheetSource[@name='Sales']") is not None
+    assert cache.find("{*}cacheFields/{*}cacheField[@name='Amount']") is not None
+    assert cache.get("recordCount") == records.get("count") == "2"
+    assert [n.attrib["v"] for n in records.findall("{*}r/{*}n")] == ["20", "10"]
+    assert pivot.get("cacheId") == "1"
+    assert pivot.find("{*}location[@ref='A1:A2']") is not None
+    (field,) = pivot.findall("{*}dataFields/{*}dataField")
+    assert (field.get("name"), field.get("fld"), field.get("subtotal")) == ("Total", "0", "sum")
+    (rule,) = report.findall("{*}conditionalFormatting[@sqref='A2:A3']/{*}cfRule")
+    assert (rule.get("type"), rule.get("priority")) == ("colorScale", "1")
+    scale = rule.find("{*}colorScale")
+    assert scale is not None
+    assert [(v.get("type"), v.get("val")) for v in scale.findall("{*}cfvo")] == [
+        ("num", "10"),
+        ("num", "40"),
+    ]
+    assert [c.get("rgb") for c in scale.findall("{*}color")] == ["FFFF0000", "FF00FF00"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "amount"), [("created", 20), ("noop", 20), ("edited", 40), ("rendered", 50)]
+)
+def test_desktop_sales_report(tmp_path: Path, mode: str, amount: int) -> None:
+    # Arrange
+    workbook = _desktop_report()
+    if mode != "created":
+        workbook = ruxcel.Workbook.open_edit_bytes(_desktop_pivot(workbook.to_bytes()))
+    path = tmp_path / f"{mode}.xlsx"
+
+    # Act
+    if mode == "edited":
+        workbook.worksheet("Report").write("A2", number=amount)
+    elif mode == "rendered":
+        workbook.worksheet("Report").write("A2", text="{{ root.amount }}")
+        template = ruxcel.Workbook.open_template_bytes(workbook.to_bytes())
+        workbook = template.render({"amount": amount})
+    workbook.save(path)
+    repeated = workbook.to_bytes()
+
+    # Assert
+    for data in path.read_bytes(), repeated:
+        restored = ruxcel.Workbook.open_read_bytes(data)
+        report = restored.worksheet("Report")
+        assert report.table("Sales").spec.range == "A1:A3"
+        assert _number_and_format(report.cell("A2")) == (amount, "0.00")
+        assert _number_and_format(report.cell("A3")) == (10, "0.00")
+        assert report.cell("C2").formula.expression == "=SUM(A2:A3)"
+        assert report.cell("C2").formula.cached_value == 30
+        assert _cell_font(report.cell("C1")).bold is True
+        assert report.frozen_panes() == (1, 0)
+        assert report.row_height(1) == 24
+        assert restored.worksheet("Summary").cell("A2").number == 30
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            root, _ = _assert_recalculation(archive)
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            _assert_desktop_bindings(archive, root, sheet, pivot=mode != "created")
+            assert sheet.find("{*}mergeCells/{*}mergeCell[@ref='C1:D1']") is not None
+            (column,) = sheet.findall("{*}cols/{*}col[@min='1'][@max='1']")
+            assert 18 <= float(column.attrib["width"]) < 19
+            _assert_formula_xml(sheet, "C2", "SUM(A2:A3)", "n", "30")
+            table = ElementTree.fromstring(archive.read("xl/tables/table1.xml"))
+            assert table.get("displayName") == "Sales" and table.get("ref") == "A1:A3"
+            assert table.find("{*}tableStyleInfo[@name='TableStyleMedium2']") is not None
+            if mode != "created":
+                _assert_desktop_pivot(archive, sheet)
+                (sort,) = table.findall(
+                    "{*}autoFilter/{*}sortState[@ref='A2:A3']/{*}sortCondition"
+                )
+                assert (sort.get("ref"), sort.get("descending")) == ("A2:A3", "1")
+
+
+def _desktop_insertion_source(*, merged: bool) -> bytes:
+    workbook = ruxcel.Workbook.new()
+    data = workbook.add_worksheet("Sales Data")
+    data.write("B1", text="Amount")
+    data.write_column("B3", [10, 20, 30])
+    data.write("C3", text="Group")
+    if merged:
+        data.merge("C3:C5")
+    data.write("D3", link=ruxcel.Link("https://example.com", "Details"))
+    data.write_column("D4", ["Details", "Details"])
+    data.write("B7", text="End")
+    data.freeze_panes(5, 1)
+    workbook.add_worksheet("Summary").write(
+        "A1", formula=ruxcel.Formula("=SUM('Sales Data'!$B$3:$B$5)", 60)
+    )
+    return _replace_sheet_xml(
+        workbook.to_bytes(),
+        lambda xml: xml.replace('<hyperlink ref="D3"', '<hyperlink ref="D3:D5"'),
+    )
+
+
+@pytest.mark.parametrize(
+    ("row", "references"),
+    [(1, "$B$4:$B$6"), (4, "$B$3:$B$6"), (7, "$B$3:$B$5")],
+    ids=["before", "inside-without-merge", "after"],
+)
+def test_desktop_insert_rows(tmp_path: Path, row: int, references: str) -> None:
+    # Arrange
+    source = _desktop_insertion_source(merged=row != 4)
+    path = tmp_path / f"before-insert-{row}.xlsx"
+    path.write_bytes(source)
+    workbook = ruxcel.Workbook.open_edit(path)
+    report = workbook.worksheet("Sales Data")
+    expected = f"=SUM('Sales Data'!{references})"
+    destination = tmp_path / f"after-insert-{row}.xlsx"
+
+    # Act
+    report.insert_rows(row)
+    workbook.save(destination)
+    repeated = workbook.to_bytes()
+
+    # Assert
+    assert_package_relationships(source)
+    with ZipFile(BytesIO(source)) as archive:
+        original = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert original.find("{*}hyperlinks/{*}hyperlink[@ref='D3:D5']") is not None
+    assert original.find(".//{*}pane[@topLeftCell='B6']") is not None
+    assert (original.find("{*}mergeCells/{*}mergeCell[@ref='C3:C5']") is not None) == (row != 4)
+    for data in destination.read_bytes(), repeated:
+        assert_package_relationships(data)
+        restored = ruxcel.Workbook.open_read_bytes(data)
+        assert restored.worksheet("Sales Data").cell(f"B{row}").type is ruxcel.CellType.EMPTY
+        assert restored.worksheet("Summary").cell("A1").formula.expression == expected
+        with ZipFile(BytesIO(data)) as archive:
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            summary = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+            rels = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+        assert summary.findtext(".//{*}c[@r='A1']/{*}f") == expected[1:]
+        assert sheet.find(".//{*}pane[@state='frozen']") is not None
+        if row != 4:
+            assert sheet.find("{*}mergeCells/{*}mergeCell") is not None
+        (link,) = sheet.findall("{*}hyperlinks/{*}hyperlink")
+        key = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+        (target,) = rels.findall(f"{{*}}Relationship[@Id='{link.attrib[key]}']")
+        assert target.get("TargetMode") == "External"
+        assert target.get("Target") == "https://example.com"
+
+
 def test_workbook_packages_have_consistent_relationships() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -15069,6 +15365,57 @@ def test_range_applies_named_style_and_public_unset_patches() -> None:
     )
     reopened.worksheet("Report").cell("A1").set_named_style("plain")
     assert reopened.worksheet("Report").cell("A1").style.number_format == "0.000"
+
+
+def test_style_apply_keeps_original_and_uses_recursive_patch_rules() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    font = ruxcel.Font(italic=True, color=ruxcel.Color.rgb(17, 34, 51))
+    sheet.write("A1", number=3, style=ruxcel.Style(font=font, number_format="0.000"))
+    base = sheet.cell("A1").style
+    patch = ruxcel.Style(font=ruxcel.Font(bold=True, italic=None))
+
+    # Act
+    derived = base.apply(patch)
+    sheet.range("B1:C1").set_style(derived)
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(saved)
+    assert base.font is not None
+    assert base.font.italic is True and base.font.bold is False
+    for report in sheet, restored:
+        original = _cell_font(report.cell("A1"))
+        assert original.italic is True and original.bold is False
+        for address in "B1", "C1":
+            current = report.cell(address)
+            changed = _cell_font(current)
+            assert changed.italic is False and changed.bold is True
+            assert str(changed.color) == "#112233"
+            assert current.style.number_format == "0.000"
+
+
+@pytest.mark.parametrize(
+    "construct",
+    [
+        lambda: ruxcel.Color.rgba(1, 2, 3, 0.5),
+        lambda: ruxcel.Font(size=0),
+        lambda: ruxcel.BorderSide(style="solid"),
+        lambda: ruxcel.Alignment(rotation=91),
+        lambda: ruxcel.Style(number_format=""),
+    ],
+    ids=["alpha", "font-size", "border", "rotation", "number-format"],
+)
+def test_invalid_style_properties_raise_value_error(
+    construct: Callable[
+        [], ruxcel.Color | ruxcel.Font | ruxcel.BorderSide | ruxcel.Alignment | ruxcel.Style
+    ],
+) -> None:
+    # Act / Assert
+    with pytest.raises(ValueError):
+        construct()
 
 
 def test_cell_patches_and_resets_number_format() -> None:
@@ -17099,6 +17446,87 @@ def test_worksheet_writes_arrow_pandas_and_polars_dataframes() -> None:
         assert reopened.cell(f"{column}1").value == "name"
         assert reopened.cell(f"{column}2").value == "Ada"
         assert reopened.cell(f"{column}3").value == "Lin"
+
+
+def test_matrix_and_dataframe_snapshot_before_read_or_commit() -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    matrix = [["Заказ", ""]]
+    frame = pandas.DataFrame({"Amount": [12, 14]}, index=["x", "y"])
+
+    # Act
+    sheet.write_matrix("A1", matrix)
+    sheet.write_dataframe("C1", frame)
+    matrix[0][:] = ["replaced", "other"]
+    frame.iloc[0, 0] = 100
+    frame.columns = ["Changed"]
+    saved = workbook.to_bytes()
+    workbook.commit()
+
+    # Assert
+    assert_package_relationships(saved)
+    for report in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert report.cell("A1").value == "Заказ"
+        assert report.cell("B1").type is ruxcel.CellType.TEXT
+        assert report.cell("B1").value == ""
+        assert report.cell("C1").value == "Amount"
+        assert report.cell("C2").number == 12
+        assert report.cell("C3").number == 14
+        assert report.cell("D1").type is ruxcel.CellType.EMPTY
+
+
+def test_arrow_record_batch_maps_dictionary_decimal_and_missing_values() -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    values = pyarrow.record_batch(
+        {
+            "Category": pyarrow.array(["Чай", None]).dictionary_encode(),
+            "Amount": [Decimal("42.50"), None],
+            "Paid": [False, None],
+        }
+    )
+    sheet.write_row("A3", ["old", 9, True])
+
+    # Act
+    sheet.write_dataframe("A1", values)
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(saved)
+    for report in sheet, restored:
+        assert report.cell("A2").value == "Чай"
+        assert report.cell("B2").number == 42.5
+        assert report.cell("C2").boolean is False
+        for column in "ABC":
+            assert report.cell(f"{column}3").type is ruxcel.CellType.EMPTY
+
+
+def test_empty_dataframe_writes_only_headers_and_requires_columns() -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A2", text="Keep")
+
+    # Act
+    sheet.write_dataframe("A1", pyarrow.table({"Item": [], "Amount": []}))
+    with pytest.raises(ValueError, match="write_dataframe: Report!A1"):
+        sheet.write_dataframe("A1", pyarrow.table({}))
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(saved)
+    assert restored.cell("A1").value == "Item"
+    assert restored.cell("B1").value == "Amount"
+    assert restored.cell("A2").value == "Keep"
+    assert not restored.tables()
 
 
 def test_worksheet_sorts_dataframe_table_by_1_based_column_index() -> None:
