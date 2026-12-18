@@ -2885,8 +2885,8 @@ def test_open_edit_add_worksheet_registers_relationship_content_type() -> None:
     assert restored.worksheet("Extra").cell("A1").link.url == "https://example.com"
 
 
-@pytest.mark.parametrize("escaped", [False, True], ids=["literal", "character-reference"])
-def test_open_edit_add_worksheet_to_prefixed_strict_workbook(escaped: bool) -> None:
+@pytest.mark.parametrize("namespace", ["literal", "main", "relationships"])
+def test_open_edit_add_worksheet_to_prefixed_strict_workbook(namespace: str) -> None:
     # Arrange
     main = "http://purl.oclc.org/ooxml/spreadsheetml/main"
     rel = "http://purl.oclc.org/ooxml/officeDocument/relationships"
@@ -2902,8 +2902,11 @@ def test_open_edit_add_worksheet_to_prefixed_strict_workbook(escaped: bool) -> N
             )
             if name in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels", "[Content_Types].xml"):
                 xml = ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode")
-            if name == "xl/workbook.xml" and escaped:
+            if name == "xl/workbook.xml" and namespace == "main":
                 xml = xml.replace(main, main.replace("main", "ma&#105;n"))
+            if name == "xl/workbook.xml" and namespace == "relationships":
+                assert rel in xml
+                xml = xml.replace(rel, rel.replace("relationships", "relat&#x69;onships"))
             after.writestr(name, xml)
     edited = ruxcel.Workbook.open_edit_bytes(output.getvalue())
 
@@ -3142,6 +3145,80 @@ def test_worksheet_identity_uses_workbook_namespaces(
     assert other.findtext(".//{*}c[@r='A1']/{*}v") == "91"
 
 
+def _assert_report_relationships(data: bytes, url: str) -> None:
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+        sheets = ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+        report = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        references = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    key = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    (sheet,) = workbook.findall("{*}sheets/{*}sheet")
+    (link,) = report.findall("{*}hyperlinks/{*}hyperlink")
+    (table,) = report.findall("{*}tableParts/{*}tablePart")
+    targets = {item.attrib["Id"]: item.attrib["Target"] for item in sheets}
+    by_id = {item.attrib["Id"]: item for item in references}
+    assert sheet.get("name") == "Report"
+    assert targets[sheet.attrib[key]] == "worksheets/sheet1.xml"
+    assert link.get("ref") == "A2"
+    assert by_id[link.attrib[key]].get("Target") == url
+    assert by_id[link.attrib[key]].get("TargetMode") == "External"
+    assert by_id[table.attrib[key]].get("Target") == "../tables/table1.xml"
+
+
+@pytest.mark.parametrize("part", ["xl/workbook.xml", "xl/worksheets/sheet1.xml"])
+@pytest.mark.parametrize("reference", ["i", "&#105;", "&#x69;"], ids=["literal", "decimal", "hex"])
+def test_relationship_namespace_preserves_link_and_table(part: str, reference: str) -> None:
+    # Arrange
+    url = "https://example.com/doc"
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A2", link=ruxcel.Link(url, "Document"))
+    report.write_matrix(
+        "G1", [["Item"], ["first"]], table=ruxcel.TableSpec(header_first_row=True, name="Items")
+    )
+    suffix = f"/relat{reference}onships"
+    data = _replace_zip_part(
+        source.to_bytes(), part, lambda xml: xml.replace("/relationships", suffix)
+    )
+    plain = ruxcel.BatchConfig(start_row=2, end_column="A", metadata=False)
+    linked = ruxcel.BatchConfig(start_row=2, end_column="A", metadata=True)
+
+    # Act
+    opened = ruxcel.Workbook.open_read_bytes(data)
+    rendered = ruxcel.Workbook.open_template_bytes(data).render({})
+    with ruxcel.scan_batches(data, sheet="Report", config=plain) as batches:
+        text = next(batches).rows[0][0]
+    with ruxcel.scan_batches(data, sheet="Report", config=linked) as batches:
+        streamed = next(batches).rows[0][0]
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    original_type = edited.worksheet("Report").cell("A2").type
+    unchanged = edited.to_bytes()
+    edited.worksheet("Report").write("B2", number=3)
+    saved = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(saved)
+
+    # Assert
+    assert text.type is ruxcel.CellType.TEXT
+    assert text.value == "Document"
+    assert original_type is ruxcel.CellType.LINK
+    cells: list[ruxcel.BatchCell | ruxcel.Cell] = [streamed]
+    for book in (opened, rendered, edited, reopened):
+        sheet = book.worksheet("Report")
+        cells.append(sheet.cell("A2"))
+        assert sheet.table("Items").name == "Items"
+    for cell in cells:
+        assert cell.type is ruxcel.CellType.LINK
+        assert cell.value == cell.link.url == url
+        assert cell.link.display_text == "Document"
+    assert reopened.worksheet("Report").cell("B2").number == 3
+    with ZipFile(BytesIO(data)) as original, ZipFile(BytesIO(unchanged)) as archive:
+        assert suffix.encode() in original.read(part)
+        assert archive.read(part) == original.read(part)
+    for output in (unchanged, saved, rendered.to_bytes()):
+        _assert_report_relationships(output, url)
+
+
 @pytest.mark.parametrize(
     ("part", "before", "after", "error"),
     [
@@ -3149,6 +3226,12 @@ def test_worksheet_identity_uses_workbook_namespaces(
         ("xl/workbook.xml", 'name="Other"', 'name="sales"', "duplicate worksheet name"),
         ("xl/workbook.xml", 'sheetId="2"', 'sheetId="1"', "duplicate sheetId"),
         ("xl/workbook.xml", 'sheetId="2"', 'sheetId=" 01 "', "duplicate sheetId"),
+        (
+            "xl/workbook.xml",
+            "/relationships",
+            "/relat&#106;onships",
+            "missing worksheet relationship",
+        ),
         (
             "xl/_rels/workbook.xml.rels",
             "</Relationships>",
@@ -3188,6 +3271,7 @@ def test_worksheet_identity_uses_workbook_namespaces(
         "case",
         "sheet-id",
         "numeric-sheet-id",
+        "foreign-relationship-namespace",
         "relationship-id",
         "type",
         "directory",
@@ -9194,6 +9278,9 @@ _PIVOT_CACHE_WITH_LINK = (
     '<pivotCacheDefinition xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
     '2006/relationships"'
 )
+_PIVOT_ID_NAMESPACE = (
+    'xmlns:q="http://schemas.openxmlformats.org/officeDocument/2006/relation&#115;hips"'
+)
 
 
 @pytest.mark.parametrize(
@@ -9222,6 +9309,16 @@ _PIVOT_CACHE_WITH_LINK = (
             _PIVOT_CACHE_WITH_LINK + ' r:id="rId1" ',
         ),
         ("xl/workbook.xml", 'cacheId="1" r:id="rId99"', "r:id='rId99' cacheId='1'"),
+        (
+            "xl/workbook.xml",
+            'cacheId="1" r:id=',
+            f'cacheId="1" {_PIVOT_ID_NAMESPACE} q:id=',
+        ),
+        (
+            "xl/worksheets/sheet2.xml",
+            "<pivotTablePart r:id=",
+            f"<pivotTablePart {_PIVOT_ID_NAMESPACE} q:id=",
+        ),
         ("xl/pivotTables/pivotTable1.xml", '"', "'"),
         ("[Content_Types].xml", '"', "'"),
         ("[Content_Types].xml", "spreadsheetml.pivotTable+xml", "spreadsheetml.pivottable+xml"),
@@ -9234,6 +9331,8 @@ _PIVOT_CACHE_WITH_LINK = (
         "records-link",
         "explicit-records-id",
         "workbook-cache",
+        "cache-id-namespace",
+        "output-id-namespace",
         "table-definition",
         "content-types",
         "lowercase-mime",

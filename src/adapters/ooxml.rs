@@ -1074,7 +1074,7 @@ fn relationship_id<R: std::io::BufRead>(
         let (namespace, name) = reader.resolve_attribute(attribute.key);
         let relationship = match namespace {
             ResolveResult::Bound(uri) => matches!(
-                uri.as_ref(),
+                namespace_uri(uri.as_ref()).as_ref(),
                 b"http://schemas.openxmlformats.org/officeDocument/2006/relationships"
                     | b"http://purl.oclc.org/ooxml/officeDocument/relationships"
             ),
