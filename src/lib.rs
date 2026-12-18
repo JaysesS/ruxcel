@@ -5599,21 +5599,31 @@ fn error_from_python(value: &Bound<'_, PyAny>) -> PyResult<&'static str> {
     if !value.is_instance(&errors)? {
         return Err(PyTypeError::new_err("write: error must be ExcelError"));
     }
+    excel_error_code(value, "write")
+}
+
+fn excel_error_code(value: &Bound<'_, PyAny>, operation: &str) -> PyResult<&'static str> {
     excel_error_from_code(&value.getattr("value")?.extract::<String>()?)
-        .ok_or_else(|| PyValueError::new_err("write: unsupported ExcelError"))
+        .ok_or_else(|| PyValueError::new_err(format!("{operation}: unsupported ExcelError")))
 }
 
 fn cached_value_from_python(value: &Bound<'_, PyAny>) -> PyResult<CachedValue> {
-    if let Ok(error) = error_from_python(value) {
-        return Ok(CachedValue::Error(error));
-    }
     if value.is_instance_of::<PyBool>() {
         return Ok(CachedValue::Boolean(value.extract()?));
     }
     if let Ok(value) = value.extract::<String>() {
         return Ok(CachedValue::Text(value));
     }
-    Ok(CachedValue::Number(number_from_python(value, "write")?))
+    if value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>() {
+        return number_from_python(value, "Formula").map(CachedValue::Number);
+    }
+    let errors = PyModule::import(value.py(), "ruxcel")?.getattr("ExcelError")?;
+    if value.get_type().is(&errors) {
+        return excel_error_code(value, "Formula").map(CachedValue::Error);
+    }
+    Err(PyTypeError::new_err(
+        "Formula: cached_value must be str, int, float, bool, ExcelError or None",
+    ))
 }
 
 fn excel_error_from_code(code: &str) -> Option<&'static str> {

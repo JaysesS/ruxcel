@@ -2049,6 +2049,99 @@ def test_render_requests_recalculation(value: str | int, properties: str) -> Non
         assert extension.attrib == {"fullCalcOnLoad": "0"}
 
 
+@pytest.mark.parametrize(
+    "cache",
+    [
+        pytest.param(Decimal("1.5"), id="decimal"),
+        pytest.param(Decimal("NaN"), id="decimal-nan"),
+        pytest.param(numpy.int64(5), id="numpy-int"),
+        pytest.param(numpy.float32(0.5), id="numpy-float"),
+        pytest.param(date(2026, 1, 1), id="date"),
+        pytest.param(time(12), id="time"),
+        pytest.param(ruxcel.Formula("=2"), id="nested-formula"),
+        pytest.param(ruxcel.Link("https://example.com"), id="link"),
+    ],
+)
+def test_formula_rejects_invalid_cache_type(
+    cache: Decimal | numpy.int64 | numpy.float32 | date | time | ruxcel.Formula | ruxcel.Link,
+) -> None:
+    # Act / Assert
+    with pytest.raises(TypeError, match="^Formula:"):
+        ruxcel.Formula("=1", cached_value=cache)  # type: ignore[arg-type]  # invalid cache
+
+
+@pytest.mark.parametrize(
+    "cache", [float("nan"), float("inf"), 1234567890123456, 1.234567890123456]
+)
+def test_formula_rejects_invalid_cached_number(cache: float) -> None:
+    # Act / Assert
+    with pytest.raises(ValueError, match="^Formula:"):
+        ruxcel.Formula("=1", cached_value=cache)
+
+
+def test_formula_rejects_spoofed_excel_error_cache() -> None:
+    # Arrange
+    class FakeError:
+        __class__ = ruxcel.ExcelError  # type: ignore[assignment]  # spoofed type
+        value = "#N/A"
+
+    cache = FakeError()
+
+    # Act / Assert
+    with pytest.raises(TypeError, match="^Formula:"):
+        ruxcel.Formula("=1", cached_value=cache)  # type: ignore[arg-type]  # invalid cache
+
+
+def test_formula_cache_accepts_scalar_subclasses() -> None:
+    # Arrange
+    class Label(str):
+        pass
+
+    class Count(int):
+        pass
+
+    class Price(float):
+        pass
+
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    values: dict[str, str | float] = {
+        "A1": Label("001"),
+        "B1": Count(42),
+        "C1": Price(1.25),
+        "D1": 7,
+    }
+    expected: dict[str, str | float] = {"A1": "001", "B1": 42.0, "C1": 1.25, "D1": 7.0}
+
+    # Act
+    formulas = {address: ruxcel.Formula("=1", value) for address, value in values.items()}
+    for address, formula in formulas.items():
+        sheet.write(address, formula=formula)
+    pending = {address: sheet.cell(address).formula for address in values}
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(data)
+    with ZipFile(BytesIO(data)) as archive:
+        xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    _assert_formula_xml(xml, "A1", "1", "str", "001")
+    _assert_formula_xml(xml, "B1", "1", "n", "42")
+    _assert_formula_xml(xml, "C1", "1", "n", "1.25")
+    _assert_formula_xml(xml, "D1", "1", "n", "7")
+    for address, value in expected.items():
+        for result in (
+            formulas[address],
+            pending[address],
+            sheet.cell(address).formula,
+            restored.cell(address).formula,
+        ):
+            assert result.has_cached_value
+            assert type(result.cached_value) is type(value)
+            assert result.cached_value == value
+
+
 @_formula_cache_cases
 def test_write_preserves_formula_cache(
     cache: str | float | bool | ruxcel.ExcelError | None, kind: str, value: str | None
