@@ -12753,8 +12753,18 @@ def _workbook_with_repeating_rows(sheet: str) -> ruxcel.Workbook:
     [("", []), ("<autoFilter/>", ["B4:B5"])],
     ids=["disabled", "implicit"],
 )
+@pytest.mark.parametrize(
+    "totals_xml",
+    [
+        'totalsRowShown="1" totalsRowCount="1"',
+        'totalsRowCount="01"',
+        'totalsRowCount=" 1 "',
+        'totalsRowShown=" true " totalsRowCount="1"',
+    ],
+    ids=["standard", "leading-zero", "padded-count", "padded-flag"],
+)
 def test_template_moves_tables_across_multiple_blocks(
-    filter_xml: str, expected_filters: list[str]
+    filter_xml: str, expected_filters: list[str], totals_xml: str
 ) -> None:
     # Arrange
     source = _workbook_with_repeating_rows("Report")
@@ -12776,8 +12786,8 @@ def test_template_moves_tables_across_multiple_blocks(
     data = _replace_zip_part(
         data,
         "xl/tables/table3.xml",
-        lambda xml: xml.replace('totalsRowShown="0"', 'totalsRowShown="1"')
-        .replace('totalsRowCount="0"', 'totalsRowCount="1"')
+        lambda xml: xml.replace(' totalsRowShown="0"', "")
+        .replace('totalsRowCount="0"', totals_xml)
         .replace('<autoFilter ref="C11:C13"/>', '<autoFilter ref="C11:C12"/>')
         .replace('name="V"', 'name="V" totalsRowLabel="Total"'),
     )
@@ -12812,6 +12822,7 @@ def test_template_moves_tables_across_multiple_blocks(
         assert report.table("Items").spec.style == "TableStyleDark2"
         assert report.cell("B5").number == 2
         assert report.table("Fees").spec.range == "C10:C12"
+        assert report.table("Fees").spec.totals == {}
         assert report.cell("C12").value == "Total"
     assert _table_parts(second)["xl/tables/table3.xml"] == original["xl/tables/table3.xml"]
     edited = ruxcel.Workbook.open_read_bytes(second).worksheet("Report").table("Items")
@@ -12828,12 +12839,14 @@ def test_template_rejects_table_inside_repeating_rows(opened: bool) -> None:
     sheet.write_matrix("A2", [[11]], table=ruxcel.TableSpec(name="Items", headers=["V"]))
     sheet.write("A4", text="{{/items}}")
     template = _report_template(source, opened)
-    before = _table_parts(source.to_bytes())
+    before = None if opened else _table_parts(source.to_bytes())
 
     # Act / Assert
-    with pytest.raises(ValueError, match="repeating rows cannot intersect .*table"):
-        template.render({"items": []})
-    assert _table_parts(source.to_bytes()) == before
+    for _ in range(2):
+        with pytest.raises(ValueError, match="repeating rows cannot intersect .*table"):
+            template.render({"items": []})
+    if before is not None:
+        assert _table_parts(source.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])

@@ -55,3 +55,20 @@ target/ruxcel-check/bin/pre-commit run ruff-check --files tests/e2e/installed/wo
 ```
 
 Прошли один тест адаптера, проверки формата Rust, Clippy, mypy и Ruff.
+
+### После ревью `dab58a5`
+
+На `3ea77aa` в 6 из 8 проверок с несколькими блоками фильтр захватывал
+строку итогов. Чтение Table теперь разбирает `totalsRowCount` как число
+после удаления пробелов (`"01"`, `" 1 "`) и убирает пробелы вокруг
+`totalsRowShown` (`" true "`). Явный `totalsRowShown` сохраняет приоритет.
+Проверены диапазон фильтра и наличие итогов до и после открытия. Отказ при
+пересечении блока с таблицей проверен дважды на том же Template. При
+`Template.compile` дополнительно проверена сохранность исходной книги.
+
+После пересборки прошли все 8 случаев и 58 проверок расширенной выборки,
+включая эти 8. Повторно прошли тест адаптера, cargo fmt, Clippy, mypy и Ruff.
+
+```sh
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'template_moves_table or template_rejects_table_inside_repeating_rows or table_totals or table_without_header_row or reads_totals_with_one_attribute or table_writes_all_totals_functions' --tb=short
+```

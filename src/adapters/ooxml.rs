@@ -3361,15 +3361,19 @@ fn read_tables(
                 .attr(b"headerRowCount")
                 .and_then(|count| count.trim().parse::<u32>().ok())
                 != Some(0);
+            let has_totals_row = if let Some(shown) = tags.root.attr(b"totalsRowShown") {
+                let shown = shown.trim();
+                shown == "1" || shown.eq_ignore_ascii_case("true")
+            } else {
+                tags.root
+                    .attr(b"totalsRowCount")
+                    .and_then(|count| count.trim().parse::<u32>().ok())
+                    == Some(1)
+            };
             let mut headers = Vec::new();
             let mut columns = Vec::new();
             let mut column_formats = HashMap::new();
-            let mut totals = tags
-                .root
-                .attr(b"totalsRowShown")
-                .or_else(|| tags.root.attr(b"totalsRowCount"))
-                .is_some_and(|shown| shown == "1" || shown.eq_ignore_ascii_case("true"))
-                .then(HashMap::new);
+            let mut totals = has_totals_row.then(HashMap::new);
             for column in &tags.columns {
                 // Appending a new dxf must never make a dangling source ID valid.
                 let dxf_id = column
