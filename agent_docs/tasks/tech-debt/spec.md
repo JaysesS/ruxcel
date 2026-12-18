@@ -1,6 +1,6 @@
 # Технический долг Ruxcel
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -62,6 +62,7 @@ metadata — в [04](issues/04-add-mit-license.md), независимость I
 
 Пользовательская документация спроектирована в [08](issues/08-design-generated-api-docs.md):
 [09](issues/09-build-generated-api-docs.md) собирает статический API Reference
-на основе готовых docstrings [01](issues/01-public-stub-docstrings.md), затем
-[10](issues/10-write-user-docs-and-examples.md) добавляет narrative docs и
-исполняемые примеры. Deploy не входит в этот scope.
+на основе docstrings [01](issues/01-public-stub-docstrings.md). В
+[10](issues/10-write-user-docs-and-examples.md) подготовлены руководства и
+исполнимые примеры. Статические проверки описаны в
+[25](issues/25-local-static-checks.md) и [26](issues/26-installed-test-types.md). Публикация сайта остаётся за рамками этой работы.

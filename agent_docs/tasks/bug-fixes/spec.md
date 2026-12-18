@@ -1,6 +1,6 @@
 # Исправления ошибок Ruxcel
 
-Status: ready-for-agent
+Status: needs-info
 
 ## Problem Statement
 
@@ -70,8 +70,8 @@ Excel Engine и сохранить воспроизводимый регресс
 
 ## Further Notes
 
-[Карта](map.md) разделяет завершённые исправления 01–26 и новые случаи
-27–38. На исходной сборке `9195508` обнаружены дополнительные регрессии
+[Карта](map.md) содержит завершённые исправления 01–38 и результаты последующего аудита.
+На исходной сборке `9195508` обнаружены дополнительные регрессии
 39–50 в сериализации Table, Style, cache Formula, пустого текста, чтении
 полуночи, правках пустого листа, разрешении путей и сохранении объектов XLSX.
 В ходе ревью Table выявлены дополнительные случаи 51–54. Нужно
@@ -99,7 +99,7 @@ A1-адреса, функции и структурированные ссылк
 заполнения Formula и контекста ошибок ([75](issues/75-fill-formula-cache.md), [76](issues/76-worksheet-address-error-context.md)),
 пересчёта и предупреждений ([77](issues/77-edited-formula-recalculation.md), [78](issues/78-workbook-open-warnings.md)),
 длины выражения и имени Table ([79](issues/79-formula-length-before-mutation.md), [80](issues/80-table-name-validation.md)).
-Сохранение фигурной скобки в конце Formula проверяется в [81](issues/81-formula-trailing-brace.md).
+Сохранение фигурных скобок в начале и конце Formula проверяется в [81](issues/81-formula-trailing-brace.md).
 Проверка листа Pivot по связи с определением таблицы описана в [82](issues/82-pivot-output-relationships.md).
 Распознавание атрибутов r:id с разным написанием URI проверяется в [83](issues/83-relationship-attribute-namespace.md).
 Часовой пояс при экспорте timestamp из DataFrame проверяется в [84](issues/84-dataframe-timestamp-timezone.md).

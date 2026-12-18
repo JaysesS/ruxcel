@@ -1,7 +1,7 @@
 # Excel Engine — карта задач
 
 Нормативный контекст: [spec](spec.md), [глоссарий](../../CONTEXT.md),
-[сводка первого релиза](../release-readiness.md). Сверка 2026-12-17.
+[сводка первого релиза](../release-readiness.md). Сверка 2026-12-18.
 
 Статус и Blocked by в issue — источник истины. needs-info означает
 зависимость от записанного ответа; ready-for-agent допускает технические
@@ -10,17 +10,17 @@
 ## Код и приёмка
 
 - [48. Как применять LoadLimits при scan_batches](issues/48-streaming-load-contract.md) — needs-info.
-- [49. Применить лимиты к потоку и сверить все способы открытия](issues/49-enforce-streaming-limits.md) — ready-for-agent, после 48.
-- [50. Завершить код библиотеки и автоматическую проверку перед замерами](issues/50-code-acceptance.md) — ready-for-agent, после 49 и [bug-fixes 27–56, 58–88](../bug-fixes/map.md).
+- [49. Применить лимиты к потоку и сверить все способы открытия](issues/49-enforce-streaming-limits.md) — ready-for-agent, после 48. Проверены обычные пути и зафиксированы границы текущего потока.
+- [50. Завершить код библиотеки и автоматическую проверку перед замерами](issues/50-code-acceptance.md) — ready-for-agent. Подготовлена матрица покрытия. Итог после 49 и [bug-fixes 53](../bug-fixes/issues/53-table-without-body.md). Остальные зависимости в [карте исправлений](../bug-fixes/map.md) закрыты.
 - [51. Снять обязательные внутренние baseline на принятом коде](issues/51-release-baselines.md) — ready-for-agent, после 34, которая требует проверки 46 на принятом коде.
 - [34: Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md) — ready-for-agent, итог после 46.
-- [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — ready-for-agent.
-- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — ready-for-agent; MIT готова в tech-debt/04, ожидает 40.
+- [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — ready-for-agent, после 34, 46, 50 и 51.
+- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — ready-for-agent. Локальная установка и состав пакетов проверены. Итог после 40.
 
 ## Ожидают выполнения человеком
 
 - [42: Публикация первого релиза в PyPI](issues/42-publish-first-release-to-pypi.md) — ready-for-human.
-- [46: Выполнить приёмку в desktop Excel](issues/46-desktop-excel-acceptance.md) — ready-for-human.
+- [46: Выполнить приёмку в desktop Excel](issues/46-desktop-excel-acceptance.md) — ready-for-human. Подготовлены файлы и чеклист, ручная проверка в Windows 11 остаётся после 50.
 
 ## Выполнено в указанном scope
 

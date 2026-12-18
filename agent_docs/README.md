@@ -3,8 +3,10 @@
 Локальная документация для агентской разработки, отслеживаемая в Git.
 
 Это внутренняя инженерная документация. Пользовательский English-only сайт
-имеет [каркас API Reference](tasks/tech-debt/issues/09-build-generated-api-docs.md).
-[Руководства и примеры](tasks/tech-debt/issues/10-write-user-docs-and-examples.md) ещё предстоит написать.
+включает [API Reference](tasks/tech-debt/issues/09-build-generated-api-docs.md),
+[руководства и примеры](tasks/tech-debt/issues/10-write-user-docs-and-examples.md).
+Локальная сборка через `make docs` проверяет примеры. Публикация сайта
+ожидает выхода пакета в PyPI.
 
 ## С чего начать
 
