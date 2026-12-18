@@ -27,8 +27,9 @@ Workbook. Обновить runtime, stubs, docstrings и installed typing.
 
 ## Answer
 
-Подготовительная проверка на `b9fb556`, CPython 3.14 и установленном
-расширении из `15f43f1`. Между этими ревизиями код библиотеки и
+Подготовительная проверка на `b9fb556` и повторные проверки Python после
+ревью на базе `7b1d056` выполнены на CPython 3.14 с установленным
+расширением из `15f43f1`. Между этими ревизиями код библиотеки и
 `ruxcel.pyi` не менялись. До [решения 48](48-streaming-load-contract.md)
 сохранён вызов `scan_batches(source, *, sheet, config)`.
 
@@ -59,6 +60,8 @@ Workbook. Обновить runtime, stubs, docstrings и installed typing.
   при `load_limits=None` и отключённых предупреждениях. При повышении
   ratio до 164 исходный текст прочитан целиком. Порог тест вычисляет по
   ZIP, содержимое сверяет через ElementTree. Отдельно проверен отказ при 163.
+  В обоих тестах стандартных лимитов `assert_package_relationships`
+  независимо проверяет наличие частей, объявления типов и цели связей XLSX.
 - [x] При открытии path [storage](../../../../src/adapters/filesystem.rs)
   ограничивает чтение первым лишним байтом. Rust-тест при лимите 4
   остановился после пятого байта из восьми. [WorkbookService](../../../../src/application/workbook_service.rs)
@@ -68,6 +71,10 @@ Workbook. Обновить runtime, stubs, docstrings и installed typing.
 
 - [x] Для bytes и path при `metadata=False` и `True` проверены выбор
   колонок, shared strings, гиперссылки, пропуски и прямоугольные порции.
+  `test_scan_batches_preserves_gaps_and_link_metadata` проверяет пустую
+  строку 3 между A2 и B4 во всех четырёх сочетаниях. При стандартном размере
+  порции строки 2–4 выдаются вместе, при `batch_size=2` строка 4 начинает
+  вторую порцию. Ссылка в B4 читается как TEXT либо LINK согласно `metadata`.
   В тестах [исправления 74](../../bug-fixes/issues/74-closed-batch-scanner.md)
   добавлен path. После явного, повторного и контекстного закрытия выдача
   прекращается. При открытом потоке неверный индекс общей строки в
@@ -86,7 +93,7 @@ Workbook. Обновить runtime, stubs, docstrings и installed typing.
 
 ### Проверки
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'load_limit or depth_limit or utf16 or scan_batches or batch_config or invalid_shared_string_index_rejects_open_and_scan or read_rich_link_label_and_empty_shared_strings'` — 208 passed.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'load_limit or depth_limit or utf16 or scan_batches or batch_config or invalid_shared_string_index_rejects_open_and_scan or read_rich_link_label_and_empty_shared_strings'` — 215 passed после ревью.
 - `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline limited_read_stops_after_first_excess_byte` — 1 passed.
 - `cargo test --manifest-path src/application/Cargo.toml --locked --offline workbook_service` — 4 passed.
 - `target/ruxcel-check/bin/python -m mypy --strict tests/e2e/installed/workbook.py tests/e2e/typecheck/valid.py` — без ошибок.
@@ -95,8 +102,9 @@ Workbook. Обновить runtime, stubs, docstrings и installed typing.
   [invalid.py](../../../../tests/e2e/typecheck/invalid.py) вызвана
   [проверка installed typing](../../../../tests/e2e/test_installed_typing.py)
   с готовым `target/ruxcel-check/bin/python` и временным каталогом для
-  каждого анализатора. mypy и Pyright приняли все корректные вызовы и отметили
-  ровно 25 ожидаемых строк с ошибками. Pyright запускался вне sandbox,
+  каждого анализатора. mypy и Pyright приняли все корректные вызовы, включая
+  `OpenOptions(warn_on_unsupported_artifacts=False)` с явными лимитами и без
+  них, и отметили ровно 25 ожидаемых строк с ошибками. Pyright запускался вне sandbox,
   где ему доступны пути установленных зависимостей. Новая установка wheel
   и sdist, испытания на больших файлах и замеры в эту проверку не входят.
 

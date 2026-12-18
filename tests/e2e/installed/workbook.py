@@ -13809,6 +13809,7 @@ def test_default_load_limits_reject_highly_compressed_text(
     restored = opened.render({}) if operation == "open_template" else opened
 
     # Assert
+    assert_package_relationships(data)
     assert restored.worksheet("Data").cell("A1").value == text
 
 
@@ -13825,6 +13826,9 @@ def test_load_limits_keep_default_ratio_and_xml_depth() -> None:
     opened = ruxcel.Workbook.open_read_bytes(data, options)
 
     # Assert
+    assert_package_relationships(data)
+    assert_package_relationships(deeper)
+    assert_package_relationships(higher_ratio)
     assert opened.worksheet("Sales").cell("B2").value == "Original"
 
     # Act / Assert
@@ -17761,34 +17765,49 @@ def test_batch_config_scans_last_row(size: int) -> None:
     assert batch.rows[0][0].value == reopened.cell("A1048576").value
 
 
-def test_scan_batches_preserves_gaps_and_link_metadata(tmp_path: Path) -> None:
+@pytest.mark.parametrize("as_path", [False, True], ids=["bytes", "path"])
+@pytest.mark.parametrize("metadata", [False, True])
+@pytest.mark.parametrize("split", [False, True], ids=["default", "batch-size-2"])
+def test_scan_batches_preserves_gaps_and_link_metadata(
+    tmp_path: Path, as_path: bool, metadata: bool, split: bool
+) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
     worksheet.write("A2", text="first")
     worksheet.write("B4", link="https://example.com")
     data = workbook.to_bytes()
-    path = tmp_path / "report.xlsx"
-    path.write_bytes(data)
-    config = ruxcel.BatchConfig(start_row=2, end_column="B", batch_size=2)
+    source: bytes | Path = data
+    if as_path:
+        source = tmp_path / "report.xlsx"
+        source.write_bytes(data)
+    config = (
+        ruxcel.BatchConfig(start_row=2, end_column="B", metadata=metadata, batch_size=2)
+        if split
+        else ruxcel.BatchConfig(start_row=2, end_column="B", metadata=metadata)
+    )
 
     # Act
-    with ruxcel.scan_batches(path, sheet="Report", config=config) as batches:
-        plain = list(batches)
-    with ruxcel.scan_batches(
-        data,
-        sheet="Report",
-        config=ruxcel.BatchConfig(start_row=2, end_column="B", metadata=True),
-    ) as batches:
-        linked = list(batches)
+    with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
+        result = list(batches)
 
     # Assert
-    assert plain[0].start_row == 2
-    assert plain[0].rows[0][0].value == "first"
-    assert plain[0].rows[1][0].value == ""
-    assert plain[1].rows[0][1].type is ruxcel.CellType.TEXT
-    assert linked[0].rows[2][1].type is ruxcel.CellType.LINK
-    assert linked[0].rows[2][1].link.url == "https://example.com"
+    assert_package_relationships(data)
+    assert [(batch.start_row, len(batch.rows)) for batch in result] == (
+        [(2, 2), (4, 1)] if split else [(2, 3)]
+    )
+    rows = [row for batch in result for row in batch.rows]
+    assert [[cell.value for cell in row] for row in rows] == [
+        ["first", ""],
+        ["", ""],
+        ["", "https://example.com"],
+    ]
+    assert all(cell.type is ruxcel.CellType.EMPTY for cell in rows[1])
+    if metadata:
+        assert rows[2][1].type is ruxcel.CellType.LINK
+        assert rows[2][1].link.url == "https://example.com"
+    else:
+        assert rows[2][1].type is ruxcel.CellType.TEXT
 
 
 def test_scan_batches_resolves_shared_anchor_outside_selected_columns() -> None:
@@ -17919,6 +17938,7 @@ def two_batch_sources(
     sheet.write("A1", text="first")
     sheet.write("A2", text="second")
     data = workbook.to_bytes()
+    assert_package_relationships(data)
     invalid = _replace_sheet_xml(
         data,
         lambda xml: xml.replace('<c r="A2" t="s"><v>1</v></c>', '<c r="A2" t="s"><v>99</v></c>'),

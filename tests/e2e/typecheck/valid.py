@@ -10,6 +10,7 @@ import pyarrow
 
 import ruxcel
 
+assert_type(ruxcel.OpenOptions(warn_on_unsupported_artifacts=False), ruxcel.OpenOptions)
 limits = ruxcel.LoadLimits(
     max_compressed_bytes=65_536,
     max_uncompressed_bytes=262_144,
