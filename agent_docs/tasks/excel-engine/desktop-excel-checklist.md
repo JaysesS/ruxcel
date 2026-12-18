@@ -87,15 +87,66 @@ Total и сводную SalesPivot. Сохранить данные источн
 
 Скопировать исходник в `$pack/excel-source.xlsx`. Из корня репозитория
 запустить ту же установленную сборку. В отдельном пустом каталоге
-получатся три варианта для сравнения с исходником.
+получатся три варианта для сравнения с исходником. Для каждого результата
+команда независимо от reader проверяет ZIP, MIME и связи частей от корня
+до Sales, SalesPivot и записей общего для книги и сводной таблицы cache.
+Проверка рассчитана на описанную книгу с одной сводной таблицей в обычном
+формате XLSX.
 
 ```bash
 native="$(mktemp -d target/e46-native-XXXXXXXX)" &&
+PYTHONPATH=tests/e2e/installed \
 target/ruxcel-check/bin/python - "$pack/excel-source.xlsx" "$native" <<'PY'
 import sys
 from pathlib import Path
+from posixpath import join, normpath, split
+from xml.etree import ElementTree as XML
+from zipfile import ZipFile
 
 import ruxcel
+from workbook import assert_package_relationships
+
+
+def check_package(path: Path) -> None:
+    assert_package_relationships(path.read_bytes())
+    ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    key = f"{{{ns}}}id"
+    with ZipFile(path) as archive:
+        types = XML.fromstring(archive.read("[Content_Types].xml"))
+
+        def linked(owner: str, kind: str, rid: str | None = None) -> tuple[str, XML.Element]:
+            folder, name = split(owner)
+            rels = XML.fromstring(archive.read(join(folder, "_rels", name + ".rels")))
+            matches = rels.findall(f"{{*}}Relationship[@Type='{ns}/{kind}']")
+            (link,) = [item for item in matches if rid is None or item.get("Id") == rid]
+            assert link.get("TargetMode", "Internal") == "Internal"
+            part = normpath(join(folder, link.attrib["Target"])).lstrip("/")
+            (entry,) = types.findall(f"{{*}}Override[@PartName='/{part}']")
+            subtype = "sheet.main" if kind == "officeDocument" else kind
+            mime = f"application/vnd.openxmlformats-officedocument.spreadsheetml.{subtype}+xml"
+            assert entry.attrib["ContentType"].lower() == mime.lower(), part
+            return part, XML.fromstring(archive.read(part))
+
+        book, root = linked("", "officeDocument")
+        linked(book, "styles")
+        linked(book, "sharedStrings")
+        sheets = {s.attrib["name"]: s.attrib[key] for s in root.findall("{*}sheets/{*}sheet")}
+        report, sheet = linked(book, "worksheet", sheets["Report"])
+        (table,) = sheet.findall("{*}tableParts/{*}tablePart")
+        _, sales = linked(report, "table", table.attrib[key])
+        assert sales.get("displayName") == "Sales" and sales.get("ref") == "A1:A3"
+        summary, _ = linked(book, "worksheet", sheets["Summary"])
+        output, pivot = linked(summary, "pivotTable")
+        assert pivot.get("name") == "SalesPivot"
+        (entry,) = root.findall("{*}pivotCaches/{*}pivotCache")
+        assert entry.attrib["cacheId"] == pivot.attrib["cacheId"]
+        cache, definition = linked(book, "pivotCacheDefinition", entry.attrib[key])
+        assert linked(output, "pivotCacheDefinition")[0] == cache
+        assert definition.get("refreshOnLoad") in ("1", "true")
+        assert definition.find("{*}cacheSource/{*}worksheetSource[@name='Sales']") is not None
+        _, records = linked(cache, "pivotCacheRecords", definition.attrib[key])
+        assert len(records.findall("{*}r")) == 2
+
 
 source, output = map(Path, sys.argv[1:])
 for mode, amount in (("noop", 20), ("edited", 40), ("rendered", 50)):
@@ -108,6 +159,7 @@ for mode, amount in (("noop", 20), ("edited", 40), ("rendered", 50)):
         workbook = template.render({"amount": amount})
     path = output / f"native-{mode}.xlsx"
     workbook.save(path)
+    check_package(path)
     assert ruxcel.Workbook.open_read(path).worksheet("Report").cell("A2").number == amount
     print(path)
 PY
@@ -134,13 +186,15 @@ PY
 | Файл | Исходный dimension Report / Fields | Открытие | Видимость A3 и A4:I4 | Итоги и фильтр | Повторное открытие |
 |---|---|---|---|---|---|
 | `totals-created.xlsx` | A1:A3 / A1:I4 | — | — | — | — |
-| `totals-edited.xlsx` | A1:A2 / A1:I3 | — | — | — | — |
-| `totals-rendered.xlsx` | A1:A2 / A1:I3 | — | — | — | — |
+| `totals-edited.xlsx` | A1:A3 / A1:I4 | — | — | — | — |
+| `totals-rendered.xlsx` | A1:A3 / A1:I4 | — | — | — | — |
 
 1. На `Report` у Sales `table.ref=A1:A3`. Под заголовком Amount одна
    строка со значением 5. В A3 ожидается 5 по `=SUBTOTAL(109,[Amount])`.
-   Заменить A2 на 9 и проверить итог 9. Особенно важно проверить A3
-   в двух открытых книгах с `dimension=A1:A2`.
+   Заменить A2 на 9 и проверить итог 9. После исправления
+   [B87](../bug-fixes/issues/87-edited-sheet-dimension.md) во всех
+   трёх книгах `dimension` включает итоги обеих таблиц. Сверить видимость
+   A3 на Report и всей строки A4:I4 на Fields с `totals-created.xlsx`.
 2. На `Fields` проверить Metrics в A1:I4. В H1 между A и B находится
    возврат каретки (CR), в I1 буквальная строка `A_x000D_B`. Проверить,
    что у них разные итоги. G и H ссылаются на G2:G3 и H2:H3, в B
@@ -174,18 +228,28 @@ Details в D3:D5 и End в B7. Закреплены первые пять стр
 `mergeCell@ref`, `hyperlink@ref` и цель в `.rels`, `pane` и `f` на Summary.
 Ссылку открывать в браузере не требуется.
 
-| Вход / действие в Excel | Открытие и результат вставки | Merge | Hyperlink и цель | Freeze panes | Обе формулы и значения | Эталон / расхождение |
+| Вход / действие в Excel | Открытие, вставка и End | Merge | Hyperlink, цель и текст D4 | Freeze panes | Обе формулы и значения | Эталон / расхождение |
 |---|---|---|---|---|---|---|
 | `before-insert-1.xlsx` перед 1 | — | — | — | — | — | — |
 | `before-insert-4.xlsx` перед 4 без merge | — | без merge | — | — | — | — |
 | `before-insert-1.xlsx` перед 4 внутри C3:C5 | — | — | — | — | — | — |
 | `before-insert-7.xlsx` перед 7 | — | — | — | — | — | — |
 
-**Наблюдения Ruxcel на 24f8e36.** Открыть каждую книгу `after-*.xlsx`
-и сравнить с её эталоном. В таблице приведены ссылки на `Sales Data`
+**Наблюдения Ruxcel на 9a2b1df.** Открыть каждую книгу `after-*.xlsx`
+и сравнить с её эталоном. Проверить видимость End в B8 после вставки
+и повторного открытия обеих копий. До вставки `dimension` листа равен
+`B1:D7`, после вставки перед строкой 1 — `B2:D8`, перед 4 и 7 — `B1:D8`.
+В таблице приведены ссылки на `Sales Data`
 в формулах `Summary`. Вставленная ячейка колонки B пустая, исходные
 числа сохраняются. Оба результата после пересчёта должны быть 60.
 Проверить также изменение обоих результатов до 61 при замене 10 на 11.
+
+В `after-insert-4.xlsx` сравнить отображение D4 с эталоном Excel
+до сохранения и после повторного открытия. В XML у D4 есть стиль,
+значение отсутствует, гиперссылка охватывает D3:D6. Записать, видна ли
+пустая ячейка, URL или другой текст. Проверить сохранность диапазона и цели
+ссылки. В openpyxl 3.1.5 обычное чтение подставляет URL, потоковое
+возвращает `None`. Поведение Excel ещё не установлено.
 
 | Результат Ruxcel | Merge | Ссылка | Закреплено строк / начало видимой части | A1, диапазон SUM | A2, три ссылки | Сравнение с Excel |
 |---|---|---|---|---|---|---|
