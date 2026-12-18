@@ -135,3 +135,4 @@ A1-адреса, функции и структурированные ссылк
 - [102. Принимать Mapping согласно аннотациям Python API](issues/102-python-mapping-inputs.md)
 - [103. Проверять тип кеша при создании Formula](issues/103-formula-cache-types.md)
 - [104. Сохранять закодированные символы в адресе внешней гиперссылки](issues/104-external-link-encoded-target.md)
+- [105. Не терять исходные значения XML без представления в Workbook при изменении Table](issues/105-table-source-xml-values.md)
