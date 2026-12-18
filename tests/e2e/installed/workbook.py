@@ -5857,9 +5857,7 @@ def test_open_edit_insert_rows_keeps_missing_cache_after_shared_anchor_edit() ->
         assert xml.find(".//{*}c[@r='A2']/{*}v") is None
 
 
-@pytest.mark.parametrize("tag", ["f", "m:f"])
-def test_open_edit_insert_rows_preserves_dependent_array_formula(tag: str) -> None:
-    # Arrange
+def _dependent_array_workbook(tag: str) -> ruxcel.Workbook:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").write("A2", number=7)
     other = source.add_worksheet("Other")
@@ -5872,7 +5870,13 @@ def test_open_edit_insert_rows_preserves_dependent_array_formula(tag: str) -> No
         "xl/worksheets/sheet2.xml",
         lambda xml: xml.replace("<f>Report!A2:A3</f>", array),
     )
-    edited = ruxcel.Workbook.open_edit_bytes(data)
+    return ruxcel.Workbook.open_edit_bytes(data)
+
+
+@pytest.mark.parametrize("tag", ["f", "m:f"])
+def test_open_edit_insert_rows_preserves_dependent_array_formula(tag: str) -> None:
+    # Arrange
+    edited = _dependent_array_workbook(tag)
 
     # Act
     edited.worksheet("Report").insert_rows(2)
@@ -8323,6 +8327,119 @@ def test_excel_table_apply_spec_adds_and_removes_totals_at_last_row(opened: bool
     worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert worksheet.findtext(".//{*}c[@r='D3']/{*}v") == "7"
     assert worksheet.findtext(".//{*}c[@r='A1048575']/{*}v") == "5"
+
+
+@pytest.mark.parametrize("read_first", [False, True], ids=["unread", "read"])
+def test_add_table_preserves_dependent_array_formula(read_first: bool) -> None:
+    # Arrange
+    workbook = _dependent_array_workbook("f")
+    other = workbook.worksheet("Other")
+    if read_first:
+        _ = other.cell("A1").formula
+
+    # Act
+    workbook.worksheet("Report").add_table("A2:A2", ruxcel.TableSpec(headers=["Value"]))
+    visible = other.cell("A1").value
+    saved = workbook.to_bytes()
+    workbook.commit()
+    repeated = workbook.to_bytes()
+
+    # Assert
+    assert visible == "=Report!A3:A4"
+    assert other.cell("A1").formula.expression == "=Report!A3:A4"
+    for data in saved, repeated:
+        parts = _table_parts(data)
+        xml = ElementTree.fromstring(parts["xl/worksheets/sheet2.xml"])
+        formula = xml.find(".//{*}c[@r='A1']/{*}f")
+        assert formula is not None
+        assert formula.text == "Report!A3:A4"
+        assert formula.get("t") == "array"
+        assert formula.get("ref") == "A1:A2"
+        assert ElementTree.fromstring(parts["xl/tables/table1.xml"]).get("ref") == "A2:A3"
+        reopened = ruxcel.Workbook.open_edit_bytes(data)
+        assert reopened.worksheet("Report").cell("A3").number == 7
+        dependent = reopened.worksheet("Other")
+        assert dependent.cell("A1").formula.expression == "=Report!A3:A4"
+
+        # Act / Assert
+        for address in ("A1", "A2"):
+            with pytest.raises(ValueError, match="array formula"):
+                dependent.write(address, number=1)
+
+        # Act
+        dependent.range("A1:A2").clear()
+
+        # Assert
+        assert dependent.cell("A1").type is ruxcel.CellType.EMPTY
+        assert dependent.cell("A2").type is ruxcel.CellType.EMPTY
+
+
+def _report_with_array(group: str) -> ruxcel.Workbook:
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A2", number=7)
+    report.write(group.split(":")[0], formula="=A2:A3")
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace("<f>", f'<f t="array" ref="{group}">'),
+    )
+    return ruxcel.Workbook.open_edit_bytes(data)
+
+
+def test_add_table_shifts_array_formula_on_same_sheet() -> None:
+    # Arrange
+    workbook = _report_with_array("B2:B3")
+    report = workbook.worksheet("Report")
+
+    # Act
+    report.add_table("A2:A2", ruxcel.TableSpec(headers=["Value"]))
+    visible = report.cell("B3").value
+    workbook.commit()
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    assert visible == "=A3:A4"
+    xml = ElementTree.fromstring(_table_parts(saved)["xl/worksheets/sheet1.xml"])
+    assert xml.findtext(".//{*}c[@r='B3']/{*}f[@t='array'][@ref='B3:B4']") == "A3:A4"
+    for sheet in report, reopened.worksheet("Report"):
+        assert sheet.cell("B2").type is ruxcel.CellType.EMPTY
+        assert sheet.cell("B3").formula.expression == "=A3:A4"
+
+        # Act / Assert
+        with pytest.raises(ValueError, match="array formula"):
+            sheet.write("B4", number=1)
+
+        # Act
+        sheet.write("B2", number=2)
+
+        # Assert
+        assert sheet.cell("B2").number == 2
+
+
+@pytest.mark.parametrize(
+    ("group", "reason"),
+    [
+        ("B1:B2", "range intersects a merge or formula group"),
+        ("B2:B1048576", "insertion exceeds worksheet bounds"),
+    ],
+)
+def test_add_table_rejects_invalid_array_shift(group: str, reason: str) -> None:
+    # Arrange
+    workbook = _report_with_array(group)
+    report = workbook.worksheet("Report")
+    before = _table_parts(workbook.to_bytes())
+
+    # Act
+    with pytest.raises(ValueError) as error:
+        report.add_table("A2:A2", ruxcel.TableSpec(headers=["Value"]))
+
+    # Assert
+    assert str(error.value) == f"add_table: Report!A2:A2: {reason}"
+    assert report.tables() == []
+    assert report.cell("A2").number == 7
+    assert report.cell(group.split(":")[0]).formula.expression == "=A2:A3"
+    assert _table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])

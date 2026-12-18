@@ -3043,13 +3043,17 @@ impl WorkbookSession {
     }
 
     fn ensure_formula_groups(&mut self) -> PyResult<()> {
+        self.hydrate_formula_groups().map_err(PyValueError::new_err)
+    }
+
+    fn hydrate_formula_groups(&mut self) -> Result<(), String> {
         let mut workbook = OpenedWorkbook {
             state: self.state.clone(),
             metadata: self.ooxml.clone(),
         };
         WorkbookService::new(OoxmlCodec, FileSystemStorage)
             .hydrate_formula_groups(&mut workbook)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| error.to_string())?;
         self.state = workbook.state;
         self.ooxml = workbook.metadata;
         Ok(())
@@ -3304,7 +3308,6 @@ impl Worksheet {
         if format_from != "above" && format_from != "below" {
             return Err(error("insert_rows: format_from must be above or below"));
         }
-        state.ensure_formula_groups()?;
         if state.requires_commit {
             return Err(error(
                 "insert_rows: call workbook.commit() before a structural edit",
@@ -4414,6 +4417,9 @@ fn insert_rows(
     count: usize,
     format_from: &str,
 ) -> Result<(), String> {
+    state
+        .hydrate_formula_groups()
+        .map_err(|error| format!("insert_rows: {error}"))?;
     let exceeds_bounds = |value_row: usize| value_row >= 1_048_576 - count;
     if state
         .ooxml
