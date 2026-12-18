@@ -1,102 +1,85 @@
 # Ruxcel 0.1.0 — что осталось до измерений и выпуска
 
-Сверка 2026-12-17 по `6dfa5e9`. Последнее изменение библиотеки в этой ревизии —
-`86bd7e5`. [Вопросы для сессии](benchmarks/grilling.md) ·
+Локальная проверка 2026-12-18 на ревизии библиотеки `be98c36`. [Вопросы для сессии](benchmarks/grilling.md) ·
 [Разбивка на задачи](benchmarks/grilling.md#разбивка-на-задачи) ·
-[Каталог бенчмарков](../../benchmarks/README.md) ·
-[Правила оптимизации](optimization/spec.md).
+[Каталог бенчмарков](../../benchmarks/README.md) · [Правила оптимизации](optimization/spec.md).
 
-**Начать с [bug-fixes/27](bug-fixes/issues/27-stable-excel-table-handles.md).**
-Проверить, что повторный `delete` не удаляет соседнюю Excel Table.
-Следом проверить порядок отложенных изменений и snapshot Template.
-Параллельно можно согласовать [лимиты streaming](excel-engine/issues/48-streaming-load-contract.md).
-Новые замеры отложены до завершения работ по коду.
+**Измерения отложены.** Сначала согласовать правила для [потокового чтения](excel-engine/issues/48-streaming-load-contract.md),
+[Excel Table без тела](bug-fixes/issues/53-table-without-body.md) и выполнить недостающие проверки библиотеки.
+Вопрос о [крупных ZIP](bug-fixes/issues/57-range-style-materialization.md) вынесен отдельно. Он не препятствует проверкам малых книг.
 
 ## Состояние трекера
 
-Срез после регистрации задач аудита. Источники статуса и зависимостей —
+Срез по отслеживаемым в Git задачам. Источники статуса и зависимостей —
 `Status` и `Blocked by` в issue. Статус ready-for-agent допускает зависимости.
 Количество закрытых задач не показывает процент готовности.
 
 | Фича | resolved | ready-for-agent | ready-for-human | needs-info | Всего |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Excel Engine](excel-engine/map.md) | 42 | 6 | 2 | 1 | 51 |
-| [Bug fixes](bug-fixes/map.md) | 26 | 12 | 0 | 0 | 38 |
 | [Benchmarks](benchmarks/map.md) | 0 | 7 | 0 | 3 | 10 |
+| [Bug fixes](bug-fixes/map.md) | 86 | 0 | 0 | 2 | 88 |
+| [Excel Engine](excel-engine/map.md) | 42 | 6 | 2 | 1 | 51 |
 | [Optimization](optimization/map.md) | 2 | 8 | 0 | 2 | 12 |
-| [Tech debt](tech-debt/map.md) | 22 | 1 | 0 | 0 | 23 |
-| **Всего** | **92** | **34** | **2** | **6** | **134** |
+| [Tech debt](tech-debt/map.md) | 25 | 0 | 0 | 0 | 25 |
+| **Всего** | 155 | 21 | 2 | 8 | 186 |
 
-## Что изменилось с сентябрьского аудита
+## Что проверено на установленном пакете
 
-- В [публичном API](../../ruxcel.pyi) и [e2e](../../tests/e2e/installed/workbook.py)
-  есть прямые Style, Formula с cache, Link, Range, Table, Pivot, Template,
-  batch-операции и streaming. Закрыты прежние 26 исправлений. Новые задачи
-  проверяют другие комбинации операций и граничные условия.
-- Выделены [domain](../../src/domain/mod.rs), [application](../../src/application/mod.rs)
-  и [adapters](../../src/adapters/mod.rs). Завершена
-  [работа над независимой IR](tech-debt/issues/07-workbook-domain-boundary.md).
-  [Общий запуск](../../Makefile) охватывает четыре Rust crates и Python.
-- Публичные сигнатуры, MIT и матрица релиза определены. Есть
-  [API Reference](tech-debt/issues/09-build-generated-api-docs.md), остаются
-  [руководства и исполнимые примеры](tech-debt/issues/10-write-user-docs-and-examples.md).
-  Публикация сайта ждёт PyPI, локальная документация не блокирует приёмку.
-- Есть [вставка строк](optimization/issues/04-measure-repeated-row-insertion.md)
-  и [рендер блоков](optimization/issues/05-measure-repeating-template-blocks.md)
-  с историческими внутренними измерениями. В текущем репозитории нет
-  сравнительного runner и обязательных результатов streaming/materialization.
+Подробные сценарии, fixtures и пробелы в проверках перечислены в [матрице автоматической приёмки](excel-engine/acceptance-matrix.md).
+Для каждого исправления исходный пример и состав целевых проверок приведены в Answer.
 
-## Риски контракта
-
-Проверки domain выполнены на исходниках этой ревизии. Для статических находок
-сначала нужен минимальный тест на новом wheel. Если риск не подтвердится,
-зафиксировать полученный результат. Не исправлять предположение без проверки.
-
-| Приоритет проверки | Наблюдение | Доказательство и задача |
+| Область | Проверки | Задачи bug-fixes |
 | --- | --- | --- |
-| Сохранность данных | После удаления одной Table старая ссылка по индексу может удалить соседнюю. Отказ записи с заголовком или сортировкой может оставить данные | Статика [27](bug-fixes/issues/27-stable-excel-table-handles.md), [35](bug-fixes/issues/35-atomic-table-write.md) |
-| Наблюдаемое состояние | При пересечении блоков порядок чтения может изменить итог B1. В render могут исчезнуть отложенные записи и Style | Статика [28](bug-fixes/issues/28-overlapping-block-read-order.md), [29](bug-fixes/issues/29-template-pending-writes.md) |
-| Formula и вставка | `Items[Q2]` превращается в `Items[Q3]`. Внутренние ссылки с Unicode и сочетание Table + A1 отвергаются. Возможен адрес за последней строкой | Воспроизведено в [shift_rows, 30](bug-fixes/issues/30-insert-row-reference-tokens.md) |
-| Template | Диапазон `Data!A1:A7` не распознаётся как ссылка на блок Data в строках 3–5 | Воспроизведено в [references_rows, 32](bug-fixes/issues/32-template-formula-range-intersection.md) |
-| Открытый XLSX | Возможны расхождение Formula другого листа с XML, неверный сдвиг исходного Style и ошибка при сохранении нового Worksheet | Статика [31](bug-fixes/issues/31-open-edit-insert-dependent-sheets.md), [38](bug-fixes/issues/38-insert-source-style.md), [33](bug-fixes/issues/33-open-edit-add-worksheet.md) |
-| Публичные ошибки | `save` и `to_bytes` преобразуют ошибки в `RuntimeError`. Это повторено в stub и расходится со спецификацией | Статика [34](bug-fixes/issues/34-save-exceptions.md) |
-| Streaming | Пустой cache теряется при выдаче BatchCell. Пути scan не передают LoadLimits, весь файл по path сначала читается в память | Статика [36](bug-fixes/issues/36-stream-empty-formula-cache.md), [48](excel-engine/issues/48-streaming-load-contract.md), [49](excel-engine/issues/49-enforce-streaming-limits.md) |
-| Большие диапазоны | `Range.clear` дважды обходит прямоугольник и запоминает каждую пустую позицию. Лимит fill здесь не применяется | Статика [37](bug-fixes/issues/37-sparse-range-clear.md) |
+| Данные Table | Стабильность ссылок, атомарность, заголовки, сортировка, строка итогов и прямое оформление | [27](bug-fixes/issues/27-stable-excel-table-handles.md), [35](bug-fixes/issues/35-atomic-table-write.md), [39](bug-fixes/issues/39-table-spec-serialization.md), [47](bug-fixes/issues/47-edited-table-totals.md), [51](bug-fixes/issues/51-table-header-uniqueness.md), [52](bug-fixes/issues/52-add-table-commit.md), [54](bug-fixes/issues/54-apply-spec-totals-bounds.md), [60](bug-fixes/issues/60-protect-table-headers-totals.md), [64](bug-fixes/issues/64-preserve-table-column-formats.md), [72](bug-fixes/issues/72-deleted-table-relationships.md), [80](bug-fixes/issues/80-table-name-validation.md) |
+| Очередь и Template | Чтение при пересечении блоков, snapshot, повторение, перенос оформления и высоты, разреженная очистка, пропущенные значения | [28](bug-fixes/issues/28-overlapping-block-read-order.md), [29](bug-fixes/issues/29-template-pending-writes.md), [37](bug-fixes/issues/37-sparse-range-clear.md), [38](bug-fixes/issues/38-insert-source-style.md), [50](bug-fixes/issues/50-repeating-style-precedence.md), [58](bug-fixes/issues/58-repeating-row-heights.md), [68](bug-fixes/issues/68-template-missing-values.md), [75](bug-fixes/issues/75-fill-formula-cache.md) |
+| Formula | Ссылки A1, имена таблиц и листов, пересечения с повторяемыми строками, shared и array groups, различие отсутствующего и пустого cache | [30](bug-fixes/issues/30-insert-row-reference-tokens.md), [31](bug-fixes/issues/31-open-edit-insert-dependent-sheets.md), [32](bug-fixes/issues/32-template-formula-range-intersection.md), [36](bug-fixes/issues/36-stream-empty-formula-cache.md), [41](bug-fixes/issues/41-formula-cache-writer.md), [56](bug-fixes/issues/56-shared-formula-relative-references.md), [77](bug-fixes/issues/77-edited-formula-recalculation.md), [79](bug-fixes/issues/79-formula-length-before-mutation.md), [81](bug-fixes/issues/81-formula-trailing-brace.md) |
+| OOXML | Новый и пустой лист, связи и имена parts, защита источника Pivot, панели и их сдвиг, книги без styles, ссылки, общие строки и границы разреженных листов | [33](bug-fixes/issues/33-open-edit-add-worksheet.md), [44](bug-fixes/issues/44-self-closing-sheet-data.md), [45](bug-fixes/issues/45-pivot-source-after-rename.md), [46](bug-fixes/issues/46-absolute-package-targets.md), [48](bug-fixes/issues/48-edited-freeze-panes.md), [49](bug-fixes/issues/49-workbook-without-styles-part.md), [63](bug-fixes/issues/63-hyperlink-fragment-and-label.md), [65](bug-fixes/issues/65-shared-strings-reader.md), [66](bug-fixes/issues/66-insert-rows-pane-bounds.md), [67](bug-fixes/issues/67-sparse-worksheet-open.md), [70](bug-fixes/issues/70-internal-link-writer.md), [71](bug-fixes/issues/71-worksheet-cdata-values.md), [82](bug-fixes/issues/82-pivot-output-relationships.md), [83](bug-fixes/issues/83-relationship-attribute-namespace.md), [87](bug-fixes/issues/87-edited-sheet-dimension.md) |
+| Значения и Style | Пустой текст, Blank, специальные символы, DATETIME в полночь, оформление без значения, исходные свойства xf, NA и NaT, часовой пояс DataFrame и форматы дат при пакетной записи | [40](bug-fixes/issues/40-full-style-serialization.md), [42](bug-fixes/issues/42-empty-text-round-trip.md), [43](bug-fixes/issues/43-midnight-datetime.md), [55](bug-fixes/issues/55-spreadsheet-text-escapes.md), [61](bug-fixes/issues/61-preserve-source-xf-attributes.md), [62](bug-fixes/issues/62-nullable-semantic-values.md), [84](bug-fixes/issues/84-dataframe-timestamp-timezone.md), [86](bug-fixes/issues/86-batch-date-formats.md), [88](bug-fixes/issues/88-implicit-blank-style.md) |
+| Публичные ошибки | Типы исключений, контекст, сохранность прежнего файла, границы целых параметров, точность чисел и предупреждения при открытии | [34](bug-fixes/issues/34-save-exceptions.md), [59](bug-fixes/issues/59-worksheet-integer-input-errors.md), [69](bug-fixes/issues/69-scalar-numeric-errors.md), [76](bug-fixes/issues/76-worksheet-address-error-context.md), [78](bug-fixes/issues/78-workbook-open-warnings.md), [85](bug-fixes/issues/85-external-connections-warning.md) |
+| Открытие и поток | Границы LoadLimits обычных книг и завершение итерации после close | [73](bug-fixes/issues/73-workbook-open-load-limits.md), [74](bug-fixes/issues/74-closed-batch-scanner.md) |
 
-Дополнительно проверить перед W1 пустую строку и Blank после round-trip.
-[Текущий тест](../../tests/e2e/installed/workbook.py#L139) проверяет их
-в памяти. [Reader](../../src/adapters/ooxml.rs#L2160) относит полночь к Date.
-На малом fixture сопоставить форматы и типы до выводов по mixed.
-[Проверки ZIP/XML](../../tests/e2e/installed/workbook.py#L21) уже вызываются
-для Tables, Pivot и render. [Синтетический Pivot](../../tests/e2e/installed/workbook.py#L527)
-не подтверждает refresh в реальном Excel.
+Для шести методов открытия Workbook проверены путь и байты, равенство пределу и отказ при превышении.
+В потоке `scan_batches` пока нет четырёх ограничений, а при передаче пути исходные байты читаются целиком.
+[Проверки E49](excel-engine/issues/49-enforce-streaming-limits.md) охватывают текущий контракт.
+Вопросы [L1](benchmarks/grilling.md#l1) и [L2](benchmarks/grilling.md#l2) касаются выбора параметров и момента отказа.
+Для `LoadLimits` лучше использовать именованные аргументы, пока не согласован
+[вопрос Q5 о позиционных вызовах](excel-engine/issues/49-enforce-streaming-limits.md#q5-позиционные-аргументы-loadlimits).
+
+[Файлы для desktop Excel](excel-engine/issues/46-desktop-excel-acceptance.md)
+позволяют повторить построение отчёта, правки, подстановку в шаблон и вставки строк.
+Для ручной проверки есть [чек-лист](excel-engine/desktop-excel-checklist.md).
+[Локальные результаты E41](excel-engine/issues/41-prepare-pypi-release.md) относятся
+к конкретной сборке и платформе.
+
+Две формы записи значений из сторонних файлов требуют отдельного
+[обсуждения L6](benchmarks/grilling.md#l6). В ячейке с `t="str"` без
+формулы ведущие нули могут исчезать при обычном чтении. Буквальное
+значение `false` в ячейке с `t="b"` читается как True, числовое `0`
+читается как False.
+
+Локальная сборка [документации и примеров](tech-debt/issues/10-write-user-docs-and-examples.md) проверяет пользовательские сценарии.
+[Статические проверки](tech-debt/issues/25-local-static-checks.md) охватывают отдельные Rust crates.
+В [26](tech-debt/issues/26-installed-test-types.md) дополнительно проверен строгий mypy для тестов установленного пакета.
 
 ### Источники аудита
 
-Ссылки на строки относятся к `6dfa5e9`. Для проверки на следующей ревизии
-ориентироваться на публичный сценарий из задачи.
+Требования и сценарии перечислены в [спецификации Excel Engine](excel-engine/spec.md#матрица-scope-и-приёмки).
+Сверять их с [публичным API](../../ruxcel.pyi) и [проверками установленного пакета](../../tests/e2e/installed/workbook.py).
+Сведения о первоначальных позициях в коде сохранены в истории этого документа на `9195508`.
 
-| Задачи bug-fixes, если не указано иное | Проверенные участки и примеры |
-| --- | --- |
-| 27 | [доступ к таблице](../../src/lib.rs#L1015), [удаление](../../src/lib.rs#L1216), [контракт](../../ruxcel.pyi#L573) |
-| 28 | [fill](../../src/lib.rs#L4362), [очередь стилей](../../src/lib.rs#L4463), [чтение C1](../../src/lib.rs#L4169), [проверка](../../tests/e2e/installed/workbook.py#L2309) |
-| 29 | [compile копирует сессию](../../src/lib.rs#L1271), [скалярный вариант](../../tests/e2e/installed/workbook.py#L1147) |
-| 30 | [shift_rows](../../src/domain/formulas.rs#L52) |
-| 31, 38 | [Domain](../../src/domain/operations.rs#L411), [reader](../../src/adapters/ooxml.rs#L2258), [Patcher](../../src/adapters/patcher.rs#L202) |
-| 32 | [references_rows](../../src/domain/formulas.rs#L4), [Render](../../src/application/template_service.rs#L114) |
-| 33 | [добавление](../../src/application/workbook_service.rs#L92), [patcher](../../src/adapters/patcher.rs#L102), [все имена в исходном ZIP](../../src/adapters/ooxml.rs#L961) |
-| 34 | [save и to_bytes](../../src/lib.rs#L687), [Docstrings](../../ruxcel.pyi#L685) |
-| 35 | [запись matrix](../../src/lib.rs#L3426) |
-| 36 | [xml_batch_cell](../../src/adapters/ooxml/batch.rs#L339), [BatchCell.has_cached_value](../../src/lib.rs#L1605), [stub](../../ruxcel.pyi#L212) |
-| 37 | [clear_range](../../src/domain/operations.rs#L211), [Range.clear](../../src/lib.rs#L4407) |
-| Engine 48–49 | [scan_batches](../../ruxcel.pyi#L268), [загрузка источника](../../src/application/workbook_service.rs#L320), [поток](../../src/adapters/ooxml/batch.rs#L52), [проверка ZIP/XML](../../src/adapters/ooxml.rs#L890) |
-| Optimization 01, 02 | [scalar write](../../src/lib.rs#L4122), [открытие книги](../../src/adapters/ooxml.rs#L2133), [карта измерений](optimization/spec.md#карта-измерений-и-гипотез) |
+Проверка обычного открытия выполняется в [сервисе Workbook](../../src/application/workbook_service.rs)
+и [адаптере OOXML](../../src/adapters/ooxml.rs) через `validate_load_limits`. Отдельный
+[потоковый reader](../../src/adapters/ooxml/batch.rs) рассматривается в [49](excel-engine/issues/49-enforce-streaming-limits.md).
+Для [гипотезы о повторных проходах](optimization/issues/02-xlsx-io-scan-and-compression.md)
+относящиеся к листу функции адаптера — `read_links`, `read_layout` и `read_merges`.
+Сохранение открытого пакета выполняет [патчер](../../src/adapters/patcher.rs).
+Из структуры кода нельзя сделать вывод о времени работы.
 
 ## Последовательность работ
 
 | Этап | Результат и условие перехода |
 | --- | --- |
-| 1. Код v1 | Проверить и закрыть [27–38](bug-fixes/map.md), согласовать 48, выполнить 49. Приёмка кода [50](excel-engine/issues/50-code-acceptance.md) связывает весь обещанный scope с актуальными проверками |
+| 1. Код v1 | Определить поведение Table без строк данных [53](bug-fixes/issues/53-table-without-body.md), согласовать 48, выполнить 49. Приёмка кода [50](excel-engine/issues/50-code-acceptance.md) связывает весь обещанный scope с актуальными проверками |
 | 2. Совместимость | Выполнить [46](excel-engine/issues/46-desktop-excel-acceptance.md) на Windows 11 и заполнить [checklist](excel-engine/desktop-excel-checklist.md). Завершить [34](excel-engine/issues/34-insert-rows-with-formula-updates.md) по эталонной вставке. При расхождении вернуться к коду |
 | 3. Внутренние измерения | Только на проверенной ревизии выполнить [51](excel-engine/issues/51-release-baselines.md) для обязательных I1–I2 и дополнительного I3. Приложить результаты к [40](excel-engine/issues/40-public-limits-and-compatibility-verification.md). Задача 51 не зависит от закрытия 40 |
 | 4. Сравнения | После 40 и решений [01](benchmarks/issues/01-write-benchmark-method.md) и [03](benchmarks/issues/03-pair-protocol.md) выполнить [04–08](benchmarks/map.md). После 40 и 01 отдельно измерить I4 в 09. Для I5 в 10 дополнительно требуется решение 02 |
@@ -121,15 +104,28 @@
 
 ## Границы аудита
 
-Проверены пять спецификаций и карт, статусы и зависимости локального трекера,
-ADR, ключевые пути Rust и PyO3, stubs, покрытие installed e2e и существующие
-скрипты. `rustc 1.88.0` с `--edition=2021 --test` дал 17/17 в domain и
-2/2 в application с локально собранным domain. Два дополнительных набора
-проверок Formula описаны в задачах 30 и 32. Это не сквозной прогон Python.
+Проверка кода `be98c36` на Linux x86_64. На CPython 3.14.0
+прошли `make lint` и `make test`. В четырёх Rust crates выполнено 58 тестов
+(6, 27, 4, 21), без пропусков. Все семь проверок pytest прошли.
+Они включают сборку, чистую установку wheel и sdist с extras, mypy и
+pyright на корректных и некорректных вызовах и запуск полного
+набора workbook на обеих установках. Отдельно через установленный
+extension прошли 2 268 E2E без пропусков. Время `make test` составило
+8 мин 25,737 с, отдельного E2E-прогона — 337,58 с. Во время проверки шли
+параллельные сборки. Это время проверки, по нему нельзя оценить
+производительность библиотеки.
 
-Локально установленное расширение не содержит `Workbook.open_template_bytes`
-из текущего кода, поэтому не использовалось для подтверждения поведения
-новой версии. Сборка wheel/sdist, полный `make test`, `make lint`,
-desktop Excel, бенчмарки и внешние публикации не выполнялись.
-Соседние репозитории не проверялись. Предыдущий аудит доступен в истории
-`6dfa5e9` и [tech-debt/06](tech-debt/issues/06-review-first-release-readiness.md).
+Отдельно прошли `cargo fmt -- --check` и Clippy с `-D warnings` для
+каждого crate, строгий mypy для тестов workbook и `make docs` в среде
+с группой docs. Проверены пять примеров и 598 локальных ссылок.
+Для E46 заново собраны 13 книг. Архивы сверены по SHA-256, CRC,
+структуре XML и значениям ячеек в двух режимах openpyxl 3.1.5. В E41 проверены пять чистых
+установок без extras на Linux с Python 3.12.3 и 3.14.0.
+Сборку для выпуска нужно получать из чистого снимка Git.
+В локальный тестовый sdist из рабочего дерева вошли также
+неотслеживаемые файлы дизайна.
+
+Проверки XML и локальной установки не подтверждают поведение desktop Excel,
+пересчёт формул, refresh Pivot и всю матрицу платформ. Бенчмарки и публикации
+не проводились. Исходный аудит доступен в истории `9195508` и
+[tech-debt/06](tech-debt/issues/06-review-first-release-readiness.md).

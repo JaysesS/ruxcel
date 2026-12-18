@@ -1,6 +1,6 @@
 # Сессия решений по библиотеке и бенчмаркам
 
-Подготовлено 2026-12-17 для [среза кода](../release-readiness.md).
+Обновлено 2026-12-18 для [среза кода](../release-readiness.md).
 **Ответов на вопросы ниже ещё нет.** «Да» принимает выделенную рекомендацию.
 При другом ответе записать выбор и его последствия в Comments указанной задачи.
 После раунда обновить зависимые вопросы, убрать потерявшие смысл и только
@@ -32,6 +32,8 @@
 
 Для streaming и Excel Table нужны ответы L1–L3. [L4](#l4) касается формата
 крупных архивов. Приёмка малых книг от этого выбора не зависит.
+[L5](#l5) уточняет контракт вызова конструктора LoadLimits.
+[L6](#l6) касается неоднозначных исходных данных в обычном и потоковом чтении.
 В [задаче 48](../excel-engine/issues/48-streaming-load-contract.md)
 разобраны альтернативы, последствия для памяти и времени до первой строки,
 совместимость старых вызовов и проверки обоих источников. Можно выбрать
@@ -77,6 +79,28 @@ Table при чтении. Поддержка создания Table без да
 ➡️ **Да, при подтверждённой совместимости.** Альтернатива — контролируемая
 ошибка сохранения с прежним файлом и неизменной Workbook. Новый лимит Style
 до измерений не вводить. [Расчёт и вопрос Q4](../bug-fixes/issues/57-range-style-materialization.md#q4-поведение-при-выходе-xlsx-за-границы-классического-zip).
+
+### L5
+
+❓ **Аргументы LoadLimits.** Поддержать в stubs уже работающие позиционные
+вызовы конструктора?
+
+➡️ **Да, с именованными аргументами в примерах.** Так продолжат работать
+существующие вызовы. Альтернатива — требовать имена и при выполнении.
+Она снизит риск перепутать два размера в байтах, но изменит поведение
+ранее работающего кода. Это решение не определяет сигнатуру потока.
+[Вопрос Q5](../excel-engine/issues/49-enforce-streaming-limits.md#q5-позиционные-аргументы-loadlimits).
+
+### L6
+
+❓ **Содержимое ячеек в исходной книге.** Как разбирать `t="str"` без
+формулы и `t="b"` с буквальным `false`? Сейчас обычное чтение может
+потерять ведущие нули, а логическое значение меняется на противоположное.
+
+➡️ **Сохранить текст и распознавать явное логическое значение одинаково
+в обоих режимах.** Альтернатива — отклонять эти представления с указанием
+координат. Решения по каждой форме можно принять отдельно.
+[Наблюдения и варианты Q6](../excel-engine/issues/50-code-acceptance.md#q6-неоднозначные-значения-исходных-ячеек).
 
 ### P5
 
@@ -239,9 +263,11 @@ python-calamine и fastexcel. Если основной риск — сохра�
 
 | Решения | Куда записать | Что становится доступно |
 | --- | --- | --- |
-| L1, L2 | [Engine 48](../excel-engine/issues/48-streaming-load-contract.md) | Реализация 49 и матрица 50 |
+| L1, L2 | [Engine 48](../excel-engine/issues/48-streaming-load-contract.md) | Реализация потоковых лимитов 49 и завершение проверки 50 после L3 |
 | L3 | [Bug fixes 53](../bug-fixes/issues/53-table-without-body.md) | Правило для Table без строк данных и проверки 46, 50 |
 | L4 | [Bug fixes 57](../bug-fixes/issues/57-range-style-materialization.md) | Выбор формата для крупных частей и приёмка совместимости |
+| L5 | [Engine 49](../excel-engine/issues/49-enforce-streaming-limits.md) | Единый способ вызова LoadLimits для runtime, stubs и документации |
+| L6 | [Engine 50](../excel-engine/issues/50-code-acceptance.md) | Границы интерпретации отдельных исходных значений в обоих режимах |
 | P1–P6 | [Benchmarks 03](issues/03-pair-protocol.md) | Правила W1 и порядок выполнения 04–08 |
 | S1 | [Benchmarks 01](issues/01-write-benchmark-method.md) | Формат хранения и повторное использование результатов |
 | M1, Z1 | [Benchmarks 02](issues/02-multisheet-io-benchmark-method.md) и [Optimization 03](../optimization/issues/03-zip-compression-policy.md) | I5 и выбор политики после baseline |
@@ -253,31 +279,31 @@ python-calamine и fastexcel. Если основной риск — сохра�
 
 ## Разбивка на задачи
 
-Предложение для обсуждения по состоянию на 2026-12-17. В колонке «Ждёт»
+План для обсуждения с учётом закрытых задач. В колонке «Ждёт»
 указаны **номера строк этой таблицы** для ещё открытых зависимостей.
 Номера задач в ссылках постоянны. Перед исполнением сверяться с `Status` и
 `Blocked by` в самом файле. Прочерк у обсуждения означает, что его можно
-начать. Ответ владельца всё ещё требуется.
+начать. Принятые работы помечены отдельно. Открытые вопросы требуют ответа владельца.
 
 | № | Задача | Ждёт | Что можно проверить после выполнения |
 | ---: | --- | --- | --- |
-| 1 | [bug-fixes/27 · Удаление Excel Table](../bug-fixes/issues/27-stable-excel-table-handles.md) | — | Старая ссылка не меняет соседнюю таблицу |
-| 2 | [bug-fixes/28 · Пересечения fill и Style](../bug-fixes/issues/28-overlapping-block-read-order.md) | — | Значение B1 и формат совпадают при любом порядке чтения |
-| 3 | [bug-fixes/29 · Снимок Template](../bug-fixes/issues/29-template-pending-writes.md) | — | Видны все записи на момент compile без ручного commit |
-| 4 | [bug-fixes/30 · Ссылки Formula](../bug-fixes/issues/30-insert-row-reference-tokens.md) | — | При вставке меняются адреса, сохраняются имена колонок |
-| 5 | [bug-fixes/31 · Связанные листы](../bug-fixes/issues/31-open-edit-insert-dependent-sheets.md) | — | После вставки ссылка другого листа верна и в XLSX |
-| 6 | [bug-fixes/32 · Ссылки на Repeating rows](../bug-fixes/issues/32-template-formula-range-intersection.md) | — | Render отклоняет диапазон, перекрывающий блок |
-| 7 | [bug-fixes/33 · Новый Worksheet](../bug-fixes/issues/33-open-edit-add-worksheet.md) | — | Открытая книга сохраняет новые и исходные листы |
-| 8 | [bug-fixes/34 · Ошибки сохранения](../bug-fixes/issues/34-save-exceptions.md) | — | Тип ошибки понятен, прежний файл остаётся цел |
-| 9 | [bug-fixes/35 · Запись Excel Table](../bug-fixes/issues/35-atomic-table-write.md) | — | Невалидная таблица не оставляет заголовки и данные |
-| 10 | [bug-fixes/36 · Пустой cache Formula](../bug-fixes/issues/36-stream-empty-formula-cache.md) | — | В потоке различимы пустая строка и отсутствие cache |
-| 11 | [bug-fixes/37 · Разреженный Range.clear](../bug-fixes/issues/37-sparse-range-clear.md) | — | Очистка сохраняет соседей без записей на пустых позициях |
-| 12 | [bug-fixes/38 · Наследование Style](../bug-fixes/issues/38-insert-source-style.md) | — | Сдвиг и оба варианта форматирования выдерживают повторное открытие |
+| 1 | [bug-fixes/27 · Удаление Excel Table](../bug-fixes/issues/27-stable-excel-table-handles.md) | Выполнено | Старая ссылка не меняет соседнюю таблицу |
+| 2 | [bug-fixes/28 · Пересечения fill и Style](../bug-fixes/issues/28-overlapping-block-read-order.md) | Выполнено | Значение B1 и формат совпадают при любом порядке чтения |
+| 3 | [bug-fixes/29 · Снимок Template](../bug-fixes/issues/29-template-pending-writes.md) | Выполнено | Видны все записи на момент compile без ручного commit |
+| 4 | [bug-fixes/30 · Ссылки Formula](../bug-fixes/issues/30-insert-row-reference-tokens.md) | Выполнено | При вставке меняются адреса, сохраняются имена колонок |
+| 5 | [bug-fixes/31 · Связанные листы](../bug-fixes/issues/31-open-edit-insert-dependent-sheets.md) | Выполнено | После вставки ссылка другого листа верна и в XLSX |
+| 6 | [bug-fixes/32 · Ссылки на Repeating rows](../bug-fixes/issues/32-template-formula-range-intersection.md) | Выполнено | Render отклоняет диапазон, перекрывающий блок |
+| 7 | [bug-fixes/33 · Новый Worksheet](../bug-fixes/issues/33-open-edit-add-worksheet.md) | Выполнено | Открытая книга сохраняет новые и исходные листы |
+| 8 | [bug-fixes/34 · Ошибки сохранения](../bug-fixes/issues/34-save-exceptions.md) | Выполнено | Тип ошибки понятен, прежний файл остаётся цел |
+| 9 | [bug-fixes/35 · Запись Excel Table](../bug-fixes/issues/35-atomic-table-write.md) | Выполнено | Невалидная таблица не оставляет заголовки и данные |
+| 10 | [bug-fixes/36 · Пустой cache Formula](../bug-fixes/issues/36-stream-empty-formula-cache.md) | Выполнено | В потоке различимы пустая строка и отсутствие cache |
+| 11 | [bug-fixes/37 · Разреженный Range.clear](../bug-fixes/issues/37-sparse-range-clear.md) | Выполнено | Очистка сохраняет соседей без записей на пустых позициях |
+| 12 | [bug-fixes/38 · Наследование Style](../bug-fixes/issues/38-insert-source-style.md) | Выполнено | Сдвиг и оба варианта форматирования выдерживают повторное открытие |
 | 13 | [excel-engine/48 · Лимиты потока](../excel-engine/issues/48-streaming-load-contract.md) | — | Согласованы интерфейс, область проверки и момент отказа |
 | 14 | [excel-engine/49 · Контроль LoadLimits](../excel-engine/issues/49-enforce-streaming-limits.md) | 13 | Превышения проверены через path и bytes, включая поток |
-| 15 | [excel-engine/50 · Автоматическая приёмка](../excel-engine/issues/50-code-acceptance.md) | 1, 3–8, 10–12, 14, 43, 44 | Для одной ревизии известен результат по каждому обещанному сценарию |
+| 15 | [excel-engine/50 · Автоматическая приёмка](../excel-engine/issues/50-code-acceptance.md) | 14, 44 | Для одной ревизии известен результат по каждому обещанному сценарию |
 | 16 | [excel-engine/46 · Desktop Excel](../excel-engine/issues/46-desktop-excel-acceptance.md) | 15 | Есть результат проверки книг на Windows 11 и эталон вставки |
-| 17 | [excel-engine/34 · Приёмка вставки](../excel-engine/issues/34-insert-rows-with-formula-updates.md) | 4, 5, 16 | Вставка сверена с эталоном Excel и сохранённым XLSX |
+| 17 | [excel-engine/34 · Приёмка вставки](../excel-engine/issues/34-insert-rows-with-formula-updates.md) | 16 | Вставка сверена с эталоном Excel и сохранённым XLSX |
 | 18 | [excel-engine/51 · Внутренние измерения](../excel-engine/issues/51-release-baselines.md) | 17 | Есть исходные серии materialization и streaming, I3 отдельно |
 | 19 | [excel-engine/40 · Общая приёмка](../excel-engine/issues/40-public-limits-and-compatibility-verification.md) | 15, 16, 17, 18 | Подтверждена готовность ревизии по матрице 0.1.0 |
 | 20 | [benchmarks/01 · Хранение результатов](issues/01-write-benchmark-method.md) | — | По идентификатору доступны raw и данные окружения |
@@ -300,10 +326,10 @@ python-calamine и fastexcel. Если основной риск — сохра�
 | 37 | [optimization/02 · Повторные проходы I5](../optimization/issues/02-xlsx-io-scan-and-compression.md) | 29, 30, 31 | Проверены открытие и сохранение с контролем размера |
 | 38 | [optimization/06 · Вставка I6](../optimization/issues/06-avoid-rebuilding-untouched-sheets-on-row-insert.md) | 19, 31 | Оценена цена нетронутых листов при серии вставок |
 | 39 | [optimization/07 · Шаблоны I7](../optimization/issues/07-avoid-rebuilding-untouched-sheets-on-template-render.md) | 19, 31 | Оценена цена нетронутых листов при множестве блоков |
-| 40 | [tech-debt/10 · Руководства](../tech-debt/issues/10-write-user-docs-and-examples.md) | — | Пользовательские примеры выполняются при сборке сайта |
+| 40 | [tech-debt/10 · Руководства](../tech-debt/issues/10-write-user-docs-and-examples.md) | Выполнено | Пользовательские примеры выполняются при сборке сайта |
 | 41 | [excel-engine/41 · Подготовка выпуска](../excel-engine/issues/41-prepare-pypi-release.md) | 19 | Установка wheel и sdist проверена на согласованной матрице |
 | 42 | [excel-engine/42 · Публикация владельцем](../excel-engine/issues/42-publish-first-release-to-pypi.md) | 41 | Подтверждена чистая установка опубликованного релиза |
-| 43 | [bug-fixes/39–52, 54–56, 58–88 · Дополнительные регрессии](../bug-fixes/map.md) | 5 для 52, 44 и 50 в bug-fixes для 58, 48 для 59, 37, 40, 41 и 47 для 60, 40 для 61 и 62, 44 для 63, 37, 39, 40 и 61 для 64, 63 для 65, 48 для 66, 56 и 65 для 67, 62 для 68 и 69, 42 и 63 для 70, 55, 65 и 67 для 71, 71 для 72, 17, 28 и 41 для 75, 59 для 76, 30, 47 и 75 для 79, 27, 30 и 35 для 80, 15, 45 и 72 для 82, 63, 72 и 77 для 83, 78 для 85, 28, 40, 43, 75 и 84 для 86, 31 и 47 для 87, 61 и 87 для 88 | Сохранение и повторное открытие проверены через Python API и XML, изменение Table сохраняет соседние данные |
+| 43 | [bug-fixes/39–52, 54–56, 58–88 · Дополнительные регрессии](../bug-fixes/map.md) | Выполнено | Сохранение и повторное открытие проверены через Python API и XML, изменение Table сохраняет соседние данные |
 | 44 | [bug-fixes/53 · Excel Table без строк данных](../bug-fixes/issues/53-table-without-body.md) | Решение L3 | Создание и изменение Table с нулём строк данных следует единому правилу |
 | 45 | [bug-fixes/57 · Большие диапазоны Style](../bug-fixes/issues/57-range-style-materialization.md) | Решение L4 | Выбран формат для частей сверх классического ZIP либо согласован контролируемый отказ при сохранении |
 
