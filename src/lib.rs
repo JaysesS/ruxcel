@@ -3985,11 +3985,11 @@ impl Worksheet {
                 )));
             }
             checked_source_years =
-                validate_pandas_object_timestamps(values, &pandas.getattr("NaT")?, &context)?;
+                validate_pandas_scalars(values, &pandas.getattr("NaT")?, &context)?;
             if columns.getattr("is_unique")?.is_truthy()? {
                 let kwargs = PyDict::new(values.py());
                 kwargs.set_item("preserve_index", false)?;
-                table_type.call_method("from_pandas", (values,), Some(&kwargs))?
+                table_type.call_method("from_pandas", (values,), Some(&kwargs))
             } else {
                 // from_pandas rejects repeated labels before TableSpec can replace them.
                 let mut names = Vec::new();
@@ -3999,8 +3999,18 @@ impl Worksheet {
                     names.push(item.get_item(0)?.str()?);
                     series.push(item.get_item(1)?);
                 }
-                table_type.call_method1("from_arrays", (series, names))?
+                table_type.call_method1("from_arrays", (series, names))
             }
+            .map_err(|error| {
+                if !error.is_instance_of::<PyOverflowError>(values.py()) {
+                    return error;
+                }
+                let invalid = PyValueError::new_err(format!(
+                    "{context}: value out of range for Arrow conversion"
+                ));
+                invalid.set_cause(values.py(), Some(error));
+                invalid
+            })?
         } else if module.starts_with("polars.") {
             values.call_method0("to_arrow")?
         } else if values.is_instance(&record_batch_type)? {
@@ -4046,32 +4056,57 @@ impl Worksheet {
     }
 }
 
-fn validate_pandas_object_timestamps(
+fn validate_pandas_scalars(
     frame: &Bound<'_, PyAny>,
     nat: &Bound<'_, PyAny>,
     context: &str,
 ) -> PyResult<Vec<Vec<bool>>> {
+    let numpy_dtype = PyModule::import(frame.py(), "numpy")?.getattr("dtype")?;
+    let decimal = PyModule::import(frame.py(), "decimal")?.getattr("Decimal")?;
     let mut checked = Vec::new();
-    // Arrow can read the placeholder year 1972 from a pandas.Timestamp outside
-    // Python datetime's range when converting object columns.
     for item in frame.call_method0("items")?.try_iter()? {
         let series = item?.get_item(1)?;
         let dtype = series.getattr("dtype")?;
-        let value_dtype = if dtype.eq("category")? {
+        // Arrow masks NaN in NumPy float columns. Nullable pandas dtypes
+        // have a separate null mask and must keep their missing values.
+        if dtype.is_instance(&numpy_dtype)?
+            && dtype.getattr("kind")?.eq("f")?
+            && series.getattr("hasnans")?.is_truthy()?
+        {
+            return Err(invalid_number(context));
+        }
+        let categorical = dtype.eq("category")?;
+        let value_dtype = if categorical {
             dtype.getattr("categories")?.getattr("dtype")?
         } else {
             dtype
         };
         let mut checked_rows = Vec::new();
         if value_dtype.eq("object")? {
-            // An object column can mix Python datetimes with Arrow scalars
-            // that still need the source year check against the Arrow field.
+            // Arrow can read the placeholder year 1972 from an out-of-range
+            // pandas.Timestamp. Mixed Arrow scalars still need a later year check.
             for (row, value) in series.try_iter()?.enumerate() {
                 let value = value?;
                 if value.is_instance_of::<PyDateTime>() && !value.is(nat) {
                     datetime_year_from_python(&value, context)?;
                     checked_rows.resize(row, false);
                     checked_rows.push(true);
+                } else if value.is_instance_of::<PyBool>() || value.is_instance_of::<PyString>() {
+                    continue;
+                } else if value.get_type().is_subclass(&decimal)? {
+                    number_from_decimal(&value, &decimal, context)?;
+                } else if value.is_instance_of::<PyInt>()
+                    || value.is_instance_of::<PyFloat>()
+                    || numpy_number_type(&value.get_type())?.is_some()
+                {
+                    // Iterating a categorical series yields NaN for a missing code.
+                    if categorical
+                        && value.is_instance_of::<PyFloat>()
+                        && value.extract::<f64>()?.is_nan()
+                    {
+                        continue;
+                    }
+                    number_from_python(&value, context)?;
                 }
             }
         }
@@ -4196,7 +4231,7 @@ fn arrow_cell_value(
             )
         }
         _ => Err(PyValueError::new_err(format!(
-            "write_dataframe: unsupported Arrow type: {data_type}"
+            "{context}: unsupported Arrow type: {data_type}"
         ))),
     }
 }

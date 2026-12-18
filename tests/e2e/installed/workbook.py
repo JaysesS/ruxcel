@@ -20947,15 +20947,22 @@ def test_worksheet_rejects_duplicate_dataframe_table_headers(source: str) -> Non
         worksheet.write_dataframe("A1", frame, table=spec)
 
 
-def test_worksheet_rejects_unsupported_arrow_schema() -> None:
+@pytest.mark.parametrize("schema", ["nested", "decimal64"])
+def test_worksheet_rejects_unsupported_arrow_schema(schema: str) -> None:
     # Arrange
     pyarrow = pytest.importorskip("pyarrow")
     worksheet = ruxcel.Workbook.new().add_worksheet("Report")
-    values = pyarrow.table({"items": [["nested"]]})
+    if schema == "decimal64":
+        if not hasattr(pyarrow, "decimal64"):
+            pytest.skip("This pyarrow version has no decimal64 type")
+        column = pyarrow.array([Decimal(1_000_000_000_000_001)], type=pyarrow.decimal64(18))
+        values = pyarrow.table({"v": column})
+    else:
+        values = pyarrow.table({"items": [["nested"]]})
 
     # Act / Assert
-    with pytest.raises(ValueError, match="write_dataframe: unsupported Arrow type"):
-        worksheet.write_dataframe("A1", values)
+    with pytest.raises(ValueError, match="^write_dataframe: Report!B2: unsupported Arrow type"):
+        worksheet.write_dataframe("B2", values)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -20998,6 +21005,138 @@ def test_dataframe_numeric_error_includes_destination_without_partial_writes(
         assert _number_and_format(current.cell("B2")) == (7, "0.000")
         for address in ("B3", "B4"):
             assert current.cell(address).type is ruxcel.CellType.EMPTY
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("duplicate", [False, True], ids=["unique", "duplicate"])
+@pytest.mark.parametrize(
+    ("dtype", "value"),
+    [
+        pytest.param(None, float("nan"), id="inferred-float"),
+        pytest.param("float32", float("nan"), id="float32"),
+        pytest.param("object", float("nan"), id="object-float"),
+        pytest.param(None, Decimal("NaN1"), id="decimal-payload"),
+        pytest.param("object", Decimal("sNaN"), id="decimal-signaling"),
+        pytest.param(None, Decimal("Infinity"), id="decimal-infinity"),
+        pytest.param("object", Decimal("1e-500"), id="decimal-underflow"),
+        pytest.param("object", 10**25 + 1, id="integer-overflow"),
+        pytest.param("object", numpy.uint64(2**64 - 1), id="uint64-overflow"),
+        pytest.param("category", Decimal("Infinity"), id="categorical-infinity"),
+        pytest.param("category", 10**25 + 1, id="categorical-overflow"),
+    ],
+)
+def test_pandas_numeric_errors_precede_arrow_conversion(
+    opened: bool, duplicate: bool, dtype: str | None, value: float | Decimal | numpy.uint64
+) -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    frame = pandas.DataFrame({"label": ["a", "b"], "v": pandas.Series([1, value], dtype=dtype)})
+    if duplicate:
+        frame.columns = ["v", "v"]
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("C4", number=7, style=ruxcel.Style(number_format="0.000"))
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+
+    # Act
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!B2: .*finite"):
+        sheet.write_dataframe("B2", frame)
+    pending = _number_and_format(sheet.cell("C4"))
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert pending == (7, "0.000")
+    assert_package_relationships(data)
+    assert _xml_values_formats_and_bold(data) == {"C4": ("7", "0.000", False)}
+    for current in sheet, restored:
+        assert _number_and_format(current.cell("C4")) == (7, "0.000")
+        assert current.cell("B2").type is ruxcel.CellType.EMPTY
+        assert current.cell("C3").type is ruxcel.CellType.EMPTY
+
+
+@pytest.mark.parametrize("duplicate", [False, True], ids=["unique", "duplicate"])
+def test_pandas_arrow_overflow_preserves_valid_scalar(duplicate: bool) -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    columns = ["v", "v" if duplicate else "w"]
+    frame = pandas.DataFrame([[10**25, 1]], dtype=object, columns=columns)
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+
+    # Act
+    sheet.write("B2", number=10**25)
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!B2: .*Arrow") as error:
+        sheet.write_dataframe("B2", frame)
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert isinstance(error.value.__cause__, OverflowError)
+    assert_package_relationships(data)
+    for current in sheet, restored:
+        assert current.cell("B2").number == 1e25
+        assert current.cell("C2").type is ruxcel.CellType.EMPTY
+        assert current.cell("B3").type is ruxcel.CellType.EMPTY
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("duplicate", [False, True], ids=["unique", "duplicate"])
+def test_pandas_numeric_values_and_missing_cells_round_trip(opened: bool, duplicate: bool) -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    moment = datetime.combine(date(2026, 2, 1), time(1, 15))
+    frame = pandas.DataFrame(
+        {
+            "integer": pandas.Series([999_999_999_999_999, None], dtype=object),
+            "decimal": pandas.Series([Decimal("23.50"), pandas.NA], dtype=object),
+            "date": pandas.Series([moment, pandas.NaT], dtype=object),
+            "nullable": pandas.Series([0.1, None], dtype="Float32"),
+            "category": pandas.Series([Decimal("1.125"), None], dtype="category"),
+            "text": pandas.Series(["007", None], dtype="string"),
+            "flag": pandas.Series([True, None], dtype=object),
+            "float": pandas.Series([0.1, 0.125], dtype="float32"),
+        }
+    )
+    if duplicate:
+        frame.columns = ["v"] * len(frame.columns)
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("D3", number=7, style=ruxcel.Style(number_format="0.000"))
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.write_dataframe("A1", frame)
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(data)
+    cells = _xml_values_formats_and_bold(data)
+    assert cells["D3"] == (None, "0.000", False)
+    assert cells["A2"][0] == "999999999999999"
+    for current in sheet, restored:
+        assert current.cell("A2").number == 999_999_999_999_999
+        assert current.cell("B2").number == 23.5
+        assert current.cell("C2").datetime == moment
+        assert current.cell("D2").number == current.cell("H2").number == 0.1
+        assert current.cell("E2").number == 1.125
+        assert current.cell("F2").value == "007"
+        assert current.cell("G2").boolean is True
+        assert current.cell("H3").number == 0.125
+        for column in "ABCDEFG":
+            assert current.cell(f"{column}3").type is ruxcel.CellType.EMPTY
+        assert current.cell("D3").style.number_format == "0.000"
 
 
 def test_worksheet_rejects_dataframe_values_that_lose_excel_precision() -> None:

@@ -28,6 +28,12 @@ Blocked by: 62
 для `float("inf")`, `1000000000000001` и `Decimal("1000000000000001")`.
 Контекст отказа нужен и для числовых значений DataFrame.
 
+При ревью `9fd4801` в pandas DataFrame с `[1, value]` обнаружена замена
+`float("nan")`, `Decimal("NaN1")` и `Decimal("sNaN")` пустой ячейкой.
+Для `Decimal("Infinity")` и `10**25 + 1` возникают TypeError и OverflowError
+без контекста. Нужно проверить значения до конвертации в Arrow и сохранить
+пропуски. Для неподдерживаемой схемы Arrow в ошибке тоже нужен адрес.
+
 ## Answer
 
 На установленном wheel воспроизведены потеря контекста, неверный класс
@@ -100,3 +106,36 @@ target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k '
 и Polars. Прошли Ruff, `cargo fmt -- --check`,
 `cargo clippy --locked --offline --lib -- -D warnings` и строгий mypy
 для `workbook.py`, `ruxcel.pyi` и `tests/e2e/typecheck/valid.py`.
+
+### После ревью 9fd4801
+
+При конвертации pandas в Arrow терялось различие между NaN и пропуском.
+Теперь до конвертации проверяются NaN в столбцах с NumPy float dtype и
+числовые scalar в object, включая значения категорий. Для недопустимых
+Decimal и целых, в том числе `numpy.uint64(2**64 - 1)`, проверка срабатывает
+до ошибки конвертации. Отказ содержит `write_dataframe: Report!B2`.
+Контекст также передаётся при отказе для неподдерживаемых схем Arrow,
+включая Decimal64. Набор поддерживаемых схем сохранён.
+
+Граница проверки проходит по данным, полученным от pandas. Для `[1, None]`
+pandas может заранее заменить None на NaN в float64. Такой NaN уже
+неотличим от введённого числа и вызывает ValueError. Если в object
+сохранились None, pandas.NA или pandas.NaT, они записываются как Blank.
+Пропуски в nullable, категориальных и строковых столбцах также сохраняются.
+
+Отдельно воспроизведено переполнение при передаче `10**25` из столбца
+object в Arrow. В числе одна значащая цифра, и `write` сохраняет его.
+Для обоих путей `from_pandas` и `from_arrays` исходный OverflowError
+теперь доступен через `ValueError.__cause__`. Сообщение указывает адрес
+и ограничение диапазона при конвертации в Arrow. Оба теста проверяют
+сохранность ранее записанного числа после отказа и повторного чтения.
+
+На пересобранном wheel CPython 3.14 с pandas 3.1.2 и pyarrow 26.0.1
+прошли 244 теста. Проверены уникальные и повторные имена столбцов, новая и
+открытая Workbook, неизменность ячеек после отказа, даты, стили, `commit()`,
+чтение из bytes и ZIP/XML. Прошли Ruff, rustfmt, Clippy и строгий mypy для
+`workbook.py`, `ruxcel.pyi` и `tests/e2e/typecheck/valid.py`.
+
+```bash
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'pandas or dataframe or arrow or nonfinite_numbers or numeric_alias or numeric_scalars'
+```
