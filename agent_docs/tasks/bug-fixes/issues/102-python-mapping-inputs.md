@@ -1,7 +1,7 @@
 # 102. Принимать Mapping согласно аннотациям Python API
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 60, 68
 
 ## What to build
