@@ -127,7 +127,7 @@
 
 ## Итоговая проверка 2026-12-18
 
-- [89. Сохранять группы Formula при вставке заголовков Table](issues/89-table-insert-formula-groups.md) — ready-for-agent.
+- [89. Сохранять группы Formula при вставке заголовков Table](issues/89-table-insert-formula-groups.md) — resolved. Сохранены XML и защита массива при явной вставке и добавлении заголовков независимо от чтения Formula (`eeeef49`).
 - [90. Проверять группы Formula при объединении ячеек](issues/90-merge-formula-groups.md) — ready-for-agent.
 - [91. Согласовать диапазон Table после повторения строк выше неё](issues/91-template-table-range.md) — ready-for-agent.
 - [92. Не изменять заголовки и итоги Table через подстановку](issues/92-template-table-protected-rows.md) — ready-for-agent.

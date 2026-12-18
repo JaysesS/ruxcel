@@ -1,7 +1,7 @@
 # 89. Сохранять группы Formula при вставке заголовков Table
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 31, 52
 
 ## What to build
