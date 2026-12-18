@@ -133,3 +133,4 @@ A1-адреса, функции и структурированные ссылк
 - [100. Не переназначать оборванные гиперссылки при записи соседней ячейки](issues/100-hyperlink-relationship-target.md)
 - [101. Принимать заявленные числовые форматы native memoryview](issues/101-native-memoryview-formats.md)
 - [102. Принимать Mapping согласно аннотациям Python API](issues/102-python-mapping-inputs.md)
+- [103. Проверять тип кеша при создании Formula](issues/103-formula-cache-types.md)

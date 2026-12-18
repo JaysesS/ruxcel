@@ -141,6 +141,7 @@
 - [100. Не переназначать оборванные гиперссылки при записи соседней ячейки](issues/100-hyperlink-relationship-target.md) — ready-for-agent.
 - [101. Принимать заявленные числовые форматы native memoryview](issues/101-native-memoryview-formats.md) — ready-for-agent.
 - [102. Принимать Mapping согласно аннотациям Python API](issues/102-python-mapping-inputs.md) — ready-for-agent.
+- [103. Проверять тип кеша при создании Formula](issues/103-formula-cache-types.md) — ready-for-agent.
 
 ## Решены
 
