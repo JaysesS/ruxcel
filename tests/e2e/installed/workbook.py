@@ -5,8 +5,8 @@ import sys
 import warnings
 import zlib
 from array import array
-from collections import UserDict
-from collections.abc import Callable, Hashable
+from collections import UserDict, defaultdict
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from importlib.metadata import version
@@ -13772,30 +13772,102 @@ def test_template_mapping_context_and_repeating_items(opened: bool) -> None:
     assert _xml_report_text(data) == {"A1": "Q1", "A2": "Ada / Sales", "A3": "Lin / Sales"}
 
 
+class _ChangingCosts(Mapping[str, ruxcel.Formula]):
+    def __init__(self) -> None:
+        self.quantity = 0
+
+    def __getitem__(self, key: str) -> ruxcel.Formula:
+        if key == "unused":
+            raise AssertionError("unused placeholder value was read")
+        if key != "cost":
+            raise KeyError(key)
+        self.quantity += 1
+        return ruxcel.Formula(f"={self.quantity}*2", cached_value=self.quantity * 2)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(("cost", "unused"))
+
+    def __len__(self) -> int:
+        return 2
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+def test_template_mapping_reads_formula_and_cache_together(opened: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("B2", text="{{ root.team.cost }}")
+    template = _report_template(source, opened)
+    context = UserDict({"team": _ChangingCosts()})
+
+    # Act
+    first = template.render(context)
+    second = template.render(context)
+    data, stages = _report_round_trip(first, "B2")
+
+    # Assert
+    for cells in stages:
+        assert cells["B2"].expression == "=1*2"
+        assert cells["B2"].cache == 2
+    _assert_report_formula(data, "B2", "1*2", "2")
+    _assert_report_formula(second.to_bytes(), "B2", "2*2", "4")
+    assert report.cell("B2").value == "{{ root.team.cost }}"
+
+
+@pytest.mark.parametrize("formula", [False, True], ids=["text", "formula"])
+def test_template_mapping_path_errors_identify_source(formula: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    if formula:
+        report.write("D5", formula="=1+{{ root.team.cost }}")
+    else:
+        report.write("D5", text="{{ root.team.cost }}")
+    original = report.cell("D5").value
+    template = ruxcel.Template.compile(source, render_formulas=True)
+    team: defaultdict[str, int] = defaultdict(int)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"^Template\.render: Report!D5: missing path"):
+        template.render({"team": MappingProxyType(team)})
+    with pytest.raises(TypeError, match=r"^Template\.render: Report!D5: .*Mapping"):
+        template.render(UserDict({"team": [("cost", 3)]}))
+
+    # Act
+    result = template.render({"team": UserDict({"cost": 3})}).worksheet("Report")
+
+    # Assert
+    assert not team
+    assert result.cell("D5").value == ("=1+3" if formula else "3")
+    assert report.cell("D5").value == original
+
+
 def test_template_mapping_errors_allow_retry() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     report = source.add_worksheet("Report")
-    report.write_column("A1", ["{{#items}}", "{{ item.cost }}", "{{/items}}"])
+    report.write_column("C4", ["{{#items}}", "{{ item.cost }}", "{{/items}}"])
     template = ruxcel.Template.compile(source)
     row = UserDict({"cost": 3})
 
     # Act / Assert
     with pytest.raises(TypeError, match=r"Template\.render.*context"):
         template.render([("items", [row])])
-    with pytest.raises(ValueError, match="repeating rows"):
+    with pytest.raises(ValueError, match=r"^Template\.render: Report!4:6: missing path"):
+        template.render(UserDict())
+    with pytest.raises(ValueError, match=r"^Template\.render: Report!4:6: repeating rows"):
         template.render({"items": MappingProxyType(row)})
-    with pytest.raises(TypeError, match=r"Template\.render"):
+    with pytest.raises(TypeError, match=r"^Template\.render: Report!C5: .*Mapping"):
         template.render(UserDict({"items": [[("cost", 3)]]}))
-    with pytest.raises(ValueError, match="missing path"):
+    with pytest.raises(ValueError, match=r"^Template\.render: Report!C5: missing path"):
         template.render(MappingProxyType({"items": [UserDict({"number": 3})]}))
 
     # Act
     result = template.render(UserDict({"items": [row]})).worksheet("Report")
 
     # Assert
-    assert result.cell("A1").number == 3
-    assert report.cell("A2").value == "{{ item.cost }}"
+    assert result.cell("C4").number == 3
+    assert report.cell("C5").value == "{{ item.cost }}"
 
 
 def test_template_repeats_rows() -> None:

@@ -36,3 +36,11 @@ target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k '
 ```
 
 Для установленного wheel mypy и pyright подтвердили все ожидаемые позиции ошибок в `tests/e2e/typecheck/invalid.py` и приняли `valid.py`. Прошли `ruff-check`, `cargo fmt -- --check` и `cargo clippy --locked --offline --lib -- -D warnings`. Отдельно проверены `ChainMap`, пропущенный ключ `defaultdict`, игнорирование лишнего значения, подстановка в Formula и её cache.
+
+### Дополнение после ревью `9adf52a`
+
+Для динамического `Mapping` проверка наличия ключа и повторное чтение пути за кешем могли вернуть выражение и кеш разных Formula. Теперь `Template.render` получает каждый сегмент пути через один `get` с отдельным маркером отсутствия. Для целого placeholder выражение и кеш берутся из одного объекта. На двух последовательных render в XML проверены пары `1*2` и `2`, затем `2*2` и `4`.
+
+Ошибки пути в тексте, Formula и повторяемой строке содержат лист и адрес исходной ячейки. Для отсутствующей или недопустимой коллекции указан диапазон строк блока. Проверены повторный render после отказа, неизменность исходной книги и отсутствие вставки в `defaultdict`. Отдельно для простого placeholder проверены динамический `UserDict`, восемь вариантов кеша и явный `None`.
+
+На сборке с изменениями поверх `3094b6b` команда `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k template` завершилась с результатом `371 passed`. Также прошли Ruff, форматирование и Clippy для bindings и application.

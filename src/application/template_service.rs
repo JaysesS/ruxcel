@@ -18,15 +18,22 @@ pub trait TemplateContext {
     type Error;
 
     fn error(&self, message: String) -> Self::Error;
-    fn collection(&self, name: &str) -> Result<Vec<Self::Item>, Self::Error>;
+    fn collection(
+        &self,
+        sheet: &str,
+        block: &TemplateBlock,
+    ) -> Result<Vec<Self::Item>, Self::Error>;
     fn render_text(
         &self,
         text: &str,
         item: Option<&Self::Item>,
         source: (&str, usize, usize),
-    ) -> Result<CellValue, Self::Error>;
-    fn formula_cache(&self, text: &str) -> Result<FormulaCache, Self::Error>;
-    fn render_formula(&self, expression: &str) -> Result<String, Self::Error>;
+    ) -> Result<(CellValue, FormulaCache), Self::Error>;
+    fn render_formula(
+        &self,
+        expression: &str,
+        source: (&str, usize, usize),
+    ) -> Result<String, Self::Error>;
 }
 
 pub trait TemplateMetadata {
@@ -79,7 +86,7 @@ impl TemplateService {
         for (position, value) in &mut workbook.state.values {
             let (sheet, row, column) = *position;
             let sheet_name = &workbook.state.worksheets[sheet];
-            let rendered = match value {
+            let (rendered, cache) = match value {
                 CellValue::Text(text) if text.contains("{{") || text.contains("}}") => {
                     // Render block bodies only when their item is available.
                     if blocks.iter().any(|block| {
@@ -92,11 +99,11 @@ impl TemplateService {
                 CellValue::Formula(formula)
                     if render_formulas && (formula.contains("{{") || formula.contains("}}")) =>
                 {
-                    let rendered = context.render_formula(formula)?;
+                    let rendered = context.render_formula(formula, (sheet_name, row, column))?;
                     if rendered == *formula {
                         continue;
                     }
-                    CellValue::Formula(rendered)
+                    (CellValue::Formula(rendered), None)
                 }
                 _ => continue,
             };
@@ -115,10 +122,8 @@ impl TemplateService {
             if let CellValue::Formula(expression) = &rendered {
                 validate_length_at(expression, sheet_name, row, column, stored_length)
                     .map_err(|error| context.error(format!("Template.render: {error}")))?;
-                if let CellValue::Text(text) = value {
-                    if let Some(cache) = context.formula_cache(text)? {
-                        workbook.state.formula_caches.insert(*position, cache);
-                    }
+                if let Some(cache) = cache {
+                    workbook.state.formula_caches.insert(*position, cache);
                 }
             }
             if workbook.metadata.has_origin() {
@@ -212,7 +217,7 @@ impl TemplateService {
                 "Template: repeating rows cannot intersect merge, table, or formula".to_owned(),
             ));
         }
-        let items = context.collection(&block.name)?;
+        let items = context.collection(&state.worksheets[block.sheet], block)?;
         let body_rows = block.last_row - block.first_row - 1;
         if block.first_row + items.len() * body_rows > 1_048_576
             || Self::exceeds_bounds(&workbook.state, block, items.len())
@@ -236,7 +241,8 @@ impl TemplateService {
                 let value = match (&value, item) {
                     (CellValue::Text(text), Some(index)) => {
                         let source = (workbook.state.worksheets[sheet].as_str(), row, column);
-                        let rendered = context.render_text(text, Some(&items[index]), source)?;
+                        let (rendered, _) =
+                            context.render_text(text, Some(&items[index]), source)?;
                         if workbook
                             .state
                             .defaults

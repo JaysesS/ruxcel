@@ -288,18 +288,27 @@ impl TemplateContext for PythonTemplateContext<'_> {
         PyValueError::new_err(message)
     }
 
-    fn collection(&self, name: &str) -> PyResult<Vec<Self::Item>> {
-        let collection = template_field(self.context, name)?;
+    fn collection(
+        &self,
+        sheet: &str,
+        block: &domain::template::TemplateBlock,
+    ) -> PyResult<Vec<Self::Item>> {
+        let source = format!(
+            "Template.render: {sheet}!{}:{}",
+            block.first_row + 1,
+            block.last_row + 1
+        );
+        let collection = template_field(self.context, &block.name)?.ok_or_else(|| {
+            PyValueError::new_err(format!("{source}: missing path {}", block.name))
+        })?;
+        let invalid =
+            || PyValueError::new_err(format!("{source}: repeating rows require a collection"));
         if collection.is_instance_of::<PyMapping>() || collection.extract::<String>().is_ok() {
-            return Err(PyValueError::new_err(
-                "Template.render: repeating rows require a collection",
-            ));
+            return Err(invalid());
         }
         collection
             .try_iter()
-            .map_err(|_| {
-                PyValueError::new_err("Template.render: repeating rows require a collection")
-            })?
+            .map_err(|_| invalid())?
             .map(|item| item.map(|item| item.unbind()))
             .collect()
     }
@@ -309,7 +318,7 @@ impl TemplateContext for PythonTemplateContext<'_> {
         text: &str,
         item: Option<&Self::Item>,
         source: (&str, usize, usize),
-    ) -> PyResult<CellValue> {
+    ) -> PyResult<(CellValue, FormulaCache)> {
         render_template_text_with_item(
             text,
             self.context,
@@ -319,12 +328,8 @@ impl TemplateContext for PythonTemplateContext<'_> {
         )
     }
 
-    fn formula_cache(&self, text: &str) -> PyResult<FormulaCache> {
-        template_formula_cache(text, self.context)
-    }
-
-    fn render_formula(&self, expression: &str) -> PyResult<String> {
-        render_template_formula(expression, self.context)
+    fn render_formula(&self, expression: &str, source: (&str, usize, usize)) -> PyResult<String> {
+        render_template_formula(expression, self.context, source)
     }
 }
 
@@ -1531,7 +1536,7 @@ fn render_template_text_with_item(
     item: Option<&Bound<'_, PyAny>>,
     timezone: &str,
     source: (&str, usize, usize),
-) -> PyResult<CellValue> {
+) -> PyResult<(CellValue, FormulaCache)> {
     let mut output = String::new();
     let mut remaining = text;
     while let Some(start) = remaining
@@ -1555,22 +1560,32 @@ fn render_template_text_with_item(
             .ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
         let path = after[..end].trim();
         let value = if let Some(path) = path.strip_prefix("root.") {
-            template_path(context, path)?
+            template_path(context, path, source)?
         } else if let Some(path) = path.strip_prefix("item.") {
             let item =
                 item.ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
-            template_path(item, path)?
+            template_path(item, path, source)?
         } else {
             return Err(PyValueError::new_err("Template: malformed placeholder"));
         };
         if remaining.len() == text.len() && end + 2 == after.len() {
-            return template_cell_value(&value, timezone, Some(source));
+            if let Ok(formula) = value.extract::<PyRef<'_, FormulaValue>>() {
+                return Ok((
+                    CellValue::Formula(formula.expression.clone()),
+                    formula.cached_value.clone(),
+                ));
+            }
+            return Ok((template_cell_value(&value, timezone, Some(source))?, None));
         }
         output.push_str(&template_interpolation(&value)?);
         remaining = &after[end + 2..];
     }
     output.push_str(remaining);
-    Ok(CellValue::Text(output))
+    Ok((CellValue::Text(output), None))
+}
+
+fn template_cell_context((sheet, row, column): (&str, usize, usize)) -> String {
+    format!("Template.render: {sheet}!{}", cell_reference(row, column))
 }
 
 fn template_cell_value(
@@ -1581,12 +1596,7 @@ fn template_cell_value(
     if is_missing_scalar(value)? {
         return Ok(CellValue::Blank);
     }
-    if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
-        return Ok(CellValue::Formula(value.expression.clone()));
-    }
-    let context = source.map(|(sheet, row, column)| {
-        format!("Template.render: {sheet}!{}", cell_reference(row, column))
-    });
+    let context = source.map(template_cell_context);
     let datetime = PyModule::import(value.py(), "datetime")?;
     if value.is_instance(&datetime.getattr("datetime")?)? {
         return datetime_from_python_in_timezone(
@@ -1602,23 +1612,11 @@ fn template_cell_value(
     cell_value_from_python(value, timezone, context.as_deref().unwrap_or("write"))
 }
 
-fn template_formula_cache(text: &str, context: &Bound<'_, PyMapping>) -> PyResult<FormulaCache> {
-    let Some(path) = text
-        .strip_prefix("{{")
-        .and_then(|text| text.strip_suffix("}}"))
-    else {
-        return Ok(None);
-    };
-    let Some(path) = path.trim().strip_prefix("root.") else {
-        return Ok(None);
-    };
-    Ok(template_path(context, path)?
-        .extract::<PyRef<'_, FormulaValue>>()
-        .ok()
-        .and_then(|value| value.cached_value.clone()))
-}
-
-fn render_template_formula(expression: &str, context: &Bound<'_, PyMapping>) -> PyResult<String> {
+fn render_template_formula(
+    expression: &str,
+    context: &Bound<'_, PyMapping>,
+    source: (&str, usize, usize),
+) -> PyResult<String> {
     let mut output = String::new();
     let mut remaining = expression;
     while !remaining.is_empty() {
@@ -1651,7 +1649,8 @@ fn render_template_formula(expression: &str, context: &Bound<'_, PyMapping>) -> 
             let path = path
                 .strip_prefix("root.")
                 .ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
-            output.push_str(&template_formula_literal(&template_path(context, path)?)?);
+            let value = template_path(context, path, source)?;
+            output.push_str(&template_formula_literal(&value)?);
             remaining = &after[end + 2..];
         } else if remaining.starts_with("}}") {
             return Err(PyValueError::new_err("Template: malformed placeholder"));
@@ -1698,22 +1697,35 @@ fn template_formula_literal(value: &Bound<'_, PyAny>) -> PyResult<String> {
     }
 }
 
-fn template_field<'py>(mapping: &Bound<'py, PyMapping>, key: &str) -> PyResult<Bound<'py, PyAny>> {
-    if !mapping.contains(key)? {
-        return Err(PyValueError::new_err("Template.render: missing path"));
-    }
-    mapping.get_item(key)
+fn template_field<'py>(
+    mapping: &Bound<'py, PyMapping>,
+    key: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    // A unique default distinguishes None without a second lookup or defaultdict insertion.
+    let missing = PyDict::new(mapping.py());
+    let value = mapping.call_method1("get", (key, &missing))?;
+    Ok((!value.is(&missing)).then_some(value))
 }
 
-fn template_path<'py>(context: &Bound<'py, PyAny>, path: &str) -> PyResult<Bound<'py, PyAny>> {
+fn template_path<'py>(
+    context: &Bound<'py, PyAny>,
+    path: &str,
+    source: (&str, usize, usize),
+) -> PyResult<Bound<'py, PyAny>> {
     let mut value = context.clone();
     for part in path.split('.') {
         let mapping = value.cast::<PyMapping>().map_err(|_| {
             PyTypeError::new_err(format!(
-                "Template.render: expected a Mapping for path {path}"
+                "{}: expected a Mapping for path {path}",
+                template_cell_context(source)
             ))
         })?;
-        value = template_field(mapping, part)?;
+        value = template_field(mapping, part)?.ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "{}: missing path {path}",
+                template_cell_context(source)
+            ))
+        })?;
     }
     Ok(value)
 }
