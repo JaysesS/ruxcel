@@ -1,7 +1,7 @@
 # 100. Не переназначать оборванные гиперссылки при записи соседней ячейки
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 63, 72
 
 ## What to build
