@@ -1901,29 +1901,26 @@ pub fn validate_load_limits(
     Ok(())
 }
 
-// Check the targets of known XML relationships even if their MIME type is wrong.
-fn related_xml_target(tag: &BytesStart<'_>) -> Option<String> {
-    if !matches!(
+fn internal_target(tag: &BytesStart<'_>) -> Option<String> {
+    if matches!(
         event_attribute(tag, b"TargetMode").as_deref(),
         None | Some("Internal")
     ) {
-        return None;
+        event_attribute(tag, b"Target")
+    } else {
+        None
     }
+}
+
+// Check the targets of known XML relationships even if their MIME type is wrong.
+fn related_xml_target(tag: &BytesStart<'_>) -> Option<String> {
     let kind = event_attribute(tag, b"Type")?;
     if kind.trim()
         == "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
     {
-        return event_attribute(tag, b"Target");
+        return internal_target(tag);
     }
-    let (namespace, name) = kind.trim().rsplit_once('/')?;
-    if !matches!(
-        namespace,
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-            | "http://purl.oclc.org/ooxml/officeDocument/relationships"
-    ) {
-        return None;
-    }
-    match name {
+    match office_relationship_name(&kind)? {
         "worksheet"
         | "styles"
         | "sharedStrings"
@@ -1940,7 +1937,16 @@ fn related_xml_target(tag: &BytesStart<'_>) -> Option<String> {
         | "chartsheet"
         | "externalLink"
         | "connections"
-        | "calcChain" => event_attribute(tag, b"Target"),
+        | "calcChain" => internal_target(tag),
+        _ => None,
+    }
+}
+
+pub(crate) fn office_relationship_name(kind: &str) -> Option<&str> {
+    let (namespace, name) = kind.trim().rsplit_once('/')?;
+    match namespace {
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        | "http://purl.oclc.org/ooxml/officeDocument/relationships" => Some(name),
         _ => None,
     }
 }
@@ -2131,7 +2137,7 @@ fn workbook_target(tag: &BytesStart<'_>) -> Result<WorkbookTarget, String> {
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
         | "http://purl.oclc.org/ooxml/officeDocument/relationships/styles" => {
             let target = target
-                .filter(|target| valid_workbook_target(target))
+                .filter(|target| valid_part_target("xl", target))
                 .ok_or("invalid styles relationship")?;
             Ok(WorkbookTarget::Styles(normalize_part("xl", &target)))
         }
@@ -2175,11 +2181,14 @@ fn workbook_targets(
     }
 }
 
-fn valid_workbook_target(target: &str) -> bool {
-    // Relative targets start in xl/, absolute targets at the package root.
+fn valid_part_target(directory: &str, target: &str) -> bool {
+    // Relative targets start in the owner's directory, absolute ones at the package root.
     let (path, mut depth) = match target.strip_prefix('/') {
         Some(path) => (path, 0_usize),
-        None => (target, 1),
+        None => (
+            target,
+            directory.split('/').filter(|part| !part.is_empty()).count(),
+        ),
     };
     let mut parts = path.split('/');
     if matches!(parts.next_back(), Some("" | "." | "..")) {
@@ -2264,7 +2273,7 @@ fn workbook_sheets<R: Read + std::io::Seek>(
                         let Some(WorkbookTarget::Worksheet(target)) = targets.get(&id) else {
                             return Err("invalid worksheet relationship".to_owned());
                         };
-                        if !valid_workbook_target(target) {
+                        if !valid_part_target("xl", target) {
                             return Err("invalid worksheet target".to_owned());
                         }
                         let part = normalize_part("xl", target);
@@ -3461,6 +3470,151 @@ pub(crate) fn pivot_cache_tags(xml: &str) -> Result<PivotCacheTags<'_>, String> 
     })
 }
 
+fn pivot_relationships(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    owner: &str,
+    kind: &str,
+) -> Result<Option<BTreeMap<String, String>>, String> {
+    let rels = part_relationship_part(owner)?;
+    if archive.index_for_name(&rels).is_none() {
+        return Ok(None);
+    }
+    let xml = zip_text(archive, &rels)?;
+    let mut reader = NsReader::from_str(&xml);
+    let directory = part_directory(owner);
+    let invalid = || format!("invalid Pivot package: {kind} relationship in {rels}");
+    reader.config_mut().expand_empty_elements = true;
+    let (_, Event::Start(root)) = next_relationship_tag(&mut reader)? else {
+        return Err(invalid());
+    };
+    if root.local_name().as_ref() != b"Relationships" {
+        return Err(invalid());
+    }
+    let mut targets = BTreeMap::new();
+    let mut ids = HashSet::new();
+    loop {
+        let tag = match next_relationship_tag(&mut reader)?.1 {
+            Event::Start(tag) => tag,
+            Event::End(_) => return Ok(Some(targets)),
+            _ => return Err(invalid()),
+        };
+        reader
+            .read_to_end(tag.name())
+            .map_err(|error| error.to_string())?;
+        if tag.local_name().as_ref() != b"Relationship" {
+            continue;
+        }
+        let matches_kind = event_attribute(&tag, b"Type")
+            .as_deref()
+            .and_then(office_relationship_name)
+            == Some(kind);
+        let id = event_attribute(&tag, b"Id").unwrap_or_default();
+        if !ids.insert(id.clone()) && (matches_kind || targets.contains_key(&id)) {
+            return Err(invalid());
+        }
+        if !matches_kind {
+            continue;
+        }
+        let target = internal_target(&tag)
+            .filter(|target| valid_part_target(directory, target))
+            .ok_or_else(invalid)?;
+        let part = normalize_part(directory, &target);
+        if id.trim().is_empty() || archive.index_for_name(&part).is_none() {
+            return Err(invalid());
+        }
+        targets.insert(id, part);
+    }
+}
+
+// The worksheet relationship owns the Pivot. Some producers also list the
+// relationship IDs in the worksheet, which must agree with the package.
+fn validate_pivot_declarations(
+    xml: &str,
+    outputs: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    reader.config_mut().expand_empty_elements = true;
+    let (_, _, Event::Start(parent)) =
+        worksheet_section(&mut reader, b"pivotTableParts", |_| false)?
+    else {
+        return Ok(());
+    };
+    let mut declared = HashSet::new();
+    let mut valid = true;
+    visit_worksheet_parts(&mut reader, &parent, b"pivotTablePart", |_, id| {
+        valid &= id.is_some_and(|id| outputs.contains_key(&id) && declared.insert(id));
+    })?;
+    let wrong_count = event_attribute(&parent, b"count")
+        .is_some_and(|count| count.parse::<usize>().ok() != Some(declared.len()));
+    let duplicate = matches!(
+        next_spreadsheet_tag(&mut reader, |name| name == b"pivotTableParts")?.1,
+        Event::Start(_)
+    );
+    if !valid || wrong_count || duplicate || (declared.is_empty() && !outputs.is_empty()) {
+        return Err("invalid Pivot package: output relationship".to_owned());
+    }
+    Ok(())
+}
+
+fn pivot_cache_parts(
+    workbook: &str,
+    mut relationships: BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut reader = NsReader::from_str(workbook);
+    let mut parts = BTreeMap::new();
+    let invalid = "invalid Pivot package: cache relationship";
+    if let (_, _, Event::Start(parent)) =
+        spreadsheet_section(&mut reader, "workbook", b"pivotCaches", |_| false)?
+    {
+        let namespace = spreadsheet_namespace(&reader, &parent);
+        loop {
+            let event = next_spreadsheet_tag(&mut reader, |name| name == b"pivotCache")?.1;
+            let tag = match &event {
+                Event::Start(tag) | Event::Empty(tag) => tag,
+                Event::End(_) => break,
+                _ => return Err(invalid.to_owned()),
+            };
+            if spreadsheet_namespace(&reader, tag) == namespace {
+                let id = relationship_id(&reader, tag)?.ok_or(invalid)?;
+                let part = relationships.remove(&id).ok_or(invalid)?;
+                let cache_id = event_attribute(tag, b"cacheId")
+                    .filter(|id| !id.is_empty())
+                    .ok_or("invalid Pivot package: cache id")?;
+                if parts.insert(cache_id, part).is_some() {
+                    return Err("invalid Pivot package: duplicate cache id".to_owned());
+                }
+            }
+            if matches!(event, Event::Start(_)) {
+                reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    if !relationships.is_empty() {
+        return Err(invalid.to_owned());
+    }
+    Ok(parts)
+}
+
+fn pivot_definition(xml: &str) -> Result<(String, String), String> {
+    let mut reader = NsReader::from_str(xml);
+    let (_, Event::Start(root)) =
+        next_spreadsheet_tag(&mut reader, |name| name == b"pivotTableDefinition")?
+    else {
+        return Err("invalid Pivot package: table definition".to_owned());
+    };
+    let cache_id =
+        event_attribute(&root, b"cacheId").ok_or("invalid Pivot package: table cache")?;
+    let (_, Event::Start(location) | Event::Empty(location)) =
+        next_spreadsheet_tag(&mut reader, |name| name == b"location")?
+    else {
+        return Err("invalid Pivot package: output range".to_owned());
+    };
+    let range = event_attribute(&location, b"ref").ok_or("invalid Pivot package: output range")?;
+    Ok((cache_id, range))
+}
+
 pub fn read_pivots(
     bytes: &[u8],
     worksheets: &[String],
@@ -3469,37 +3623,19 @@ pub fn read_pivots(
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let content_types = zip_text(&mut archive, "[Content_Types].xml")?;
     let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
-    let workbook_relationships = zip_text(&mut archive, "xl/_rels/workbook.xml.rels")?;
-    let cache_parts = workbook_relationships
-        .split("<Relationship ")
-        .filter(|relationship| {
-            xml_attribute(relationship, "Type")
-                .is_some_and(|kind| kind.ends_with("/pivotCacheDefinition"))
-        })
-        .filter_map(|relationship| {
-            Some((
-                xml_attribute(relationship, "Id")?,
-                normalize_part("xl", &xml_attribute(relationship, "Target")?),
-            ))
-        })
-        .collect::<HashMap<_, _>>();
+    let relationships =
+        pivot_relationships(&mut archive, "xl/workbook.xml", "pivotCacheDefinition")?
+            .unwrap_or_default();
     let mut caches = HashMap::new();
-    for pivot_cache in workbook_xml.split("<pivotCache ").skip(1) {
-        let cache_id = xml_attribute(pivot_cache, "cacheId")
-            .ok_or_else(|| String::from("invalid Pivot package: cache id"))?;
-        let relationship_id = xml_attribute(pivot_cache, "r:id")
-            .ok_or_else(|| String::from("invalid Pivot package: cache relationship"))?;
-        let cache_part = cache_parts
-            .get(&relationship_id)
-            .ok_or_else(|| String::from("invalid Pivot package: cache relationship"))?;
+    for (cache_id, cache_part) in pivot_cache_parts(&workbook_xml, relationships)? {
         if !has_content_type(
             &content_types,
-            cache_part,
+            &cache_part,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml",
-        ) {
+        )? {
             return Err(String::from("invalid Pivot package: cache content type"));
         }
-        let cache_xml = zip_text(&mut archive, cache_part)?;
+        let cache_xml = zip_text(&mut archive, &cache_part)?;
         let source = pivot_cache_tags(&cache_xml)?.source;
         let source_table = event_attribute(&source, b"name");
         let source_range = match (
@@ -3520,88 +3656,53 @@ pub fn read_pivots(
         if source_table.is_none() && source_range.is_none() {
             return Err(String::from("invalid Pivot package: worksheet source"));
         }
-        let cache_relationships =
-            zip_text(&mut archive, &part_relationship_part(cache_part)?).unwrap_or_default();
-        let cache_records = cache_relationships
-            .split("<Relationship ")
-            .filter(|relationship| {
-                xml_attribute(relationship, "Type")
-                    .is_some_and(|kind| kind.ends_with("/pivotCacheRecords"))
-            })
-            .filter_map(|relationship| xml_attribute(relationship, "Target"))
-            .map(|target| {
-                let (directory, _) = cache_part.rsplit_once('/').unwrap_or(("", ""));
-                normalize_part(directory, &target)
-            })
+        let cache_records = pivot_relationships(&mut archive, &cache_part, "pivotCacheRecords")?
+            .unwrap_or_default()
+            .into_values()
             .collect::<Vec<_>>();
         for records_part in &cache_records {
             if !has_content_type(
                 &content_types,
                 records_part,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml",
-            ) {
+            )? {
                 return Err(String::from("invalid Pivot package: records content type"));
             }
             zip_text(&mut archive, records_part)?;
         }
         caches.insert(
             cache_id,
-            (
-                source_table,
-                source_range,
-                cache_part.clone(),
-                cache_records,
-            ),
+            (source_table, source_range, cache_part, cache_records),
         );
-    }
-    if caches.len() != cache_parts.len() {
-        return Err(String::from("invalid Pivot package: cache relationship"));
     }
     let mut pivots = Vec::new();
     let mut used_caches = HashSet::new();
     for (output_sheet, sheet_part) in sheet_parts.iter().enumerate() {
         let sheet_xml = zip_text(&mut archive, sheet_part)?;
-        let relationships =
-            zip_text(&mut archive, &part_relationship_part(sheet_part)?).unwrap_or_default();
-        for relationship_id in
-            worksheet_part_ids(&sheet_xml, b"pivotTableParts", b"pivotTablePart")?
-        {
-            let table_part = relationships
-                .split("<Relationship ")
-                .find_map(|relationship| {
-                    (xml_attribute(relationship, "Id").as_deref() == Some(&relationship_id)
-                        && xml_attribute(relationship, "Type")
-                            .is_some_and(|kind| kind.ends_with("/pivotTable")))
-                    .then(|| xml_attribute(relationship, "Target"))
-                    .flatten()
-                })
-                .map(|target| {
-                    let (directory, _) = sheet_part.rsplit_once('/').unwrap_or(("", ""));
-                    normalize_part(directory, &target)
-                })
-                .ok_or_else(|| String::from("invalid Pivot package: output relationship"))?;
+        let outputs =
+            pivot_relationships(&mut archive, sheet_part, "pivotTable")?.unwrap_or_default();
+        validate_pivot_declarations(&sheet_xml, &outputs)?;
+        for table_part in outputs.into_values() {
             let table_xml = zip_text(&mut archive, &table_part)?;
             if !has_content_type(
                 &content_types,
                 &table_part,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml",
-            ) {
+            )? {
                 return Err(String::from("invalid Pivot package: table content type"));
             }
-            let location = table_xml
-                .split("<location ")
-                .nth(1)
-                .and_then(|location| xml_attribute(location, "ref"))
-                .ok_or_else(|| String::from("invalid Pivot package: output range"))?;
+            let (cache_id, location) = pivot_definition(&table_xml)?;
             let output_range = cell_range(&location).map_err(|error| error.to_string())?;
-            let cache_id = table_xml
-                .split("<pivotTableDefinition")
-                .nth(1)
-                .and_then(|definition| xml_attribute(definition, "cacheId"))
-                .ok_or_else(|| String::from("invalid Pivot package: table cache"))?;
             let (source_table, source_range, cache_part, cache_records) = caches
                 .get(&cache_id)
                 .ok_or_else(|| String::from("invalid Pivot package: table cache"))?;
+            if let Some(linked) =
+                pivot_relationships(&mut archive, &table_part, "pivotCacheDefinition")?
+            {
+                if linked.len() != 1 || linked.values().next() != Some(cache_part) {
+                    return Err("invalid Pivot package: table cache relationship".to_owned());
+                }
+            }
             used_caches.insert(cache_id);
             pivots.push(PivotData {
                 source_table: source_table.clone(),
@@ -3621,11 +3722,21 @@ pub fn read_pivots(
     Ok(pivots)
 }
 
-fn has_content_type(xml: &str, part: &str, content_type: &str) -> bool {
-    xml.split("<Override ").any(|override_part| {
-        xml_attribute(override_part, "PartName").as_deref() == Some(&format!("/{part}"))
-            && xml_attribute(override_part, "ContentType").as_deref() == Some(content_type)
-    })
+fn has_content_type(xml: &str, part: &str, content_type: &str) -> Result<bool, String> {
+    let mut reader = NsReader::from_str(xml);
+    let expected = format!("/{part}");
+    loop {
+        match next_content_type_tag(&mut reader)?.1 {
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"Override"
+                    && event_attribute(&tag, b"PartName").as_deref() == Some(&expected) =>
+            {
+                return Ok(event_attribute(&tag, b"ContentType").as_deref() == Some(content_type));
+            }
+            Event::Eof => return Ok(false),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3642,7 +3753,7 @@ mod pivot_tests {
             ("xl/workbook.xml", "<workbook><pivotCaches><pivotCache cacheId=\"1\" r:id=\"rCache\"/></pivotCaches></workbook>") ,
             ("xl/_rels/workbook.xml.rels", "<Relationships><Relationship Id=\"rCache\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition\" Target=\"pivotCache/pivotCacheDefinition1.xml\"/></Relationships>") ,
             ("xl/pivotCache/pivotCacheDefinition1.xml", "<pivotCacheDefinition><cacheSource><worksheetSource sheet=\"Input\" ref=\"A1:B2\"/></cacheSource></pivotCacheDefinition>") ,
-            ("xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels", "<Relationships><Relationship Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheRecords\" Target=\"pivotCacheRecords1.xml\"/></Relationships>") ,
+            ("xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels", "<Relationships><Relationship Id=\"rRecords\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheRecords\" Target=\"pivotCacheRecords1.xml\"/></Relationships>") ,
             ("xl/pivotCache/pivotCacheRecords1.xml", "<pivotCacheRecords/>") ,
             ("xl/worksheets/sheet1.xml", "<worksheet/>") ,
             ("xl/worksheets/sheet2.xml", "<worksheet><pivotTableParts><pivotTablePart r:id=\"rPivot\"/></pivotTableParts></worksheet>") ,

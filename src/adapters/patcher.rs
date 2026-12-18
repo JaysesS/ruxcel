@@ -868,7 +868,9 @@ fn pivot_cache_ids(
     let mut ids = HashSet::new();
     while let Some(tag) = next_internal_relationship(&mut reader)? {
         if event_attribute(&tag, b"Type")
-            .is_some_and(|kind| kind.ends_with("/pivotCacheDefinition"))
+            .as_deref()
+            .and_then(office_relationship_name)
+            == Some("pivotCacheDefinition")
             && event_attribute(&tag, b"Target")
                 .is_some_and(|target| cache_parts.contains(&normalize_part("xl", &target)))
         {
@@ -1143,8 +1145,9 @@ fn remove_relationships(
             _ => continue,
         };
         let clear_part = clear_worksheet
-            && event_attribute(tag, b"Type")
-                .is_some_and(|kind| kind.ends_with("/table") || kind.ends_with("/pivotTable"));
+            && event_attribute(tag, b"Type").is_some_and(|kind| {
+                kind.ends_with("/table") || office_relationship_name(&kind) == Some("pivotTable")
+            });
         if matches!(event, Event::Start(_)) {
             reader
                 .read_to_end(tag.name())
