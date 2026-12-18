@@ -301,7 +301,7 @@ python-calamine и fastexcel. Если основной риск — сохра�
 | 12 | [bug-fixes/38 · Наследование Style](../bug-fixes/issues/38-insert-source-style.md) | Выполнено | Сдвиг и оба варианта форматирования выдерживают повторное открытие |
 | 13 | [excel-engine/48 · Лимиты потока](../excel-engine/issues/48-streaming-load-contract.md) | — | Согласованы интерфейс, область проверки и момент отказа |
 | 14 | [excel-engine/49 · Контроль LoadLimits](../excel-engine/issues/49-enforce-streaming-limits.md) | 13 | Превышения проверены через path и bytes, включая поток |
-| 15 | [excel-engine/50 · Автоматическая приёмка](../excel-engine/issues/50-code-acceptance.md) | 14, 44 | Для одной ревизии известен результат по каждому обещанному сценарию |
+| 15 | [excel-engine/50 · Автоматическая приёмка](../excel-engine/issues/50-code-acceptance.md) | 14, 44, 46 | Для одной ревизии известен результат по каждому обещанному сценарию |
 | 16 | [excel-engine/46 · Desktop Excel](../excel-engine/issues/46-desktop-excel-acceptance.md) | 15 | Есть результат проверки книг на Windows 11 и эталон вставки |
 | 17 | [excel-engine/34 · Приёмка вставки](../excel-engine/issues/34-insert-rows-with-formula-updates.md) | 16 | Вставка сверена с эталоном Excel и сохранённым XLSX |
 | 18 | [excel-engine/51 · Внутренние измерения](../excel-engine/issues/51-release-baselines.md) | 17 | Есть исходные серии materialization и streaming, I3 отдельно |
@@ -332,6 +332,7 @@ python-calamine и fastexcel. Если основной риск — сохра�
 | 43 | [bug-fixes/39–52, 54–56, 58–88 · Дополнительные регрессии](../bug-fixes/map.md) | Выполнено | Сохранение и повторное открытие проверены через Python API и XML, изменение Table сохраняет соседние данные |
 | 44 | [bug-fixes/53 · Excel Table без строк данных](../bug-fixes/issues/53-table-without-body.md) | Решение L3 | Создание и изменение Table с нулём строк данных следует единому правилу |
 | 45 | [bug-fixes/57 · Большие диапазоны Style](../bug-fixes/issues/57-range-style-materialization.md) | Решение L4 | Выбран формат для частей сверх классического ZIP либо согласован контролируемый отказ при сохранении |
+| 46 | [bug-fixes/89–97 · Совместная проверка операций](../bug-fixes/map.md) | 89 для 94 | Формулы, таблицы и ссылки сохраняются при структурных операциях и в шаблонах |
 
 У задач экспериментов допустим отрицательный результат с доказательствами.
 Наличие исходной сводки не означает, что оптимизация выполнена. Строки 40–42

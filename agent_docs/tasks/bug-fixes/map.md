@@ -125,6 +125,18 @@
 - [87. Обновлять границы данных открытого листа при сохранении](issues/87-edited-sheet-dimension.md) — resolved. Проверены границы изменённых листов, исходные пространства имён, повторное чтение и видимость последних строк в независимом reader (`c64e02f`).
 - [88. Сохранять позицию пустой оформленной ячейки без явного адреса](issues/88-implicit-blank-style.md) — resolved. Проверены позиции и стили пустых ячеек без адреса при чтении, очистке, изменении соседей, вставке и подстановке шаблона (`be98c36`).
 
+## Итоговая проверка 2026-12-18
+
+- [89. Сохранять группы Formula при вставке заголовков Table](issues/89-table-insert-formula-groups.md) — ready-for-agent.
+- [90. Проверять группы Formula при объединении ячеек](issues/90-merge-formula-groups.md) — ready-for-agent.
+- [91. Согласовать диапазон Table после повторения строк выше неё](issues/91-template-table-range.md) — ready-for-agent.
+- [92. Не изменять заголовки и итоги Table через подстановку](issues/92-template-table-protected-rows.md) — ready-for-agent.
+- [93. Учитывать диапазоны гиперссылок при сортировке и удалении Table](issues/93-table-grouped-hyperlinks.md) — ready-for-agent.
+- [94. Учитывать группы Formula при изменении и удалении Table](issues/94-table-formula-groups.md) — ready-for-agent.
+- [95. Отклонять недопустимые в XML символы внешних ссылок](issues/95-external-link-xml.md) — ready-for-agent.
+- [96. Сохранять внутреннюю ссылку без решётки при копировании](issues/96-internal-link-origin.md) — ready-for-agent.
+- [97. Сохранять нетронутые группы Formula над повторяемым блоком](issues/97-template-formula-groups.md) — ready-for-agent.
+
 ## Решены
 
 - [01: Direct Style не сериализуется при write](issues/01-direct-style-not-serialized.md) — resolved; direct number_format, bold и color пишутся в new и best-effort edit XLSX.

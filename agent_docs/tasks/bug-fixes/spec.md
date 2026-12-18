@@ -117,3 +117,14 @@ A1-адреса, функции и структурированные ссылк
 зафиксировать контрпример и причину без изменения рабочего кода.
 Подтверждённое нарушение блокирует выпуск согласно
 [решению 44](../excel-engine/issues/44-production-release-gate.md#comments).
+
+При итоговой проверке отдельно воспроизведены нарушения при совместном использовании функций.
+- [89. Сохранять группы Formula при вставке заголовков Table](issues/89-table-insert-formula-groups.md)
+- [90. Проверять группы Formula при объединении ячеек](issues/90-merge-formula-groups.md)
+- [91. Согласовать диапазон Table после повторения строк выше неё](issues/91-template-table-range.md)
+- [92. Не изменять заголовки и итоги Table через подстановку](issues/92-template-table-protected-rows.md)
+- [93. Учитывать диапазоны гиперссылок при сортировке и удалении Table](issues/93-table-grouped-hyperlinks.md)
+- [94. Учитывать группы Formula при изменении и удалении Table](issues/94-table-formula-groups.md)
+- [95. Отклонять недопустимые в XML символы внешних ссылок](issues/95-external-link-xml.md)
+- [96. Сохранять внутреннюю ссылку без решётки при копировании](issues/96-internal-link-origin.md)
+- [97. Сохранять нетронутые группы Formula над повторяемым блоком](issues/97-template-formula-groups.md)
