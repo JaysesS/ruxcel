@@ -36,7 +36,12 @@ pub trait TemplateMetadata {
     fn repeat_block(&mut self, block: &TemplateBlock, count: usize) -> Result<(), String>;
     fn exceeds_bounds(&self, block: &TemplateBlock, count: usize) -> Result<bool, String>;
     fn insert_patch(&mut self, position: (usize, usize, usize), value: CellValue);
-    fn finish_template(&mut self, state: &WorkbookState, first_rows: &HashMap<usize, usize>);
+    fn finish_template(
+        &mut self,
+        state: &WorkbookState,
+        first_rows: &HashMap<usize, usize>,
+        repeats: &[(&TemplateBlock, usize)],
+    ) -> Result<(), String>;
 }
 
 pub struct TemplateService;
@@ -129,14 +134,16 @@ impl TemplateService {
             }
             *value = rendered;
         }
+        let mut repeats = Vec::with_capacity(blocks.len());
         for block in &blocks {
-            Self::render_block(
+            let count = Self::render_block(
                 workbook,
                 context,
                 block,
                 &mut repeat_styles,
                 &mut replacements,
             )?;
+            repeats.push((block, count));
         }
         // A typed replacement or a formula placeholder can introduce a new reference.
         for block in &blocks {
@@ -145,7 +152,8 @@ impl TemplateService {
         if workbook.metadata.has_origin() {
             workbook
                 .metadata
-                .finish_template(&workbook.state, &first_rows);
+                .finish_template(&workbook.state, &first_rows, &repeats)
+                .map_err(|error| context.error(error))?;
         }
         Ok(replacements)
     }
@@ -189,7 +197,7 @@ impl TemplateService {
         block: &TemplateBlock,
         repeat_styles: impl FnOnce(&TemplateBlock, usize) -> Result<(), String>,
         replacements: &mut HashSet<Position>,
-    ) -> Result<(), C::Error> {
+    ) -> Result<usize, C::Error> {
         let state = &workbook.state;
         if state.merges.iter().any(|merge| {
             merge.sheet == block.sheet
@@ -291,7 +299,7 @@ impl TemplateService {
                     .map_err(|error| context.error(error))?;
             }
         }
-        Ok(())
+        Ok(items.len())
     }
 
     fn exceeds_bounds(state: &WorkbookState, block: &TemplateBlock, count: usize) -> bool {

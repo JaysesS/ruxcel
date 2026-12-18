@@ -4593,6 +4593,11 @@ fn insert_rows(
             .any(|&(index, source_row)| {
                 index == sheet && source_row >= row && exceeds_bounds(source_row)
             })
+        || state.ooxml.pivots.iter().any(|pivot| {
+            pivot.output_sheet == sheet
+                && pivot.output_range.0 >= row
+                && exceeds_bounds(pivot.output_range.2)
+        })
         || state
             .operation_log
             .style_blocks
@@ -4614,8 +4619,8 @@ fn insert_rows(
     if state.ooxml.pivots.iter().any(|pivot| {
         pivot
             .source_range
-            .is_some_and(|(source_sheet, first_row, _, last_row, _)| {
-                source_sheet == sheet && first_row < row && row <= last_row
+            .is_some_and(|(source_sheet, _, _, last_row, _)| {
+                source_sheet == sheet && row <= last_row
             })
             || (pivot.output_sheet == sheet
                 && pivot.output_range.0 < row
@@ -4663,6 +4668,10 @@ fn insert_rows(
     }
     for style in &mut state.operation_log.style_blocks {
         style.bounds.insert_rows(sheet, row, count, format_from);
+    }
+    for pivot in &mut state.ooxml.pivots {
+        pivot.output_range.0 = shift_row(pivot.output_sheet, pivot.output_range.0);
+        pivot.output_range.2 = shift_row(pivot.output_sheet, pivot.output_range.2);
     }
     for area in state
         .ooxml

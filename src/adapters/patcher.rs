@@ -524,6 +524,25 @@ pub fn patch_xlsx(
                 .filter(|_| pivot.source_renamed);
             patch_pivot_cache(&mut xml, renamed)?;
             contents = xml.into_bytes();
+        } else if let Some(pivot) = metadata
+            .pivots
+            .iter()
+            .find(|pivot| pivot.table_part == name)
+        {
+            let mut xml = xml_for_patch(contents)?;
+            let original = pivot_definition(&xml)?;
+            if original.output_range != pivot.output_range {
+                let (first, left, last, right) = pivot.output_range;
+                let reference = format!(
+                    "{}:{}",
+                    cell_reference(first, left),
+                    cell_reference(last, right)
+                );
+                let updated = tag_with_attributes(&original.location, &[("ref", &reference)])?;
+                let start = original.location_start;
+                xml.replace_range(start..start + original.location.len(), &updated);
+            }
+            contents = xml.into_bytes();
         } else if let Some((table, dirty)) = state.tables.iter().find_map(|table| {
             let original = metadata.tables.get(&table_key(table))?;
             (original.part.as_deref() == Some(&name)

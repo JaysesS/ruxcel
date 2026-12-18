@@ -12047,6 +12047,283 @@ def test_open_edit_marks_pivot_cache_for_refresh() -> None:
         assert b"<sortState ref=\"A2:A2\"><sortCondition ref=\"A2:A2\" descending=\"1\"/></sortState>" in table_xml
 
 
+def _range_pivot_package() -> bytes:
+    source = ruxcel.Workbook.new()
+    data = source.add_worksheet("Data")
+    data.write_matrix("A5", [["Amount"], [42]])
+    output = source.add_worksheet("Pivot")
+    output.write("A4", text="Total")
+    output.write("B7", number=42)
+    package = _with_pivot_package(
+        source.to_bytes(), source='sheet="Data" ref="A5:A6"', output_sheet=2
+    )
+    return _replace_zip_part(
+        package, "xl/pivotTables/pivotTable1.xml", lambda xml: xml.replace("A1:B4", "A4:B7")
+    )
+
+
+def _assert_range_pivot(original: bytes, saved: bytes, location: str, amount: int = 42) -> None:
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(original)) as before, ZipFile(BytesIO(saved)) as after:
+        for part in (
+            _PIVOT_RELATIONSHIPS,
+            _PIVOT_CACHE_LINK,
+            _PIVOT_RECORDS_LINK,
+            "xl/pivotCache/pivotCacheRecords1.xml",
+        ):
+            assert before.read(part) == after.read(part)
+        cache = ElementTree.fromstring(after.read("xl/pivotCache/pivotCacheDefinition1.xml"))
+        source = cache.find("{*}cacheSource/{*}worksheetSource")
+        assert source is not None and source.attrib == {"sheet": "Data", "ref": "A5:A6"}
+        assert cache.get("refreshOnLoad") == "1"
+        pivot = ElementTree.fromstring(after.read("xl/pivotTables/pivotTable1.xml"))
+        area = pivot.find("{*}location")
+        assert area is not None and area.attrib == {
+            "ref": location,
+            "firstHeaderRow": "1",
+            "firstDataRow": "2",
+            "firstDataCol": "1",
+        }
+        data = ElementTree.fromstring(after.read("xl/worksheets/sheet1.xml"))
+        output = ElementTree.fromstring(after.read("xl/worksheets/sheet2.xml"))
+        end = location.split(":")[1]
+        assert data.findtext(".//{*}c[@r='A6']/{*}v") == str(amount)
+        assert output.findtext(f".//{{*}}c[@r='{end}']/{{*}}v") == "42"
+
+
+@pytest.mark.parametrize("row", [1, 5, 6], ids=["above", "first", "inside"])
+@pytest.mark.parametrize("header", [False, True], ids=["insert", "add-table"])
+def test_pivot_range_source_rejects_row_insertion(row: int, header: bool) -> None:
+    # Arrange
+    package = _range_pivot_package()
+    book = ruxcel.Workbook.open_edit_bytes(package)
+    data = book.worksheet("Data")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="Pivot source"):
+        if header:
+            data.add_table(f"D{row}:D{row}", ruxcel.TableSpec(headers=["Region"]))
+        else:
+            data.insert_rows(row)
+
+    # Assert
+    assert data.tables() == []
+    assert data.cell(f"D{row}").value == ""
+    assert data.cell("A5").value == "Amount"
+    assert data.cell("A6").number == 42
+    saved = book.to_bytes()
+    _assert_range_pivot(package, saved, "A4:B7")
+    restored = ruxcel.Workbook.open_edit_bytes(saved).worksheet("Data")
+    assert restored.tables() == []
+    assert restored.cell("A5").value == "Amount"
+    assert restored.cell("A6").number == 42
+
+
+def test_pivot_range_source_allows_value_edit_and_rows_below() -> None:
+    # Arrange
+    package = _range_pivot_package()
+    book = ruxcel.Workbook.open_edit_bytes(package)
+    data = book.worksheet("Data")
+
+    # Act
+    data.write("A6", number=51)
+    data.write("A7", text="Below")
+    book.commit()
+    data.insert_rows(7)
+    saved = book.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    for sheet in (data, reopened.worksheet("Data")):
+        assert sheet.cell("A6").number == 51
+        assert sheet.cell("A8").value == "Below"
+    _assert_range_pivot(package, saved, "A4:B7", amount=51)
+
+
+def test_pivot_output_tracks_repeated_row_insertion() -> None:
+    # Arrange
+    package = _range_pivot_package()
+    book = ruxcel.Workbook.open_edit_bytes(package)
+    output = book.worksheet("Pivot")
+
+    # Act
+    output.insert_rows(1, count=2)
+    book.commit()
+    output.insert_rows(6)
+    book.commit()
+    saved = book.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    for sheet in (output, reopened.worksheet("Pivot")):
+        assert sheet.cell("A7").value == "Total"
+        assert sheet.cell("B10").number == 42
+        with pytest.raises(ValueError, match="Pivot source or output"):
+            sheet.insert_rows(10)
+    for data in (saved, book.to_bytes(), reopened.to_bytes()):
+        _assert_range_pivot(package, data, "A7:B10")
+
+
+def test_add_table_moves_only_one_pivot_output_with_shared_cache() -> None:
+    # Arrange
+    package = _shared_sales_pivot_package()
+    book = ruxcel.Workbook.open_edit_bytes(package)
+    report = book.worksheet("Report")
+    other = book.worksheet("Other")
+
+    # Act
+    report.insert_rows(1)
+    book.commit()
+    other.add_table("A1:A2", ruxcel.TableSpec(name="Labels", headers=["Region"]))
+    book.commit()
+    saved = book.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    for current in (book, reopened):
+        source = current.worksheet("Report").table("Sales")
+        assert source.spec.range == "A2:A3"
+        assert current.worksheet("Other").cell("A3").number == 2
+        with pytest.raises(ValueError, match="Pivot source Table"):
+            source.delete()
+        with pytest.raises(ValueError, match="Pivot source or output"):
+            current.worksheet("Other").insert_rows(5)
+        with pytest.raises(ValueError, match="Pivot source or output"):
+            current.worksheet("Pivot").insert_rows(2)
+    _assert_sales_pivot(saved, "sales")
+    with ZipFile(BytesIO(package)) as before, ZipFile(BytesIO(saved)) as after:
+        fixed = "xl/pivotTables/pivotTable1.xml"
+        assert after.read(fixed) == before.read(fixed)
+        moved = ElementTree.fromstring(after.read("xl/pivotTables/pivotTable2.xml"))
+        assert moved.find("{*}location[@ref='D2:E5']") is not None
+
+
+@pytest.mark.parametrize("repeat", [False, True], ids=["insert", "template"])
+def test_pivot_output_insertion_checks_empty_last_row(repeat: bool) -> None:
+    # Arrange
+    package = _replace_zip_part(
+        _range_pivot_package(),
+        "xl/pivotTables/pivotTable1.xml",
+        lambda xml: xml.replace("A4:B7", "A4:B1048576"),
+    )
+    book = ruxcel.Workbook.open_edit_bytes(package)
+    output = book.worksheet("Pivot")
+    output.write_column("A1", ["{{#rows}}", "Item", "{{/rows}}"])
+    book.commit()
+    template = ruxcel.Template.compile(book)
+
+    # Act / Assert
+    if repeat:
+        with pytest.raises(ValueError, match=r"Template\.render: Pivot!A4:B1048576 .*bounds"):
+            template.render({"rows": [{}] * 4})
+    else:
+        with pytest.raises(ValueError, match="exceeds worksheet bounds"):
+            output.insert_rows(4)
+
+    # Assert
+    assert output.cell("A4").value == "Total"
+    assert output.cell("B7").number == 42
+
+
+@pytest.mark.parametrize("count", [0, 1, 4], ids=["remove", "shrink", "grow"])
+def test_template_rejects_moving_pivot_range_source(count: int) -> None:
+    # Arrange
+    package = _range_pivot_package()
+    book = ruxcel.Workbook.open_edit_bytes(package)
+    data = book.worksheet("Data")
+    data.write_column("A1", ["{{#rows}}", "{{item.key}}", "{{/rows}}"])
+    template = ruxcel.Template.compile(book)
+    item = {"key": "North"}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"Template\.render: Data!A5:A6 .*Pivot source"):
+        template.render({"rows": [item] * count})
+
+    # Act
+    unchanged = template.render({"rows": [item] * 3})
+
+    # Assert
+    assert data.cell("A5").value == "Amount"
+    assert data.cell("A6").number == 42
+    assert unchanged.worksheet("Data").cell("A3").value == "North"
+    _assert_range_pivot(package, unchanged.to_bytes(), "A4:B7")
+
+
+@pytest.mark.parametrize(
+    ("count", "location", "protected_row"),
+    [(0, "A1:B4", 2), (1, "A2:B5", 3), (3, "A4:B7", 7), (4, "A5:B8", 8)],
+)
+def test_template_moves_pivot_output(count: int, location: str, protected_row: int) -> None:
+    # Arrange
+    package = _range_pivot_package()
+    book = ruxcel.Workbook.open_edit_bytes(package)
+    book.worksheet("Pivot").write_column("A1", ["{{#rows}}", "{{item.key}}", "{{/rows}}"])
+    template = ruxcel.Workbook.open_template_bytes(book.to_bytes())
+    first, last = location.split(":")
+
+    # Act
+    rendered = template.render({"rows": [{"key": "North"}] * count})
+    rendered.commit()
+    saved = rendered.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    for current in (rendered, reopened):
+        output = current.worksheet("Pivot")
+        assert output.cell(first).value == "Total"
+        assert output.cell(last).number == 42
+        with pytest.raises(ValueError, match="Pivot source or output"):
+            output.insert_rows(protected_row)
+    for data in (saved, reopened.to_bytes()):
+        _assert_range_pivot(package, data, location)
+
+
+@pytest.mark.parametrize(
+    ("sheet", "start", "area"), [("Data", "D4", "A5:A6"), ("Pivot", "D5", "A4:B7")]
+)
+def test_template_rejects_repeating_pivot_rows_at_equal_height(
+    sheet: str, start: str, area: str
+) -> None:
+    # Arrange
+    book = ruxcel.Workbook.open_edit_bytes(_range_pivot_package())
+    book.worksheet(sheet).write_column(start, ["{{#rows}}", "Item", "Cost", "{{/rows}}"])
+    template = ruxcel.Template.compile(book)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"Template\.render: {sheet}!{area} .*Pivot"):
+        template.render({"rows": [{}, {}]})
+
+
+def test_template_balanced_blocks_leave_pivot_source_in_place() -> None:
+    # Arrange
+    book = ruxcel.Workbook.new()
+    data = book.add_worksheet("Data")
+    data.write_column("A1", ["{{#sales}}", "Sale", "{{/sales}}"])
+    data.write_column("A4", ["{{#fees}}", "Fee", "{{/fees}}"])
+    data.write_column("A7", ["Amount", 42])
+    book.add_worksheet("Pivot")
+    package = _with_pivot_package(
+        book.to_bytes(), source='sheet="Data" ref="A7:A8"', output_sheet=2
+    )
+    template = ruxcel.Workbook.open_template_bytes(package)
+
+    # Act
+    rendered = template.render({"sales": [{}] * 4, "fees": [{}] * 2})
+    saved = rendered.to_bytes()
+
+    # Assert
+    for current in (rendered, ruxcel.Workbook.open_edit_bytes(saved)):
+        sheet = current.worksheet("Data")
+        assert sheet.cell("A4").value == "Sale"
+        assert sheet.cell("A5").value == "Fee"
+        assert sheet.cell("A7").value == "Amount"
+        assert sheet.cell("A8").number == 42
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        cache = ElementTree.fromstring(archive.read("xl/pivotCache/pivotCacheDefinition1.xml"))
+        assert cache.find(".//{*}worksheetSource[@ref='A7:A8']") is not None
+
+
 def test_open_edit_validates_pivot_ranges_and_package() -> None:
     source = ruxcel.Workbook.new()
     data = source.add_worksheet("Data")
