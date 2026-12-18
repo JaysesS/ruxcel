@@ -817,7 +817,10 @@ pub(crate) fn worksheet_part_ids(
     let (_, _, Event::Start(parent)) = worksheet_section(&mut reader, section, |_| false)? else {
         return Ok(ids);
     };
-    visit_worksheet_parts(&mut reader, &parent, part, |_, id| ids.extend(id))?;
+    visit_worksheet_parts(&mut reader, &parent, part, |_, _, id| {
+        ids.extend(id);
+        Ok(())
+    })?;
     Ok(ids)
 }
 
@@ -827,7 +830,7 @@ pub(crate) fn visit_worksheet_parts(
     reader: &mut NsReader<&[u8]>,
     parent: &BytesStart<'_>,
     part: &[u8],
-    mut visit: impl FnMut(std::ops::Range<usize>, Option<String>),
+    mut visit: impl FnMut(std::ops::Range<usize>, &BytesStart<'_>, Option<String>) -> Result<(), String>,
 ) -> Result<usize, String> {
     let namespace = spreadsheet_namespace(reader, parent);
     loop {
@@ -849,7 +852,7 @@ pub(crate) fn visit_worksheet_parts(
                 .map_err(|error| error.to_string())?;
         }
         if direct {
-            visit(start..reader.buffer_position() as usize, id);
+            visit(start..reader.buffer_position() as usize, tag, id)?;
         }
     }
 }
@@ -3441,30 +3444,61 @@ mod tests {
     }
 }
 
+fn check_pivot_attributes(tag: &BytesStart<'_>) -> Result<(), String> {
+    // Attribute lookups stop at the first match, hiding duplicates later in the tag.
+    for attribute in tag.attributes() {
+        attribute.map_err(|error| format!("invalid Pivot package: {error}"))?;
+    }
+    Ok(())
+}
+
+fn check_pivot_eof(reader: &mut NsReader<&[u8]>) -> Result<(), String> {
+    loop {
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Comment(_) | Event::PI(_) => {}
+            Event::Text(text) if text.iter().all(u8::is_ascii_whitespace) => {}
+            Event::Eof => return Ok(()),
+            _ => return Err("invalid Pivot package: content after XML root".to_owned()),
+        }
+    }
+}
+
 pub(crate) struct PivotCacheTags<'a> {
     pub definition: BytesStart<'a>,
     pub definition_start: usize,
+    records_id: Option<String>,
     pub source: BytesStart<'a>,
     pub source_start: usize,
 }
 
 pub(crate) fn pivot_cache_tags(xml: &str) -> Result<PivotCacheTags<'_>, String> {
     let mut reader = NsReader::from_str(xml);
-    let mut next = |expected: &[u8]| next_spreadsheet_tag(&mut reader, |name| name == expected);
     let invalid = || "invalid Pivot package: worksheet source".to_owned();
-    let (definition_start, Event::Start(definition)) = next(b"pivotCacheDefinition")? else {
-        return Err(invalid());
-    };
-    let (_, Event::Start(_)) = next(b"cacheSource")? else {
-        return Err(invalid());
-    };
-    let (source_start, Event::Start(source) | Event::Empty(source)) = next(b"worksheetSource")?
+    let (definition_start, Event::Start(definition)) =
+        next_spreadsheet_tag(&mut reader, |name| name == b"pivotCacheDefinition")?
     else {
         return Err(invalid());
     };
+    check_pivot_attributes(&definition)?;
+    let records_id = relationship_id(&reader, &definition)?;
+    let (_, Event::Start(_)) = next_spreadsheet_tag(&mut reader, |name| name == b"cacheSource")?
+    else {
+        return Err(invalid());
+    };
+    let (source_start, Event::Start(source) | Event::Empty(source)) =
+        next_spreadsheet_tag(&mut reader, |name| name == b"worksheetSource")?
+    else {
+        return Err(invalid());
+    };
+    check_pivot_attributes(&source)?;
+    reader
+        .read_to_end(definition.name())
+        .map_err(|_| invalid())?;
+    check_pivot_eof(&mut reader)?;
     Ok(PivotCacheTags {
         definition,
         definition_start: definition_start + 1,
+        records_id,
         source,
         source_start: source_start + 1,
     })
@@ -3490,12 +3524,16 @@ fn pivot_relationships(
     if root.local_name().as_ref() != b"Relationships" {
         return Err(invalid());
     }
+    check_pivot_attributes(&root)?;
     let mut targets = BTreeMap::new();
     let mut ids = HashSet::new();
     loop {
         let tag = match next_relationship_tag(&mut reader)?.1 {
             Event::Start(tag) => tag,
-            Event::End(_) => return Ok(Some(targets)),
+            Event::End(_) => {
+                check_pivot_eof(&mut reader)?;
+                return Ok(Some(targets));
+            }
             _ => return Err(invalid()),
         };
         reader
@@ -3504,6 +3542,7 @@ fn pivot_relationships(
         if tag.local_name().as_ref() != b"Relationship" {
             continue;
         }
+        check_pivot_attributes(&tag)?;
         let matches_kind = event_attribute(&tag, b"Type")
             .as_deref()
             .and_then(office_relationship_name)
@@ -3539,10 +3578,14 @@ fn validate_pivot_declarations(
     else {
         return Ok(());
     };
+    check_pivot_attributes(&parent)?;
     let mut declared = HashSet::new();
-    let mut valid = true;
-    visit_worksheet_parts(&mut reader, &parent, b"pivotTablePart", |_, id| {
-        valid &= id.is_some_and(|id| outputs.contains_key(&id) && declared.insert(id));
+    visit_worksheet_parts(&mut reader, &parent, b"pivotTablePart", |_, tag, id| {
+        check_pivot_attributes(tag)?;
+        if !id.is_some_and(|id| outputs.contains_key(&id) && declared.insert(id)) {
+            return Err("invalid Pivot package: output relationship".to_owned());
+        }
+        Ok(())
     })?;
     let wrong_count = event_attribute(&parent, b"count")
         .is_some_and(|count| count.parse::<usize>().ok() != Some(declared.len()));
@@ -3550,7 +3593,7 @@ fn validate_pivot_declarations(
         next_spreadsheet_tag(&mut reader, |name| name == b"pivotTableParts")?.1,
         Event::Start(_)
     );
-    if !valid || wrong_count || duplicate || (declared.is_empty() && !outputs.is_empty()) {
+    if wrong_count || duplicate || (declared.is_empty() && !outputs.is_empty()) {
         return Err("invalid Pivot package: output relationship".to_owned());
     }
     Ok(())
@@ -3561,34 +3604,30 @@ fn pivot_cache_parts(
     mut relationships: BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut reader = NsReader::from_str(workbook);
+    reader.config_mut().expand_empty_elements = true;
     let mut parts = BTreeMap::new();
     let invalid = "invalid Pivot package: cache relationship";
     if let (_, _, Event::Start(parent)) =
         spreadsheet_section(&mut reader, "workbook", b"pivotCaches", |_| false)?
     {
-        let namespace = spreadsheet_namespace(&reader, &parent);
-        loop {
-            let event = next_spreadsheet_tag(&mut reader, |name| name == b"pivotCache")?.1;
-            let tag = match &event {
-                Event::Start(tag) | Event::Empty(tag) => tag,
-                Event::End(_) => break,
-                _ => return Err(invalid.to_owned()),
-            };
-            if spreadsheet_namespace(&reader, tag) == namespace {
-                let id = relationship_id(&reader, tag)?.ok_or(invalid)?;
-                let part = relationships.remove(&id).ok_or(invalid)?;
-                let cache_id = event_attribute(tag, b"cacheId")
-                    .filter(|id| !id.is_empty())
-                    .ok_or("invalid Pivot package: cache id")?;
-                if parts.insert(cache_id, part).is_some() {
-                    return Err("invalid Pivot package: duplicate cache id".to_owned());
-                }
+        check_pivot_attributes(&parent)?;
+        visit_worksheet_parts(&mut reader, &parent, b"pivotCache", |_, tag, id| {
+            check_pivot_attributes(tag)?;
+            let id = id.ok_or(invalid)?;
+            let part = relationships.remove(&id).ok_or(invalid)?;
+            let cache_id = event_attribute(tag, b"cacheId")
+                .filter(|id| !id.is_empty())
+                .ok_or("invalid Pivot package: cache id")?;
+            if parts.insert(cache_id, part).is_some() {
+                return Err("invalid Pivot package: duplicate cache id".to_owned());
             }
-            if matches!(event, Event::Start(_)) {
-                reader
-                    .read_to_end(tag.name())
-                    .map_err(|error| error.to_string())?;
-            }
+            Ok(())
+        })?;
+        if !matches!(
+            next_spreadsheet_tag(&mut reader, |name| name == b"pivotCaches")?.1,
+            Event::End(_)
+        ) {
+            return Err("invalid Pivot package: duplicate or incomplete pivotCaches".to_owned());
         }
     }
     if !relationships.is_empty() {
@@ -3612,6 +3651,12 @@ fn pivot_definition(xml: &str) -> Result<(String, String), String> {
         return Err("invalid Pivot package: output range".to_owned());
     };
     let range = event_attribute(&location, b"ref").ok_or("invalid Pivot package: output range")?;
+    check_pivot_attributes(&root)?;
+    check_pivot_attributes(&location)?;
+    reader
+        .read_to_end(root.name())
+        .map_err(|_| "invalid Pivot package: incomplete table definition")?;
+    check_pivot_eof(&mut reader)?;
     Ok((cache_id, range))
 }
 
@@ -3626,8 +3671,14 @@ pub fn read_pivots(
     let relationships =
         pivot_relationships(&mut archive, "xl/workbook.xml", "pivotCacheDefinition")?
             .unwrap_or_default();
+    // A definition has one owner. Multiple tables may use the same cache ID,
+    // and different caches may reference the same records part.
+    let mut definitions = HashSet::new();
     let mut caches = HashMap::new();
     for (cache_id, cache_part) in pivot_cache_parts(&workbook_xml, relationships)? {
+        if !definitions.insert(cache_part.clone()) {
+            return Err("invalid Pivot package: duplicate cache definition".to_owned());
+        }
         if !has_content_type(
             &content_types,
             &cache_part,
@@ -3636,7 +3687,8 @@ pub fn read_pivots(
             return Err(String::from("invalid Pivot package: cache content type"));
         }
         let cache_xml = zip_text(&mut archive, &cache_part)?;
-        let source = pivot_cache_tags(&cache_xml)?.source;
+        let tags = pivot_cache_tags(&cache_xml)?;
+        let source = tags.source;
         let source_table = event_attribute(&source, b"name");
         let source_range = match (
             event_attribute(&source, b"sheet"),
@@ -3656,10 +3708,12 @@ pub fn read_pivots(
         if source_table.is_none() && source_range.is_none() {
             return Err(String::from("invalid Pivot package: worksheet source"));
         }
-        let cache_records = pivot_relationships(&mut archive, &cache_part, "pivotCacheRecords")?
-            .unwrap_or_default()
-            .into_values()
-            .collect::<Vec<_>>();
+        let records = pivot_relationships(&mut archive, &cache_part, "pivotCacheRecords")?
+            .unwrap_or_default();
+        if tags.records_id.is_some_and(|id| !records.contains_key(&id)) {
+            return Err("invalid Pivot package: records relationship".to_owned());
+        }
+        let cache_records = records.into_values().collect::<Vec<_>>();
         for records_part in &cache_records {
             if !has_content_type(
                 &content_types,
@@ -3683,6 +3737,9 @@ pub fn read_pivots(
             pivot_relationships(&mut archive, sheet_part, "pivotTable")?.unwrap_or_default();
         validate_pivot_declarations(&sheet_xml, &outputs)?;
         for table_part in outputs.into_values() {
+            if !definitions.insert(table_part.clone()) {
+                return Err("invalid Pivot package: duplicate table definition".to_owned());
+            }
             let table_xml = zip_text(&mut archive, &table_part)?;
             if !has_content_type(
                 &content_types,
@@ -3725,15 +3782,37 @@ pub fn read_pivots(
 fn has_content_type(xml: &str, part: &str, content_type: &str) -> Result<bool, String> {
     let mut reader = NsReader::from_str(xml);
     let expected = format!("/{part}");
+    let extension = part
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, ext)| ext);
+    let mut by_extension = false;
     loop {
-        match next_content_type_tag(&mut reader)?.1 {
-            Event::Start(tag) | Event::Empty(tag)
-                if tag.local_name().as_ref() == b"Override"
-                    && event_attribute(&tag, b"PartName").as_deref() == Some(&expected) =>
+        let tag = match next_content_type_tag(&mut reader)?.1 {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::Eof => return Ok(by_extension),
+            _ => continue,
+        };
+        let matches_mime = || {
+            check_pivot_attributes(&tag)?;
+            Ok(event_attribute(&tag, b"ContentType")
+                .is_some_and(|mime| mime.eq_ignore_ascii_case(content_type)))
+        };
+        match tag.local_name().as_ref() {
+            b"Override"
+                if event_attribute(&tag, b"PartName")
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&expected)) =>
             {
-                return Ok(event_attribute(&tag, b"ContentType").as_deref() == Some(content_type));
+                return matches_mime();
             }
-            Event::Eof => return Ok(false),
+            b"Default"
+                if event_attribute(&tag, b"Extension").is_some_and(|value| {
+                    extension.is_some_and(|ext| value.eq_ignore_ascii_case(ext))
+                }) =>
+            {
+                by_extension = matches_mime()?;
+            }
             _ => {}
         }
     }

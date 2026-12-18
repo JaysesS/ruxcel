@@ -9190,6 +9190,10 @@ _PIVOT_PARTS = '<pivotTableParts count="1"><pivotTablePart r:id="rId1"/></pivotT
 _PIVOT_RELATIONSHIPS = "xl/worksheets/_rels/sheet2.xml.rels"
 _PIVOT_CACHE_LINK = "xl/pivotTables/_rels/pivotTable1.xml.rels"
 _PIVOT_RECORDS_LINK = "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels"
+_PIVOT_CACHE_WITH_LINK = (
+    '<pivotCacheDefinition xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
+    '2006/relationships"'
+)
 
 
 @pytest.mark.parametrize(
@@ -9212,9 +9216,15 @@ _PIVOT_RECORDS_LINK = "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels"
         ("xl/worksheets/sheet2.xml", _PIVOT_PARTS, ""),
         ("xl/_rels/workbook.xml.rels", 'Id="rId99"', "Id='rId99'"),
         (_PIVOT_RECORDS_LINK, '"', "'"),
+        (
+            "xl/pivotCache/pivotCacheDefinition1.xml",
+            "<pivotCacheDefinition ",
+            _PIVOT_CACHE_WITH_LINK + ' r:id="rId1" ',
+        ),
         ("xl/workbook.xml", 'cacheId="1" r:id="rId99"', "r:id='rId99' cacheId='1'"),
         ("xl/pivotTables/pivotTable1.xml", '"', "'"),
         ("[Content_Types].xml", '"', "'"),
+        ("[Content_Types].xml", "spreadsheetml.pivotTable+xml", "spreadsheetml.pivottable+xml"),
     ],
     ids=[
         "single-quotes",
@@ -9222,9 +9232,11 @@ _PIVOT_RECORDS_LINK = "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels"
         "relationship-only",
         "cache-link",
         "records-link",
+        "explicit-records-id",
         "workbook-cache",
         "table-definition",
         "content-types",
+        "lowercase-mime",
     ],
 )
 def test_pivot_resolves_output_relationship(part: str, original: str, replacement: str) -> None:
@@ -9275,6 +9287,8 @@ def test_pivot_resolves_output_relationship(part: str, original: str, replacemen
     [
         '<pivotTableParts count="1"/>',
         '<pivotTableParts count="2"><pivotTablePart r:id="rId1"/></pivotTableParts>',
+        _PIVOT_PARTS.replace('count="1"', 'count="1" count="2"'),
+        _PIVOT_PARTS.replace('r:id="rId1"', 'r:id="rId1" r:id="missing"'),
         '<pivotTableParts><pivotTablePart/></pivotTableParts>',
         '<pivotTableParts><pivotTablePart r:id="missing"/></pivotTableParts>',
         (
@@ -9283,7 +9297,16 @@ def test_pivot_resolves_output_relationship(part: str, original: str, replacemen
         ),
         _PIVOT_PARTS + '<pivotTableParts><pivotTablePart r:id="missing"/></pivotTableParts>',
     ],
-    ids=["empty", "wrong-count", "no-id", "unknown-id", "duplicate-id", "duplicate-section"],
+    ids=[
+        "empty",
+        "wrong-count",
+        "duplicate-count",
+        "duplicate-id-attribute",
+        "no-id",
+        "unknown-id",
+        "duplicate-id",
+        "duplicate-section",
+    ],
 )
 def test_pivot_rejects_broken_output_declaration(declaration: str) -> None:
     # Arrange
@@ -9307,6 +9330,9 @@ def test_pivot_rejects_broken_output_declaration(declaration: str) -> None:
         (_PIVOT_RELATIONSHIPS, "../pivotTables/", "../../../xl/pivotTables/"),
         (_PIVOT_RELATIONSHIPS, "officeDocument/2006", "foreign"),
         (_PIVOT_RELATIONSHIPS, "</Relationships>", ""),
+        (_PIVOT_RELATIONSHIPS, "/>", ' Target="missing"/>'),
+        (_PIVOT_RELATIONSHIPS, "/>", ' TargetMode="Internal" TargetMode="External"/>'),
+        (_PIVOT_RELATIONSHIPS, "</Relationships>", "</Relationships><other/>"),
         (
             _PIVOT_RELATIONSHIPS,
             "</Relationships>",
@@ -9320,8 +9346,25 @@ def test_pivot_rejects_broken_output_declaration(declaration: str) -> None:
         (_PIVOT_CACHE_LINK, "pivotCacheDefinition1.xml", "missing.xml"),
         ("xl/_rels/workbook.xml.rels", 'Id="rId99"', 'Id="rId99" TargetMode="External"'),
         (_PIVOT_RECORDS_LINK, 'Id="rId1"', 'Id="rId1" TargetMode="External"'),
+        (
+            "xl/pivotCache/pivotCacheDefinition1.xml",
+            "<pivotCacheDefinition ",
+            _PIVOT_CACHE_WITH_LINK + ' r:id="missing" ',
+        ),
         ("xl/pivotTables/pivotTable1.xml", 'cacheId="1"', 'cacheId="2"'),
+        ("xl/pivotTables/pivotTable1.xml", "</pivotTableDefinition>", ""),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", "</pivotCacheDefinition>", ""),
+        (
+            "xl/workbook.xml",
+            "</pivotCaches>",
+            '</pivotCaches><pivotCaches><pivotCache cacheId="2" r:id="broken"/></pivotCaches>',
+        ),
         ("[Content_Types].xml", "spreadsheetml.pivotTable+xml", "spreadsheetml.table+xml"),
+        (
+            "[Content_Types].xml",
+            'PartName="/xl/pivotTables/pivotTable1.xml"',
+            'PartName="/xl/pivotTables/pivotTable1.xml" PartName="/missing"',
+        ),
     ],
     ids=[
         "external",
@@ -9330,14 +9373,22 @@ def test_pivot_rejects_broken_output_declaration(declaration: str) -> None:
         "outside-package",
         "foreign-type",
         "truncated-relationships",
+        "duplicate-target",
+        "duplicate-target-mode",
+        "extra-root",
         "conflicting-id",
         "external-table-cache",
         "wrong-cache-type",
         "wrong-table-cache",
         "external-workbook-cache",
         "external-records",
+        "unknown-records-id",
         "unknown-cache",
+        "incomplete-table",
+        "incomplete-cache",
+        "duplicate-caches",
         "wrong-content-type",
+        "duplicate-part-name",
     ],
 )
 def test_pivot_rejects_invalid_output_relationship(
@@ -9354,6 +9405,45 @@ def test_pivot_rejects_invalid_output_relationship(
     # Act / Assert
     with pytest.raises(OSError, match="invalid Pivot package"):
         ruxcel.Workbook.open_edit_bytes(damaged)
+
+
+def test_pivot_resolves_default_content_type() -> None:
+    # Arrange
+    default = '<Default Extension="xml" ContentType="application/xml"/>'
+    override = '<Override PartName="/xl/pivotTables/pivotTable1.xml"'
+    package = _replace_zip_part(
+        _sales_pivot_package(),
+        "[Content_Types].xml",
+        lambda xml: xml.replace(default, "").replace(override, '<Default Extension="xml"'),
+    )
+    assert_package_relationships(package)
+
+    # Act
+    saved = ruxcel.Workbook.open_edit_bytes(package).to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    _assert_sales_pivot(saved, "Sales")
+
+    # Act / Assert
+    _assert_pivot_source_protected(reopened.worksheet("Report"), "Sales")
+
+
+def test_pivot_rejects_wrong_override_despite_matching_default() -> None:
+    # Arrange
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"
+    package = _replace_zip_part(
+        _sales_pivot_package(),
+        "[Content_Types].xml",
+        lambda xml: xml.replace(mime, "application/xml").replace(
+            '<Default Extension="xml" ContentType="application/xml"/>',
+            f'<Default Extension="xml" ContentType="{mime}"/>',
+        ),
+    )
+
+    # Act / Assert
+    with pytest.raises(OSError, match="invalid Pivot package: table content type"):
+        ruxcel.Workbook.open_edit_bytes(package)
 
 
 def test_clear_pivot_preserves_unrelated_relationship() -> None:
@@ -9378,6 +9468,43 @@ def test_clear_pivot_preserves_unrelated_relationship() -> None:
     with ZipFile(BytesIO(saved)) as archive:
         (remaining,) = ElementTree.fromstring(archive.read(_PIVOT_RELATIONSHIPS))
         assert remaining.attrib == ElementTree.fromstring(neighbor).attrib
+
+
+@pytest.mark.parametrize(
+    ("part", "kind", "target"),
+    [
+        (_PIVOT_RELATIONSHIPS, "pivotTable", "../pivotTables/pivotTable1.xml"),
+        ("xl/_rels/workbook.xml.rels", "pivotCacheDefinition", "pivotCache/pivotCacheDefinition1.xml"),
+        ("xl/_rels/workbook.xml.rels", "pivotCacheRecords", "/xl/pivotCache/pivotCacheRecords1.xml"),
+    ],
+    ids=["output", "cache", "records"],
+)
+def test_clear_pivot_rejects_dangling_vendor_relationship(
+    part: str, kind: str, target: str
+) -> None:
+    # Arrange
+    neighbor = f'<Relationship Id="rOther" Type="urn:vendor/{kind}" Target="{target}"/>'
+    expected = ElementTree.fromstring(neighbor).attrib
+    package = _replace_zip_part(
+        _sales_pivot_package(),
+        part,
+        lambda xml: xml.replace("</Relationships>", neighbor + "</Relationships>"),
+    )
+    book = ruxcel.Workbook.open_edit_bytes(package)
+
+    # Act
+    saved = book.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        links = ElementTree.fromstring(archive.read(part))
+        assert any(link.attrib == expected for link in links)
+
+    # Act / Assert
+    book.worksheet("Pivot").clear()
+    with pytest.raises(OSError, match="deleted Pivot part"):
+        book.to_bytes()
 
 
 @pytest.mark.parametrize(("table_name", "source_name"), [("Sales", "sales"), ("sales", "Sales")])
@@ -9600,6 +9727,36 @@ def test_pivot_rejects_mismatched_caches() -> None:
         ruxcel.Workbook.open_edit_bytes(package)
 
 
+def test_pivot_rejects_multiple_ids_for_one_cache_definition() -> None:
+    # Arrange
+    package = _separate_sales_pivot_caches()
+    for part in ("xl/_rels/workbook.xml.rels", "xl/pivotTables/_rels/pivotTable2.xml.rels"):
+        package = _replace_zip_part(
+            package,
+            part,
+            lambda xml: xml.replace("pivotCacheDefinition2.xml", "pivotCacheDefinition1.xml"),
+        )
+    assert_package_relationships(package)
+
+    # Act / Assert
+    with pytest.raises(OSError, match="invalid Pivot package"):
+        ruxcel.Workbook.open_edit_bytes(package)
+
+
+def test_pivot_rejects_multiple_sheets_for_one_table_definition() -> None:
+    # Arrange
+    package = _replace_zip_part(
+        _shared_sales_pivot_package(),
+        "xl/worksheets/_rels/sheet3.xml.rels",
+        lambda xml: xml.replace("pivotTable2.xml", "pivotTable1.xml"),
+    )
+    assert_package_relationships(package)
+
+    # Act / Assert
+    with pytest.raises(OSError, match="invalid Pivot package"):
+        ruxcel.Workbook.open_edit_bytes(package)
+
+
 def _assert_pivots_and_table_removed(data: bytes) -> None:
     assert_package_relationships(data)
     with ZipFile(BytesIO(data)) as archive:
@@ -9649,6 +9806,40 @@ def test_clear_pivot_preserves_other_cache(
 
     # Act / Assert
     _assert_pivot_source_protected(reopened.worksheet("Report"), "Revenue")
+
+
+@pytest.mark.parametrize(("first", "last"), [("Pivot", "Other"), ("Other", "Pivot")])
+def test_clear_pivot_keeps_records_until_last_cache(first: str, last: str) -> None:
+    # Arrange
+    package = BytesIO(_separate_sales_pivot_caches())
+    records = "xl/pivotCache/pivotCacheRecords1.xml"
+    with ZipFile(package, "a") as archive:
+        expected = archive.read(records)
+        archive.writestr(
+            "xl/pivotCache/_rels/pivotCacheDefinition2.xml.rels",
+            archive.read(_PIVOT_RECORDS_LINK),
+        )
+    assert_package_relationships(package.getvalue())
+    book = ruxcel.Workbook.open_edit_bytes(package.getvalue())
+
+    # Act
+    book.worksheet(first).clear()
+    saved = book.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        assert archive.read(records) == expected
+
+    # Act
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+    reopened.worksheet(last).clear()
+    reopened.worksheet("Report").clear()
+    cleared = reopened.to_bytes()
+
+    # Assert
+    _assert_pivots_and_table_removed(cleared)
+    _assert_pivots_and_table_removed(ruxcel.Workbook.open_edit_bytes(cleared).to_bytes())
 
 
 @pytest.mark.parametrize("declared", [True, False], ids=["declared", "relationship-only"])

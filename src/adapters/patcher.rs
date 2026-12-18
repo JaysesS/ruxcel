@@ -155,9 +155,10 @@ pub fn patch_xlsx(
     );
     let deleted_table_relationships = deleted_table_relationships(origin, &state, &sheet_parts)?;
     let mut cleared_pivot_cache_parts = HashSet::new();
+    let mut deleted_pivot_parts = HashSet::new();
     for pivot in cleared_pivots(origin, &state, &metadata.source_sheet_parts)? {
-        deleted_parts.insert(part_relationship_part(&pivot.table_part)?);
-        deleted_parts.insert(pivot.table_part);
+        deleted_pivot_parts.insert(part_relationship_part(&pivot.table_part)?);
+        deleted_pivot_parts.insert(pivot.table_part);
         if metadata
             .pivots
             .iter()
@@ -165,11 +166,17 @@ pub fn patch_xlsx(
         {
             continue;
         }
-        deleted_parts.insert(part_relationship_part(&pivot.cache_part)?);
-        deleted_parts.insert(pivot.cache_part.clone());
-        deleted_parts.extend(pivot.cache_records);
+        deleted_pivot_parts.insert(part_relationship_part(&pivot.cache_part)?);
+        deleted_pivot_parts.insert(pivot.cache_part.clone());
+        deleted_pivot_parts.extend(pivot.cache_records.into_iter().filter(|records| {
+            !metadata
+                .pivots
+                .iter()
+                .any(|current| current.cache_records.contains(records))
+        }));
         cleared_pivot_cache_parts.insert(pivot.cache_part);
     }
+    deleted_parts.extend(deleted_pivot_parts.iter().cloned());
     let cleared_pivot_cache_ids = pivot_cache_ids(origin, &cleared_pivot_cache_parts)?;
     let table_parts = new_table_parts(origin, &state, &sheet_parts, &link_relationships)?;
     // Workbook.commit() drains pending writes, but their patches survive every save.
@@ -263,7 +270,9 @@ pub fn patch_xlsx(
     for entry in originals.chain(new_sheets) {
         let (name, mut contents) = entry?;
         if !new_parts.is_empty() && name.ends_with(".rels") {
-            check_relationship_targets(&name, &contents, &new_parts)?;
+            check_relationship_targets(&name, &contents, |part| {
+                check_part_reference(&new_parts, &name, part)
+            })?;
         }
         if deleted_parts.contains(&name) {
             continue;
@@ -531,6 +540,19 @@ pub fn patch_xlsx(
             let xml = TableXml::parse(&xml)?.patch(&xml, table, dxfs.columns(table))?;
             contents = xml.into_bytes();
         }
+        // Check the surviving links after removing the Pivot's own relationships.
+        // A vendor relationship may still need a part scheduled for deletion.
+        if !deleted_pivot_parts.is_empty() && name.ends_with(".rels") {
+            check_relationship_targets(&name, &contents, |part| {
+                if deleted_pivot_parts
+                    .iter()
+                    .any(|path| path.eq_ignore_ascii_case(part))
+                {
+                    return Err(format!("{name} references deleted Pivot part {part}"));
+                }
+                Ok(())
+            })?;
+        }
         output
             .start_file(name, SimpleFileOptions::default())
             .map_err(|error| error.to_string())?;
@@ -670,11 +692,10 @@ pub(crate) fn relationship_xml_for_check(contents: &[u8]) -> Result<Cow<'_, str>
         .map_err(|error| error.to_string())
 }
 
-// A reference without a ZIP entry must not silently acquire a new target.
 fn check_relationship_targets(
     source: &str,
     contents: &[u8],
-    parts: &[NewPart<'_>],
+    check: impl Fn(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     let directory = part_directory(source);
     if directory.rsplit('/').next() != Some("_rels") {
@@ -686,12 +707,13 @@ fn check_relationship_targets(
     let mut reader = NsReader::from_str(&xml);
     while let Some(tag) = next_internal_relationship(&mut reader)? {
         if let Some(target) = event_attribute(&tag, b"Target") {
-            check_part_reference(parts, source, &normalize_part(base, &target))?;
+            check(&normalize_part(base, &target))?;
         }
     }
     Ok(())
 }
 
+// A reference without a ZIP entry must not silently acquire a new target.
 fn check_part_reference(parts: &[NewPart<'_>], source: &str, part: &str) -> Result<(), String> {
     if let Some(item) = parts
         .iter()
@@ -985,13 +1007,14 @@ fn patch_table_parts<'a>(
     let mut count = 0;
     if let Event::Start(parent) = &event {
         let mut copied = reader.buffer_position() as usize;
-        let close = visit_worksheet_parts(&mut reader, parent, b"tablePart", |range, id| {
+        let close = visit_worksheet_parts(&mut reader, parent, b"tablePart", |range, _, id| {
             if deleted.zip(id).is_some_and(|(ids, id)| ids.contains(&id)) {
                 contents.push_str(&xml[copied..range.start]);
                 copied = range.end;
             } else {
                 count += 1;
             }
+            Ok(())
         })?;
         contents.push_str(&xml[copied..close]);
     }
@@ -1176,12 +1199,13 @@ fn remove_pivot_cache_entries(xml: &mut String, ids: &HashSet<String>) -> Result
     };
     let mut removed = Vec::new();
     let mut keep_container = false;
-    visit_worksheet_parts(&mut reader, &parent, b"pivotCache", |range, id| {
+    visit_worksheet_parts(&mut reader, &parent, b"pivotCache", |range, _, id| {
         if id.is_some_and(|id| ids.contains(&id)) {
             removed.push(range);
         } else {
             keep_container = true;
         }
+        Ok(())
     })?;
     if keep_container {
         for range in removed.into_iter().rev() {

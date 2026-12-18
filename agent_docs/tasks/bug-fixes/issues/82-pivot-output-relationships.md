@@ -43,3 +43,21 @@ Reader разрешает выходные листы по внутренним 
 - `cargo test --manifest-path src/adapters/Cargo.toml --locked --offline pivot` — 1 passed.
 - `cargo fmt -- --check` и `cargo clippy --locked --offline --all-targets -- -D warnings` прошли для корневого crate и `src/adapters/Cargo.toml`. Прошёл `pre-commit run ruff-check --files tests/e2e/installed/workbook.py`.
 - При прямом запуске mypy на исключённом из общей проверки `tests/e2e/installed/workbook.py` получены 34 ошибки за пределами изменённых строк. Проверка в desktop Excel относится к E46 и здесь не выполнялась.
+
+### После ревью
+
+На `482c0e5` воспроизведена потеря общих `pivotCacheRecords` при очистке
+любого из двух листов с разными cache. Патчер сохраняет records, пока они
+нужны хотя бы одному cache, и удаляет их с последним потребителем.
+Сторонние внутренние связи сохраняются. Если после очистки такая связь
+по-прежнему указывает на удаляемую часть Pivot, сериализация завершается
+`OSError` до выдачи XLSX. Это проверено для определения Pivot, cache и records.
+
+При открытии отклоняются разные `cacheId` одного определения cache и несколько
+выходных листов одного определения Pivot. Общий `cacheId` у разных Pivot
+сохраняется. Явный `r:id` определения cache проверяется по связи с records.
+Также проверены дубли атрибутов, лишний корень XML, незакрытые определения,
+второй блок `pivotCaches`, приоритет `Override` над `Default` и сравнение
+MIME без учёта регистра.
+
+После пересборки `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'pivot or recalculation or relationship or content_type or worksheet_target or table_part or excel_table_delete'` — 199 passed, отдельно `-k pivot` — 82 passed. Примеры `bash target/recheck-b82.sh` дали ожидаемые результаты. Повторно прошли Rust-тест Pivot, fmt, clippy и Ruff из списка выше. У mypy те же 34 ошибки вне изменённых строк.
