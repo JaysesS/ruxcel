@@ -4041,7 +4041,7 @@ fn validate_pandas_object_timestamps(
     frame: &Bound<'_, PyAny>,
     nat: &Bound<'_, PyAny>,
     context: &str,
-) -> PyResult<Vec<bool>> {
+) -> PyResult<Vec<Vec<bool>>> {
     let mut checked = Vec::new();
     // Arrow can read the placeholder year 1972 from a pandas.Timestamp outside
     // Python datetime's range when converting object columns.
@@ -4053,19 +4053,20 @@ fn validate_pandas_object_timestamps(
         } else {
             dtype
         };
-        let mut checked_datetime = false;
+        let mut checked_rows = Vec::new();
         if value_dtype.eq("object")? {
-            // Only used Python datetimes carry their own zone. Arrow scalars
-            // in object columns still need the check against the Arrow field.
-            for value in series.try_iter()? {
+            // An object column can mix Python datetimes with Arrow scalars
+            // that still need the source year check against the Arrow field.
+            for (row, value) in series.try_iter()?.enumerate() {
                 let value = value?;
                 if value.is_instance_of::<PyDateTime>() && !value.is(nat) {
                     datetime_year_from_python(&value, context)?;
-                    checked_datetime = true;
+                    checked_rows.resize(row, false);
+                    checked_rows.push(true);
                 }
             }
         }
-        checked.push(checked_datetime);
+        checked.push(checked_rows);
     }
     Ok(checked)
 }
@@ -4074,7 +4075,7 @@ fn arrow_table_values(
     table: PyTable,
     context: &str,
     zone: Option<&Bound<'_, PyTzInfo>>,
-    checked_source_years: &[bool],
+    checked_source_years: &[Vec<bool>],
 ) -> PyResult<Vec<Vec<CellValue>>> {
     let (batches, schema) = table.into_inner();
     if schema.fields().is_empty() {
@@ -4089,6 +4090,7 @@ fn arrow_table_values(
         .collect()];
     for batch in batches {
         for row in 0..batch.num_rows() {
+            let source_row = rows.len() - 1; // Exclude the header, include all previous batches.
             rows.push(
                 batch
                     .columns()
@@ -4096,7 +4098,11 @@ fn arrow_table_values(
                     .zip(schema.fields())
                     .enumerate()
                     .map(|(column, (array, field))| {
-                        let checked = checked_source_years.get(column).copied().unwrap_or(false);
+                        let checked = checked_source_years
+                            .get(column)
+                            .and_then(|checked_rows| checked_rows.get(source_row))
+                            .copied()
+                            .unwrap_or(false);
                         arrow_cell_value(array, field.data_type(), row, checked, zone, context)
                     })
                     .collect::<PyResult<Vec<_>>>()?,

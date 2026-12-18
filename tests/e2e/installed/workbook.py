@@ -20308,6 +20308,60 @@ def test_pandas_mixed_timestamp_zones_keep_each_instant(
         assert [sheet.cell(f"{column}{row}").datetime for row in (2, 3)] == expected
 
 
+@pytest.mark.parametrize("categorical", [False, True], ids=["object", "categorical"])
+@pytest.mark.parametrize(
+    ("zone", "ticks"),
+    [("Asia/Tokyo", 253_402_300_799_000_000), ("America/New_York", -62_135_596_800_000_000)],
+    ids=["source-year-10000", "source-year-0"],
+)
+def test_pandas_datetime_does_not_hide_invalid_arrow_timestamp_scalar(
+    zone: str, ticks: int, categorical: bool
+) -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pyarrow = pytest.importorskip("pyarrow")
+    first = datetime(2026, 1, 1, tzinfo=ZoneInfo(zone))
+    last = pyarrow.scalar(ticks, type=pyarrow.timestamp("us", zone))
+    times = pandas.Series([first, last], dtype=object)
+    if categorical:
+        times = pandas.Categorical.from_codes([0, 1], categories=pandas.Index(times, dtype=object))
+    # Split the two timestamps across Arrow batches.
+    ids = pandas.Series(pyarrow.chunked_array([[1], [2]]), dtype="int64[pyarrow]")
+    frame = pandas.DataFrame({"Time": times, "Id": ids})
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_column("B2", ["Keep", "Old", "Last"])
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!B2: .*out of range"):
+        sheet.write_dataframe("B2", frame)
+
+    for current in sheet, ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report"):
+        assert [current.cell(f"B{row}").value for row in (2, 3, 4)] == ["Keep", "Old", "Last"]
+        assert current.cell("C2").type is ruxcel.CellType.EMPTY
+
+
+def test_pandas_mixed_timestamp_scalar_keeps_python_datetime_zone() -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pyarrow = pytest.importorskip("pyarrow")
+    local = datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Tokyo"))
+    edge = datetime(9999, 12, 31, 16, tzinfo=UTC)
+    scalar = pyarrow.scalar(0, type=pyarrow.timestamp("us", "Asia/Tokyo"))
+    categories = pandas.Index([local, edge, scalar], dtype=object)
+    times = pandas.Categorical.from_codes([0, 2, 1], categories=categories)
+    frame = pandas.DataFrame({"Time": times})
+    sheet = ruxcel.Workbook.new().add_worksheet("Report")
+
+    # Act
+    sheet.write_dataframe("A1", frame)
+
+    # Assert
+    assert sheet.cell("A2").datetime == datetime.combine(date(2025, 12, 31), time(15))
+    assert sheet.cell("A3").datetime == datetime.combine(date(1970, 1, 1), time())
+    assert sheet.cell("A4").datetime == edge.replace(tzinfo=None)
+
+
 def test_pandas_object_timestamp_does_not_hide_invalid_typed_column() -> None:
     # Arrange
     pandas = pytest.importorskip("pandas")
