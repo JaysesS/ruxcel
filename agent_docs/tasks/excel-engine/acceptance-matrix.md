@@ -22,8 +22,8 @@
 
 ## Повторная проверка после интеграции
 
-На `4db4a48` проверены все 34 сценария ниже. Через установленный пакет прошли
-2 659 проверок без пропусков. Пройдены и оба запуска с чистой установкой
+На `cfb7bf1` проверены все 34 сценария ниже. Через установленный пакет прошли
+2 695 проверок без пропусков. Пройдены и оба запуска с чистой установкой
 из wheel и sdist с extras. [Результаты общей проверки](issues/50-code-acceptance.md#общая-проверка-после-интеграции)
 оставляют открытыми вопросы владельцу и ручную приёмку.
 
@@ -53,6 +53,7 @@
 | [B102](../bug-fixes/issues/102-python-mapping-inputs.md) | 19, 23 | `table_spec_mapping_snapshot`, `template_mapping_reads_config_sections` | Mapping принимается в TableSpec и Template.render, список пар отклоняется |
 | [B103](../bug-fixes/issues/103-formula-cache-types.md) | 6 | `formula_rejects_invalid_cache_type`, `formula_cache_accepts_scalar_subclasses` | Конструктор Formula проверяет тип кеша и указывает собственное имя в ошибке |
 | [B104](../bug-fixes/issues/104-external-link-encoded-target.md) | 6, 18 | `distinct_encoded_link_targets` | Уже закодированные символы внешнего адреса не кодируются повторно при сохранении |
+| [B105](../bug-fixes/issues/105-table-source-xml-values.md) | 19, 20, 27 | `apply_spec_protects_xml_date`, `table_sort_rejects_xml_date`, `apply_spec_renames_table_or_header_with_existing_total`, `table_delete_clears_linked_xml_date_in_spill`, `template_rejects_marker_beside_xml_date` | Дата `t="d"` защищена от замены итогом или заголовком. Сортировка отклоняется при такой дате в теле Table, а повторение строк — при дате в строке маркера. Проверены переименование и очистка spill |
 
 У pandas проверяется значение на входе в Ruxcel. Для `[1, None]` библиотека
 pandas может сама построить `float64` с числовым NaN до вызова. В этом
