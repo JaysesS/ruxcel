@@ -3931,6 +3931,7 @@ impl Worksheet {
                     "{context}: pandas MultiIndex is not supported"
                 )));
             }
+            validate_pandas_object_timestamps(values, &pandas.getattr("NaT")?, &context)?;
             if columns.getattr("is_unique")?.is_truthy()? {
                 let kwargs = PyDict::new(values.py());
                 kwargs.set_item("preserve_index", false)?;
@@ -3985,6 +3986,28 @@ impl Worksheet {
         self.write_table(&context, (row, column), rows, formula_caches, width, spec)
             .map(Some)
     }
+}
+
+fn validate_pandas_object_timestamps(
+    frame: &Bound<'_, PyAny>,
+    nat: &Bound<'_, PyAny>,
+    context: &str,
+) -> PyResult<()> {
+    // Arrow can read the placeholder year 1972 from a pandas.Timestamp outside
+    // Python datetime's range when converting object columns.
+    for item in frame.call_method0("items")?.try_iter()? {
+        let series = item?.get_item(1)?;
+        if !series.getattr("dtype")?.eq("object")? {
+            continue;
+        }
+        for value in series.try_iter()? {
+            let value = value?;
+            if value.is_instance_of::<PyDateTime>() && !value.is(nat) {
+                datetime_year_from_python(&value, context)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn arrow_table_values(
@@ -4170,17 +4193,7 @@ fn datetime_from_arrow_timestamp(
     };
     // Arrow stores instants as UTC ticks. Naive timestamps also mean UTC in Ruxcel.
     // ZoneInfo.fromutc expects UTC fields tagged with the destination zone.
-    let tagged = PyDateTime::new(
-        zone.py(),
-        year,
-        month,
-        day,
-        utc.hour,
-        utc.minute,
-        utc.second,
-        utc.microsecond,
-        Some(zone),
-    )?;
+    let tagged = datetime_with_zone(&utc, zone, false)?;
     let local = zone
         .call_method1("fromutc", (tagged,))
         .map_err(|error| datetime_error(zone.py(), error, context))?;
@@ -5313,6 +5326,14 @@ fn checked_datetime_year(year: i32, context: &str) -> PyResult<i32> {
     Ok(year)
 }
 
+fn datetime_year_from_python(value: &Bound<'_, PyAny>, context: &str) -> PyResult<i32> {
+    let year = value
+        .getattr("year")?
+        .extract()
+        .map_err(|error| datetime_error(value.py(), error, context))?;
+    checked_datetime_year(year, context)
+}
+
 fn datetime_error(py: Python<'_>, error: PyErr, context: &str) -> PyErr {
     if error.is_instance_of::<PyOverflowError>(py) {
         datetime_out_of_range(context)
@@ -5326,31 +5347,57 @@ fn datetime_from_python_in_timezone(
     timezone: &str,
     context: &str,
 ) -> PyResult<DateTimeValue> {
-    let datetime = PyModule::import(value.py(), "datetime")?;
-    if !value.is_instance(&datetime.getattr("datetime")?)? {
-        return Err(PyTypeError::new_err(
-            "write: datetime must be datetime.datetime",
-        ));
+    if !value.is_instance_of::<PyDateTime>() {
+        return Err(PyTypeError::new_err(format!(
+            "{context}: datetime must be datetime.datetime"
+        )));
     }
-    // datetime subclasses such as pandas.Timestamp can represent years outside 1..=9999.
-    checked_datetime_year(value.getattr("year")?.extract()?, context)?;
-    let utc = datetime.getattr("timezone")?.getattr("utc")?;
-    let value = if value.getattr("tzinfo")?.is_none() {
-        let kwargs = PyDict::new(value.py());
-        kwargs.set_item("tzinfo", utc)?;
-        value.call_method("replace", (), Some(&kwargs))?
+    // Work at Python datetime precision, without pandas.Timestamp's nanosecond bounds.
+    let fields = datetime_parts(value, context)?;
+    let py = value.py();
+    let utc = PyModule::import(py, "datetime")?
+        .getattr("UTC")?
+        .cast_into::<PyTzInfo>()?;
+    let tzinfo = value.getattr("tzinfo")?;
+    let source = if tzinfo.is_none() {
+        &utc
     } else {
-        value.clone()
-    }
-    .call_method1("astimezone", (zone_info(value.py(), timezone)?,))
-    .map_err(|error| datetime_error(value.py(), error, context))?;
-    datetime_parts(&value, context)
+        tzinfo.cast::<PyTzInfo>()?
+    };
+    let moment = datetime_with_zone(&fields, source, value.getattr("fold")?.is_truthy()?)?;
+    // A direct astimezone call skips conversion for the same zone, even across a DST gap.
+    let instant = moment
+        .call_method1("astimezone", (&utc,))
+        .map_err(|error| datetime_error(py, error, context))?;
+    let local = instant
+        .call_method1("astimezone", (zone_info(py, timezone)?,))
+        .map_err(|error| datetime_error(py, error, context))?;
+    datetime_parts(&local, context)
+}
+
+fn datetime_with_zone<'py>(
+    fields: &DateTimeValue,
+    zone: &Bound<'py, PyTzInfo>,
+    fold: bool,
+) -> PyResult<Bound<'py, PyDateTime>> {
+    PyDateTime::new_with_fold(
+        zone.py(),
+        fields.date.year,
+        fields.date.month,
+        fields.date.day,
+        fields.hour,
+        fields.minute,
+        fields.second,
+        fields.microsecond,
+        Some(zone),
+        fold,
+    )
 }
 
 fn datetime_parts(value: &Bound<'_, PyAny>, context: &str) -> PyResult<DateTimeValue> {
     Ok(DateTimeValue {
         date: DateValue {
-            year: checked_datetime_year(value.getattr("year")?.extract()?, context)?,
+            year: datetime_year_from_python(value, context)?,
             month: value.getattr("month")?.extract()?,
             day: value.getattr("day")?.extract()?,
         },

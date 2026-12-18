@@ -17,6 +17,7 @@ from typing import Any, Literal, NamedTuple
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
+from zoneinfo import ZoneInfo
 
 import numpy
 import pytest
@@ -17715,12 +17716,71 @@ def test_template_arrow_timestamps_keep_precision_and_dates() -> None:
         assert {a: current.cell(a).datetime for a in expected} == expected
 
 
+@pytest.mark.parametrize(("fold", "expected"), [(0, time(3, 30)), (1, time(1, 30))])
+def test_datetime_in_spring_gap_uses_instant_even_in_workbook_zone(
+    fold: int, expected: time
+) -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    zone = "America/New_York"
+    moment = datetime(2026, 3, 8, 2, 30, tzinfo=ZoneInfo(zone), fold=fold)
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(timezone=zone))
+    sheet = workbook.add_worksheet("Report")
+
+    # Act
+    sheet.write("A2", datetime=moment)
+    sheet.write_matrix("B2", [[moment]])
+    sheet.write_dataframe("C1", pyarrow.table({"ts": [moment]}))
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    for current in sheet, reopened:
+        for address in ("A2", "B2", "C2"):
+            assert current.cell(address).datetime == datetime.combine(moment.date(), expected)
+
+
+@pytest.mark.parametrize(
+    ("zone", "ticks", "expected"),
+    [
+        (
+            "Europe/Moscow",
+            2**63 - 1,
+            datetime.combine(date(2262, 4, 12), time(2, 47, 16, 854775)),
+        ),
+        (
+            "America/New_York",
+            -(2**63) + 1,
+            datetime.combine(date(1677, 9, 20), time(19, 16, 41, 145224)),
+        ),
+    ],
+    ids=["maximum", "minimum"],
+)
+def test_pandas_timestamp_shift_outside_nanosecond_range(
+    zone: str, ticks: int, expected: datetime
+) -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    moment = pandas.Timestamp(ticks, unit="ns", tz="UTC")
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(timezone=zone))
+    sheet = workbook.add_worksheet("Report")
+
+    # Act
+    sheet.write("A2", datetime=moment)
+    sheet.write_matrix("B2", [[moment]])
+    sheet.write_dataframe("C1", pandas.DataFrame({"ts": [moment]}))
+
+    # Assert
+    for address in ("A2", "B2", "C2"):
+        assert sheet.cell(address).datetime == expected
+
+
 def test_datetime_rejects_plain_date() -> None:
     # Arrange
     sheet = ruxcel.Workbook.new().add_worksheet("Report")
 
     # Act / Assert
-    with pytest.raises(TypeError, match="datetime"):
+    with pytest.raises(TypeError, match=r"^write: Report!A1: .*datetime"):
         sheet.write("A1", datetime=date(2026, 1, 1))  # type: ignore[call-overload]  # date only
     assert sheet.cell("A1").type is ruxcel.CellType.EMPTY
 
@@ -17731,8 +17791,10 @@ def test_datetime_rejects_plain_date() -> None:
     [
         ("Europe/Moscow", datetime.combine(date.max, time(22))),
         ("America/New_York", datetime(1, 1, 1, 1, tzinfo=UTC)),
+        ("America/New_York", datetime(9999, 12, 31, 22, tzinfo=ZoneInfo("America/New_York"))),
+        ("Europe/Moscow", datetime(1, 1, 1, 1, tzinfo=ZoneInfo("Europe/Moscow"))),
     ],
-    ids=["overflow", "underflow"],
+    ids=["overflow", "underflow", "utc-overflow", "utc-underflow"],
 )
 def test_datetime_out_of_range_after_shift_is_atomic(
     operation: str, zone: str, moment: datetime
@@ -17806,6 +17868,71 @@ def test_unrepresentable_pandas_timestamp_is_rejected(zone: str, seconds: int) -
     with pytest.raises(ValueError, match=r"^write_matrix: Report!B2: .*out of range"):
         sheet.write_matrix("B2", [[moment]])
     assert sheet.cell("B2").value == "Keep"
+
+
+@pytest.mark.parametrize("seconds", [-62_135_596_801, 253_402_300_800, 2**63 - 1])
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_pandas_object_timestamp_rejected_before_arrow_conversion(
+    seconds: int, duplicate: bool
+) -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    moment = pandas.Timestamp(numpy.datetime64(seconds, "s"))
+    frame = pandas.DataFrame(
+        {"name": ["Ada", "Lin"], "ts": pandas.Series([pandas.NaT, moment], dtype=object)}
+    )
+    if duplicate:
+        frame.columns = ["ts", "ts"]
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    original = [["Name", "Time"], ["First", "Early"], ["Last", "Late"]]
+    sheet.write_matrix("A1", original)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!A1: .*out of range"):
+        sheet.write_dataframe("A1", frame)
+    for current in sheet, ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report"):
+        assert [[current.cell(f"{c}{r}").value for c in "AB"] for r in (1, 2, 3)] == original
+
+
+def test_pandas_object_timestamp_with_duplicate_labels_and_missing_values() -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    moment = pandas.Timestamp("2026-01-01 22:00:00+00:00")
+    frame = pandas.DataFrame(
+        {"name": ["Ada", "Lin"], "ts": [pandas.NaT, moment]}, dtype=object
+    )
+    frame.columns = ["ts", "ts"]
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(timezone="Europe/Moscow"))
+    sheet = workbook.add_worksheet("Report")
+
+    # Act
+    sheet.write_dataframe("A1", frame)
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    for current in sheet, reopened:
+        assert current.cell("A1").value == current.cell("B1").value == "ts"
+        assert current.cell("A2").value == "Ada"
+        assert current.cell("A3").value == "Lin"
+        assert current.cell("B2").type is ruxcel.CellType.EMPTY
+        assert current.cell("B3").datetime == datetime.combine(date(2026, 1, 2), time(1))
+
+
+def test_pandas_timestamp_year_outside_integer_range() -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    moment = pandas.Timestamp(numpy.datetime64(2**63 - 1, "s"))
+    sheet = ruxcel.Workbook.new().add_worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"^write: Report!B2: .*out of range"):
+        sheet.write("B2", datetime=moment)
+    with pytest.raises(ValueError, match=r"^write_matrix: Report!B2: .*out of range"):
+        sheet.write_matrix("B2", [[moment]])
+    assert sheet.cell("B2").type is ruxcel.CellType.EMPTY
 
 
 def test_matrix_and_dataframe_snapshot_before_read_or_commit() -> None:
