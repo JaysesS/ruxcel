@@ -63,8 +63,10 @@ class ExcelError(Enum):
 class Formula:
     """A formula expression with an optional cached result.
 
-    Writing a new expression longer than 8192 Unicode characters, excluding
-    one leading '=', raises ValueError before the workbook changes.
+    A new expression and its stored form must each fit in 8192 Unicode
+    characters, excluding one leading '='. In new workbooks this includes
+    function prefixes added during serialization, such as '_xlfn.'.
+    Exceeding either limit raises ValueError before the workbook changes.
     """
 
     def __init__(
@@ -913,8 +915,9 @@ class Worksheet:
         as a subnormal float raises ValueError. The same limits apply to batch
         writes and fills, where strings remain text and bool values remain booleans.
 
-        The formula alias accepts a string or Formula with at most 8192 Unicode
-        characters excluding one leading '='. Longer expressions raise ValueError.
+        The formula alias accepts a string or Formula. Exceeding 8192 Unicode
+        characters before or after adding function prefixes raises ValueError.
+        One leading '=' does not count towards the limit.
 
         Use ExcelTable.apply_spec to change table headers or totals. Direct
         styles can still be set on those rows through Cell or Range.

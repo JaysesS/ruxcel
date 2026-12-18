@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use ruxcel_domain::formulas::{references_rows, validate_length_at};
+use ruxcel_domain::formulas::{references_rows, validate_length_at, StoredFormulaLength};
 use ruxcel_domain::template::{
     find_blocks, repeat_entries, repeat_row_entries, shifted_row, target_rows, TemplateBlock,
 };
@@ -37,6 +37,7 @@ impl TemplateService {
         workbook: &mut OpenedWorkbook<M>,
         context: &C,
         render_formulas: bool,
+        stored_length: Option<StoredFormulaLength>,
         mut repeat_styles: impl FnMut(&TemplateBlock, usize) -> Result<(), String>,
     ) -> Result<(), C::Error> {
         let mut blocks = find_blocks(&workbook.state).map_err(|error| context.error(error))?;
@@ -69,14 +70,24 @@ impl TemplateService {
                 CellValue::Formula(formula)
                     if render_formulas && (formula.contains("{{") || formula.contains("}}")) =>
                 {
-                    (CellValue::Formula(context.render_formula(formula)?), true)
+                    let rendered = context.render_formula(formula)?;
+                    if rendered == *formula {
+                        continue;
+                    }
+                    (CellValue::Formula(rendered), true)
                 }
                 _ => continue,
             };
             if let CellValue::Formula(expression) = &rendered {
                 let (sheet, row, column) = *position;
-                validate_length_at(expression, &workbook.state.worksheets[sheet], row, column)
-                    .map_err(|error| context.error(format!("Template.render: {error}")))?;
+                validate_length_at(
+                    expression,
+                    &workbook.state.worksheets[sheet],
+                    row,
+                    column,
+                    stored_length,
+                )
+                .map_err(|error| context.error(format!("Template.render: {error}")))?;
                 if let CellValue::Text(text) = value {
                     if let Some(cache) = context.formula_cache(text)? {
                         workbook.state.formula_caches.insert(*position, cache);

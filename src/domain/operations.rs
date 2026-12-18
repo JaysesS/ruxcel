@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::error::DomainError;
-use super::formulas::{shift_rows, validate_length_at};
+use super::formulas::{shift_rows, validate_length_at, StoredFormulaLength};
 use super::limits::{validate_range, validate_range_bounds, MAX_COLUMNS, MAX_ROWS};
 use super::styles::StyleData;
 use super::values::{CellValue, FormulaCache, FormulaCacheRows};
@@ -696,6 +696,7 @@ pub fn insert_rows(
     row: usize,
     count: usize,
     format_from: &str,
+    stored_length: Option<StoredFormulaLength>,
 ) -> Result<RowInsertion, DomainError> {
     let exceeds_bounds = |value_row: usize| value_row >= MAX_ROWS - count;
     let moved_pane = state
@@ -778,6 +779,7 @@ pub fn insert_rows(
                         &state.worksheets[position.0],
                         position.1,
                         position.2,
+                        stored_length,
                     )
                     .map_err(|error| DomainError::new(format!("insert_rows: {error}")))?;
                     changed_formulas.insert(destination);
@@ -1199,7 +1201,7 @@ mod tests {
             .values
             .insert((1, 3, 0), CellValue::Formula("=Sheet1!A4".to_owned()));
 
-        let insertion = insert_rows(&mut state, 0, 1, 1, "above").unwrap();
+        let insertion = insert_rows(&mut state, 0, 1, 1, "above", None).unwrap();
 
         assert_eq!(insertion.changed_formulas, [(1, 0, 0), (1, 3, 0)].into());
         assert!(state.formula_groups.is_empty());
@@ -1219,7 +1221,7 @@ mod tests {
         state
             .values
             .insert((0, 1, 0), CellValue::Text("moved".to_owned()));
-        insert_rows(&mut state, 0, 1, 1, "above").unwrap();
+        insert_rows(&mut state, 0, 1, 1, "above", None).unwrap();
         assert!(
             matches!(state.values.get(&(0, 0, 0)), Some(CellValue::Formula(formula)) if formula == "=A3")
         );

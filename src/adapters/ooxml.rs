@@ -23,14 +23,15 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader as XmlReader};
 use rust_xlsxwriter::{
-    Format, Formula, Table, TableColumn, Url, Workbook as XlsxWorkbook, XlsxError,
+    Format, Formula, IntoDataValidationValue, Table, TableColumn, Url, Workbook as XlsxWorkbook,
+    XlsxError,
 };
 use ruxcel_application::workbook_service::{
     ApplicationError, BatchReader, BatchScanConfig, OpenedWorkbook, WorkbookCodec,
     WorkbookLoadLimits,
 };
 use ruxcel_domain::error::DomainError;
-use ruxcel_domain::formulas::translate_relative;
+use ruxcel_domain::formulas::{translate_relative, StoredFormulaLength};
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::operations::{BlockBounds, Position};
 use ruxcel_domain::styles::{
@@ -169,6 +170,14 @@ pub struct OoxmlMetadata {
 }
 
 impl OoxmlMetadata {
+    pub fn stored_formula_length(&self) -> Option<StoredFormulaLength> {
+        // Only the new-workbook writer expands function names (e.g. _xlfn.IFS).
+        if self.origin.is_some() {
+            return None;
+        }
+        Some(|expression| writer_formula(expression).to_string_value().chars().count())
+    }
+
     pub fn cell_value(&self, state: &WorkbookState, position: Position) -> Option<CellValue> {
         let value = state.values.get(&position);
         // Only the original anchor is materialized. Other cells keep their own text.
@@ -4587,6 +4596,16 @@ fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), 
     Ok(())
 }
 
+fn writer_formula(value: &str) -> Formula {
+    // rust_xlsxwriter turns CR into a literal _x000D_.
+    // Keep one LF per line break until the final XML pass.
+    if value.contains('\r') {
+        Formula::new(value.replace('\r', "\n"))
+    } else {
+        Formula::new(value)
+    }
+}
+
 fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
     let mut workbook = XlsxWorkbook::new();
 
@@ -4669,14 +4688,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                         }
                     }
                     CellValue::Formula(value) => {
-                        // rust_xlsxwriter turns CR into a literal _x000D_.
-                        // Keep one LF per line break until the final XML pass.
-                        let formula = if value.contains('\r') {
-                            Formula::new(value.replace('\r', "\n"))
-                        } else {
-                            Formula::new(value)
-                        };
-                        worksheet.write_formula(row, column, formula)
+                        worksheet.write_formula(row, column, writer_formula(value))
                     }
                     CellValue::Link(value) => {
                         let url = if is_internal_link(value) {

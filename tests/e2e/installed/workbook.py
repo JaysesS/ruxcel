@@ -1267,7 +1267,49 @@ def test_write_formula_length_before_replacing_cell(opened: bool, cached: bool) 
     _assert_report_formula(data, "B2", _formula_at_limit, "42" if cached else None)
 
 
-@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    ("body", "prefix"),
+    [
+        ("IFS(TRUE,1)" + "+1" * 4087 + "0", "_xlfn."),
+        ("LET(x,2,x)" + "+1" * 4088, "_xlfn."),
+        ("FILTER(A1,A1)" + "+1" * 4083 + "0", "_xlfn._xlws."),
+    ],
+    ids=["ifs", "let", "filter"],
+)
+def test_stored_formula_length_includes_writer_prefixes(body: str, prefix: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("B2", formula=ruxcel.Formula("=" + body, 42))
+    overflow = "=" + body + "1"
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="write: Report!B2.*formula.*8192"):
+        sheet.write("B2", formula=overflow)
+    saved = workbook.to_bytes()
+    opened = ruxcel.Workbook.open_edit_bytes(saved)
+    stored = opened.worksheet("Report").cell("B2").formula
+    sheet.write("C2", formula=stored)
+    opened.worksheet("Report").write("C2", formula=overflow)
+
+    # Assert
+    assert sheet.cell("B2").value == "=" + body
+    assert stored.expression == "=" + prefix + body
+    assert stored.cached_value == 42
+    _assert_report_formula(saved, "B2", prefix + body, "42")
+    _assert_report_formula(workbook.to_bytes(), "C2", prefix + body, "42")
+    _assert_report_formula(opened.to_bytes(), "C2", body + "1", None)
+
+
+@pytest.mark.parametrize(
+    ("opened", "overflow"),
+    [
+        (False, _formula_at_limit + "1"),
+        (True, _formula_at_limit + "1"),
+        (False, "=IFS(TRUE,1)" + "+1" * 4088),
+    ],
+    ids=["new", "opened", "writer-prefix"],
+)
 @pytest.mark.parametrize(
     ("write", "operation", "last"),
     [
@@ -1280,6 +1322,7 @@ def test_write_formula_length_before_replacing_cell(opened: bool, cached: bool) 
 )
 def test_batch_formula_length_before_first_cell(
     opened: bool,
+    overflow: str,
     write: Callable[[ruxcel.Worksheet, ruxcel.Formula], None],
     operation: str,
     last: str,
@@ -1296,7 +1339,7 @@ def test_batch_formula_length_before_first_cell(
 
     # Act / Assert
     with pytest.raises(ValueError, match=f"{operation}: Report!A1.*formula.*8192"):
-        write(sheet, ruxcel.Formula(_formula_at_limit + "1", 7))
+        write(sheet, ruxcel.Formula(overflow, 7))
 
     # Assert
     data, snapshots = _report_round_trip(workbook, "A1", last)
@@ -1339,6 +1382,26 @@ def test_template_formula_length_after_replacement(opened: bool, typed: bool) ->
     _assert_report_formula(data, "B2", expected, "42" if typed else None)
 
 
+def test_template_formula_length_includes_writer_prefix_after_substitution() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Report").write("B2", formula="=SUM({{ root.n }})")
+    template = ruxcel.Template.compile(workbook, render_formulas=True)
+    opened = ruxcel.Workbook.open_template_bytes(workbook.to_bytes(), render_formulas=True)
+    body = "IFS(TRUE,1)" + "+1" * 4085
+    overflow = {"n": ruxcel.Formula(body + "1")}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="Template.render: Report!B2.*formula.*8192"):
+        template.render(overflow)
+    saved = template.render({"n": ruxcel.Formula(body)}).to_bytes()
+    edited = opened.render(overflow).to_bytes()
+
+    # Assert
+    _assert_report_formula(saved, "B2", f"SUM(_xlfn.{body})", None)
+    _assert_report_formula(edited, "B2", f"SUM({body}1)", None)
+
+
 def test_template_formula_length_counts_escaped_quotes() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -1353,6 +1416,25 @@ def test_template_formula_length_counts_escaped_quotes() -> None:
 
     # Assert
     assert rendered.worksheet("Report").cell("B2").value == prefix + 'LEN("' + "x" * 35 + '")'
+
+
+def test_shifted_formula_length_includes_writer_prefix() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    body = "IFS(TRUE,A9)" + "+1" * 4087
+    sheet.write("B2", formula=ruxcel.Formula("=" + body, 42))
+    sheet.write("A9", number=7)
+    workbook.commit()
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="insert_rows: Report!B2.*formula.*8192"):
+        sheet.insert_rows(9)
+
+    # Assert
+    assert sheet.cell("A9").number == 7
+    assert sheet.cell("B2").value == "=" + body
+    _assert_report_formula(workbook.to_bytes(), "B2", "_xlfn." + body, "42")
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -1468,9 +1550,13 @@ def _formula_report(value: str | int = "{{ root.n }}") -> bytes:
     return workbook.to_bytes()
 
 
-def test_source_formula_length_only_checked_on_new_write() -> None:
+@pytest.mark.parametrize(
+    "body",
+    ["+".join(["1"] * 4097), 'LEN("}}")' + "+1" * 4092],
+    ids=["arithmetic", "literal-closing-braces"],
+)
+def test_source_formula_length_only_checked_on_new_write(body: str) -> None:
     # Arrange
-    body = "+".join(["1"] * 4097)
     source = _replace_sheet_xml(_formula_report(), lambda xml: xml.replace("A1+1", body))
     workbook = ruxcel.Workbook.open_edit_bytes(source)
     sheet = workbook.worksheet("Report")

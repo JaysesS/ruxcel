@@ -11,6 +11,7 @@ use arrow_array::{
 };
 use arrow_cast::cast;
 use arrow_schema::{DataType, TimeUnit};
+use domain::formulas::StoredFormulaLength;
 use domain::operations::{
     apply_table_column_formats, style_with_number_format, BlockBounds, WriteBlock,
 };
@@ -449,8 +450,10 @@ struct Unset;
 
 /// A formula expression with an optional cached result.
 ///
-/// Writing a new expression longer than 8192 Unicode characters, excluding
-/// one leading '=', raises ValueError before the workbook changes.
+/// A new expression and its stored form must each fit in 8192 Unicode
+/// characters, excluding one leading '='. In new workbooks this includes
+/// function prefixes added during serialization, such as '_xlfn.'.
+/// Exceeding either limit raises ValueError before the workbook changes.
 #[derive(Clone)]
 #[pyclass(name = "Formula", skip_from_py_object)]
 struct FormulaValue {
@@ -1413,6 +1416,7 @@ impl Template {
             &mut opened,
             &PythonTemplateContext { context },
             self.render_formulas,
+            self.state.ooxml.stored_formula_length(),
             |block, count| operation_log.repeat_styles(block, count),
         )?;
         Ok(Workbook {
@@ -2921,6 +2925,13 @@ impl Workbook {
 type TableTotals = Vec<(domain::operations::Position, CellValue)>;
 
 impl WorkbookSession {
+    fn batch_settings(&self) -> (String, Option<StoredFormulaLength>) {
+        (
+            self.defaults.timezone.clone(),
+            self.ooxml.stored_formula_length(),
+        )
+    }
+
     fn ensure_writable(&self) -> PyResult<()> {
         domain::operations::ensure_writable(self.read_only)
             .map_err(|error| PyTypeError::new_err(error.to_string()))
@@ -2956,6 +2967,7 @@ impl WorkbookSession {
                 &self.worksheets[table.sheet],
                 table.last_row,
                 column,
+                self.ooxml.stored_formula_length(),
             )
             .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
             totals.push((position, CellValue::Formula(formula)));
@@ -3680,8 +3692,9 @@ impl Worksheet {
 
     /// Write one semantic value to a cell.
     ///
-    /// The formula alias accepts a string or Formula with at most 8192 Unicode
-    /// characters excluding one leading '='. Longer expressions raise ValueError.
+    /// The formula alias accepts a string or Formula. Exceeding 8192 Unicode
+    /// characters before or after adding function prefixes raises ValueError.
+    /// One leading '=' does not count towards the limit.
     #[pyo3(signature = (address, **aliases))]
     fn write(&self, address: AddressArgument, aliases: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
         let (address, context) = self.write_address("write", "address", address)?;
@@ -3743,7 +3756,11 @@ impl Worksheet {
                 } else {
                     value.extract::<String>()?
                 };
-                checked_formula(expression, &context)?
+                checked_formula(
+                    expression,
+                    &context,
+                    self.state.borrow().ooxml.stored_formula_length(),
+                )?
             }
             "link" => CellValue::Link(link_from_python(&value)?),
             "error" => CellValue::Error(error_from_python(&value)?),
@@ -3790,8 +3807,9 @@ impl Worksheet {
     fn write_row(&self, address: AddressArgument, values: &Bound<'_, PyAny>) -> PyResult<()> {
         let (address, context) = self.write_address("write_row", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
-        let timezone = self.state.borrow().defaults.timezone.clone();
-        let (values, formula_caches) = batch_cell_values(values, &timezone, &context)?;
+        let (timezone, stored_length) = self.state.borrow().batch_settings();
+        let (values, formula_caches) =
+            batch_cell_values(values, &timezone, &context, stored_length)?;
         write_batch(
             self.index,
             &self.state,
@@ -3806,8 +3824,9 @@ impl Worksheet {
     fn write_column(&self, address: AddressArgument, values: &Bound<'_, PyAny>) -> PyResult<()> {
         let (address, context) = self.write_address("write_column", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
-        let timezone = self.state.borrow().defaults.timezone.clone();
-        let (values, formula_caches) = batch_cell_values(values, &timezone, &context)?;
+        let (timezone, stored_length) = self.state.borrow().batch_settings();
+        let (values, formula_caches) =
+            batch_cell_values(values, &timezone, &context, stored_length)?;
         write_batch(
             self.index,
             &self.state,
@@ -3831,14 +3850,14 @@ impl Worksheet {
     ) -> PyResult<Option<ExcelTable>> {
         let (address, context) = self.write_address("write_matrix", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
-        let timezone = self.state.borrow().defaults.timezone.clone();
+        let (timezone, stored_length) = self.state.borrow().batch_settings();
         let (mut rows, mut formula_caches) = if let Some(rows) = buffer_matrix(values, &context)? {
             let formula_caches = empty_formula_caches(&rows);
             (rows, formula_caches)
         } else {
             values
                 .try_iter()?
-                .map(|value| batch_cell_values(&value?, &timezone, &context))
+                .map(|value| batch_cell_values(&value?, &timezone, &context, stored_length))
                 .collect::<PyResult<Vec<_>>>()?
                 .into_iter()
                 .unzip()
@@ -4152,7 +4171,7 @@ fn buffer_matrix(
     view.call_method0("tolist")
         .and_then(|rows| {
             rows.try_iter()?
-                .map(|row| batch_cell_values(&row?, "UTC", context).map(|(values, _)| values))
+                .map(|row| batch_cell_values(&row?, "UTC", context, None).map(|(values, _)| values))
                 .collect()
         })
         .map(Some)
@@ -4190,8 +4209,12 @@ fn supported_buffer_format(format: &str) -> bool {
     )
 }
 
-fn checked_formula(expression: String, context: &str) -> PyResult<CellValue> {
-    domain::formulas::validate_length(&expression)
+fn checked_formula(
+    expression: String,
+    context: &str,
+    stored_length: Option<StoredFormulaLength>,
+) -> PyResult<CellValue> {
+    domain::formulas::validate_length(&expression, stored_length)
         .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
     Ok(CellValue::Formula(expression))
 }
@@ -4200,10 +4223,11 @@ fn batch_cell_values(
     values: &Bound<'_, PyAny>,
     timezone: &str,
     context: &str,
+    stored_length: Option<StoredFormulaLength>,
 ) -> PyResult<(Vec<CellValue>, Vec<FormulaCache>)> {
     Ok(values
         .try_iter()?
-        .map(|value| batch_cell_value_from_python(&value?, timezone, context))
+        .map(|value| batch_cell_value_from_python(&value?, timezone, context, stored_length))
         .collect::<PyResult<Vec<_>>>()?
         .into_iter()
         .unzip())
@@ -4213,10 +4237,11 @@ fn batch_cell_value_from_python(
     value: &Bound<'_, PyAny>,
     timezone: &str,
     context: &str,
+    stored_length: Option<StoredFormulaLength>,
 ) -> PyResult<(CellValue, FormulaCache)> {
     if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
         return Ok((
-            checked_formula(value.expression.clone(), context)?,
+            checked_formula(value.expression.clone(), context, stored_length)?,
             value.cached_value.clone(),
         ));
     }
@@ -4342,9 +4367,15 @@ fn insert_rows(
         .iter()
         .map(|(&position, value)| (shift(position), value.clone()))
         .collect::<HashMap<_, _>>();
-    let insertion =
-        domain::operations::insert_rows(&mut state.state, sheet, row, count, format_from)
-            .map_err(|error| error.to_string())?;
+    let insertion = domain::operations::insert_rows(
+        &mut state.state,
+        sheet,
+        row,
+        count,
+        format_from,
+        state.ooxml.stored_formula_length(),
+    )
+    .map_err(|error| error.to_string())?;
     let mut inherited_ids = domain::operations::insert_style_rows(
         &mut state.ooxml.source_style_ids,
         sheet,
@@ -4891,8 +4922,9 @@ impl Range {
                 cell_reference(self.last_row, self.last_column)
             )
         });
-        let timezone = self.state.borrow().defaults.timezone.clone();
-        let (value, formula_cache) = batch_cell_value_from_python(value, &timezone, &context)?;
+        let (timezone, stored_length) = self.state.borrow().batch_settings();
+        let (value, formula_cache) =
+            batch_cell_value_from_python(value, &timezone, &context, stored_length)?;
         let mut state = self.state.borrow_mut();
         materialize_intersecting_values(
             &mut state,

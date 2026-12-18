@@ -9,9 +9,16 @@ use super::workbook::TableData;
 
 const MAX_EXPRESSION_CHARS: usize = 8_192;
 
-pub fn validate_length(expression: &str) -> Result<(), DomainError> {
+pub type StoredFormulaLength = fn(&str) -> usize;
+
+pub fn validate_length(
+    expression: &str,
+    stored_length: Option<StoredFormulaLength>,
+) -> Result<(), DomainError> {
     let body = expression.strip_prefix('=').unwrap_or(expression);
-    if body.chars().count() > MAX_EXPRESSION_CHARS {
+    if body.chars().count() > MAX_EXPRESSION_CHARS
+        || stored_length.is_some_and(|length| length(expression) > MAX_EXPRESSION_CHARS)
+    {
         return Err(DomainError::new(format!(
             "formula exceeds {MAX_EXPRESSION_CHARS} characters"
         )));
@@ -24,8 +31,9 @@ pub fn validate_length_at(
     sheet: &str,
     row: usize,
     column: usize,
+    stored_length: Option<StoredFormulaLength>,
 ) -> Result<(), DomainError> {
-    validate_length(expression).map_err(|error| {
+    validate_length(expression, stored_length).map_err(|error| {
         let letters = column_letters(column + 1, false);
         DomainError::new(format!("{sheet}!{letters}{}: {error}", row + 1))
     })
