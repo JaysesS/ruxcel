@@ -31,6 +31,7 @@ use ruxcel_application::workbook_service::{
     WorkbookLoadLimits,
 };
 use ruxcel_domain::error::DomainError;
+pub use ruxcel_domain::formulas::cell_reference;
 use ruxcel_domain::formulas::{translate_relative, StoredFormulaLength};
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::operations::{BlockBounds, Position};
@@ -462,17 +463,6 @@ impl RelationshipParts {
             .cloned()
             .unwrap_or(name))
     }
-}
-
-pub fn cell_reference(row: usize, column: usize) -> String {
-    let mut column = column + 1;
-    let mut letters = String::new();
-    while column > 0 {
-        column -= 1;
-        letters.insert(0, char::from(b'A' + (column % 26) as u8));
-        column /= 26;
-    }
-    format!("{letters}{}", row + 1)
 }
 
 pub fn normalize_color(value: &str) -> Result<String, String> {

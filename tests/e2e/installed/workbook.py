@@ -12692,6 +12692,142 @@ def test_template_repeats_rows() -> None:
         ruxcel.Template.compile(formula_source).render({"items": [{"name": "Ada"}]})
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("header", ["{{root.name}}", "Item {{root.name}}"])
+def test_template_rejects_table_header_substitution(opened: bool, header: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write_column("A1", ["{{#items}}", "{{item.a}}", "{{/items}}"])
+    sheet.write_matrix("AA5", [[1], [2]], table=ruxcel.TableSpec(name="Items", headers=[header]))
+    template = _report_template(source, opened)
+    before = _table_parts(source.to_bytes())
+
+    # Act / Assert
+    for name in ("Actual", "Other"):
+        with pytest.raises(ValueError, match=r"Template\.render: Report!AA5: .*Table"):
+            template.render({"name": name, "items": []})
+
+    # Assert
+    assert sheet.cell("AA5").value == header
+    assert sheet.table("Items").spec.headers == [header]
+    assert _table_parts(source.to_bytes()) == before
+
+
+def test_template_rejects_table_totals_label_substitution() -> None:
+    # Arrange
+    data = _workbook_with_table_totals(False).to_bytes()
+    label = "Total {{root.name}}"
+    data = _replace_zip_part(
+        data,
+        "xl/tables/table1.xml",
+        lambda xml: xml.replace('name="Name"', f'name="Name" totalsRowLabel="{label}"'),
+    )
+    data = _replace_sheet_xml(
+        data,
+        lambda xml: xml.replace(
+            '<c r="C4">', f'<c r="B4" t="inlineStr"><is><t>{label}</t></is></c><c r="C4">'
+        ),
+    )
+    source = ruxcel.Workbook.open_edit_bytes(data)
+    template = ruxcel.Template.compile(source)
+    before = _table_parts(source.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"Template\.render: Report!B4: .*Table"):
+        template.render({"name": "sales"})
+
+    # Assert
+    assert source.worksheet("Report").cell("B4").value == label
+    assert _table_parts(source.to_bytes()) == before
+    table = ElementTree.fromstring(before["xl/tables/table1.xml"])
+    assert table.find(f".//{{*}}tableColumn[@totalsRowLabel='{label}']") is not None
+
+
+def test_template_protects_table_totals_formula() -> None:
+    # Arrange
+    data = _workbook_with_table_totals(False).to_bytes()
+    formula = "SUBTOTAL(109,[Sum])+{{root.extra}}"
+    data = _replace_zip_part(
+        data,
+        "xl/tables/table1.xml",
+        lambda xml: xml.replace(
+            'totalsRowFunction="sum"/>',
+            'totalsRowFunction="custom">'
+            f"<totalsRowFormula>{formula}</totalsRowFormula></tableColumn>",
+        ),
+    )
+    data = _replace_sheet_xml(data, lambda xml: xml.replace("SUBTOTAL(109,[Sum])", formula))
+    template = ruxcel.Workbook.open_template_bytes(data, render_formulas=True)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"Template\.render: Report!C4: .*Table"):
+        template.render({"extra": 7})
+
+    # Act
+    untouched = ruxcel.Workbook.open_template_bytes(data).render({})
+    saved = untouched.to_bytes()
+
+    # Assert
+    parts = _table_parts(saved)
+    table = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    assert table.findtext(".//{*}totalsRowFormula") == formula
+    for book in untouched, ruxcel.Workbook.open_read_bytes(saved):
+        assert book.worksheet("Report").cell("C4").formula.expression == f"={formula}"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_template_renders_table_body_and_neighbors(opened: bool) -> None:
+    # Arrange
+    source = _workbook_with_table_totals(False)
+    sheet = source.worksheet("Report")
+    sheet.write("A2", text="For {{root.name}}")
+    sheet.write("C3", text="{{root.amount}}")
+    sheet.write("D4", text="{{root.name}}")
+    template = _report_template(source, opened)
+
+    # Act
+    rendered = template.render({"name": "Ada", "amount": 12})
+    rendered.commit()
+    saved = rendered.to_bytes()
+
+    # Assert
+    for book in rendered, ruxcel.Workbook.open_read_bytes(saved):
+        report = book.worksheet("Report")
+        assert report.cell("A2").value == "For Ada"
+        assert report.cell("B2").value == "Name"
+        assert report.cell("C2").value == "Sum"
+        assert report.cell("C3").number == 12
+        assert report.cell("C4").formula.expression == "=SUBTOTAL(109,[Sum])"
+        assert report.cell("D4").value == "Ada"
+        assert report.table("Items").spec.headers == ["Name", "Sum"]
+        assert report.table("Items").spec.totals == {"Sum": "sum"}
+    parts = _table_parts(saved)
+    table = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+    assert table.find(".//{*}tableColumn[@name='Sum'][@totalsRowFunction='sum']") is not None
+    xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    assert xml.findtext(".//{*}c[@r='C3']/{*}v") == "12"
+    assert xml.findtext(".//{*}c[@r='C4']/{*}f") == "SUBTOTAL(109,[Sum])"
+    assert _xml_report_text(saved)["C2"] == "Sum"
+    assert sheet.cell("C3").value == "{{root.amount}}"
+
+
+def test_template_renders_first_body_row_without_table_header() -> None:
+    # Arrange
+    source = _open_table_without_header_row()
+    source.worksheet("Report").write("A2", text="{{root.amount}}")
+    template = ruxcel.Template.compile(source)
+
+    # Act
+    rendered = template.render({"amount": 10})
+    saved = rendered.to_bytes()
+
+    # Assert
+    _assert_no_header_or_filter(_table_parts(saved))
+    for book in rendered, ruxcel.Workbook.open_read_bytes(saved):
+        assert book.worksheet("Report").cell("A2").number == 10
+
+
 @pytest.mark.parametrize("origin", ["open_template", "compile_edit", "compile_new"])
 @pytest.mark.parametrize(("count", "expected"), [(0, "A2:A4"), (1, "A3:A5"), (4, "A6:A8")])
 def test_template_moves_table_with_repeating_rows(origin: str, count: int, expected: str) -> None:

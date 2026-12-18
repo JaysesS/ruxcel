@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
-use ruxcel_domain::formulas::{references_rows, validate_length_at, StoredFormulaLength};
-use ruxcel_domain::operations::Position;
+use ruxcel_domain::formulas::{
+    cell_reference, references_rows, validate_length_at, StoredFormulaLength,
+};
+use ruxcel_domain::operations::{BlockBounds, Position};
 use ruxcel_domain::template::{
     find_blocks, repeat_entries, repeat_row_entries, repeat_set, shifted_row, target_rows,
     TemplateBlock,
@@ -64,19 +66,17 @@ impl TemplateService {
             Self::validate_formulas(workbook, context, block)?;
         }
         for (position, value) in &mut workbook.state.values {
-            let (rendered, patch_origin) = match value {
-                CellValue::Text(text) => {
+            let (sheet, row, column) = *position;
+            let sheet_name = &workbook.state.worksheets[sheet];
+            let rendered = match value {
+                CellValue::Text(text) if text.contains("{{") || text.contains("}}") => {
                     // Render block bodies only when their item is available.
                     if blocks.iter().any(|block| {
-                        block.sheet == position.0
-                            && (block.first_row..=block.last_row).contains(&position.1)
+                        block.sheet == sheet && (block.first_row..=block.last_row).contains(&row)
                     }) {
                         continue;
                     }
-                    let (sheet, row, column) = *position;
-                    let source = (workbook.state.worksheets[sheet].as_str(), row, column);
-                    let rendered = context.render_text(text, None, source)?;
-                    (rendered, text.contains("{{") || text.contains("}}"))
+                    context.render_text(text, None, (sheet_name, row, column))?
                 }
                 CellValue::Formula(formula)
                     if render_formulas && (formula.contains("{{") || formula.contains("}}")) =>
@@ -85,27 +85,32 @@ impl TemplateService {
                     if rendered == *formula {
                         continue;
                     }
-                    (CellValue::Formula(rendered), true)
+                    CellValue::Formula(rendered)
                 }
                 _ => continue,
             };
+            BlockBounds {
+                sheet,
+                first_row: row,
+                first_column: column,
+                last_row: row,
+                last_column: column,
+            }
+            .validate_table_write(&workbook.state.tables)
+            .map_err(|error| {
+                let address = cell_reference(row, column);
+                context.error(format!("Template.render: {sheet_name}!{address}: {error}"))
+            })?;
             if let CellValue::Formula(expression) = &rendered {
-                let (sheet, row, column) = *position;
-                validate_length_at(
-                    expression,
-                    &workbook.state.worksheets[sheet],
-                    row,
-                    column,
-                    stored_length,
-                )
-                .map_err(|error| context.error(format!("Template.render: {error}")))?;
+                validate_length_at(expression, sheet_name, row, column, stored_length)
+                    .map_err(|error| context.error(format!("Template.render: {error}")))?;
                 if let CellValue::Text(text) = value {
                     if let Some(cache) = context.formula_cache(text)? {
                         workbook.state.formula_caches.insert(*position, cache);
                     }
                 }
             }
-            if workbook.metadata.has_origin() && patch_origin {
+            if workbook.metadata.has_origin() {
                 workbook.metadata.insert_patch(*position, rendered.clone());
             }
             if workbook

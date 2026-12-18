@@ -11,6 +11,11 @@ const MAX_EXPRESSION_CHARS: usize = 8_192;
 
 pub type StoredFormulaLength = fn(&str) -> usize;
 
+pub fn cell_reference(row: usize, column: usize) -> String {
+    let letters = column_letters(column + 1, false);
+    format!("{letters}{}", row + 1)
+}
+
 pub fn validate_length(
     expression: &str,
     stored_length: Option<StoredFormulaLength>,
@@ -34,8 +39,7 @@ pub fn validate_length_at(
     stored_length: Option<StoredFormulaLength>,
 ) -> Result<(), DomainError> {
     validate_length(expression, stored_length).map_err(|error| {
-        let letters = column_letters(column + 1, false);
-        DomainError::new(format!("{sheet}!{letters}{}: {error}", row + 1))
+        DomainError::new(format!("{sheet}!{}: {error}", cell_reference(row, column)))
     })
 }
 

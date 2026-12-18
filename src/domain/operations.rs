@@ -39,6 +39,18 @@ impl BlockBounds {
                 || (table.totals.is_some() && self.last_row >= table.last_row))
     }
 
+    pub fn validate_table_write(&self, tables: &[TableData]) -> Result<(), DomainError> {
+        if tables
+            .iter()
+            .any(|table| self.intersects_table_header_or_totals(table))
+        {
+            return Err(DomainError::new(
+                "use ExcelTable.apply_spec to change a Table header or totals row",
+            ));
+        }
+        Ok(())
+    }
+
     /// Keep a style rectangle attached to the original and inherited rows.
     pub fn insert_rows(&mut self, sheet: usize, row: usize, count: usize, format_from: &str) {
         if self.sheet != sheet {
@@ -286,15 +298,7 @@ pub fn prepare_write_range(
         last_row,
         last_column,
     };
-    if state
-        .tables
-        .iter()
-        .any(|table| range.intersects_table_header_or_totals(table))
-    {
-        return Err(DomainError::new(
-            "use ExcelTable.apply_spec to change a Table header or totals row",
-        ));
-    }
+    range.validate_table_write(&state.tables)?;
     if state.merges.iter().any(|merge| {
         merge.sheet == sheet
             && first_row <= merge.last_row
