@@ -63,6 +63,9 @@ pub struct TableSort<'a> {
 impl TableSort<'_> {
     /// Move only the part of each rectangle inside the sorted body.
     pub fn reorder_areas(&self, areas: &mut Vec<BlockBounds>) {
+        if self.rows.is_empty() {
+            return;
+        }
         let body = BlockBounds {
             sheet: self.table.sheet,
             first_row: self.table.first_body_row(),

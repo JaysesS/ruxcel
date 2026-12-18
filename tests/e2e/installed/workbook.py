@@ -9942,6 +9942,71 @@ def test_table_sort_swaps_linked_formula_and_plain_link(insert_header: bool) -> 
     _assert_formula_xml(xml, formula, "40+2", "n", "42")
 
 
+def test_table_sort_keeps_linked_formula_after_reusing_last_row() -> None:
+    # Arrange
+    url = "https://example.com/formula"
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_matrix(
+        "A1048574", [["Rank", "Code"], [2, "plain"], [1, ruxcel.Formula("=40+2", 42)]]
+    )
+    report.write("D1048574", link=url)
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('ref="D1048574" r:id', 'ref="B1048576" r:id')
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
+
+    # Act
+    table = sheet.add_table("A1048574:B1048576", spec)
+    updated = table.spec
+    updated.range = "A1048574:B1048575"
+    updated.sort_by = []
+    table.apply_spec(updated)
+    sheet.range("A1048576:B1048576").clear()
+    workbook.commit()
+    sheet.insert_rows(1048573)
+    before_save = sheet.cell("B1048576").link.url
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert before_save == url
+    assert restored.cell("B1048576").type is ruxcel.CellType.LINK
+    assert restored.cell("B1048576").link.url == url
+    _assert_table_links(saved, {"B1048576": url})
+    xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+    _assert_formula_xml(xml, "B1048576", "40+2", "n", "42")
+
+
+def test_table_sort_without_body_preserves_grouped_link() -> None:
+    # Arrange
+    url = "https://example.com/report"
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_row("A1", [ruxcel.Link(url, "Report"), "Label", "Rank"])
+    report.write("B3", text="below")
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('ref="A1" r:id', 'ref="A1:B3" r:id')
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
+
+    # Act
+    sheet.add_table("B1:C1", spec)
+    saved = workbook.to_bytes()
+
+    # Assert
+    _assert_table_links(saved, {"A1:B3": url})
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.cell("B1").link.display_text == "Label"
+        assert current.cell("A2").link.url == url
+        assert current.cell("B3").link.display_text == "below"
+        assert current.cell("C1").value == "Rank"
+
+
 def test_opened_table_sort_moves_direct_styles_with_formula_and_link() -> None:
     # Arrange
     source = ruxcel.Workbook.new()

@@ -312,24 +312,10 @@ pub fn patch_xlsx(
             } else {
                 HashMap::new()
             };
-            let mut remaining: usize = insertions.clone().map(|(_, _, count)| count).sum();
-            let mut cells_changed = repeated || remaining != 0;
+            let mut cells_changed = repeated;
             for &(_, row, count) in insertions {
-                // Live cells and row attributes already passed bounds checks.
-                // A clear or shortened template can free the last source row.
-                // All remaining inserts precede that discarded row.
-                insert_xml_rows(&mut xml, row, count, |old_row, column| {
-                    if old_row < MAX_ROWS - count {
-                        return false;
-                    }
-                    let Some(column) = column else {
-                        return true;
-                    };
-                    let position = (worksheet, old_row + remaining, column);
-                    state.ooxml.template_clears.contains(&position)
-                        || state.ooxml.clears.contains(&position)
-                })?;
-                remaining -= count;
+                cells_changed = true;
+                insert_xml_rows(&mut xml, row, count)?;
             }
             if state.ooxml.clear_sheets.contains(&worksheet) {
                 cells_changed = true;
@@ -2231,17 +2217,11 @@ fn namespace_attribute(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>) -> Result
     Ok(format!(r#" xmlns="{namespace}""#))
 }
 
-fn insert_xml_rows(
-    xml: &mut String,
-    row: usize,
-    count: usize,
-    discarded: impl Fn(usize, Option<usize>) -> bool,
-) -> Result<(), String> {
+fn insert_xml_rows(xml: &mut String, row: usize, count: usize) -> Result<(), String> {
     let mut replacements = Vec::new();
     let mut reader = NsReader::from_str(xml);
     let namespace = worksheet_namespace(&mut reader, "worksheet")?;
     let mut previous = 0;
-    let shift = |value| if value >= row { value + count } else { value };
     loop {
         let (start, event) = next_worksheet_tag(&mut reader, namespace)?;
         let (tag, empty) = match event {
@@ -2257,7 +2237,9 @@ fn insert_xml_rows(
                 else {
                     continue;
                 };
-                (!discarded(value - 1, None)).then(|| ("r", (value + count).to_string()))
+                // Live cells and row attributes already passed bounds checks.
+                // A clear or shortened template can free the last source row.
+                (value <= MAX_ROWS - count).then(|| (value + count).to_string())
             }
             b"c" => {
                 let Some((value_row, column)) = event_attribute(&tag, b"r")
@@ -2266,26 +2248,13 @@ fn insert_xml_rows(
                 else {
                     continue;
                 };
-                Some(("r", cell_reference(value_row + count, column)))
-            }
-            b"hyperlink" => {
-                let Some((first_row, first_column, last_row, last_column)) =
-                    event_attribute(&tag, b"ref").and_then(|value| cell_range_or_cell(&value).ok())
-                else {
-                    continue;
-                };
-                // Grouped links are rewritten once from their surviving logical rectangles.
-                if (first_row, first_column) != (last_row, last_column) {
-                    continue;
-                }
-                (!discarded(first_row, Some(first_column)))
-                    .then(|| ("ref", cell_reference(shift(first_row), first_column)))
+                Some(cell_reference(value_row + count, column))
             }
             _ => continue,
         };
-        if let Some((key, reference)) = update {
+        if let Some(reference) = update {
             let end = reader.buffer_position() as usize;
-            let updated = tag_with_attributes(&tag, &[(key, &reference)])?;
+            let updated = tag_with_attributes(&tag, &[("r", &reference)])?;
             let close = if empty { "/>" } else { ">" };
             replacements.push((start, end, format!("<{updated}{close}")));
         } else {
@@ -2342,27 +2311,34 @@ fn patch_source_hyperlinks(
         let Some(original) = hyperlink_bounds(tag, sheet) else {
             return Ok(None);
         };
-        let single = original.first_row == original.last_row
-            && original.first_column == original.last_column;
-        let mut anchor = (sheet, original.first_row, original.first_column);
-        if single {
-            // insert_xml_rows shifts single-cell refs. A link over a formula is
-            // still keyed by its original anchor, just like a multi-cell link.
-            for &(index, row, count) in metadata.row_insertions.iter().rev() {
-                if index == sheet && anchor.1 >= row + count {
-                    anchor.1 -= count;
+        // A linked formula can move away from a discarded row. Its surviving
+        // areas already account for both sorting and subsequent insertions.
+        let anchor = (sheet, original.first_row, original.first_column);
+        let mut shifted = original;
+        let areas = if let Some(group) = metadata.grouped_links.get(&anchor) {
+            group.areas.as_slice()
+        } else {
+            if original.first_row != original.last_row
+                || original.first_column != original.last_column
+            {
+                return Ok(None);
+            }
+            for &(index, row, count) in &metadata.row_insertions {
+                if index == sheet && shifted.first_row >= row {
+                    shifted.first_row += count;
                 }
             }
-        }
-        let Some(group) = metadata.grouped_links.get(&anchor) else {
-            let position = (sheet, original.first_row, original.first_column);
-            let replaced = metadata.patches.contains_key(&position)
+            shifted.last_row = shifted.first_row;
+            let position = (sheet, shifted.first_row, shifted.first_column);
+            if metadata.patches.contains_key(&position)
                 || metadata.clears.contains(&position)
-                || metadata.template_clears.contains(&position);
-            return Ok((single && replaced).then(String::new));
+                || metadata.template_clears.contains(&position)
+            {
+                return Ok(Some(String::new()));
+            }
+            std::slice::from_ref(&shifted)
         };
-        let areas = &group.areas;
-        if areas.as_slice() == [original] {
+        if areas == [original] {
             return Ok(None);
         }
         let mut replacement = String::new();
@@ -2465,7 +2441,6 @@ fn edit_hyperlinks(
                 tag
             }
             Event::End(tag) if tag.local_name().as_ref() == b"hyperlinks" => {
-                // A row insertion may already have discarded the last cleared link.
                 if let Some(start) = container.filter(|_| !kept) {
                     xml.replace_range(start..reader.buffer_position() as usize, "");
                     return Ok(());
