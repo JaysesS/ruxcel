@@ -1,7 +1,7 @@
 # 97. Сохранять нетронутые группы Formula над повторяемым блоком
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 32, 56, 88
 
 ## What to build
