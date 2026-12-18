@@ -1,7 +1,7 @@
 # 99. Переносить диапазоны исходного sortState при сдвиге Table
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 47, 91
 
 ## What to build
