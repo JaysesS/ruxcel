@@ -1,7 +1,7 @@
 # 96. Сохранять внутреннюю ссылку без решётки при копировании
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 63, 70
 
 ## What to build
