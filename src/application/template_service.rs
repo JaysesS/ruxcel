@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 
 use ruxcel_domain::formulas::{references_rows, validate_length_at, StoredFormulaLength};
+use ruxcel_domain::operations::Position;
 use ruxcel_domain::template::{
-    find_blocks, repeat_entries, repeat_row_entries, shifted_row, target_rows, TemplateBlock,
+    find_blocks, repeat_entries, repeat_row_entries, repeat_set, shifted_row, target_rows,
+    TemplateBlock,
 };
 use ruxcel_domain::values::{CellValue, FormulaCache};
 use ruxcel_domain::workbook::WorkbookState;
@@ -15,7 +17,12 @@ pub trait TemplateContext {
 
     fn error(&self, message: String) -> Self::Error;
     fn collection(&self, name: &str) -> Result<Vec<Self::Item>, Self::Error>;
-    fn render_text(&self, text: &str, item: Option<&Self::Item>) -> Result<CellValue, Self::Error>;
+    fn render_text(
+        &self,
+        text: &str,
+        item: Option<&Self::Item>,
+        source: (&str, usize, usize),
+    ) -> Result<CellValue, Self::Error>;
     fn formula_cache(&self, text: &str) -> Result<FormulaCache, Self::Error>;
     fn render_formula(&self, expression: &str) -> Result<String, Self::Error>;
 }
@@ -33,13 +40,15 @@ pub trait TemplateMetadata {
 pub struct TemplateService;
 
 impl TemplateService {
+    /// Return only typed replacements that need a format after pending styles are resolved.
     pub fn render<M: TemplateMetadata, C: TemplateContext>(
         workbook: &mut OpenedWorkbook<M>,
         context: &C,
         render_formulas: bool,
         stored_length: Option<StoredFormulaLength>,
         mut repeat_styles: impl FnMut(&TemplateBlock, usize) -> Result<(), String>,
-    ) -> Result<(), C::Error> {
+    ) -> Result<HashSet<Position>, C::Error> {
+        let mut replacements = HashSet::new();
         let mut blocks = find_blocks(&workbook.state).map_err(|error| context.error(error))?;
         let sheets = blocks
             .iter()
@@ -64,7 +73,9 @@ impl TemplateService {
                     }) {
                         continue;
                     }
-                    let rendered = context.render_text(text, None)?;
+                    let (sheet, row, column) = *position;
+                    let source = (workbook.state.worksheets[sheet].as_str(), row, column);
+                    let rendered = context.render_text(text, None, source)?;
                     (rendered, text.contains("{{") || text.contains("}}"))
                 }
                 CellValue::Formula(formula)
@@ -97,10 +108,24 @@ impl TemplateService {
             if workbook.metadata.has_origin() && patch_origin {
                 workbook.metadata.insert_patch(*position, rendered.clone());
             }
+            if workbook
+                .state
+                .defaults
+                .inferred_number_format(&rendered)
+                .is_some()
+            {
+                replacements.insert(*position);
+            }
             *value = rendered;
         }
         for block in &blocks {
-            Self::render_block(workbook, context, block, &mut repeat_styles)?;
+            Self::render_block(
+                workbook,
+                context,
+                block,
+                &mut repeat_styles,
+                &mut replacements,
+            )?;
         }
         // A typed replacement or a formula placeholder can introduce a new reference.
         for block in &blocks {
@@ -109,7 +134,7 @@ impl TemplateService {
         if workbook.metadata.has_origin() {
             workbook.metadata.finish_template(&workbook.state, &sheets);
         }
-        Ok(())
+        Ok(replacements)
     }
 
     fn validate_formulas<M: TemplateMetadata, C: TemplateContext>(
@@ -150,6 +175,7 @@ impl TemplateService {
         context: &C,
         block: &TemplateBlock,
         repeat_styles: impl FnOnce(&TemplateBlock, usize) -> Result<(), String>,
+        replacements: &mut HashSet<Position>,
     ) -> Result<(), C::Error> {
         let state = &workbook.state;
         if state.merges.iter().any(|merge| {
@@ -179,6 +205,8 @@ impl TemplateService {
             );
         }
         repeat_styles(block, items.len()).map_err(|error| context.error(error))?;
+        *replacements = repeat_set(std::mem::take(replacements), block, items.len())
+            .map_err(|error| context.error(error))?;
         let values = std::mem::take(&mut workbook.state.values);
         for ((sheet, row, column), value) in values {
             for (target_row, item) in
@@ -186,7 +214,17 @@ impl TemplateService {
             {
                 let value = match (&value, item) {
                     (CellValue::Text(text), Some(index)) => {
-                        context.render_text(text, Some(&items[index]))?
+                        let source = (workbook.state.worksheets[sheet].as_str(), row, column);
+                        let rendered = context.render_text(text, Some(&items[index]), source)?;
+                        if workbook
+                            .state
+                            .defaults
+                            .inferred_number_format(&rendered)
+                            .is_some()
+                        {
+                            replacements.insert((sheet, target_row, column));
+                        }
+                        rendered
                     }
                     _ => value.clone(),
                 };

@@ -13,7 +13,8 @@ use arrow_cast::cast;
 use arrow_schema::{DataType, TimeUnit};
 use domain::formulas::StoredFormulaLength;
 use domain::operations::{
-    apply_table_column_formats, style_with_number_format, BlockBounds, WriteBlock,
+    apply_inferred_format, apply_table_column_formats, style_with_number_format, BlockBounds,
+    FormatOrigin, WriteBlock,
 };
 use domain::styles::{AlignmentData, BorderData, BorderSideData, FillData, FontData, StyleData};
 use domain::table_sort::{prepare_table_sort, TableSort};
@@ -273,6 +274,7 @@ struct Template {
 
 struct PythonTemplateContext<'py> {
     context: &'py Bound<'py, PyDict>,
+    timezone: &'py str,
 }
 
 impl TemplateContext for PythonTemplateContext<'_> {
@@ -300,11 +302,18 @@ impl TemplateContext for PythonTemplateContext<'_> {
             .collect()
     }
 
-    fn render_text(&self, text: &str, item: Option<&Self::Item>) -> PyResult<CellValue> {
+    fn render_text(
+        &self,
+        text: &str,
+        item: Option<&Self::Item>,
+        source: (&str, usize, usize),
+    ) -> PyResult<CellValue> {
         render_template_text_with_item(
             text,
             self.context,
             item.map(|item| item.bind(self.context.py())),
+            self.timezone,
+            source,
         )
     }
 
@@ -1412,19 +1421,35 @@ impl Template {
             state: self.state.state.clone(),
             metadata: self.state.ooxml.clone(),
         };
-        TemplateService::render(
+        let replacements = TemplateService::render(
             &mut opened,
-            &PythonTemplateContext { context },
+            &PythonTemplateContext {
+                context,
+                timezone: &self.state.defaults.timezone,
+            },
             self.render_formulas,
             self.state.ooxml.stored_formula_length(),
             |block, count| operation_log.repeat_styles(block, count),
         )?;
+        let mut session = WorkbookSession {
+            state: opened.state,
+            ooxml: opened.metadata,
+            operation_log,
+        };
+        for position @ (sheet, row, column) in replacements {
+            materialize_intersecting_style_blocks(&mut session, sheet, row, column, row, column);
+            if let Some(value) = session.values.get(&position).cloned() {
+                apply_inferred_format(
+                    &mut session.state,
+                    position,
+                    &value,
+                    FormatOrigin::Template,
+                    default_style,
+                );
+            }
+        }
         Ok(Workbook {
-            state: Rc::new(RefCell::new(WorkbookSession {
-                state: opened.state,
-                ooxml: opened.metadata,
-                operation_log,
-            })),
+            state: Rc::new(RefCell::new(session)),
         })
     }
 }
@@ -1433,6 +1458,8 @@ fn render_template_text_with_item(
     text: &str,
     context: &Bound<'_, PyDict>,
     item: Option<&Bound<'_, PyAny>>,
+    timezone: &str,
+    source: (&str, usize, usize),
 ) -> PyResult<CellValue> {
     let mut output = String::new();
     let mut remaining = text;
@@ -1466,7 +1493,7 @@ fn render_template_text_with_item(
             return Err(PyValueError::new_err("Template: malformed placeholder"));
         };
         if remaining.len() == text.len() && end + 2 == after.len() {
-            return template_cell_value(&value);
+            return template_cell_value(&value, timezone, Some(source));
         }
         output.push_str(&template_interpolation(&value)?);
         remaining = &after[end + 2..];
@@ -1475,7 +1502,11 @@ fn render_template_text_with_item(
     Ok(CellValue::Text(output))
 }
 
-fn template_cell_value(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
+fn template_cell_value(
+    value: &Bound<'_, PyAny>,
+    timezone: &str,
+    source: Option<(&str, usize, usize)>,
+) -> PyResult<CellValue> {
     if is_missing_scalar(value)? {
         return Ok(CellValue::Blank);
     }
@@ -1484,12 +1515,20 @@ fn template_cell_value(value: &Bound<'_, PyAny>) -> PyResult<CellValue> {
     }
     let datetime = PyModule::import(value.py(), "datetime")?;
     if value.is_instance(&datetime.getattr("datetime")?)? {
-        return Ok(CellValue::DateTime(datetime_from_python(value)?));
+        let context = source.map(|(sheet, row, column)| {
+            format!("Template.render: {sheet}!{}", cell_reference(row, column))
+        });
+        return datetime_from_python_in_timezone(
+            value,
+            timezone,
+            context.as_deref().unwrap_or("Template"),
+        )
+        .map(CellValue::DateTime);
     }
     if value.is_instance(&datetime.getattr("date")?)? {
         return Ok(CellValue::Date(date_from_python(value)?));
     }
-    cell_value_from_python(value, "UTC", "write")
+    cell_value_from_python(value, timezone, "write")
 }
 
 fn template_formula_cache(text: &str, context: &Bound<'_, PyDict>) -> PyResult<FormulaCache> {
@@ -1558,7 +1597,7 @@ fn template_formula_literal(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
         return Ok(value.expression.clone());
     }
-    match template_cell_value(value)? {
+    match template_cell_value(value, "UTC", None)? {
         CellValue::Blank => Ok("\"\"".to_owned()),
         CellValue::Boolean(value) => Ok(if value { "TRUE" } else { "FALSE" }.to_owned()),
         CellValue::Number(value) if value.is_finite() => Ok(value.to_string()),
@@ -3163,7 +3202,7 @@ impl Worksheet {
             .get(&name)
             .cloned()
             .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(name))?;
-        materialize_intersecting_style_blocks(&mut state, self.index, row, column, row, column);
+        materialize_intersecting_write_blocks(&mut state, self.index, row, column, row, column);
         state.styles.insert((self.index, row, column), style);
         Ok(())
     }
@@ -4753,7 +4792,32 @@ fn write_block_bounds(block: &WriteBlock) -> (usize, usize, usize, usize, usize)
 }
 
 fn materialize_write_block(state: &mut WorkbookSession, block: WriteBlock) {
-    for (position, value, cache) in domain::operations::materialize_write_block(block) {
+    let (sheet, first_row, first_column, last_row, last_column) = write_block_bounds(&block);
+    let cells = domain::operations::materialize_write_block(block);
+    // A later style mutation would have materialized the write already. Resolve
+    // earlier styles across the whole block, even when reading just one cell.
+    if !state.operation_log.style_blocks.is_empty()
+        && cells
+            .iter()
+            .any(|(_, value, _)| state.defaults.inferred_number_format(value).is_some())
+    {
+        materialize_intersecting_style_blocks(
+            state,
+            sheet,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+        );
+    }
+    for (position, value, cache) in cells {
+        apply_inferred_format(
+            &mut state.state,
+            position,
+            &value,
+            FormatOrigin::Batch,
+            default_style,
+        );
         write_cell_value(state, position, value);
         if let Some(cache) = cache {
             state.formula_caches.insert(position, cache);
@@ -5309,10 +5373,6 @@ fn link_from_python(value: &Bound<'_, PyAny>) -> PyResult<LinkData> {
         url: value.extract()?,
         display_text: None,
     })
-}
-
-fn datetime_from_python(value: &Bound<'_, PyAny>) -> PyResult<DateTimeValue> {
-    datetime_from_python_in_timezone(value, "UTC", "Template")
 }
 
 fn zone_info<'py>(py: Python<'py>, timezone: &str) -> PyResult<Bound<'py, PyTzInfo>> {

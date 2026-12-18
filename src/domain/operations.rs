@@ -537,6 +537,40 @@ pub fn style_with_number_format(mut style: StyleData, number_format: String) -> 
     style
 }
 
+pub enum FormatOrigin {
+    Batch,
+    Template,
+}
+
+pub fn apply_inferred_format(
+    state: &mut WorkbookState,
+    position: Position,
+    value: &CellValue,
+    origin: FormatOrigin,
+    default_style: fn() -> StyleData,
+) {
+    let Some(code) = state.defaults.inferred_number_format(value) else {
+        return;
+    };
+    let existing = state
+        .styles
+        .get(&position)
+        .or_else(|| state.source_styles.get(&position));
+    if let Some(style) = existing {
+        // A placeholder supplies its own format. Ordinary numbers always keep
+        // an existing style, including a font-only style with General.
+        if matches!(value, CellValue::Number(_))
+            || (matches!(origin, FormatOrigin::Template) && style.number_format != "General")
+        {
+            return;
+        }
+    }
+    let base = existing.cloned().unwrap_or_else(default_style);
+    state
+        .styles
+        .insert(position, style_with_number_format(base, code.to_owned()));
+}
+
 pub fn apply_table_column_formats(
     state: &mut WorkbookState,
     table: &TableData,

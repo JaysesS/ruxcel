@@ -757,6 +757,181 @@ def test_workbook_defaults_format_semantic_values() -> None:
     assert default_worksheet.cell("A1").style.number_format == "$#,##0.00"
 
 
+@pytest.mark.parametrize("mode", ["new", "edit-1900", "edit-1904"])
+def test_batch_dates_use_workbook_formats(mode: str) -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    defaults = ruxcel.WorkbookDefaults(date="dd-mm-yyyy", datetime="dd-mm-yyyy hh:mm:ss")
+    workbook = ruxcel.Workbook.new(defaults=defaults)
+    sheet = workbook.add_worksheet("Report")
+    if mode != "new":
+        source = workbook.to_bytes()
+        if mode == "edit-1904":
+            source = _with_date_1904(source)
+        workbook = ruxcel.Workbook.open_edit_bytes(source)
+        sheet = workbook.worksheet("Report")
+    day = date(1904, 1, 2)
+    midnight = datetime.combine(day, time())
+    frame = pyarrow.table({"day": [day], "when": [midnight]})
+    date_format = "dd-mm-yyyy" if mode == "new" else "yyyy-mm-dd"
+    time_format = f"{date_format} hh:mm:ss"
+    serial = "1" if mode == "edit-1904" else "1463"
+    dates = ("A1", "A2", "A3", "A4", "B4", "C4", "A6", "B6", "A8")
+    datetimes = ("B1", "B2", "B3", "A5", "B5", "C5", "C6", "D6", "B8")
+
+    # Act
+    sheet.write("A1", date=day)
+    sheet.write("B1", datetime=midnight)
+    sheet.write_matrix("A2", [[day, midnight]])
+    sheet.write_row("A3", [day, midnight])
+    sheet.write_column("A4", [day, midnight])
+    sheet.fill_range("B4:C4", day)
+    sheet.fill_range("B5:C5", midnight)
+    sheet.range("A6:B6").fill(day)
+    sheet.range("C6:D6").fill(midnight)
+    sheet.write_dataframe("A7", frame)
+    rendered = ruxcel.Template.compile(workbook).render({})
+    visible = {a: sheet.cell(a).style.number_format for a in reversed(dates + datetimes)}
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert visible == dict.fromkeys(dates, date_format) | dict.fromkeys(datetimes, time_format)
+    for data in saved, rendered.to_bytes():
+        assert_package_relationships(data)
+        xml = _xml_values_formats_and_bold(data)
+        for address, code in visible.items():
+            assert xml[address][:2] == (serial, code)
+        for current in (
+            sheet,
+            rendered.worksheet("Report"),
+            ruxcel.Workbook.open_read_bytes(data).worksheet("Report"),
+            ruxcel.Workbook.open_edit_bytes(data).worksheet("Report"),
+        ):
+            for address in dates:
+                cell = current.cell(address)
+                assert cell.type is ruxcel.CellType.DATE
+                assert cell.date == day
+                assert cell.style.number_format == date_format
+            for address in datetimes:
+                cell = current.cell(address)
+                assert cell.type is ruxcel.CellType.DATETIME
+                assert cell.datetime == midnight
+                assert cell.style.number_format == time_format
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("first", ["A1", "C1", None], ids=["forward", "reverse", "deferred"])
+def test_batch_dates_respect_style_order(opened: bool, first: str | None) -> None:
+    # Arrange
+    named = {"day": ruxcel.Style(number_format="dd/mm/yyyy")}
+    workbook = ruxcel.Workbook.new(named_styles=named)
+    sheet = workbook.add_worksheet("Report")
+    previous = ruxcel.Style(font=ruxcel.Font(bold=True), number_format="0.000")
+    sheet.write("A1", text="old", style=previous)
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes(), named_styles=named)
+        sheet = workbook.worksheet("Report")
+    day = date(2026, 1, 1)
+    moment = datetime.combine(day, time(12))
+    expected = {
+        "A1": ("46023", "yyyy-mm-dd", True),
+        "B1": ("46023.5", "yyyy-mm-dd hh:mm:ss", True),
+        "C1": ("46023", "dd/mm/yyyy", True),
+        "D1": ("46023", "dd/mm/yyyy", False),
+        "E1": ("46023", "0.000", True),
+    }
+
+    # Act
+    sheet.range("B1:C1").set_style(previous)
+    sheet.write_row("A1", [day, moment, day])
+    if first is not None:
+        sheet.cell(first)
+    sheet.range("C1:C1").patch_style(named["day"])
+    sheet.fill_range("D1:D1", day)
+    sheet.set_named_style("D1", "day")
+    sheet.range("E1:E1").fill(day)
+    sheet.range("E1:E1").set_style(previous)
+    snapshot = ruxcel.Template.compile(workbook).render({})
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert _xml_values_formats_and_bold(snapshot.to_bytes()) == expected
+    assert _xml_values_formats_and_bold(saved) == expected
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    for current in sheet, snapshot.worksheet("Report"), reopened:
+        assert current.cell("B1").datetime == moment
+        for address in ("A1", "C1", "D1"):
+            assert current.cell(address).date == day
+    assert reopened.cell("E1").number == 46023
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+def test_batch_dates_keep_explicit_table_formats(opened: bool) -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    day = date(2026, 1, 1)
+    moment = datetime.combine(day, time(12))
+    formats = {"Day": "dd/mm/yyyy", "Serial": "0.000"}
+    spec = ruxcel.TableSpec(name="Dates", header_first_row=True, column_formats=formats)
+    frame = pyarrow.table({"Day": [day], "When": [moment], "Serial": [moment]})
+
+    # Act
+    sheet.write_dataframe("A1", frame, table=spec)
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(data)
+    xml = _xml_values_formats_and_bold(data)
+    assert xml["A2"][:2] == ("46023", "dd/mm/yyyy")
+    assert xml["B2"][:2] == ("46023.5", "yyyy-mm-dd hh:mm:ss")
+    assert xml["C2"][:2] == ("46023.5", "0.000")
+    for current in sheet, restored:
+        assert current.table("Dates").spec.column_formats == formats
+        assert current.cell("A2").date == day
+        assert current.cell("B2").datetime == moment
+    assert restored.cell("C2").number == 46023.5
+
+
+def test_batch_number_default_only_formats_unstyled_numbers() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(number="0.0"))
+    sheet = workbook.add_worksheet("Report")
+    sheet.range("B1:B2").set_style(ruxcel.Style(number_format="0.000"))
+    sheet.range("C1:C2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+
+    # Act
+    sheet.write_row("A1", [1, 2, 3, True, "4", None])
+    sheet.fill_range("A2:C2", 5)
+    sheet.write("A3", number=6)
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        assert _number_and_format(current.cell("A3")) == (6, "0.0")
+        for row in (1, 2):
+            assert current.cell(f"A{row}").style.number_format == "0.0"
+            assert current.cell(f"B{row}").style.number_format == "0.000"
+            assert current.cell(f"C{row}").style.number_format == "General"
+        assert current.cell("D1").boolean is True
+        assert current.cell("E1").type is ruxcel.CellType.TEXT
+        assert current.cell("F1").type is ruxcel.CellType.EMPTY
+        for address in ("D1", "E1", "F1"):
+            assert current.cell(address).style.number_format == "General"
+    xml = _xml_values_formats_and_bold(data)
+    assert xml["A1"] == ("1", "0.0", False)
+    assert xml["B2"] == ("5", "0.000", False)
+    assert xml["C2"] == ("5", None, True)
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 def test_write_uses_semantic_format_only_when_style_format_is_unset(opened: bool) -> None:
     # Arrange
@@ -10735,6 +10910,68 @@ def _report_template(
     return ruxcel.Template.compile(source, render_formulas=render_formulas)
 
 
+@pytest.mark.parametrize("zone", [None, UTC], ids=["naive", "utc"])
+def test_template_datetime_uses_workbook_timezone(zone: timezone | None) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(timezone="Europe/Moscow"))
+    sheet = workbook.add_worksheet("Report")
+    moment = datetime(2026, 1, 1, 22, tzinfo=zone)
+    sheet.write("A1", datetime=moment)
+    sheet.write_row("B1", ["{{ root.when }}", "at {{ root.when }}"])
+    sheet.write("A2", text="{{#items}}")
+    sheet.write("A3", text="{{ item.when }}")
+    sheet.write("A4", text="{{/items}}")
+    template = ruxcel.Template.compile(workbook)
+    expected = datetime.combine(date(2026, 1, 2), time(1))
+
+    # Act
+    rendered = template.render({"when": moment, "items": [{"when": moment}]})
+    saved = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    for current in rendered.worksheet("Report"), restored:
+        for address in ("A1", "B1", "A2"):
+            assert current.cell(address).datetime == expected
+        assert current.cell("C1").type is ruxcel.CellType.TEXT
+        assert current.cell("C1").value == f"at {moment.isoformat()}"
+    xml = _xml_values_formats_and_bold(saved)
+    for address in ("A1", "B1", "A2"):
+        serial = xml[address][0]
+        assert serial is not None and float(serial) == 46024 + 1 / 24
+
+
+@pytest.mark.parametrize("placeholder", ["root", "item"])
+def test_template_datetime_overflow_keeps_source(placeholder: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(timezone="Europe/Moscow"))
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", text="{{ root.when }}")
+    sheet.write("A2", text="{{#items}}")
+    sheet.write("B3", text="{{ item.when }}")
+    sheet.write("A4", text="{{/items}}")
+    template = ruxcel.Template.compile(workbook)
+    moment = datetime(2026, 1, 1, 22, tzinfo=UTC)
+    valid = {"when": moment}
+    invalid = {"when": datetime.combine(date.max, time(22))}
+    root = invalid if placeholder == "root" else valid
+    item = invalid if placeholder == "item" else valid
+    address = "A1" if placeholder == "root" else "B3"
+
+    # Act
+    with pytest.raises(ValueError) as error:
+        template.render({**root, "items": [item]})
+    rendered = template.render({**valid, "items": [valid]}).worksheet("Report")
+
+    # Assert
+    assert str(error.value) == f"Template.render: Report!{address}: datetime is out of range"
+    assert sheet.cell("A1").value == "{{ root.when }}"
+    assert sheet.cell("B3").value == "{{ item.when }}"
+    assert rendered.cell("A1").datetime == rendered.cell("B2").datetime == datetime.combine(
+        date(2026, 1, 2), time(1)
+    )
+
+
 @pytest.fixture(params=[None, "NA", "NaT"])
 def missing_scalar(request: pytest.FixtureRequest) -> Hashable | None:
     if request.param is None:
@@ -10778,6 +11015,64 @@ def _report_round_trip(
     data = rendered.to_bytes()
     restored = snapshot(ruxcel.Workbook.open_read_bytes(data).worksheet("Report"))
     return data, (pending, committed, restored)
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+@pytest.mark.parametrize("bold", [False, True], ids=["plain", "bold"])
+def test_template_dates_keep_formats_in_repeated_rows(opened: bool, bold: bool) -> None:
+    # Arrange
+    defaults = ruxcel.WorkbookDefaults(
+        date="dd-mm-yyyy", datetime="dd-mm-yyyy hh:mm:ss", number="0.0"
+    )
+    source = ruxcel.Workbook.new(defaults=defaults)
+    sheet = source.add_worksheet("Report")
+    sheet.write("A1", text="{{#items}}")
+    sheet.write_row("A2", ["{{ item.day }}", "{{ item.when }}", "{{ item.day }}"])
+    sheet.write("A3", text="{{/items}}")
+    sheet.write_row("A4", ["{{ root.day }}", "{{ root.when }}", "{{ root.n }}"])
+    sheet.write("D4", text="{{ root.when }}", style=ruxcel.Style(number_format="0.000"))
+    if bold:
+        sheet.range("A2:B4").set_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    sheet.range("C2:C2").patch_style(ruxcel.Style(number_format="dd/mm/yyyy"))
+    template = _report_template(source, opened)
+    day = date(2026, 1, 1)
+    midnight = datetime.combine(day, time())
+    items = [{"day": day, "when": midnight}, {"day": date(2026, 1, 2), "when": None}]
+    date_format = "yyyy-mm-dd" if opened else "dd-mm-yyyy"
+    time_format = f"{date_format} hh:mm:ss"
+
+    # Act
+    rendered = template.render({"day": day, "when": midnight, "items": items, "n": 7})
+    data, stages = _report_round_trip(
+        rendered, "A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3", "C3"
+    )
+
+    # Assert
+    for cells in stages:
+        for row in (1, 3):
+            assert cells[f"A{row}"] == _TemplateCell(
+                ruxcel.CellType.DATE, "2026-01-01", date_format, bold
+            )
+            assert cells[f"B{row}"] == _TemplateCell(
+                ruxcel.CellType.DATETIME, "2026-01-01T00:00:00", time_format, bold
+            )
+        assert cells["A2"] == _TemplateCell(ruxcel.CellType.DATE, "2026-01-02", date_format, bold)
+        assert cells["B2"] == _TemplateCell(ruxcel.CellType.EMPTY, "", "General", bold)
+        assert cells["C1"] == _TemplateCell(ruxcel.CellType.DATE, "2026-01-01", "dd/mm/yyyy")
+        assert cells["C2"] == _TemplateCell(ruxcel.CellType.DATE, "2026-01-02", "dd/mm/yyyy")
+        assert cells["C3"] == _TemplateCell(
+            ruxcel.CellType.NUMBER, "7", "General" if opened else "0.0"
+        )
+    assert_package_relationships(data)
+    xml = _xml_values_formats_and_bold(data)
+    assert xml["A1"] == ("46023", date_format, bold)
+    assert xml["B3"] == ("46023", time_format, bold)
+    assert xml["C2"] == ("46024", "dd/mm/yyyy", False)
+    assert xml["D3"] == ("46023", "0.000", False)
+    restored = ruxcel.Workbook.open_edit_bytes(data).worksheet("Report")
+    assert restored.cell("A3").date == day
+    assert restored.cell("B1").datetime == midnight
+    assert restored.cell("D3").number == 46023
 
 
 def _xml_report_text(data: bytes) -> dict[str, str | None]:

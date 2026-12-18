@@ -33,6 +33,17 @@ impl Default for WorkbookDefaults {
     }
 }
 
+impl WorkbookDefaults {
+    pub fn inferred_number_format(&self, value: &CellValue) -> Option<&str> {
+        match value {
+            CellValue::Date(_) => Some(&self.date),
+            CellValue::DateTime(_) => Some(&self.datetime),
+            CellValue::Number(_) if self.number != "General" => Some(&self.number),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct WorkbookState {
     pub worksheets: Vec<String>,
