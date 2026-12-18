@@ -26,6 +26,17 @@ pub type FormulaCacheRows = Vec<Vec<FormulaCache>>;
 pub struct LinkData {
     pub url: String,
     pub display_text: Option<String>,
+    pub internal: bool,
+}
+
+impl LinkData {
+    pub fn from_url(url: String, display_text: Option<String>) -> Self {
+        Self {
+            internal: url.starts_with('#'),
+            url,
+            display_text,
+        }
+    }
 }
 
 #[derive(Clone)]

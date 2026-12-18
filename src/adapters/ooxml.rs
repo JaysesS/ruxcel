@@ -135,7 +135,7 @@ pub(crate) const ROW_ATTRIBUTES: &[&str] = &[
 
 #[derive(Clone)]
 pub struct GroupedLink {
-    url: String,
+    target: LinkData,
     pub areas: Vec<BlockBounds>,
 }
 
@@ -192,7 +192,7 @@ impl OoxmlMetadata {
         // A hyperlink can cover a cell with its own text or formula.
         if !matches!(value, Some(CellValue::Link(_))) {
             if let Some(link) = self.grouped_link_at(position) {
-                return Some(link_cell(link.url.clone(), value));
+                return Some(link_cell(link.target.clone(), value));
             }
         }
         value.cloned()
@@ -1121,7 +1121,10 @@ pub fn read_links(
 ) -> Result<Vec<(BlockBounds, String)>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let parts = RelationshipParts::new(&archive);
-    read_sheet_links(&mut archive, &parts, sheet_part, sheet)
+    Ok(read_sheet_links(&mut archive, &parts, sheet_part, sheet)?
+        .into_iter()
+        .map(|(bounds, link)| (bounds, link.url))
+        .collect())
 }
 
 fn read_sheet_links(
@@ -1129,7 +1132,7 @@ fn read_sheet_links(
     parts: &RelationshipParts,
     sheet_part: &str,
     sheet: usize,
-) -> Result<Vec<(BlockBounds, String)>, String> {
+) -> Result<Vec<(BlockBounds, LinkData)>, String> {
     let xml = zip_text(archive, sheet_part)?;
     let relationships = zip_text(archive, &parts.for_owner(sheet_part)?).unwrap_or_default();
     let mut links = Vec::new();
@@ -1145,34 +1148,50 @@ fn read_sheet_links(
     Ok(links)
 }
 
-fn hyperlink_target(tag: &BytesStart<'_>, id: Option<&str>, relationships: &str) -> Option<String> {
+fn hyperlink_target(
+    tag: &BytesStart<'_>,
+    id: Option<&str>,
+    relationships: &str,
+) -> Option<LinkData> {
     let location = event_attribute(tag, b"location");
-    let Some(mut target) = id.and_then(|id| relationship_target(relationships, id)) else {
-        return location;
+    let Some(url) = id.and_then(|id| relationship_target(relationships, id)) else {
+        // A worksheet location is internal even when it has no leading '#'.
+        return location.map(|url| LinkData {
+            url,
+            display_text: None,
+            internal: true,
+        });
+    };
+    let mut target = LinkData {
+        url,
+        display_text: None,
+        internal: false,
     };
     // External links may store their fragment separately or already in Target.
     if let Some(fragment) = location.filter(|s| !s.is_empty()) {
-        match target.split_once('#') {
+        match target.url.split_once('#') {
             Some((_, "")) => {}
             Some(_) => return Some(target),
-            None => target.push('#'),
+            None => target.url.push('#'),
         }
-        target.push_str(fragment.strip_prefix('#').unwrap_or(&fragment));
+        target
+            .url
+            .push_str(fragment.strip_prefix('#').unwrap_or(&fragment));
     }
     Some(target)
 }
 
-fn worksheet_link(url: String, text: Option<&str>) -> LinkData {
-    let display_text = text.filter(|&text| text != url).map(str::to_owned);
-    LinkData { url, display_text }
+fn worksheet_link(mut target: LinkData, text: Option<&str>) -> LinkData {
+    target.display_text = text.filter(|&text| text != target.url).map(str::to_owned);
+    target
 }
 
-fn link_cell(url: String, value: Option<&CellValue>) -> CellValue {
+fn link_cell(target: LinkData, value: Option<&CellValue>) -> CellValue {
     let text = match value {
         Some(CellValue::Text(text)) => Some(text.as_str()),
         _ => None,
     };
-    CellValue::Link(worksheet_link(url, text))
+    CellValue::Link(worksheet_link(target, text))
 }
 
 fn hyperlink_element(name: &[u8]) -> bool {
@@ -4770,7 +4789,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             }
         }
 
-        for (bounds, url) in read_sheet_links(
+        for (bounds, target) in read_sheet_links(
             &mut archive,
             &relationship_parts,
             &parts[worksheet],
@@ -4787,13 +4806,13 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
                 grouped_links.insert(
                     position,
                     GroupedLink {
-                        url: url.clone(),
+                        target: target.clone(),
                         areas: vec![bounds],
                     },
                 );
             }
             if !formula {
-                values.insert(position, link_cell(url, values.get(&position)));
+                values.insert(position, link_cell(target, values.get(&position)));
             }
         }
         let (columns, rows, panes) =
@@ -5015,12 +5034,8 @@ mod codec_tests {
     }
 }
 
-pub(crate) fn is_internal_link(link: &LinkData) -> bool {
-    link.url.starts_with('#')
-}
-
 pub fn validate_external_link(link: &LinkData) -> Result<(), DomainError> {
-    if !is_internal_link(link) && link.url.contains(invalid_xml_character) {
+    if !link.internal && link.url.contains(invalid_xml_character) {
         return Err(DomainError::new(
             "external link contains an invalid XML character",
         ));
@@ -5047,14 +5062,13 @@ fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), 
                 return Err(error("formula contains an invalid XML character"));
             }
             CellValue::Link(link) => {
-                let internal = is_internal_link(link);
-                if internal && link.url.contains(invalid_xml_character) {
+                if link.internal && link.url.contains(invalid_xml_character) {
                     return Err(error("internal link contains an invalid XML character"));
                 }
-                // Internal locations include '#'. For external URLs the writer counts
+                // New internal locations include '#'. For external URLs the writer counts
                 // the fragment separately and normalizes file paths.
                 if link.url.chars().count() > 2_080
-                    && (internal
+                    && (link.internal
                         || matches!(
                             rust_xlsxwriter::Worksheet::new().write_url(0, 0, link.url.as_str()),
                             Err(XlsxError::MaxUrlLengthExceeded)
@@ -5175,7 +5189,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                         worksheet.write_formula(row, column, writer_formula(value))
                     }
                     CellValue::Link(value) => {
-                        let url = if is_internal_link(value) {
+                        let url = if value.internal {
                             // Reserve the hyperlink without counting "internal:" against
                             // the limit. write_worksheet_metadata sets the real location.
                             Url::new("internal:A1")
@@ -5363,7 +5377,7 @@ fn write_worksheet_metadata(
         && !xml.contains("</f>")
         && !state.values.values().any(|value| {
             inline_cell_text(value).is_some()
-                || matches!(value, CellValue::Link(link) if is_internal_link(link))
+                || matches!(value, CellValue::Link(link) if link.internal)
         })
     {
         return Ok(());
@@ -5441,7 +5455,7 @@ fn write_worksheet_metadata(
                 let Some(CellValue::Link(link)) = state.values.get(&(sheet, row, column)) else {
                     continue;
                 };
-                if is_internal_link(link) {
+                if link.internal {
                     let end = reader.buffer_position() as usize;
                     output.push_str(&xml[copied..end - tag.len() - 3]);
                     output.push_str(&format!(

@@ -315,10 +315,7 @@ mod tests {
             .insert((0, 1, 1), CellValue::Formula("=1".to_owned()));
         state.values.insert(
             (0, 2, 1),
-            CellValue::Link(LinkData {
-                url: "https://example.com".to_owned(),
-                display_text: None,
-            }),
+            CellValue::Link(LinkData::from_url("https://example.com".to_owned(), None)),
         );
         state
             .values

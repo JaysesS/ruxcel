@@ -404,13 +404,13 @@ fn blank_batch_cell() -> BatchCellData {
     }
 }
 
-fn link_batch_cell(link: &str, cell: Option<&BatchCellData>) -> BatchCellData {
+fn link_batch_cell(link: &LinkData, cell: Option<&BatchCellData>) -> BatchCellData {
     let text = cell
         .filter(|cell| cell.kind == "TEXT")
         .map(|cell| cell.value.as_str());
     BatchCellData {
-        value: link.to_owned(),
-        link: Some(worksheet_link(link.to_owned(), text)),
+        value: link.url.clone(),
+        link: Some(worksheet_link(link.clone(), text)),
         kind: "LINK",
         ..blank_batch_cell()
     }
@@ -558,8 +558,8 @@ fn xml_event_attribute(event: &BytesStart<'_>, name: &[u8]) -> Option<String> {
 
 #[derive(Default)]
 struct BatchLinks {
-    cells: HashMap<(usize, usize), String>,
-    ranges: Vec<(BlockBounds, String)>,
+    cells: HashMap<(usize, usize), LinkData>,
+    ranges: Vec<(BlockBounds, LinkData)>,
 }
 
 impl BatchLinks {
@@ -571,17 +571,14 @@ impl BatchLinks {
             .max()
     }
 
-    fn get(&self, row: usize, column: usize) -> Option<&str> {
-        self.cells
-            .get(&(row, column))
-            .map(String::as_str)
-            .or_else(|| {
-                self.ranges
-                    .iter()
-                    .rev()
-                    .find(|(area, _)| area.contains((0, row, column)))
-                    .map(|(_, url)| url.as_str())
-            })
+    fn get(&self, row: usize, column: usize) -> Option<&LinkData> {
+        self.cells.get(&(row, column)).or_else(|| {
+            self.ranges
+                .iter()
+                .rev()
+                .find(|(area, _)| area.contains((0, row, column)))
+                .map(|(_, link)| link)
+        })
     }
 }
 
@@ -688,8 +685,11 @@ mod tests {
 
         assert!(links.cells.is_empty());
         assert_eq!(links.ranges.len(), 1);
-        assert_eq!(links.get(1, 1), Some("Report!A1"));
-        assert_eq!(links.get(3, 3), Some("Report!A1"));
-        assert_eq!(links.get(1, 4), None);
+        for position in [(1, 1), (3, 3)] {
+            let link = links.get(position.0, position.1).unwrap();
+            assert_eq!(link.url, "Report!A1");
+            assert!(link.internal);
+        }
+        assert!(links.get(1, 4).is_none());
     }
 }

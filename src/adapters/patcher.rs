@@ -361,7 +361,7 @@ pub fn patch_xlsx(
                     state.formula_caches.get(&(worksheet, row, column)),
                 )?;
                 if let CellValue::Link(target) = value {
-                    let link = if is_internal_link(target) {
+                    let link = if target.internal {
                         format!("location=\"{}\"", xml_escape_attribute(&target.url))
                     } else {
                         let id = link_ids
@@ -1236,7 +1236,7 @@ fn patch_xlsx_links(
         .patches
         .iter()
         .filter_map(|(position, value)| match value {
-            CellValue::Link(target) if !is_internal_link(target) => Some((*position, target)),
+            CellValue::Link(target) if !target.internal => Some((*position, target)),
             _ => None,
         })
         .collect::<Vec<_>>();

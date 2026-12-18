@@ -5558,10 +5558,7 @@ fn link_from_python(value: &Bound<'_, PyAny>) -> PyResult<LinkData> {
     if let Ok(link) = value.extract::<PyRef<'_, LinkValue>>() {
         return Ok(link.data.clone());
     }
-    Ok(LinkData {
-        url: value.extract()?,
-        display_text: None,
-    })
+    Ok(LinkData::from_url(value.extract()?, None))
 }
 
 fn zone_info<'py>(py: Python<'py>, timezone: &str) -> PyResult<Bound<'py, PyTzInfo>> {
@@ -5768,7 +5765,7 @@ impl LinkValue {
     #[pyo3(signature = (url, display_text=None))]
     fn new(url: String, display_text: Option<String>) -> Self {
         Self {
-            data: LinkData { url, display_text },
+            data: LinkData::from_url(url, display_text),
         }
     }
 

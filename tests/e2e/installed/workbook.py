@@ -14358,7 +14358,8 @@ def _link_xml(data: bytes) -> dict[str, tuple[str | None, str | None]]:
     assert_package_relationships(data)
     with ZipFile(BytesIO(data)) as archive:
         root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-        rels = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+        relationships = ElementTree.fromstring(archive.read(_REPORT_RELS))
+    rels = [item for item in relationships if item.get("Type") != _TABLE_REL_TYPE]
     links = root.findall("{*}hyperlinks/{*}hyperlink")
     key = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
     targets = {item.attrib["Id"]: item.attrib["Target"] for item in rels}
@@ -14553,6 +14554,82 @@ def test_internal_link_round_trip(opened: bool, url: str, label: str | None, enc
             plain = next(batches).rows[0][0]
         assert plain.type is ruxcel.CellType.TEXT
         assert plain.value == (url if label is None else label)
+
+
+def _report_without_location_hash(source: ruxcel.Workbook) -> bytes:
+    return _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('location="#Report!A1"', 'location="Report!A1"')
+    )
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_template_repeats_internal_link_without_hash(opened: bool, count: int) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write_column("A1", ["{{#items}}", "{{item.a}}", "{{/items}}"])
+    sheet.write("B2", link=ruxcel.Link("#Report!A1", "Jump"))
+    external = "https://example.com/doc#section"
+    sheet.write("C2", link=ruxcel.Link(external, "Guide"))
+    data = _report_without_location_hash(source)
+    template = (
+        ruxcel.Workbook.open_template_bytes(data)
+        if opened
+        else ruxcel.Template.compile(ruxcel.Workbook.open_edit_bytes(data))
+    )
+
+    # Act
+    rendered = template.render({"items": [{"a": i} for i in range(count)]})
+    saved = rendered.to_bytes()
+    rendered.commit()
+    committed = rendered.to_bytes()
+
+    # Assert
+    rows = range(1, count + 1)
+    expected: dict[str, tuple[str | None, str | None]] = {}
+    labels = {}
+    for row in rows:
+        expected[f"B{row}"] = (None, "Report!A1")
+        expected[f"C{row}"] = (external, None)
+        labels[f"B{row}"] = "Jump"
+        labels[f"C{row}"] = "Guide"
+    for output in saved, committed:
+        assert _link_xml(output) == expected
+        assert _xml_report_text(output) == labels
+    for book in rendered, ruxcel.Workbook.open_read_bytes(saved):
+        report = book.worksheet("Report")
+        for row in rows:
+            jump = report.cell(f"B{row}").link
+            guide = report.cell(f"C{row}").link
+            assert (jump.url, jump.display_text) == ("Report!A1", "Jump")
+            assert (guide.url, guide.display_text) == (external, "Guide")
+        assert report.cell(f"B{count + 1}").type is ruxcel.CellType.EMPTY
+        assert report.cell(f"C{count + 1}").type is ruxcel.CellType.EMPTY
+
+
+def test_table_sort_distinguishes_internal_and_external_links_with_same_url() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write_matrix(
+        "A1", [["Rank", "Link"], [2, ruxcel.Link("#Report!A1", "Jump")], [1, "other"]]
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(_report_without_location_hash(source))
+    sheet = workbook.worksheet("Report")
+    sheet.write("B3", link=ruxcel.Link("Report!A1", "File"))
+    workbook.commit()
+    spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
+
+    # Act
+    sheet.add_table("A1:B3", spec)
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert _link_xml(saved) == {"B2": ("Report!A1", None), "B3": (None, "Report!A1")}
+    for report in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert report.cell("B2").link.url == report.cell("B3").link.url == "Report!A1"
+        assert report.cell("B2").link.display_text == "File"
+        assert report.cell("B3").link.display_text == "Jump"
 
 
 @pytest.mark.parametrize("reopen", [False, True], ids=["new", "reopened"])
