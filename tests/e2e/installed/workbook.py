@@ -9254,13 +9254,13 @@ def test_table_spec_mapping_rejects_pairs() -> None:
 
     # Act / Assert
     with pytest.raises(TypeError, match="TableSpec.*totals"):
-        ruxcel.TableSpec(totals=totals)
+        ruxcel.TableSpec(totals=totals)  # type: ignore[arg-type]  # list of pairs
     with pytest.raises(TypeError, match="TableSpec.*column_formats"):
-        ruxcel.TableSpec(column_formats=formats)
+        ruxcel.TableSpec(column_formats=formats)  # type: ignore[arg-type]  # list of pairs
     with pytest.raises(TypeError, match="TableSpec.*totals"):
-        spec.totals = totals
+        spec.totals = totals  # type: ignore[assignment]  # list of pairs
     with pytest.raises(TypeError, match="TableSpec.*column_formats"):
-        spec.column_formats = formats
+        spec.column_formats = formats  # type: ignore[assignment]  # list of pairs
     assert spec.totals == {"Amount": "sum"}
     assert spec.column_formats == {"Amount": "0.00"}
 
@@ -9277,11 +9277,13 @@ def test_table_spec_mapping_setters_preserve_snapshot_on_error() -> None:
 
     # Act / Assert
     with pytest.raises(TypeError, match="TableSpec.*totals"):
-        spec.totals = UserDict({"Sum": "max", "Qty": 3})
+        spec.totals = UserDict({"Sum": "max", "Qty": 3})  # type: ignore[dict-item]  # int value
     with pytest.raises(ValueError, match="totals"):
         spec.totals = MappingProxyType({})
     with pytest.raises(TypeError, match="TableSpec.*column_formats"):
-        spec.column_formats = MappingProxyType({"Sum": "0.00", 1: "0%"})
+        spec.column_formats = MappingProxyType(
+            {"Sum": "0.00", 1: "0%"}  # type: ignore[dict-item]  # int key
+        )
     assert spec.totals == {"Sum": "sum"}
     assert spec.column_formats == {"Sum": "0%"}
 
@@ -13969,7 +13971,7 @@ def test_template_mapping_errors_allow_retry() -> None:
 
     # Act / Assert
     with pytest.raises(TypeError, match=r"Template\.render.*context"):
-        template.render([("items", [row])])
+        template.render([("items", [row])])  # type: ignore[arg-type]  # list of pairs
     with pytest.raises(ValueError, match=r"^Template\.render: Report!4:6: missing path"):
         template.render(UserDict())
     with pytest.raises(ValueError, match=r"^Template\.render: Report!4:6: repeating rows"):
@@ -19197,11 +19199,17 @@ def test_named_styles_mapping_snapshot(tmp_path: Path) -> None:
 
     # Act / Assert
     with pytest.raises(TypeError, match=r"Workbook\.new.*named_styles"):
-        ruxcel.Workbook.new(named_styles=[("amount", style)])
+        ruxcel.Workbook.new(named_styles=[("amount", style)])  # type: ignore[arg-type]  # pairs
     with pytest.raises(TypeError, match=r"Workbook\.open_edit_bytes.*named_styles"):
-        ruxcel.Workbook.open_edit_bytes(data, named_styles=UserDict({1: style}))
+        ruxcel.Workbook.open_edit_bytes(
+            data,
+            named_styles=UserDict({1: style}),  # type: ignore[dict-item]  # int key
+        )
     with pytest.raises(TypeError, match=r"Workbook\.open_edit.*named_styles"):
-        ruxcel.Workbook.open_edit(path, named_styles=MappingProxyType({"amount": "0.00"}))
+        ruxcel.Workbook.open_edit(
+            path,
+            named_styles=MappingProxyType({"amount": "0.00"}),  # type: ignore[dict-item]  # text
+        )
 
     # Act
     fresh = ruxcel.Workbook.new(named_styles=styles)

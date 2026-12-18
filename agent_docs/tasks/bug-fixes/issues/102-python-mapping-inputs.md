@@ -50,3 +50,9 @@ target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k '
 Для `ConfigParser` и его `MappingProxyType` путь `root.team.cost` вызывал `AttributeError`, поскольку второй аргумент `ConfigParser.get` задаёт имя опции. Теперь чтение идёт через `mapping[key]`. Отсутствие ключа определяется по `KeyError`. Для словаря и прокси с представлением `dict_keys` наличие ключа проверяется до обращения по индексу, чтобы не вызывать `__missing__` у `defaultdict`.
 
 После пересборки поверх `bbcdf75` та же выборка `-k template` дала `373 passed`. Проверены прямой и обёрнутый `ConfigParser` с повторным открытием и сверкой XML, динамический Mapping и неизменность `defaultdict` при ошибке. Прошли Ruff, `cargo fmt -- --check` и `cargo clippy --locked --offline --lib -- -D warnings`.
+
+### Типизация отрицательных проверок
+
+На `db0ef24` строгий mypy сообщил о десяти намеренно неверных входах в тестах Mapping. Для каждой строки указан только ожидаемый код ошибки и причина. Исполняемый AST файла совпадает с исходным, все отрицательные проверки сохранены.
+
+Команда `target/ruxcel-check/bin/python -m mypy --strict tests/e2e/installed/workbook.py` прошла без ошибок. Прошли Ruff и все 14 проверок по команде `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'table_spec_mapping or template_mapping or named_styles_mapping'`.
