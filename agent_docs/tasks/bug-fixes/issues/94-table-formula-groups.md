@@ -1,7 +1,7 @@
 # 94. Учитывать группы Formula при изменении и удалении Table
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 27, 35, 56, 89
 
 ## What to build
