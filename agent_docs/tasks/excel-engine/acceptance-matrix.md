@@ -1,11 +1,16 @@
 # Автоматическая приёмка Excel Engine
 
-Подготовительная проверка [E50](issues/50-code-acceptance.md) на базе
-`83d3908`, код установленного Ruxcel 0.1.0 из `15f43f1`, CPython 3.14.0.
-Между ревизиями `src/`, `Cargo.toml` и `ruxcel.pyi` не менялись.
+Подготовительная проверка [E50](issues/50-code-acceptance.md) на
+установленном Ruxcel 0.1.0 из `0cd0a32`, CPython 3.14.0.
 [Установленный API](../../../tests/e2e/installed/workbook.py) прошёл
-1 998 проверок без пропусков. **Приёмка открыта.** Отдельные примеры
-ниже воспроизвели B84–B86, в этот результат они не входят.
+2 155 проверок без пропусков. **Приёмка открыта.** Замечания ревью B86
+и вопросы владельцу перечислены ниже.
+
+Для воспроизведения команд этой матрицы и [Answer](issues/50-code-acceptance.md#answer)
+нужна среда `target/ruxcel-check` с установленным пакетом из проверяемой
+ревизии, extras `arrow`, `pandas` и `polars`, а также pytest и NumPy.
+Для статических проверок нужны mypy и pre-commit из
+[dev-зависимостей](../../../pyproject.toml). Сама среда в Git не входит.
 
 Номера строк соответствуют [User Stories](spec.md#user-stories). В колонке
 проверок указаны имена тестов без префикса `test_`. «Пройдено» относится
@@ -29,8 +34,8 @@
 | 5 | `to_bytes()` до и после commit, два сохранения и no-op | `workbook_serializes_to_bytes`, `worksheet_round_trips_empty_text_and_blanks`, `desktop_sales_report` | Пройдено. Совпадают значения и проверенные XML-свойства | E05, B42 |
 | 6 | Текст, числа, bool, ошибки, Link, Formula, семантические значения и стили | `worksheet_round_trips_full_direct_style_and_formula_cache`, `worksheet_writes_links_and_excel_errors`, `worksheet_round_trips_spreadsheet_text` | Пройдено для scalar. Типы и исключения перечислены ниже | E12–20, B41, B55, B63, B70–71 |
 | 7 | Вызовы `write` без alias, с двумя, неизвестным или `blank=False` | `worksheet_writes_text`, `missing_values_require_one_known_alias_or_literal_blank_true` | Пройдено. TypeError, исходные Link и Style сохранены | B62, B69 |
-| 8 | Произвольные defaults, в том числе €0.00, и явный формат | `workbook_defaults_format_semantic_values`, `write_uses_semantic_format_only_when_style_format_is_unset` | Пройдено для scalar. Открыт B86 для batch | E43 |
-| 9 | UTC и Europe/Moscow, перенос через полночь | `worksheet_batch_writes_common_scalar_values` и контроль B84 | Частично. Scalar и matrix совпадают, Arrow сохраняет UTC вместо локального времени | E18, B84 |
+| 8 | Произвольные defaults, в том числе €0.00, и явный формат | `workbook_defaults_format_semantic_values`, `write_uses_semantic_format_only_when_style_format_is_unset`, `batch_dates_use_workbook_formats`, `batch_dates_keep_explicit_table_formats` | Пройдено для scalar и batch. Проверены форматы книги и приоритет явного кода при создании Table. Ограничения Template приведены ниже | E43, B86 |
+| 9 | UTC, Europe/Moscow и America/New_York, перенос через полночь | `dataframe_timestamp_uses_workbook_timezone`, `template_datetime_uses_workbook_timezone` | Пройдено. Scalar, matrix, pandas, Polars и Arrow дают один момент в часовом поясе книги. В Москве 22:00 UTC переходит в 01:00 следующего дня | E18, B84, B86 |
 | 10 | Отсоединённый Style, `apply`, reset, UNSET, named styles | `style_apply_keeps_original_and_uses_recursive_patch_rules`, `range_applies_named_style_and_public_unset_patches`, `worksheet_missing_named_style_preserves_pending_style` | Пройдено. Исходный шрифт цел, reset снимает italic, цвет остаётся, неизвестное имя даёт KeyError | E23–24, B40, B61 |
 | 11 | Font, Fill, Border, Alignment, number format, высота, ширина | `worksheet_round_trips_full_direct_style_and_formula_cache`, `invalid_style_properties_raise_value_error`, `worksheet_normalizes_and_preserves_source_style_colors`, `desktop_sales_report` | Пройдено. Проверены RGB, прямые свойства, ошибки значений и XML размеров | E23, E25, B49 |
 | 12 | Merge и unmerge заполненной области | `worksheet_merges_and_unmerges_cells`, `open_edit_merge_removes_interior_xml_cells` | Пройдено. Сохраняется anchor, прежние значения внутри не восстанавливаются | E26 |
@@ -47,10 +52,10 @@
 
 | № | Сценарий и fixture | Проверка | Результат и граница | Задачи |
 |---|---|---|---|---|
-| 15 | Изменение списка, matrix, pandas, memoryview после вызова, пересечения fill | `worksheet_batch_writes_snapshot_values`, `matrix_and_dataframe_snapshot_before_read_or_commit`, `worksheet_writes_two_dimensional_memoryview`, `overlapping_fills_preserve_last_write_and_style`, `fill_preserves_formula_cache` | Пройдено. Остаются исходные данные, последняя запись и относящийся к ней cache. Форматы дат требуют B86 | E28–30, B28, B75 |
-| 16 | pandas, Polars, Arrow Table и RecordBatch, словарь, Decimal, null, пустые колонки | `worksheet_writes_arrow_pandas_and_polars_dataframes`, `arrow_record_batch_maps_dictionary_decimal_and_missing_values`, `empty_dataframe_writes_only_headers_and_requires_columns`, `worksheet_reports_missing_dataframe_extra` | Частично. Чай, 42.5, False, blank и headers сохранены. Отсутствие pyarrow моделируется. Открыты B84, B86 | E31, B53 |
-| 17 | `TableSpec.sort_by` по имени Amount и индексу 2 | `desktop_sales_report`, `worksheet_sorts_dataframe_table_by_1_based_column_index` | Пройдено. Проверены физический порядок 20, 10 и первая строка Ada, 1 | E31, E47 |
-| 18 | Path и bytes, gaps, ограничение колонок, Link, поздняя ошибка, close | `scan_batches_preserves_gaps_and_link_metadata`, `scan_batches_closed_iterator`, `scan_batches_open_iterator_reports_late_error` | Пройдено для текущего API. Закрытый поток не выдаёт новые строки, прежние доступны. LoadLimits потока отсутствуют | E32, E48–49, B74 |
+| 15 | Изменение списка, matrix, pandas, memoryview после вызова, пересечения fill | `worksheet_batch_writes_snapshot_values`, `matrix_and_dataframe_snapshot_before_read_or_commit`, `worksheet_writes_two_dimensional_memoryview`, `overlapping_fills_preserve_last_write_and_style`, `fill_preserves_formula_cache`, `batch_dates_respect_style_order` | Пройдено. Остаются исходные данные, последняя запись и относящийся к ней cache. Проверен порядок изменения стиля и записи дат | E28–30, B28, B75, B86 |
+| 16 | pandas, Polars, Arrow Table и RecordBatch, словарь, Decimal, null, пустые колонки | `worksheet_writes_arrow_pandas_and_polars_dataframes`, `arrow_record_batch_maps_dictionary_decimal_and_missing_values`, `empty_dataframe_writes_only_headers_and_requires_columns`, `worksheet_reports_missing_dataframe_extra` | Пройдено. Чай, 42.5, False, blank и headers сохранены. Отсутствие pyarrow моделируется. Даты и время см. в строках 8–9 | E31, B53, B84, B86 |
+| 17 | Matrix и DataFrame с парами Ada/2, Lin/1, `sort_by` по имени rank и индексу 2 | `table_sort_key_selects_rank`, `desktop_sales_report` | Пройдено. Во всех четырёх случаях в книге и после открытия получены Lin/1, Ada/2 с заголовками name, rank. В отчёте сортировка Amount по убыванию даёт 20, 10 | E31, E47 |
+| 18 | Path и bytes, пропуски, ограничение колонок, Link, поздняя ошибка, close | `scan_batches_preserves_gaps_and_link_metadata`, `scan_batches_closed_iterator`, `scan_batches_open_iterator_reports_late_error` | Пройдено для текущего API. Ошибка в A2 приходит на второй итерации. Закрытый поток не выдаёт новые строки, прежние доступны. LoadLimits потока отсутствуют | E32, E48–49, B74 |
 
 ## Table, Pivot и sortState
 
@@ -70,26 +75,26 @@
 | № | Сценарий и fixture | Проверка | Результат и граница | Задачи |
 |---|---|---|---|---|
 | 23 | `root.customer.name`, независимые результаты render и snapshot входной книги | `template_renders_scalar_placeholders`, `template_snapshots_batch_writes_and_styles` | Пройдено. Подставлено Ada, исходный шаблон не изменён | E38, B29 |
-| 24 | Одиночный placeholder с числом, датой и временем | `desktop_sales_report`, `template_missing_scalar_preserves_blank_and_formula_style` и контроль B86 | Частично. A2 = 50 типа NUMBER. Открытый шаблон теряет DATE и DATETIME после сохранения | E38, B68, B86 |
+| 24 | Одиночный placeholder с числом, датой и временем в root и item | `desktop_sales_report`, `template_missing_scalar_preserves_blank_and_formula_style`, `template_dates_keep_formats_in_repeated_rows` | Частично. A2 = 50 типа NUMBER. В обоих видах шаблона дата и полночь с форматами книги сохраняют DATE и DATETIME. В B86 остаются явные форматы и диагностика отказа | E38, B68, B86 |
 | 25 | Текст с двумя значениями, дата, bool и None | `template_interpolates_multiple_scalars`, `template_distinguishes_escaped_braces_from_text` | Пройдено. В тексте получены `2024-01-02 and TRUE`, пустая подстановка и буквальные скобки | E38, B68 |
-| 26 | Пропущенный ключ, лишний ключ, явный None, недопустимый блок | `template_renders_scalar_placeholders`, `template_missing_scalar_in_repeating_rows`, `template_repeats_rows` | Пройдено. Отсутствующий путь и пересечение merge отклонены, лишний ключ проигнорирован | E38–39 |
+| 26 | Пропущенный ключ, лишний ключ, явный None, недопустимый блок | `template_renders_scalar_placeholders`, `template_missing_scalar_in_repeating_rows`, `template_repeats_rows`, `template_rejects_bad_markers` | Пройдено. Отсутствующий путь и пересечение merge отклонены, лишний ключ проигнорирован. Непарные, разноимённые, вложенные и пересекающиеся маркеры дают ValueError в обоих видах шаблона | E38–39 |
 | 27 | 0, 1 и 2 элемента, группы строк со стилями и высотой | `template_repeats_rows`, `opened_template_repeats_rows_in_package`, `template_moves_row_heights`, `template_repeats_patched_styles_without_inheriting_markers` | Пройдено. Маркеры исчезают, значения, ссылки и оформление повторяются | E39, B50, B58 |
-| 28 | Formula с cache и Link с подписью | `template_opens_from_bytes_and_renders_formula_placeholders`, `opened_template_repeats_rows_in_package` | Пройдено. Проверены Formula, display text и relationship. Отдельная подстановка Link из context проверена вручную через API | E38–39, B63 |
-| 29 | Formulas по умолчанию и при `render_formulas=True`, литералы и границы блока | `template_renders_only_original_formula_placeholders`, `template_opens_from_bytes_and_renders_formula_placeholders`, `template_checks_references_after_substitution` | Пройдено. Сохранены скобки, подстановка внутри строки Excel и ссылка на блок отклонены | E38–39, B32, B81 |
-| 31 | Chart, drawing и их сочетание, шесть вариантов открытия | `open_unsupported_ooxml_warning` и контроль B85 | Частично. Одно UserWarning с именем операции. Для connections.xml предупреждения нет | E22, B78, B85 |
-| 32 | Те же вложения и `warn_on_unsupported_artifacts=False` | `open_unsupported_ooxml_warning` | Пройдено. Предупреждений нет, ячейка Original прочитана. Сохранение неподдерживаемых объектов не гарантировано | E22, B78 |
+| 28 | Formula с cache и `{{ root.link }}` с подписью из context | `template_opens_from_bytes_and_renders_formula_placeholders`, `template_renders_link_from_context`, `opened_template_repeats_rows_in_package` | Пройдено. В обоих видах шаблона Link сохраняет тип, URL, подпись Example и внешнюю связь после повторного чтения | E38–39, B63 |
+| 29 | Формула `=1+{{ root.amount }}`, amount=7, параметр опущен или `render_formulas=True` | `template_leaves_formula_placeholders_untouched_by_default`, `template_opens_from_bytes_and_renders_formula_placeholders`, `template_checks_references_after_substitution` | Пройдено. По умолчанию выражение не изменилось в compile и open_template_bytes, после открытия и в XML. При явном True получено `=1+7`, подстановка внутри строки Excel и ссылка на блок отклонены | E38–39, B32, B81 |
+| 31 | Маркеры chart, drawing, slicer, ActiveX и связанные с Workbook части connections, шесть вариантов открытия | `open_unsupported_ooxml_warning`, `connections_warning_requires_internal_workbook_relationship`, `edit_preserves_connections` | Пройдено. Одно UserWarning с именем операции, в том числе при сочетании объектов. Для slicer и ActiveX проверены только синтетические пути частей | E22, B78, B85 |
+| 32 | Те же группы вложений и `warn_on_unsupported_artifacts=False` | `open_unsupported_ooxml_warning` | Пройдено. Предупреждений нет, ячейка Original прочитана. Сохранение неподдерживаемых объектов не гарантировано | E22, B78, B85 |
 | Scope | Условное форматирование A2:A3 при no-op, edit и render | `desktop_sales_report`, `shared_formula_reads_only_sheet_data_cells` | Пройдено. Сохранились приоритет, пороги и цвета шкалы, а также формула x14 в отдельном примере. Публичного API правил в v1 нет | E40, E46 |
 
 ## Типы, границы и диагностика
 
 Ожидания заданы [контрактом](spec.md#implementation-decisions) до подготовки
 сравнительных данных. По [Testing Decisions](spec.md#testing-decisions)
-проверяются состояние Python и структура XLSX. Результаты для `15f43f1` следующие.
+проверяются состояние Python и структура XLSX.
 
 | Вход и ожидание | Проверка | Результат |
 |---|---|---|
 | `None`, NA, NaT, `blank=True` → EMPTY со стилем. `""` → TEXT, у обоих raw `""` | `nullable_alias_preserves_style_when_writing_blank`, `worksheet_round_trips_empty_text_and_blanks` | Пройдено для scalar и matrix с None и пустой строкой до commit, после, при повторном сохранении, no-op, чтении и scan. NA и NaT проверены отдельно |
-| `date(1904, 1, 2)` → DATE, полночь того же дня → DATETIME при распознаваемом формате | `midnight_formats_round_trip`, `opened_workbook_preserves_date_1904` | Пройдено для scalar. Serial 1463 и 1 соответственно системам 1900 и 1904. В обеих различие задаёт формат |
+| `date(1904, 1, 2)` → DATE, полночь того же дня → DATETIME при распознаваемом формате | `midnight_formats_round_trip`, `opened_workbook_preserves_date_1904`, `batch_dates_use_workbook_formats` | Пройдено для scalar и batch, включая DataFrame. Serial 1463 и 1 соответственно системам 1900 и 1904. В обеих различие задаёт формат |
 | Serial 60 системы 1900, время без даты, duration, выход за границу даты → NUMBER | `number_formats_keep_raw_serial`, `scan_batches_reads_date_systems`, `out_of_range_date_serial_is_number` | Пройдено. Не создаётся фиктивная дата, исходный формат serial 60 сохранён |
 | Cache Formula отсутствует или содержит пустой текст, число, bool, ExcelError | `write_preserves_formula_cache`, `fill_preserves_formula_cache`, `scan_batches_distinguishes_empty_formula_cache` | Пройдено. Cell возвращает типизированный cache, BatchCell — текст и отдельное наличие. Пересчёт не выполняется |
 | Числа свыше 15 значащих цифр, NaN, infinity, неверные адрес, диапазон и форма matrix | `nonfinite_numbers_or_excess_precision_leave_cells_unchanged`, `worksheet_reports_invalid_coordinates`, `worksheet_reports_non_string_coordinates` | Пройдено. Отказ до частичной записи с операцией и доступными координатами (B59, B69, B76) |
@@ -100,26 +105,42 @@
 
 ### Незакрытые вопросы и воспроизведения
 
-- [E48](issues/48-streaming-load-contract.md) и [E49](issues/49-enforce-streaming-limits.md)
-  ожидают решений о сигнатуре и моменте отказа в `scan_batches`. Поток
-  пока не применяет LoadLimits. Q5 в E49 касается позиционных аргументов
-  LoadLimits, которые runtime принимает, а stub отклоняет.
-- [B53](../bug-fixes/issues/53-table-without-body.md) ожидает решения
+- [E48, Q1–Q2](issues/48-streaming-load-contract.md) ожидает решения
+  о сигнатуре и моменте отказа в `scan_batches`. Поток пока не применяет
+  LoadLimits. В [E49](issues/49-enforce-streaming-limits.md#answer)
+  строка из 32 767 букв `a` в A1 превышает стандартный ratio 100.
+  Workbook отклоняет книгу. По отдельному контролю E49 поток выдаёт A1.
+  [Q5](issues/49-enforce-streaming-limits.md#q5-позиционные-аргументы-loadlimits)
+  касается позиционных аргументов LoadLimits, которые runtime принимает,
+  а stub отклоняет.
+- [B53, Q3](../bug-fixes/issues/53-table-without-body.md) ожидает решения
   для Table без body. Тест пустого DataFrame без Table его не определяет.
-  Границы классического ZIP [B57](../bug-fixes/issues/57-range-style-materialization.md)
-  не проверялись на больших данных.
-- B84. При timezone `Europe/Moscow` значение 2026-01-01 22:00 UTC в scalar
-  и matrix даёт 2026-01-02 01:00, а в Arrow Table остаётся 22:00 того же
-  исходного дня. При UTC пути совпадают.
-- B85. При наличии `xl/connections.xml` с MIME для connections и связью
-  Workbook типа `/connections` все три способа открытия из bytes молчат.
-- B86. После записи date/datetime через batch в открытую книгу и повторного
-  чтения получен NUMBER с General. В новой книге batch пропускает заданные
-  defaults дат. В открытом Template одиночные `{{ root.day }}` и
-  `{{ root.when }}` с датой 2026-01-01 и полуночью дают DATE и DATETIME
-  до сохранения, затем два NUMBER 46023. Контроль `Template.compile`
-  новой книги сохраняет оба типа. В том же примере False, Link с URL
-  `https://example.com` и текст `=1+1` остаются BOOLEAN, LINK, TEXT.
+  Выход за границы классического ZIP остаётся вопросом
+  [B57, Q4](../bug-fixes/issues/57-range-style-materialization.md).
+  На больших данных эта граница не проверялась.
+- [Q6](issues/50-code-acceptance.md#q6-неоднозначные-значения-исходных-ячеек)
+  касается двух форм исходного XML из контрольных наблюдений ниже.
+
+### Повторная проверка B84–B86
+
+На `15f43f1` вне первого прогона из 1 998 тестов обнаружены три
+расхождения. На `0cd0a32` их исходные примеры покрыты автоматическими
+проверками.
+
+- [B84](../bug-fixes/issues/84-dataframe-timestamp-timezone.md).
+  Arrow оставлял 2026-01-01 22:00 UTC при timezone `Europe/Moscow`.
+  Теперь получено 2026-01-02 01:00, как у scalar и matrix.
+- [B85](../bug-fixes/issues/85-external-connections-warning.md).
+  Раньше связь Workbook с `xl/connections.xml` не вызывала предупреждения.
+  Теперь предупреждение есть и для стандартного пути, и для нестандартного
+  внутреннего Target. В проверенном edit сохраняются связи и содержимое.
+- [B86](../bug-fixes/issues/86-batch-date-formats.md). Ранее после batch
+  в открытой книге и подстановки даты и полуночи в открытом Template
+  получался NUMBER с General. Batch в новой книге пропускал defaults дат.
+  Для этих примеров теперь подтверждены DATE, DATETIME и форматы.
+  По замечаниям ревью ещё требуют доработки явный General в
+  `TableSpec.column_formats` при подстановке, сохранение исходных
+  ненулевых `numFmtId` и контекст ошибки числовой подстановки.
 
 ### Контрольные наблюдения
 
@@ -188,7 +209,10 @@ C1:D1, высоту 24 и закрепление первой строки. В �
 проверить источник Sales и шкалу от красного (10) до зелёного (40).
 
 `desktop_insert_rows` сохраняет пары `before-insert-N.xlsx` и
-`after-insert-N.xlsx`. В чистой копии первого файла вставить целую
+`after-insert-N.xlsx`. При сохранении в файл и повторно в bytes тест
+проверяет неизменность значений 10, 20, 30 в столбце B, пустую вставленную
+ячейку, merge, адрес и цель ссылки, `topLeftCell` и диапазон SUM.
+В чистой копии первого файла вставить целую
 строку перед N на листе Sales Data. Сравнить с парным результатом Ruxcel.
 Формула Summary!A1 суммирует указанный абсолютный диапазон на Sales Data,
 ожидается 60. Следующие координаты — наблюдения Ruxcel до сверки с Excel.

@@ -11389,6 +11389,76 @@ def test_template_opens_from_bytes_and_renders_formula_placeholders() -> None:
         ruxcel.Template.compile(unsafe, render_formulas=True).render({"amount": 7})
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+def test_template_leaves_formula_placeholders_untouched_by_default(opened: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    expression = "=1+{{ root.amount }}"
+    source.add_worksheet("Report").write("A1", formula=expression)
+    if opened:
+        template = ruxcel.Workbook.open_template_bytes(source.to_bytes())
+    else:
+        template = ruxcel.Template.compile(source)
+
+    # Act
+    rendered = template.render({"amount": 7})
+    data = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data)
+
+    # Assert
+    assert_package_relationships(data)
+    for book in rendered, restored:
+        assert book.worksheet("Report").cell("A1").formula.expression == expression
+    with ZipFile(BytesIO(data)) as archive:
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert sheet.findtext(".//{*}c[@r='A1']/{*}f") == "1+{{ root.amount }}"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+def test_template_renders_link_from_context(opened: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A1", text="{{ root.link }}")
+    template = _report_template(source, opened)
+    url = "https://example.com"
+
+    # Act
+    rendered = template.render({"link": ruxcel.Link(url, "Example")})
+    data = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data)
+
+    # Assert
+    assert _link_xml(data) == {"A1": (url, None)}
+    for book in rendered, restored:
+        cell = book.worksheet("Report").cell("A1")
+        assert cell.type is ruxcel.CellType.LINK
+        assert cell.value == cell.link.url == url
+        assert cell.link.display_text == "Example"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ["{{#items}}", "Item"],
+        ["Item", "{{/items}}"],
+        ["{{#items}}", "Item", "{{/other}}"],
+        ["{{#items}}", "{{#other}}", "Item", "{{/items}}", "{{/other}}"],
+        ["{{#items}}", "{{#other}}", "Item", "{{/other}}", "{{/items}}"],
+    ],
+    ids=["unclosed", "unopened", "mismatched", "overlapping", "nested"],
+)
+def test_template_rejects_bad_markers(opened: bool, rows: list[str]) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write_column("A1", rows)
+    context = {"items": [{"name": "Ada"}], "other": [{"name": "Lin"}]}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="repeating row"):
+        _report_template(source, opened).render(context)
+
+
 def test_template_repeats_rows() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -13831,6 +13901,9 @@ def _with_connections(data: bytes, target: str, *, part: str | None = None) -> b
         ),
         pytest.param(("chart",), False, id="chart"),
         pytest.param(("drawing",), False, id="drawing"),
+        pytest.param(("slicer",), False, id="slicer"),
+        pytest.param(("activeX",), False, id="activeX"),
+        pytest.param(("slicer", "activeX"), True, id="slicer-and-activeX-disabled"),
         pytest.param(("chart", "drawing"), False, id="both"),
         pytest.param(("chart", "drawing"), True, id="disabled"),
         pytest.param((), False, id="plain"),
@@ -13855,6 +13928,10 @@ def test_open_unsupported_ooxml_warning(
                 archive.writestr("xl/charts/chart1.xml", "<chartSpace/>")
             if "drawing" in parts:
                 archive.writestr("xl/drawings/drawing1.xml", "<wsDr/>")
+            if "slicer" in parts:
+                archive.writestr("xl/slicers/slicer1.xml", "<slicers/>")
+            if "activeX" in parts:
+                archive.writestr("xl/activeX/activeX1.xml", "<control/>")
 
     source: bytes | Path = package.getvalue()
     if as_path:
@@ -14975,11 +15052,23 @@ def _desktop_insertion_source(*, merged: bool) -> bytes:
 
 
 @pytest.mark.parametrize(
-    ("row", "references"),
-    [(1, "$B$4:$B$6"), (4, "$B$3:$B$6"), (7, "$B$3:$B$5")],
+    ("row", "references", "value_rows", "merge", "link", "top_left"),
+    [
+        (1, "$B$4:$B$6", (4, 5, 6), "C4:C6", "D4:D6", "B7"),
+        (4, "$B$3:$B$6", (3, 5, 6), None, "D3:D6", "B7"),
+        (7, "$B$3:$B$5", (3, 4, 5), "C3:C5", "D3:D5", "B6"),
+    ],
     ids=["before", "inside-without-merge", "after"],
 )
-def test_desktop_insert_rows(tmp_path: Path, row: int, references: str) -> None:
+def test_desktop_insert_rows(
+    tmp_path: Path,
+    row: int,
+    references: str,
+    value_rows: tuple[int, int, int],
+    merge: str | None,
+    link: str,
+    top_left: str,
+) -> None:
     # Arrange
     source = _desktop_insertion_source(merged=row != 4)
     path = tmp_path / f"before-insert-{row}.xlsx"
@@ -14995,30 +15084,26 @@ def test_desktop_insert_rows(tmp_path: Path, row: int, references: str) -> None:
     repeated = workbook.to_bytes()
 
     # Assert
-    assert_package_relationships(source)
+    assert _link_xml(source) == {"D3:D5": ("https://example.com", None)}
     with ZipFile(BytesIO(source)) as archive:
         original = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-    assert original.find("{*}hyperlinks/{*}hyperlink[@ref='D3:D5']") is not None
     assert original.find(".//{*}pane[@topLeftCell='B6']") is not None
     assert (original.find("{*}mergeCells/{*}mergeCell[@ref='C3:C5']") is not None) == (row != 4)
     for data in destination.read_bytes(), repeated:
-        assert_package_relationships(data)
+        assert _link_xml(data) == {link: ("https://example.com", None)}
         restored = ruxcel.Workbook.open_read_bytes(data)
-        assert restored.worksheet("Sales Data").cell(f"B{row}").type is ruxcel.CellType.EMPTY
+        sales = restored.worksheet("Sales Data")
+        assert sales.cell(f"B{row}").type is ruxcel.CellType.EMPTY
+        assert [sales.cell(f"B{n}").number for n in value_rows] == [10, 20, 30]
         assert restored.worksheet("Summary").cell("A1").formula.expression == expected
         with ZipFile(BytesIO(data)) as archive:
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
             summary = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
-            rels = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
         assert summary.findtext(".//{*}c[@r='A1']/{*}f") == expected[1:]
-        assert sheet.find(".//{*}pane[@state='frozen']") is not None
-        if row != 4:
-            assert sheet.find("{*}mergeCells/{*}mergeCell") is not None
-        (link,) = sheet.findall("{*}hyperlinks/{*}hyperlink")
-        key = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
-        (target,) = rels.findall(f"{{*}}Relationship[@Id='{link.attrib[key]}']")
-        assert target.get("TargetMode") == "External"
-        assert target.get("Target") == "https://example.com"
+        (pane,) = sheet.findall(".//{*}pane[@state='frozen']")
+        assert pane.get("topLeftCell") == top_left
+        merges = sheet.findall("{*}mergeCells/{*}mergeCell")
+        assert [item.attrib["ref"] for item in merges] == ([merge] if merge else [])
 
 
 def test_workbook_packages_have_consistent_relationships() -> None:
@@ -18357,24 +18442,31 @@ def test_empty_dataframe_writes_only_headers_and_requires_columns() -> None:
     assert not restored.tables()
 
 
-def test_worksheet_sorts_dataframe_table_by_1_based_column_index() -> None:
+@pytest.mark.parametrize("source", ["matrix", "dataframe"])
+@pytest.mark.parametrize("key", ["rank", 2], ids=["name", "1-based-index"])
+def test_table_sort_key_selects_rank(source: str, key: str | int) -> None:
     # Arrange
-    pyarrow = pytest.importorskip("pyarrow")
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
+    table = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey(key)])
+    if source == "dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table({"name": ["Ada", "Lin"], "rank": [2, 1]})
 
     # Act
-    worksheet.write_dataframe(
-        "A1",
-        pyarrow.table({"name": ["Lin", "Ada"], "rank": [2, 1]}),
-        table=ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey(2)]),
-    )
-    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+    if source == "dataframe":
+        worksheet.write_dataframe("A1", frame, table=table)
+    else:
+        worksheet.write_matrix("A1", [["name", "rank"], ["Ada", 2], ["Lin", 1]], table=table)
+    data = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
 
     # Assert
-    assert reopened.cell("A1").value == "name"
-    assert reopened.cell("A2").value == "Ada"
-    assert reopened.cell("B2").number == 1
+    assert_package_relationships(data)
+    for sheet in worksheet, reopened:
+        assert (sheet.cell("A1").value, sheet.cell("B1").value) == ("name", "rank")
+        assert (sheet.cell("A2").value, sheet.cell("B2").number) == ("Lin", 1)
+        assert (sheet.cell("A3").value, sheet.cell("B3").number) == ("Ada", 2)
 
 
 @pytest.mark.parametrize(
