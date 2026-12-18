@@ -113,7 +113,7 @@
 - [76. Указывать операцию и координаты в ошибках адресов и размеров](issues/76-worksheet-address-error-context.md) — resolved. Подтверждена диагностика 12 методов, проверены таблицы и сохранность отложенных значений в обоих режимах (`01a0902`).
 - [77. Запрашивать пересчёт формул после edit и render](issues/77-edited-formula-recalculation.md) — resolved. Проверены запрос пересчёта с сохранением cache и остальных свойств, отсутствие изменений при открытии и сохранении, порядок и пространства имён (`1324a7c`).
 - [78. Предупреждать о неподдерживаемых частях при каждом способе открытия](issues/78-workbook-open-warnings.md) — resolved. Подтверждены отдельные и совместные предупреждения для chart и drawing в шести вариантах открытия и отключение через OpenOptions (`e186620`).
-- [79. Проверять длину выражения Formula до изменения книги](issues/79-formula-length-before-mutation.md) — ready-for-agent.
+- [79. Проверять длину выражения Formula до изменения книги](issues/79-formula-length-before-mutation.md) — resolved. Подтверждена проверка введённой и сохраняемой длины до изменения, включая префиксы функций, сдвиги и итоги Table. Исходные формулы сохраняются (`b9f0a84`).
 - [80. Проверять имена новых таблиц и переименования до изменения Workbook](issues/80-table-name-validation.md) — ready-for-agent.
 - [81. Сохранять завершающую фигурную скобку в выражении Formula](issues/81-formula-trailing-brace.md) — ready-for-agent.
 - [82. Разрешать выходной лист Pivot по фактической связи](issues/82-pivot-output-relationships.md) — ready-for-agent.

@@ -1,7 +1,7 @@
 # 79. Проверять длину выражения Formula до изменения книги
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 30, 47, 75
 
 ## What to build
