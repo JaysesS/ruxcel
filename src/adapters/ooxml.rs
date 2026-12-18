@@ -432,6 +432,35 @@ pub fn part_relationship_part(part: &str) -> Result<String, String> {
     }
 }
 
+// workbook_sheets rejects ZIP names that differ only by ASCII case. Keep
+// the stored spelling for existing relationships and use the standard path
+// when adding the first relationship to a worksheet.
+pub(crate) struct RelationshipParts(HashMap<String, String>);
+
+impl RelationshipParts {
+    pub(crate) fn new<R: Read + std::io::Seek>(archive: &ZipArchive<R>) -> Self {
+        Self(
+            archive
+                .file_names()
+                .filter(|name| {
+                    name.rsplit_once('.')
+                        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("rels"))
+                })
+                .map(|name| (name.to_ascii_lowercase(), name.to_owned()))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn for_owner(&self, owner: &str) -> Result<String, String> {
+        let name = part_relationship_part(owner)?;
+        Ok(self
+            .0
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or(name))
+    }
+}
+
 pub fn cell_reference(row: usize, column: usize) -> String {
     let mut column = column + 1;
     let mut letters = String::new();
@@ -986,24 +1015,18 @@ pub fn read_links(
     sheet: usize,
 ) -> Result<Vec<(BlockBounds, String)>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    let xml = {
-        let mut sheet = archive
-            .by_name(sheet_part)
-            .map_err(|error| error.to_string())?;
-        let mut xml = String::new();
-        sheet
-            .read_to_string(&mut xml)
-            .map_err(|error| error.to_string())?;
-        xml
-    };
-    let relationships = part_relationship_part(sheet_part)
-        .ok()
-        .and_then(|part| archive.by_name(&part).ok())
-        .and_then(|mut file| {
-            let mut xml = String::new();
-            file.read_to_string(&mut xml).ok().map(|_| xml)
-        })
-        .unwrap_or_default();
+    let parts = RelationshipParts::new(&archive);
+    read_sheet_links(&mut archive, &parts, sheet_part, sheet)
+}
+
+fn read_sheet_links(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    parts: &RelationshipParts,
+    sheet_part: &str,
+    sheet: usize,
+) -> Result<Vec<(BlockBounds, String)>, String> {
+    let xml = zip_text(archive, sheet_part)?;
+    let relationships = zip_text(archive, &parts.for_owner(sheet_part)?).unwrap_or_default();
     let mut links = Vec::new();
     let mut reader = NsReader::from_str(&xml);
     while let Some((tag, id)) = next_worksheet_hyperlink(&mut reader)? {
@@ -3122,6 +3145,7 @@ type ParsedTables = (Vec<TableData>, HashMap<(usize, String), TableMetadata>);
 fn read_tables(
     bytes: &[u8],
     sheet_parts: &[String],
+    parts: &RelationshipParts,
     dxf_formats: &[DifferentialFormat],
 ) -> Result<ParsedTables, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
@@ -3130,7 +3154,7 @@ fn read_tables(
     for (sheet, sheet_part) in sheet_parts.iter().enumerate() {
         let worksheet = zip_text(&mut archive, sheet_part)?;
         let relationships =
-            zip_text(&mut archive, &part_relationship_part(sheet_part)?).unwrap_or_default();
+            zip_text(&mut archive, &parts.for_owner(sheet_part)?).unwrap_or_default();
         for id in worksheet_part_ids(&worksheet, b"tableParts", b"tablePart")? {
             let target = relationship_by_id(&relationships, &id)
                 .and_then(|tag| table_relationship_target(&tag))
@@ -3558,10 +3582,11 @@ pub(crate) fn pivot_cache_tags(xml: &str) -> Result<PivotCacheTags<'_>, String> 
 
 fn pivot_relationships(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
+    parts: &RelationshipParts,
     owner: &str,
     kind: &str,
 ) -> Result<Option<BTreeMap<String, String>>, String> {
-    let rels = part_relationship_part(owner)?;
+    let rels = parts.for_owner(owner)?;
     if archive.index_for_name(&rels).is_none() {
         return Ok(None);
     }
@@ -3702,9 +3727,14 @@ pub fn read_pivots(
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let content_types = zip_text(&mut archive, "[Content_Types].xml")?;
     let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
-    let relationships =
-        pivot_relationships(&mut archive, "xl/workbook.xml", "pivotCacheDefinition")?
-            .unwrap_or_default();
+    let parts = RelationshipParts::new(&archive);
+    let relationships = pivot_relationships(
+        &mut archive,
+        &parts,
+        "xl/workbook.xml",
+        "pivotCacheDefinition",
+    )?
+    .unwrap_or_default();
     // A definition has one owner. Multiple tables may use the same cache ID,
     // and different caches may reference the same records part.
     let mut definitions = HashSet::new();
@@ -3742,7 +3772,7 @@ pub fn read_pivots(
         if source_table.is_none() && source_range.is_none() {
             return Err(String::from("invalid Pivot package: worksheet source"));
         }
-        let records = pivot_relationships(&mut archive, &cache_part, "pivotCacheRecords")?
+        let records = pivot_relationships(&mut archive, &parts, &cache_part, "pivotCacheRecords")?
             .unwrap_or_default();
         if tags.records_id.is_some_and(|id| !records.contains_key(&id)) {
             return Err("invalid Pivot package: records relationship".to_owned());
@@ -3767,8 +3797,8 @@ pub fn read_pivots(
     let mut used_caches = HashSet::new();
     for (output_sheet, sheet_part) in sheet_parts.iter().enumerate() {
         let sheet_xml = zip_text(&mut archive, sheet_part)?;
-        let outputs =
-            pivot_relationships(&mut archive, sheet_part, "pivotTable")?.unwrap_or_default();
+        let outputs = pivot_relationships(&mut archive, &parts, sheet_part, "pivotTable")?
+            .unwrap_or_default();
         validate_pivot_declarations(&sheet_xml, &outputs)?;
         for table_part in outputs.into_values() {
             if !definitions.insert(table_part.clone()) {
@@ -3788,7 +3818,7 @@ pub fn read_pivots(
                 .get(&cache_id)
                 .ok_or_else(|| String::from("invalid Pivot package: table cache"))?;
             if let Some(linked) =
-                pivot_relationships(&mut archive, &table_part, "pivotCacheDefinition")?
+                pivot_relationships(&mut archive, &parts, &table_part, "pivotCacheDefinition")?
             {
                 if linked.len() != 1 || linked.values().next() != Some(cache_part) {
                     return Err("invalid Pivot package: table cache relationship".to_owned());
@@ -4488,6 +4518,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     let mut formula_caches = HashMap::new();
     let mut unmapped_cells = HashMap::new();
     let mut grouped_links = HashMap::new();
+    let relationship_parts = RelationshipParts::new(&archive);
     for (worksheet, name) in worksheets.iter().enumerate() {
         // Calamine's range APIs allocate the whole rectangle between occupied cells.
         let has_sheet_data = match workbook.worksheet_cells_reader(name) {
@@ -4540,7 +4571,12 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             }
         }
 
-        for (bounds, url) in read_links(bytes, &parts[worksheet], worksheet)? {
+        for (bounds, url) in read_sheet_links(
+            &mut archive,
+            &relationship_parts,
+            &parts[worksheet],
+            worksheet,
+        )? {
             let position = (worksheet, bounds.first_row, bounds.first_column);
             if bounds.first_row != bounds.last_row || bounds.first_column != bounds.last_column {
                 grouped_links.insert(
@@ -4574,7 +4610,8 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
 
     // Formulas and hyperlinks were resolved after the XML cell scan.
     unmapped_cells.retain(|position, _| !values.contains_key(position));
-    let (tables, table_metadata) = read_tables(bytes, &parts, &source_xfs.dxf_formats)?;
+    let (tables, table_metadata) =
+        read_tables(bytes, &parts, &relationship_parts, &source_xfs.dxf_formats)?;
     let mut pivots = read_pivots(bytes, &worksheets, &parts)?;
     // Match Worksheet.table() while leaving the source XML spelling intact until a rename.
     for source in pivots

@@ -9672,10 +9672,12 @@ def test_pivot_rejects_wrong_override_despite_matching_default() -> None:
         ruxcel.Workbook.open_edit_bytes(package)
 
 
-def test_clear_pivot_preserves_unrelated_relationship() -> None:
+@pytest.mark.parametrize("part", [_PIVOT_RELATIONSHIPS, "xl/worksheets/_RELS/sheet2.xml.ReLs"])
+@pytest.mark.parametrize("kind", ["pivotTable", "table"])
+def test_clear_pivot_preserves_unrelated_relationship(part: str, kind: str) -> None:
     # Arrange
     neighbor = (
-        '<Relationship Id="rOther" Type="urn:vendor/pivotTable" '
+        f'<Relationship Id="rOther" Type="urn:vendor/{kind}" '
         'TargetMode="External" Target="https://example.org/other"/>'
     )
     package = _replace_zip_part(
@@ -9683,6 +9685,7 @@ def test_clear_pivot_preserves_unrelated_relationship() -> None:
         _PIVOT_RELATIONSHIPS,
         lambda xml: xml.replace("</Relationships>", neighbor + "</Relationships>"),
     )
+    package = _rename_zip_part(package, _PIVOT_RELATIONSHIPS, part)
     book = ruxcel.Workbook.open_edit_bytes(package)
 
     # Act
@@ -9692,7 +9695,7 @@ def test_clear_pivot_preserves_unrelated_relationship() -> None:
     # Assert
     assert_package_relationships(saved)
     with ZipFile(BytesIO(saved)) as archive:
-        (remaining,) = ElementTree.fromstring(archive.read(_PIVOT_RELATIONSHIPS))
+        (remaining,) = ElementTree.fromstring(archive.read(part))
         assert remaining.attrib == ElementTree.fromstring(neighbor).attrib
 
 
@@ -10087,16 +10090,184 @@ def test_clear_pivot_keeps_records_until_last_cache(first: str, last: str) -> No
     _assert_pivots_and_table_removed(ruxcel.Workbook.open_edit_bytes(cleared).to_bytes())
 
 
-@pytest.mark.parametrize("declared", [True, False], ids=["declared", "relationship-only"])
-def test_clear_pivot_keeps_shared_cache_until_last_output(declared: bool) -> None:
+def _rename_zip_part(data: bytes, part: str, replacement: str) -> bytes:
+    output = BytesIO()
+    with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as archive:
+        for name in source.namelist():
+            archive.writestr(replacement if name == part else name, source.read(name))
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("part", [_PIVOT_RELATIONSHIPS, _PIVOT_CACHE_LINK, _PIVOT_RECORDS_LINK])
+def test_pivot_rejects_duplicate_relationship_part_names(part: str) -> None:
+    # Arrange
+    package = BytesIO(_sales_pivot_package())
+    with ZipFile(package, "a") as archive:
+        archive.writestr(part.replace(".rels", ".ReLs"), archive.read(part))
+
+    # Act / Assert
+    with pytest.raises(OSError, match="duplicate package part"):
+        ruxcel.Workbook.open_edit_bytes(package.getvalue())
+
+
+_MIXED_PIVOT_RELATIONSHIPS = [
+    "xl/worksheets/_RELS/sheet2.xml.rels",
+    "xl/worksheets/_rels/sheet2.xml.ReLs",
+]
+
+
+@pytest.mark.parametrize("part", _MIXED_PIVOT_RELATIONSHIPS)
+def test_pivot_output_keeps_new_link_in_mixed_case_relationships(part: str) -> None:
+    # Arrange
+    package = _rename_zip_part(_sales_pivot_package(), _PIVOT_RELATIONSHIPS, part)
+    book = ruxcel.Workbook.open_edit_bytes(package)
+    url = "https://example.com/doc"
+    config = ruxcel.BatchConfig(start_column="D", end_column="D", metadata=True)
+
+    # Act
+    book.worksheet("Pivot").write("D1", link=ruxcel.Link(url, "Document"))
+    saved = book.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+    with ruxcel.scan_batches(saved, sheet="Pivot", config=config) as batches:
+        scanned = next(batches).rows[0][0]
+
+    # Assert
+    assert_package_relationships(saved)
+    for cell in (scanned, reopened.worksheet("Pivot").cell("D1")):
+        assert cell.type is ruxcel.CellType.LINK
+        assert cell.link.url == url
+    with ZipFile(BytesIO(saved)) as archive:
+        assert _PIVOT_RELATIONSHIPS not in archive.namelist()
+        assert len(ElementTree.fromstring(archive.read(part))) == 2
+
+
+@pytest.mark.parametrize("part", _MIXED_PIVOT_RELATIONSHIPS)
+@pytest.mark.parametrize("delete", [False, True], ids=["clear-sheet", "delete-table"])
+def test_pivot_output_tracks_new_table_in_mixed_case_relationships(part: str, delete: bool) -> None:
+    # Arrange
+    package = _rename_zip_part(_sales_pivot_package(), _PIVOT_RELATIONSHIPS, part)
+    book = ruxcel.Workbook.open_edit_bytes(package)
+    items = ruxcel.TableSpec(header_first_row=True, name="Items")
+
+    # Act
+    book.worksheet("Pivot").write_matrix("D1", [["Item"], [10]], table=items)
+    saved = book.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+    output = reopened.worksheet("Pivot")
+
+    # Assert
+    assert_package_relationships(saved)
+    assert output.table("Items").name == "Items"
+    with ZipFile(BytesIO(saved)) as archive:
+        assert _PIVOT_RELATIONSHIPS not in archive.namelist()
+        assert len(ElementTree.fromstring(archive.read(part))) == 2
+
+    # Act
+    if delete:
+        output.table("Items").delete()
+    else:
+        output.clear()
+    removed = reopened.to_bytes()
+
+    # Assert
+    assert_package_relationships(removed)
+    with ZipFile(BytesIO(removed)) as archive:
+        assert "xl/tables/table2.xml" not in archive.namelist()
+        assert len(ElementTree.fromstring(archive.read(part))) == (1 if delete else 0)
+    assert not ruxcel.Workbook.open_edit_bytes(removed).worksheet("Pivot").tables()
+
+
+@pytest.mark.parametrize("target", ["../tables/table1.xml", "../tables/table2.xml"])
+def test_clear_pivot_checks_vendor_relationship_to_table(target: str) -> None:
+    # Arrange
+    part = "xl/worksheets/_RELS/sheet2.xml.ReLs"
+    book = ruxcel.Workbook.open_edit_bytes(_sales_pivot_package())
+    items = ruxcel.TableSpec(header_first_row=True, name="Items")
+    book.worksheet("Pivot").write_matrix("D1", [["Item"], [10]], table=items)
+    neighbor = f'<Relationship Id="rOther" Type="urn:vendor/table" Target="{target}"/>'
+    package = _replace_zip_part(
+        _rename_zip_part(book.to_bytes(), _PIVOT_RELATIONSHIPS, part),
+        part,
+        lambda xml: xml.replace("</Relationships>", neighbor + "</Relationships>"),
+    )
+    assert_package_relationships(package)
+    edited = ruxcel.Workbook.open_edit_bytes(package)
+
+    # Act
+    edited.worksheet("Pivot").clear()
+
+    # Assert
+    if target == "../tables/table2.xml":
+        with pytest.raises(OSError, match="deleted Table part"):
+            edited.to_bytes()
+        return
+    saved = edited.to_bytes()
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        (remaining,) = ElementTree.fromstring(archive.read(part))
+        assert remaining.attrib == ElementTree.fromstring(neighbor).attrib
+
+
+@pytest.mark.parametrize("part", [_PIVOT_CACHE_LINK, _PIVOT_RECORDS_LINK])
+@pytest.mark.parametrize(("original", "replacement"), [("_rels/", "_RELS/"), (".rels", ".ReLs")])
+def test_clear_pivot_removes_mixed_case_definition_relationships(
+    part: str, original: str, replacement: str
+) -> None:
+    # Arrange
+    stored = part.replace(original, replacement)
+    package = _rename_zip_part(_sales_pivot_package(), part, stored)
+    book = ruxcel.Workbook.open_edit_bytes(package)
+
+    # Act
+    saved = book.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    _assert_sales_pivot(saved, "Sales")
+    with ZipFile(BytesIO(package)) as before, ZipFile(BytesIO(saved)) as after:
+        assert after.read(stored) == before.read(stored)
+        assert part not in after.namelist()
+
+    # Act
+    reopened.worksheet("Pivot").clear()
+    reopened.worksheet("Report").table("Sales").delete()
+    cleared = reopened.to_bytes()
+
+    # Assert
+    _assert_pivots_and_table_removed(cleared)
+    _assert_pivots_and_table_removed(ruxcel.Workbook.open_edit_bytes(cleared).to_bytes())
+
+
+_OTHER_PIVOT_RELATIONSHIPS = "xl/worksheets/_rels/sheet3.xml.rels"
+
+
+@pytest.mark.parametrize(
+    ("declared", "relationships"),
+    [
+        (True, _OTHER_PIVOT_RELATIONSHIPS),
+        (False, _OTHER_PIVOT_RELATIONSHIPS),
+        (False, "xl/worksheets/_RELS/sheet3.xml.rels"),
+        (False, "xl/worksheets/_rels/sheet3.xml.ReLs"),
+    ],
+    ids=["declared", "relationship-only", "mixed-directory", "mixed-extension"],
+)
+def test_clear_pivot_keeps_shared_cache_until_last_output(
+    declared: bool, relationships: str
+) -> None:
     # Arrange
     package = _shared_sales_pivot_package()
+    if relationships != _OTHER_PIVOT_RELATIONSHIPS:
+        package = _rename_zip_part(package, _OTHER_PIVOT_RELATIONSHIPS, relationships)
     if not declared:
         package = _replace_zip_part(
             package, "xl/worksheets/sheet3.xml", lambda xml: xml.replace(_PIVOT_PARTS, "")
         )
     edited = ruxcel.Workbook.open_edit_bytes(package)
     _rename_table(edited.worksheet("Report").table("Sales"), "Revenue", "Sales2")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="Pivot source or output"):
+        edited.worksheet("Other").insert_rows(2)
 
     # Act
     edited.worksheet("Pivot").clear()
@@ -10110,6 +10281,7 @@ def test_clear_pivot_keeps_shared_cache_until_last_output(declared: bool) -> Non
             assert "xl/pivotTables/pivotTable1.xml" not in after.namelist()
             assert "xl/pivotTables/_rels/pivotTable1.xml.rels" not in after.namelist()
             for part in (
+                relationships,
                 "xl/pivotTables/pivotTable2.xml",
                 "xl/pivotTables/_rels/pivotTable2.xml.rels",
                 "xl/pivotCache/pivotCacheRecords1.xml",
@@ -13816,7 +13988,8 @@ def test_workbook_metadata_depth_limit(
         open_workbook(data, lower)
 
 
-def test_depth_limit_follows_nested_pivot_relationship() -> None:
+@pytest.mark.parametrize("valid_mime", [True, False], ids=["records", "binary"])
+def test_depth_limit_follows_nested_pivot_relationship(valid_mime: bool) -> None:
     # Arrange
     output = BytesIO()
     with ZipFile(BytesIO(_sales_pivot_package())) as source, ZipFile(output, "w") as archive:
@@ -13826,10 +13999,12 @@ def test_depth_limit_follows_nested_pivot_relationship() -> None:
                 name = "xl/pivotCache/_RELS/pivotCacheDefinition1.xml.ReLs"
                 contents = contents.replace(b"pivotCacheRecords1.xml", b"records")
             elif name == "[Content_Types].xml":
-                contents = contents.replace(b"pivotCacheRecords1.xml", b"records").replace(
-                    b"application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml",
-                    b"application/octet-stream",
-                )
+                contents = contents.replace(b"pivotCacheRecords1.xml", b"records")
+                if not valid_mime:
+                    contents = contents.replace(
+                        b"application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml",
+                        b"application/octet-stream",
+                    )
             elif name == "xl/pivotCache/pivotCacheRecords1.xml":
                 name = "xl/pivotCache/records"
                 records = _depth_17_extension().encode()
@@ -13839,15 +14014,20 @@ def test_depth_limit_follows_nested_pivot_relationship() -> None:
     exact = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=17))
     lower = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=16))
 
+    # Act / Assert
+    with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
+        ruxcel.Workbook.open_read_bytes(data, lower)
+
+    if not valid_mime:
+        with pytest.raises(OSError, match="invalid Pivot package: records content type"):
+            ruxcel.Workbook.open_read_bytes(data, exact)
+        return
+
     # Act
     restored = ruxcel.Workbook.open_read_bytes(data, exact)
 
     # Assert
     assert restored.worksheet("Report").cell("A2").number == 1
-
-    # Act / Assert
-    with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
-        ruxcel.Workbook.open_read_bytes(data, lower)
 
 
 def _with_binary_override(part: str, contents: bytes, relationship_type: str | None) -> bytes:

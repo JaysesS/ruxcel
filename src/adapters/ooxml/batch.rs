@@ -586,7 +586,8 @@ fn read_links_part<R: Read + std::io::Seek>(
     first_column: usize,
     last_column: usize,
 ) -> Result<BatchLinks, String> {
-    let relationships = zip_text(archive, &part_relationship_part(sheet_part)?).unwrap_or_default();
+    let part = RelationshipParts::new(archive).for_owner(sheet_part)?;
+    let relationships = zip_text(archive, &part).unwrap_or_default();
     let sheet = archive
         .by_name(sheet_part)
         .map_err(|error| error.to_string())?;

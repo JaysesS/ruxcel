@@ -29,6 +29,7 @@ const EMPTY_RELATIONSHIPS: &str = concat!(
 struct PatchState<'a> {
     workbook: &'a WorkbookState,
     ooxml: &'a OoxmlMetadata,
+    relationships: RelationshipParts,
 }
 
 impl Deref for PatchState<'_> {
@@ -41,10 +42,6 @@ impl Deref for PatchState<'_> {
 
 fn table_key(table: &TableData) -> (usize, String) {
     (table.sheet, table.name.clone())
-}
-
-fn worksheet_relationship_part(sheet_part: &str) -> Result<String, String> {
-    part_relationship_part(sheet_part)
 }
 
 fn zip_text<R: Read + std::io::Seek>(
@@ -71,9 +68,11 @@ pub fn patch_xlsx(
     workbook: &WorkbookState,
     metadata: &OoxmlMetadata,
 ) -> Result<Vec<u8>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let state = PatchState {
         workbook,
         ooxml: metadata,
+        relationships: RelationshipParts::new(&archive),
     };
     fn set_or_insert_cell_style(
         xml: &mut String,
@@ -99,7 +98,6 @@ pub fn patch_xlsx(
         Ok(())
     }
 
-    let mut archive = ZipArchive::new(Cursor::new(origin)).map_err(|error| error.to_string())?;
     let origin_names = (0..archive.len())
         .map(|index| {
             archive
@@ -130,12 +128,8 @@ pub fn patch_xlsx(
     let relationship_indexes = sheet_parts
         .iter()
         .enumerate()
-        .map(|(index, part)| {
-            worksheet_relationship_part(part)
-                .map(|relationship| (relationship, index))
-                .map_err(|error| error.to_string())
-        })
-        .collect::<Result<HashMap<_, _>, _>>()?;
+        .map(|(index, part)| Ok((state.relationships.for_owner(part)?, index)))
+        .collect::<Result<HashMap<_, _>, String>>()?;
     let source_style_count = metadata.source_xfs.records.len();
     let mut source_style_ids = metadata.source_style_ids.clone();
     source_style_ids.retain(|_, id| *id < source_style_count);
@@ -157,7 +151,7 @@ pub fn patch_xlsx(
     let mut cleared_pivot_cache_parts = HashSet::new();
     let mut deleted_pivot_parts = HashSet::new();
     for pivot in cleared_pivots(origin, &state, &metadata.source_sheet_parts)? {
-        deleted_pivot_parts.insert(part_relationship_part(&pivot.table_part)?);
+        deleted_pivot_parts.insert(state.relationships.for_owner(&pivot.table_part)?);
         deleted_pivot_parts.insert(pivot.table_part);
         if metadata
             .pivots
@@ -166,7 +160,7 @@ pub fn patch_xlsx(
         {
             continue;
         }
-        deleted_pivot_parts.insert(part_relationship_part(&pivot.cache_part)?);
+        deleted_pivot_parts.insert(state.relationships.for_owner(&pivot.cache_part)?);
         deleted_pivot_parts.insert(pivot.cache_part.clone());
         deleted_pivot_parts.extend(pivot.cache_records.into_iter().filter(|records| {
             !metadata
@@ -540,19 +534,24 @@ pub fn patch_xlsx(
             let xml = TableXml::parse(&xml)?.patch(&xml, table, dxfs.columns(table))?;
             contents = xml.into_bytes();
         }
-        // Check the surviving links after removing the Pivot's own relationships.
+        // Check surviving links after removing the Pivot and Table relationships.
         // A vendor relationship may still need a part scheduled for deletion.
-        if !deleted_pivot_parts.is_empty()
+        if !deleted_parts.is_empty()
             && name
                 .rsplit_once('.')
                 .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("rels"))
         {
             check_relationship_targets(&name, &contents, |part| {
-                if deleted_pivot_parts
+                if let Some(path) = deleted_parts
                     .iter()
-                    .any(|path| path.eq_ignore_ascii_case(part))
+                    .find(|path| path.eq_ignore_ascii_case(part))
                 {
-                    return Err(format!("{name} references deleted Pivot part {part}"));
+                    let kind = if deleted_pivot_parts.contains(path) {
+                        "Pivot"
+                    } else {
+                        "Table"
+                    };
+                    return Err(format!("{name} references deleted {kind} part {part}"));
                 }
                 Ok(())
             })?;
@@ -804,11 +803,8 @@ fn cleared_table_parts(
             continue;
         };
         let worksheet = zip_text(&mut archive, sheet_part).map_err(|error| error.to_string())?;
-        let relationships = zip_text(
-            &mut archive,
-            &worksheet_relationship_part(sheet_part).map_err(|error| error.to_string())?,
-        )
-        .unwrap_or_default();
+        let relationships =
+            zip_text(&mut archive, &state.relationships.for_owner(sheet_part)?).unwrap_or_default();
         for id in worksheet_part_ids(&worksheet, b"tableParts", b"tablePart")? {
             let Some(target) = relationship_target(&relationships, &id) else {
                 continue;
@@ -829,7 +825,7 @@ fn deleted_table_relationships(
     let mut deleted = HashMap::<usize, HashSet<String>>::new();
     for table in &state.ooxml.deleted_tables {
         let sheet_part = &sheet_parts[table.sheet];
-        let relationships = zip_text(&mut archive, &worksheet_relationship_part(sheet_part)?)?;
+        let relationships = zip_text(&mut archive, &state.relationships.for_owner(sheet_part)?)?;
         let directory = part_directory(sheet_part);
         let mut reader = NsReader::from_str(&relationships);
         while let Some(tag) = next_internal_relationship(&mut reader)? {
@@ -940,11 +936,8 @@ fn new_table_parts(
     for (sheet, sheet_part) in sheet_parts.iter().enumerate() {
         let relationships = match link_relationships.get(&sheet) {
             Some(relationships) => relationships.clone(),
-            None => zip_text(
-                &mut archive,
-                &worksheet_relationship_part(sheet_part).map_err(|error| error.to_string())?,
-            )
-            .unwrap_or_default(),
+            None => zip_text(&mut archive, &state.relationships.for_owner(sheet_part)?)
+                .unwrap_or_default(),
         };
         relationship_ids.insert(sheet, available_relationship_ids(&relationships)?);
         let mut reader = NsReader::from_str(&relationships);
@@ -1176,9 +1169,11 @@ fn remove_relationships(
             _ => continue,
         };
         let clear_part = clear_worksheet
-            && event_attribute(tag, b"Type").is_some_and(|kind| {
-                kind.ends_with("/table") || office_relationship_name(&kind) == Some("pivotTable")
-            });
+            && (table_relationship_target(tag).is_some()
+                || event_attribute(tag, b"Type")
+                    .as_deref()
+                    .and_then(office_relationship_name)
+                    == Some("pivotTable"));
         if matches!(event, Event::Start(_)) {
             reader
                 .read_to_end(tag.name())
@@ -1254,8 +1249,7 @@ fn patch_xlsx_links(
             groups
         },
     ) {
-        let path =
-            worksheet_relationship_part(&sheet_parts[*sheet]).map_err(|error| error.to_string())?;
+        let path = state.relationships.for_owner(&sheet_parts[*sheet])?;
         let mut relationships = if let Ok(mut part) = archive.by_name(&path) {
             let mut bytes = Vec::new();
             part.read_to_end(&mut bytes)
