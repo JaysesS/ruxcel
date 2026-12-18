@@ -17891,16 +17891,20 @@ def test_unrepresentable_pandas_timestamp_is_rejected(zone: str, seconds: int) -
 
 @pytest.mark.parametrize("seconds", [-62_135_596_801, 253_402_300_800, 2**63 - 1])
 @pytest.mark.parametrize("duplicate", [False, True])
+@pytest.mark.parametrize("categorical", [False, True], ids=["object", "categorical"])
 def test_pandas_object_timestamp_rejected_before_arrow_conversion(
-    seconds: int, duplicate: bool
+    seconds: int, duplicate: bool, categorical: bool
 ) -> None:
     # Arrange
     pandas = pytest.importorskip("pandas")
     pytest.importorskip("pyarrow")
     moment = pandas.Timestamp(numpy.datetime64(seconds, "s"))
-    frame = pandas.DataFrame(
-        {"name": ["Ada", "Lin"], "ts": pandas.Series([pandas.NaT, moment], dtype=object)}
-    )
+    if categorical:
+        categories = pandas.Index([moment], dtype=object)
+        times = pandas.Categorical.from_codes([-1, 0], categories=categories)
+    else:
+        times = pandas.Series([pandas.NaT, moment], dtype=object)
+    frame = pandas.DataFrame({"name": ["Ada", "Lin"], "ts": times})
     if duplicate:
         frame.columns = ["ts", "ts"]
     workbook = ruxcel.Workbook.new()
@@ -17913,6 +17917,29 @@ def test_pandas_object_timestamp_rejected_before_arrow_conversion(
         sheet.write_dataframe("A1", frame)
     for current in sheet, ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report"):
         assert [[current.cell(f"{c}{r}").value for c in "AB"] for r in (1, 2, 3)] == original
+
+
+def test_pandas_categorical_ignores_unused_out_of_range_timestamp() -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    invalid = pandas.Timestamp(253_402_300_800, unit="s")
+    categories = pandas.Index([invalid, pandas.Timestamp("2026-01-01 22:00:00")], dtype=object)
+    times = pandas.Categorical.from_codes([-1, 1], categories=categories)
+    frame = pandas.DataFrame({"Time": times})
+    workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(timezone="Europe/Moscow"))
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A2", text="Old")
+
+    # Act
+    sheet.write_dataframe("A1", frame)
+    reopened = ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report")
+
+    # Assert
+    for current in sheet, reopened:
+        assert current.cell("A1").value == "Time"
+        assert current.cell("A2").type is ruxcel.CellType.EMPTY
+        assert current.cell("A3").datetime == datetime.combine(date(2026, 1, 2), time(1))
 
 
 def test_pandas_object_timestamp_with_duplicate_labels_and_missing_values() -> None:

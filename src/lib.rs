@@ -3997,9 +3997,16 @@ fn validate_pandas_object_timestamps(
     // Python datetime's range when converting object columns.
     for item in frame.call_method0("items")?.try_iter()? {
         let series = item?.get_item(1)?;
-        if !series.getattr("dtype")?.eq("object")? {
+        let dtype = series.getattr("dtype")?;
+        let value_dtype = if dtype.eq("category")? {
+            dtype.getattr("categories")?.getattr("dtype")?
+        } else {
+            dtype
+        };
+        if !value_dtype.eq("object")? {
             continue;
         }
+        // Check the actual rows, not unused entries in the category dictionary.
         for value in series.try_iter()? {
             let value = value?;
             if value.is_instance_of::<PyDateTime>() && !value.is(nat) {
