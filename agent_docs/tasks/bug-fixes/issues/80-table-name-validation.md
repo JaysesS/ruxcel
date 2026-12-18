@@ -1,7 +1,7 @@
 # 80. Проверять имена новых таблиц и переименования до изменения Workbook
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 27, 30, 35
 
 ## What to build
@@ -14,11 +14,36 @@ Blocked by: 27, 30, 35
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить обе стороны границ, смешанный регистр, коллизию с именем на другом листе, автоматический выбор имени в занятой последовательности, `A1048577` вне границ. Сохранить разбор существующих `RC`, `R2C`, `R2C1` в [B30](30-insert-row-reference-tokens.md). Если какой-то вариант меняет согласованный контракт, зафиксировать неоднозначность и не менять такой вариант без решения.
-- [ ] Проверить создание через матрицу, DataFrame, `add_table` и `apply_spec` в новой и открытой книге. При отказе сохранить значения, таблицы и ссылки на них. Проверить XML, повторное открытие, диагностический контекст и документацию.
+- [x] Проверить обе стороны границ, смешанный регистр, коллизию с именем на другом листе, автоматический выбор имени в занятой последовательности, `A1048577` вне границ. Сохранить разбор существующих `RC`, `R2C`, `R2C1` в [B30](30-insert-row-reference-tokens.md). Если какой-то вариант меняет согласованный контракт, зафиксировать неоднозначность и не менять такой вариант без решения.
+- [x] Проверить создание через матрицу, DataFrame, `add_table` и `apply_spec` в новой и открытой книге. При отказе сохранить значения, таблицы и ссылки на них. Проверить XML, повторное открытие, диагностический контекст и документацию.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+На установленной сборке `172e6a5` воспроизведены пропуск адресов A1 и
+отсутствие листа и диапазона в ошибке `apply_spec` при дубликате. В отдельных
+циклах TDD воспроизведены приём 256 символов и коллизия после удаления Table1.
+
+Вместо двух проверок в bindings создание и переименование вызывают
+`TableData::prepare_name` до изменения книги. Сохранилась грамматика ASCII,
+поэтому 255 символов соответствуют 255 байтам. Для проверки A1 имя приводится
+к верхнему регистру и передаётся в `cell_position`. Так `aB001` и `xFd1048576`
+отклоняются, а `A0`, `A1048577`, `xFe1`, `RC`, `R2C` и `R2C1` допустимы.
+Неизменённое исходное имя при правке стиля сохраняется. Для автоимени выбран
+прежний начальный номер `tables.len() + 1` с поиском первого свободного номера
+вверх без учёта регистра по всей книге. Номер для свободного диапазона после
+удаления Table1 при занятой Table2 теперь равен 3.
+
+В новой и открытой книге проверены четыре операции, диагностика, сохранение
+значений, ссылок на объекты и структурированных ссылок в Formula при отказе,
+повторное открытие и ZIP/XML. Описание `TableSpec` совпадает в runtime и stub.
+
+- После `bash target/ruxcel-rebuild.sh` на CPython 3.14
+  `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'table_name or insert_rows_shifts_only_a1_references or table_creation_reports_operation or insert_rows_preserves_whole_table_reference_outside_a1_grid or excel_table_delete_preserves_neighbor or pivot_rename or renamed_pivot_source or apply_spec or add_table_requires_commit'` — 223 passed.
+- `cargo test --locked --offline --manifest-path src/domain/Cargo.toml limits::tests` — 2 passed.
+- Для корня и domain прошли `cargo fmt -- --check` и `cargo clippy --locked --offline --all-targets -- -D warnings`. Прошли Ruff для тестов и stub, `mypy scripts/*.py` и `scripts/check_api_docstrings.py`.

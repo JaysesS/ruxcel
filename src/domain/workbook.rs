@@ -4,6 +4,7 @@ use std::sync::Arc;
 use unicase::UniCase;
 
 use super::error::DomainError;
+use super::limits::cell_position;
 use super::styles::StyleData;
 use super::values::{CachedValue, CellValue};
 
@@ -129,6 +130,38 @@ impl TableData {
             && self.last_column == previous.last_column
             && self.headers.get(offset) == previous.headers.get(offset)
             && previous.total_at(self.last_row, column) == Some(function)
+    }
+
+    pub fn prepare_name(&mut self, tables: &[TableData]) -> Result<(), DomainError> {
+        let taken = |name: &str| {
+            tables
+                .iter()
+                .any(|table| table.id != self.id && table.name.eq_ignore_ascii_case(name))
+        };
+        if self.name.is_empty() {
+            let mut number = tables.len() + 1;
+            loop {
+                let name = format!("Table{number}");
+                if !taken(&name) {
+                    self.name = name;
+                    return Ok(());
+                }
+                number += 1;
+            }
+        }
+
+        let name = &self.name;
+        if name.len() > 255
+            || name.starts_with(|c: char| c.is_ascii_digit())
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            || cell_position(&name.to_ascii_uppercase()).is_ok()
+            || taken(name)
+        {
+            return Err(DomainError::new("invalid or duplicate table name"));
+        }
+        Ok(())
     }
 
     pub fn validate_headers(&self) -> Result<(), DomainError> {

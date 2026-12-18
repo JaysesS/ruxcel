@@ -6055,6 +6055,179 @@ def test_table_creation_reports_operation(
     assert _table_parts(saved) == before
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(
+    ("operation", "address"),
+    [
+        ("write_matrix", "A1"),
+        ("write_dataframe", "A1"),
+        ("add_table", "A1:A2"),
+        ("ExcelTable.apply_spec", "D1:D2"),
+    ],
+)
+@pytest.mark.parametrize(
+    "name", ["A1", "xFd1048576", "aB001", "oRdErS", pytest.param("Name" * 64, id="256-chars")]
+)
+def test_invalid_table_name_preserves_workbook(
+    opened: bool, operation: str, address: str, name: str
+) -> None:
+    # Arrange
+    workbook = _table_workbook(opened=False)
+    workbook.add_worksheet("Other").write_matrix(
+        "A1", [[99]], table=ruxcel.TableSpec(headers=["Value"], name="Orders")
+    )
+    workbook.worksheet("Report").write_matrix("A1", [["Item"], [11]])
+    formula = "=COUNTA(Stock[Item])+SUM(Orders[Value])"
+    workbook.worksheet("Report").write("B1", formula=formula)
+    workbook.commit()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    sheet = workbook.worksheet("Report")
+    stock = sheet.table("Stock")
+    orders = workbook.worksheet("Other").table("Orders")
+    before = _table_parts(workbook.to_bytes())
+    spec = ruxcel.TableSpec(headers=["Qty"], name=name)
+    if operation == "write_dataframe":
+        frame = pytest.importorskip("pyarrow").table({"Qty": [22]})
+
+    # Act
+    with pytest.raises(ValueError) as error:
+        if operation == "write_matrix":
+            sheet.write_matrix(address, [[22]], table=spec)
+        elif operation == "write_dataframe":
+            sheet.write_dataframe(address, frame, table=spec)
+        elif operation == "add_table":
+            sheet.add_table(address, spec)
+        else:
+            stock.apply_spec(spec)
+
+    # Assert
+    assert str(error.value) == f"{operation}: Report!{address}: invalid or duplicate table name"
+    assert (stock.name, stock.top_left.value) == ("Stock", "Item")
+    assert (orders.name, orders.top_left.value) == ("Orders", "Value")
+    assert sheet.cell("A2").number == 11
+    assert sheet.cell("B1").formula.expression == formula
+    assert [table.name for table in sheet.tables()] == ["Stock"]
+
+    workbook.commit()
+    saved = workbook.to_bytes()
+    assert _table_parts(saved) == before
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert [table.name for table in restored.tables()] == ["Stock"]
+    assert restored.cell("A1").value == "Item"
+    assert restored.cell("A2").number == 11
+    assert restored.cell("B1").formula.expression == formula
+    assert restored.cell("D2").value == "Books"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(
+    ("created", "renamed"),
+    [
+        pytest.param("T" * 255, "xFe1", id="max-name-next-column"),
+        pytest.param("A1048577", "R" * 255, id="next-row-max-name"),
+        pytest.param("A0", "sToCk", id="row-zero-case-only-rename"),
+    ],
+)
+def test_table_name_boundaries(opened: bool, created: str, renamed: str) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    stock = sheet.table("Stock")
+    spec = stock.spec
+    spec.name = renamed
+
+    # Act
+    table = sheet.write_matrix("A1", [[11]], table=ruxcel.TableSpec(headers=["Qty"], name=created))
+    stock.apply_spec(spec)
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert (table.name, stock.name) == (created, renamed)
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.table(created).top_left.value == "Qty"
+    assert restored.table(renamed).top_left.value == "Item"
+    tables = [
+        ElementTree.fromstring(xml)
+        for path, xml in _table_parts(saved).items()
+        if path.startswith("xl/tables/")
+    ]
+    assert {t.get("ref"): (t.get("name"), t.get("displayName")) for t in tables} == {
+        "A1:A2": (created, created),
+        "D1:D2": (renamed, renamed),
+    }
+
+
+@pytest.mark.parametrize("name", ["A1", pytest.param("Name" * 64, id="256-chars")])
+def test_apply_spec_preserves_existing_table_name(name: str) -> None:
+    # Arrange
+    part = "xl/tables/table1.xml"
+    source = _table_workbook(opened=False).to_bytes()
+    legacy = _replace_zip_part(source, part, lambda xml: xml.replace("Stock", name))
+    workbook = ruxcel.Workbook.open_edit_bytes(legacy)
+    table = workbook.worksheet("Report").table(name)
+    spec = table.spec
+    spec.style = "TableStyleMedium4"
+
+    # Act
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert table.name == name
+    definition = ElementTree.fromstring(_table_parts(saved)[part])
+    assert definition.attrib["name"] == definition.attrib["displayName"] == name
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert restored.table(name).spec.style == "TableStyleMedium4"
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(
+    ("reserved", "expected"), [((), "Table3"), (("tABle4", "Table5"), "Table6")]
+)
+def test_auto_table_name_skips_taken_names_after_delete(
+    opened: bool, reserved: tuple[str, ...], expected: str
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    spec = ruxcel.TableSpec(headers=["Value"])
+    sheet.write_matrix("A1", [[10]], table=spec)
+    sheet.write_matrix("C1", [[20]], table=spec)
+    other = workbook.add_worksheet("Other")
+    for index, name in enumerate(reserved):
+        other.write_matrix(
+            f"A{1 + 2 * index}", [[42]], table=ruxcel.TableSpec(headers=["Qty"], name=name)
+        )
+    workbook.commit()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+    second = sheet.table("Table2")
+    sheet.table("Table1").delete()
+
+    # Act
+    added = sheet.write_matrix("E1", [[30]], table=spec)
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert (second.name, added.name) == ("Table2", expected)
+    restored = ruxcel.Workbook.open_read_bytes(saved)
+    report = restored.worksheet("Report")
+    assert report.table("Table2").spec.range == "C1:C2"
+    assert report.table(expected).spec.range == "E1:E2"
+    assert report.cell("C2").number == 20
+    assert report.cell("E2").number == 30
+    assert {t.name for t in restored.worksheet("Other").tables()} == set(reserved)
+    assert {
+        ElementTree.fromstring(xml).attrib["name"]
+        for path, xml in _table_parts(saved).items()
+        if path.startswith("xl/tables/")
+    } == {"Table2", expected, *reserved}
+
+
 def _assert_rejected_headers_preserve_data(
     workbook: ruxcel.Workbook,
     before: dict[str, bytes],

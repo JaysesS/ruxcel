@@ -497,7 +497,15 @@ class Style:
 
 
 class TableSpec:
-    """Column, header, totals, formatting, and sort settings for a table."""
+    """Column, header, totals, formatting, and sort settings for a table.
+
+    New names must be unique across the workbook ignoring case. Use up to
+    255 ASCII letters, digits or underscores, starting with a letter or
+    underscore. A name cannot match an A1 address within the worksheet.
+    Creating or renaming a table with an invalid name raises ValueError
+    before the workbook changes. With name=None, creation picks an unused
+    Table number and apply_spec keeps the current name.
+    """
 
     def __init__(
         self,
@@ -530,7 +538,7 @@ class TableSpec:
         """Return the table name, if supplied."""
     @name.setter
     def name(self, value: str | None) -> None:
-        """Set a non-empty table name, or let Ruxcel generate one."""
+        """Set a non-empty name or use None for automatic naming on creation."""
     @property
     def style(self) -> str | None:
         """Return the table style name, if supplied."""

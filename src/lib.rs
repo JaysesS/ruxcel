@@ -229,6 +229,14 @@ impl std::ops::Deref for WorkbookDefaults {
     }
 }
 
+/// Column, header, totals, formatting, and sort settings for a table.
+///
+/// New names must be unique across the workbook ignoring case. Use up to
+/// 255 ASCII letters, digits or underscores, starting with a letter or
+/// underscore. A name cannot match an A1 address within the worksheet.
+/// Creating or renaming a table with an invalid name raises ValueError
+/// before the workbook changes. With name=None, creation picks an unused
+/// Table number and apply_spec keeps the current name.
 #[pyclass(skip_from_py_object)]
 #[derive(Clone)]
 struct TableSpec {
@@ -1229,24 +1237,10 @@ impl ExcelTable {
                 "ExcelTable.apply_spec: cannot change a Pivot source schema",
             ));
         }
-        if updated.name.is_empty()
-            || !updated
-                .name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            || updated
-                .name
-                .bytes()
-                .next()
-                .is_some_and(|byte| byte.is_ascii_digit())
-            || state
-                .tables
-                .iter()
-                .any(|table| table.id != self.id && table.name.eq_ignore_ascii_case(&updated.name))
-        {
-            return Err(PyValueError::new_err(
-                "ExcelTable.apply_spec: invalid or duplicate table name",
-            ));
+        if updated.name != current.name {
+            updated
+                .prepare_name(&state.tables)
+                .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         }
         if state.merges.iter().any(|merge| {
             merge.sheet == updated.sheet
@@ -4479,27 +4473,9 @@ fn prepare_table(
             "{context}: style must be a built-in Excel Table style"
         )));
     }
-    if table.name.is_empty() {
-        table.name = format!("Table{}", state.tables.len() + 1);
-    }
-    if !table
-        .name
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        || table
-            .name
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_digit())
-        || state
-            .tables
-            .iter()
-            .any(|existing| existing.name.eq_ignore_ascii_case(&table.name))
-    {
-        return Err(PyValueError::new_err(format!(
-            "{context}: invalid or duplicate table name"
-        )));
-    }
+    table
+        .prepare_name(&state.tables)
+        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
     if state.merges.iter().any(|merge| {
         merge.sheet == table.sheet
             && merge.first_row <= table.last_row
