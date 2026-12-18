@@ -3691,19 +3691,23 @@ def test_editing_shared_formula_materializes_the_group() -> None:
 
 def test_shared_formula_with_utf8_sheet_name_reads_and_materializes() -> None:
     for sheet_name in ("Лист", "Report"):
+        # Arrange
+        def mark_shared(xml: str, sheet_name: str = sheet_name) -> str:
+            return xml.replace(
+                f"<f>'{sheet_name}'!C1</f>",
+                f"<f t=\"shared\" ref=\"A1:B1\" si=\"0\">'{sheet_name}'!C1</f>",
+            ).replace(f"<f>'{sheet_name}'!D1</f>", '<f t="shared" si="0"/>')
+
         source = ruxcel.Workbook.new()
         worksheet = source.add_worksheet(sheet_name)
         worksheet.write("A1", formula=f"='{sheet_name}'!C1")
         worksheet.write("B1", formula=f"='{sheet_name}'!D1")
-        shared = _replace_sheet_xml(
-            source.to_bytes(),
-            lambda xml, sheet_name=sheet_name: xml.replace(
-                f"<f>'{sheet_name}'!C1</f>",
-                f"<f t=\"shared\" ref=\"A1:B1\" si=\"0\">'{sheet_name}'!C1</f>",
-            ).replace(f"<f>'{sheet_name}'!D1</f>", '<f t="shared" si="0"/>'),
-        )
+        shared = _replace_sheet_xml(source.to_bytes(), mark_shared)
 
+        # Act
         read = ruxcel.Workbook.open_read_bytes(shared).worksheet(sheet_name)
+
+        # Assert
         assert read.cell("B1").formula.expression == f"='{sheet_name}'!D1"
         with ruxcel.scan_batches(
             shared,
@@ -3712,9 +3716,12 @@ def test_shared_formula_with_utf8_sheet_name_reads_and_materializes() -> None:
         ) as batches:
             assert next(batches).rows[0][0].formula == f"='{sheet_name}'!D1"
 
+        # Act
         edited = ruxcel.Workbook.open_edit_bytes(shared)
         edited.worksheet(sheet_name).write("B1", number=5)
         reopened = ruxcel.Workbook.open_read_bytes(edited.to_bytes()).worksheet(sheet_name)
+
+        # Assert
         assert reopened.cell("A1").formula.expression == f"='{sheet_name}'!C1"
         assert reopened.cell("B1").number == 5
 
@@ -5643,6 +5650,12 @@ def test_apply_spec_preserves_table_without_header_row(target: str) -> None:
     assert definition.find(".//{*}tableColumn[@name='Units']") is not None
 
 
+def _cell_font(cell: ruxcel.Cell) -> ruxcel.Font:
+    font = cell.style.font
+    assert font is not None
+    return font
+
+
 def test_sort_table_without_header_row_includes_first_value_and_style() -> None:
     # Arrange
     workbook = _open_table_without_header_row()
@@ -5661,7 +5674,7 @@ def test_sort_table_without_header_row_includes_first_value_and_style() -> None:
     for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
         cells = [current.cell(f"A{row}") for row in (2, 3, 4)]
         assert [cell.number for cell in cells] == [7, 6, 5]
-        assert [cell.style.font.bold for cell in cells] == [False, False, True]
+        assert [_cell_font(cell).bold for cell in cells] == [False, False, True]
         assert all(cell.style.number_format == "0.000" for cell in cells)
     parts = _table_parts(saved)
     worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
@@ -7696,7 +7709,7 @@ def test_table_column_format_applies_only_to_changed_body_cells(opened: bool) ->
     for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
         assert current.table("Items").spec.column_formats == {"Units": "0", "Amount": "0.00"}
         assert current.cell("C4").style.number_format == "0%"
-        assert current.cell("C4").style.font.bold
+        assert _cell_font(current.cell("C4")).bold
         assert current.cell("D4").type is ruxcel.CellType.EMPTY
         assert current.cell("D4").style.number_format == "General"
         assert current.cell("D5").style.number_format == "General"
@@ -7735,7 +7748,7 @@ def test_table_column_format_follows_sorted_rows_after_resize(opened: bool) -> N
         assert current.cell("B2").style.number_format == "0.00"
         assert current.cell("B3").number == 3
         assert current.cell("B3").style.number_format == "0%"
-        assert current.cell("B3").style.font.bold
+        assert _cell_font(current.cell("B3")).bold
     cells = _xml_values_formats_and_bold(saved)
     assert cells["B2"] == ("8", "0.00", False)
     assert cells["B3"] == ("3", "0%", True)
@@ -8048,7 +8061,7 @@ def test_removing_table_column_format_keeps_direct_overrides() -> None:
     for current in report, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
         assert current.table("Items").spec.column_formats == {}
         assert current.cell("A2").style.number_format == "0%"
-        assert current.cell("A2").style.font.bold
+        assert _cell_font(current.cell("A2")).bold
         assert current.cell("A3").style.number_format == "0.000"
 
 
@@ -8669,6 +8682,7 @@ def test_excel_table_sort_rejects_formula_key_without_mutation() -> None:
 
 
 def test_opened_table_sort_moves_direct_styles_with_formula_and_link() -> None:
+    # Arrange
     source = ruxcel.Workbook.new()
     worksheet = source.add_worksheet("Report")
     worksheet.write_matrix(
@@ -8685,16 +8699,19 @@ def test_opened_table_sort_moves_direct_styles_with_formula_and_link() -> None:
     spec = table.spec
     spec.sort_by = [ruxcel.SortKey("Rank")]
     edited.commit()
-    table.apply_spec(spec)
 
+    # Act
+    table.apply_spec(spec)
     reopened = ruxcel.Workbook.open_read_bytes(edited.to_bytes()).worksheet("Report")
+
+    # Assert
     for result in (report, reopened):
         assert result.cell("A2").number == 1
         assert result.cell("B2").link.url == "https://example.com"
-        assert result.cell("B2").style.font.bold is False
+        assert _cell_font(result.cell("B2")).bold is False
         assert result.cell("A3").number == 2
         assert result.cell("B3").formula.expression == "=1"
-        assert result.cell("B3").style.font.bold is True
+        assert _cell_font(result.cell("B3")).bold is True
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -11699,6 +11716,7 @@ def test_template_shrinking_rows_frees_space_at_last_row(final_row: int) -> None
 
 
 def test_opened_template_repeats_rows_in_package() -> None:
+    # Arrange
     source = ruxcel.Workbook.new()
     worksheet = source.add_worksheet("Report")
     worksheet.write("A1", text="{{#items}}")
@@ -11707,24 +11725,28 @@ def test_opened_template_repeats_rows_in_package() -> None:
     worksheet.write("A3", text="{{/items}}")
     worksheet.write("A4", text="Total: {{ root.total }}")
 
+    # Act
     rendered = ruxcel.Workbook.open_template_bytes(source.to_bytes()).render(
         {"items": [{"name": "Ada"}, {"name": "Lin"}], "total": 2}
     )
     result = ruxcel.Workbook.open_read_bytes(rendered.to_bytes()).worksheet("Report")
 
+    # Assert
     assert result.cell("A1").value == "Ada"
     assert result.cell("A2").value == "Lin"
-    assert result.cell("A1").style.font is not None
-    assert result.cell("A1").style.font.bold is True
+    assert _cell_font(result.cell("A1")).bold is True
     assert result.cell("B1").link.display_text == "Example"
     assert result.cell("B2").link.url == "https://example.com"
     assert result.cell("A3").value == "Total: 2"
     assert_package_relationships(rendered.to_bytes())
 
+    # Act
     empty = ruxcel.Workbook.open_template_bytes(source.to_bytes()).render(
         {"items": [], "total": 0}
     )
     empty_bytes = empty.to_bytes()
+
+    # Assert
     assert ruxcel.Workbook.open_read_bytes(empty_bytes).worksheet("Report").cell("A1").value == "Total: 0"
     assert_package_relationships(empty_bytes)
 
@@ -11796,9 +11818,11 @@ def test_link_round_trip(tmp_path: Path, edited: bool, url: str, label: str | No
             plain.append(next(batches).rows[0][0])
 
     # Assert
-    cells = [book.worksheet("Report").cell("A1") for book in opened]
+    cells: list[ruxcel.Cell | ruxcel.BatchCell] = [before_commit, after_commit]
+    cells.extend(book.worksheet("Report").cell("A1") for book in opened)
     cells.append(ruxcel.Workbook.open_read_bytes(repeated).worksheet("Report").cell("A1"))
-    for cell in (before_commit, after_commit, *cells, *linked):
+    cells.extend(linked)
+    for cell in cells:
         assert cell.type is ruxcel.CellType.LINK
         assert cell.value == url
         assert cell.link.url == url
@@ -12071,15 +12095,18 @@ def test_read_rich_link_label_and_empty_shared_strings(tmp_path: Path, prefixed:
 
     # Assert
     sheets = [book.worksheet("Report") for book in opened]
-    rows = [tuple(sheet.cell(f"{col}1") for col in "ABCDEFGH") for sheet in sheets]
-    for row in (*rows, *linked, *plain):
+    rows: list[tuple[ruxcel.Cell | ruxcel.BatchCell, ...]] = [
+        tuple(sheet.cell(f"{col}1") for col in "ABCDEFGH") for sheet in sheets
+    ]
+    rows.extend(linked)
+    for row in (*rows, *plain):
         for cell in row[:4]:
             assert cell.type is ruxcel.CellType.TEXT
             assert cell.value == ""
         assert row[4].type is ruxcel.CellType.EMPTY
         assert row[5].value == "A & <B> "
         assert row[7].value == "last"
-    for row in (*rows, *linked):
+    for row in rows:
         assert row[6].type is ruxcel.CellType.LINK
         assert row[6].value == row[6].link.url == "https://example.com/doc#abc"
         assert row[6].link.display_text == " First & Second"
@@ -12968,12 +12995,14 @@ def test_column_width_rejects_invalid_name_without_changes(
         workbook = ruxcel.Workbook.open_edit_bytes(original)
         report = workbook.worksheet("Report")
     widths = report.column_width("A"), report.column_width("XFD")
+    set_width: Callable[..., None] = report.set_column_width
+    get_width: Callable[..., float | None] = report.column_width
 
     # Act / Assert
     with pytest.raises(error, match="^set_column_width: column.*Report"):
-        report.set_column_width(invalid, 35)
+        set_width(invalid, 35)
     with pytest.raises(error, match="^column_width: column.*Report"):
-        report.column_width(invalid)
+        get_width(invalid)
     assert (report.column_width("A"), report.column_width("XFD")) == widths
     assert report.cell("A1").value == "Keep"
     workbook.commit()
@@ -14785,13 +14814,14 @@ def test_range_applies_named_style_and_public_unset_patches() -> None:
     )
 
     # Assert
-    assert worksheet.cell("A1").style.font.bold is True
-    assert worksheet.cell("A1").style.font.italic is False
-    assert worksheet.cell("A1").style.font.color is None
+    font = _cell_font(worksheet.cell("A1"))
+    assert font.bold is True
+    assert font.italic is False
+    assert font.color is None
     assert worksheet.cell("B1").style.number_format == "General"
     with pytest.raises(KeyError):
         worksheet.range("A1:B1").set_named_style("missing")
-    assert worksheet.cell("A1").style.font.bold is True
+    assert _cell_font(worksheet.cell("A1")).bold is True
     reopened = ruxcel.Workbook.open_edit_bytes(
         workbook.to_bytes(),
         named_styles=MappingProxyType({"plain": ruxcel.Style(number_format="0.000")}),
@@ -15311,8 +15341,11 @@ def test_worksheet_round_trips_full_direct_style_and_formula_cache() -> None:
     assert restored.cell("B3").formula.cached_value is ruxcel.ExcelError.NA
     assert restored.cell("B4").formula.cached_value == 1
     assert restored.cell("B5").formula.has_cached_value is False
+
+    # Act / Assert
+    make_fill: Callable[..., ruxcel.Fill] = ruxcel.Fill
     with pytest.raises(TypeError):
-        ruxcel.Fill(colro=color)
+        make_fill(colro=color)
 
 
 @pytest.mark.parametrize(
@@ -15994,9 +16027,12 @@ INVALID_INTEGER_ARGUMENTS = (
 def test_load_limits_reject_invalid_integer(
     parameter: str, invalid: float | str | None, error: type[ValueError] | type[TypeError]
 ) -> None:
+    # Arrange
+    make_limits: Callable[..., ruxcel.LoadLimits] = ruxcel.LoadLimits
+
     # Act / Assert
     with pytest.raises(error, match=rf"^LoadLimits: {parameter} "):
-        ruxcel.LoadLimits(**{parameter: invalid})
+        make_limits(**{parameter: invalid})
 
 
 def test_open_with_maximum_load_limits(tmp_path: Path) -> None:
@@ -16983,11 +17019,14 @@ def test_worksheet_rejects_dataframe_values_that_lose_excel_precision() -> None:
 def test_batch_config_rejects_invalid_column_name(
     invalid: str | int, error: type[ValueError] | type[TypeError]
 ) -> None:
+    # Arrange
+    make_config: Callable[..., ruxcel.BatchConfig] = ruxcel.BatchConfig
+
     # Act / Assert
     with pytest.raises(error, match="BatchConfig: start_column"):
-        ruxcel.BatchConfig(start_column=invalid, end_column="XFD")
+        make_config(start_column=invalid, end_column="XFD")
     with pytest.raises(error, match="BatchConfig: end_column"):
-        ruxcel.BatchConfig(end_column=invalid)
+        make_config(end_column=invalid)
 
 
 @pytest.mark.parametrize(
@@ -17019,9 +17058,12 @@ def test_batch_config_scans_boundary_columns(start: str | None, end: str, expect
 def test_batch_config_rejects_invalid_integer(
     parameter: str, invalid: float | str | None, error: type[ValueError] | type[TypeError]
 ) -> None:
+    # Arrange
+    make_config: Callable[..., ruxcel.BatchConfig] = ruxcel.BatchConfig
+
     # Act / Assert
     with pytest.raises(error, match=rf"BatchConfig.*{parameter}"):
-        ruxcel.BatchConfig(end_column="A", **{parameter: invalid})
+        make_config(end_column="A", **{parameter: invalid})
 
 
 def test_batch_config_rejects_start_row_after_last_row() -> None:
