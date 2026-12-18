@@ -3744,6 +3744,120 @@ def test_open_edit_sheet_dimension_preserves_extensions(present: bool) -> None:
         assert not dimensions
 
 
+@pytest.mark.parametrize("local", ["cell", "dimension", "extension"])
+def test_open_edit_sheet_dimension_after_local_namespace(local: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Input").write("E8", text="start")
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    local_ns = f'xmlns:s="{main}" xmlns=""'
+
+    def declare_locally(xml: str) -> str:
+        if local == "cell":
+            return xml.replace(
+                '<c r="E8" t="s"><v>0</v></c>',
+                f'<s:c {local_ns} r="E8" t="s"><s:v>0</s:v></s:c>',
+            )
+        if local == "dimension":
+            return xml.replace(
+                '<dimension ref="E8"/>', f'<s:dimension {local_ns} ref="E8"></s:dimension>'
+            )
+        return xml.replace("</row>", '<extra xmlns="urn:other"><c r="K8"/></extra></row>')
+
+    data = _replace_sheet_xml(source.to_bytes(), declare_locally)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    workbook.worksheet("Input").write("G8", text="finish")
+    output = workbook.to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(output)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert root.find(f"{{{main}}}dimension[@ref='E8:G8']") is not None
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    assert restored.cell("E8").value == "start"
+    assert restored.cell("G8").value == "finish"
+
+
+@pytest.mark.parametrize("foreign", ["strict", "unqualified", "transitional"])
+@pytest.mark.parametrize(
+    ("operation", "dimension", "start", "expected"),
+    [
+        ("write", "E8:G8", 8, "finish"),
+        ("style", "E8:G8", 8, ""),
+        ("clear", "E8", 8, ""),
+        ("shift", "E9:G9", 9, "existing"),
+    ],
+)
+def test_open_edit_sheet_dimension_ignores_foreign_rows_and_cells(
+    operation: str, dimension: str, start: int, expected: str, foreign: str
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Input")
+    report.write("E8", text="start")
+    if operation in ("clear", "shift"):
+        report.write("G8", text="existing")
+
+    transitional = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    strict = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+    main, other = (strict, transitional) if foreign == "transitional" else (transitional, strict)
+    if foreign == "unqualified":
+        declarations = ""
+        prefix, local = "", ' xmlns=""'
+    else:
+        declarations = (
+            f'xmlns:x="{other}" '
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+            'mc:Ignorable="x" '
+        )
+        prefix, local = "x:", ""
+    row = f'<{prefix}row{local} r="8"/>'
+    cell = f'<{prefix}c{local} r="G8"/>'
+    if operation != "write":
+        cell = f'<{prefix}c{local} r="G8" s="99"><{prefix}v>99</{prefix}v></{prefix}c>'
+
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace(transitional, main)
+        .replace("<worksheet ", f"<worksheet {declarations}")
+        .replace('<row r="8"', row + '<row r="8"')
+        .replace('<c r="E8"', cell + '<c r="E8"'),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Input")
+    config = ruxcel.BatchConfig(start_row=start, start_column="E", end_column="G")
+
+    # Act
+    if operation == "write":
+        sheet.write("G8", text="finish")
+    elif operation == "style":
+        sheet.cell("G8").set_style(ruxcel.Style(number_format="0.00"))
+    elif operation == "clear":
+        sheet.cell("G8").clear()
+    else:
+        sheet.insert_rows(8)
+    output = workbook.to_bytes()
+    with ruxcel.scan_batches(output, sheet="Input", config=config) as batches:
+        rows = [[entry.value for entry in values] for batch in batches for values in batch.rows]
+
+    # Assert
+    with ZipFile(BytesIO(output)) as archive:
+        xml = archive.read("xl/worksheets/sheet1.xml").decode()
+    assert row in xml and cell in xml
+    root = ElementTree.fromstring(xml)
+    assert root.find(f"{{{main}}}dimension[@ref='{dimension}']") is not None
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    assert restored.cell(f"E{start}").value == "start"
+    assert restored.cell(f"G{start}").value == expected
+    assert rows == [["start", "", expected]]
+    if operation in ("style", "clear"):
+        assert restored.cell("G8").type is ruxcel.CellType.EMPTY
+    if operation == "style":
+        assert restored.cell("G8").style.number_format == "0.00"
+
+
 def test_open_edit_keeps_untouched_sheet_dimension() -> None:
     # Arrange
     source = ruxcel.Workbook.new()

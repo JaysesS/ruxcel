@@ -1311,13 +1311,11 @@ fn append_relationship(xml: &mut String, attributes: &str) -> Result<(), String>
 // A stale index must not bind to a newly appended Style.
 fn remove_unbound_style_indices(xml: &mut String, source_count: usize) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
+    let namespace = worksheet_namespace(&mut reader, "worksheet")?;
     let mut replacements = Vec::new();
     loop {
-        let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
-            matches!(
-                name,
-                b"worksheet" | b"sheetData" | b"row" | b"c" | b"cols" | b"col"
-            )
+        let (start, event) = next_worksheet_child(&mut reader, namespace, |name| {
+            matches!(name, b"sheetData" | b"row" | b"c" | b"cols" | b"col")
         })?;
         let tag = match event {
             Event::Start(tag) | Event::Empty(tag) => tag,
@@ -1985,8 +1983,9 @@ fn find_cell_in<'a>(
     reader: &mut NsReader<&'a [u8]>,
     reference: &str,
 ) -> Result<Option<XmlCell<'a>>, String> {
+    let namespace = worksheet_namespace(reader, "worksheet")?;
     loop {
-        let (start, event) = next_worksheet_tag(reader)?;
+        let (start, event) = next_worksheet_tag(reader, namespace)?;
         let (tag, empty) = match event {
             Event::Start(tag) => (tag, false),
             Event::Empty(tag) => (tag, true),
@@ -2047,10 +2046,11 @@ enum RowEdit<'a> {
 
 fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
+    let namespace = worksheet_namespace(&mut reader, "worksheet")?;
     let mut row_xml = String::new();
     let mut previous = 0;
     loop {
-        let (start, event) = next_worksheet_tag(&mut reader)?;
+        let (start, event) = next_worksheet_tag(&mut reader, namespace)?;
         let tag = match &event {
             Event::Start(tag) | Event::Empty(tag) => tag,
             Event::End(tag) if tag.local_name().as_ref() == b"sheetData" => {
@@ -2120,7 +2120,7 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
                     let expanded = expand_empty(tag, &cell);
                     xml.replace_range(end - 2..end, &expanded);
                 } else {
-                    let offset = cell_insert_position(&mut reader, column)?;
+                    let offset = cell_insert_position(&mut reader, namespace, column)?;
                     xml.insert_str(offset, &cell);
                 }
             }
@@ -2129,9 +2129,14 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
     }
 }
 
-fn cell_insert_position(reader: &mut NsReader<&[u8]>, column: usize) -> Result<usize, String> {
+fn cell_insert_position(
+    reader: &mut NsReader<&[u8]>,
+    namespace: Option<&[u8]>,
+    column: usize,
+) -> Result<usize, String> {
     loop {
-        let (start, event) = next_spreadsheet_tag(reader, |name| matches!(name, b"c" | b"extLst"))?;
+        let (start, event) =
+            next_worksheet_child(reader, namespace, |name| matches!(name, b"c" | b"extLst"))?;
         match &event {
             Event::End(tag) if tag.local_name().as_ref() == b"row" => return Ok(start),
             Event::Start(tag) | Event::Empty(tag) => {
@@ -2143,9 +2148,7 @@ fn cell_insert_position(reader: &mut NsReader<&[u8]>, column: usize) -> Result<u
                     return Ok(start);
                 }
                 if matches!(event, Event::Start(_)) {
-                    reader
-                        .read_to_end(tag.name())
-                        .map_err(|error| error.to_string())?;
+                    skip_xml_element(reader)?;
                 }
             }
             Event::Eof => return Err("invalid row".to_owned()),
@@ -2180,10 +2183,11 @@ fn insert_xml_rows(
 ) -> Result<(), String> {
     let mut replacements = Vec::new();
     let mut reader = NsReader::from_str(xml);
+    let namespace = worksheet_namespace(&mut reader, "worksheet")?;
     let mut previous = 0;
     let shift = |value| if value >= row { value + count } else { value };
     loop {
-        let (start, event) = next_worksheet_tag(&mut reader)?;
+        let (start, event) = next_worksheet_tag(&mut reader, namespace)?;
         let (tag, empty) = match event {
             Event::Start(tag) => (tag, false),
             Event::Empty(tag) => (tag, true),
@@ -2230,9 +2234,7 @@ fn insert_xml_rows(
             replacements.push((start, end, format!("<{updated}{close}")));
         } else {
             if !empty {
-                reader
-                    .read_to_end(tag.name())
-                    .map_err(|error| error.to_string())?;
+                skip_xml_element(&mut reader)?;
             }
             replacements.push((start, reader.buffer_position() as usize, String::new()));
         }
@@ -2441,10 +2443,11 @@ type RowAttributes = Vec<(&'static str, String)>;
 fn take_template_row_attributes(xml: &mut String) -> Result<HashMap<usize, RowAttributes>, String> {
     let mut source = HashMap::new();
     let mut reader = NsReader::from_str(xml);
+    let namespace = worksheet_namespace(&mut reader, "worksheet")?;
     let mut previous = 0;
     let mut replacements = Vec::new();
     loop {
-        let (start, event) = next_worksheet_tag(&mut reader)?;
+        let (start, event) = next_worksheet_tag(&mut reader, namespace)?;
         let tag = match event {
             Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"row" => tag,
             Event::Eof => break,

@@ -774,7 +774,10 @@ fn restore_empty_fragments(
 
 // next_spreadsheet_tag also accepts unqualified test workbooks. Do not mix
 // unqualified elements with a worksheet in a bound namespace.
-fn spreadsheet_namespace(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>) -> Option<&'static [u8]> {
+fn spreadsheet_namespace<R: std::io::BufRead>(
+    reader: &NsReader<R>,
+    tag: &BytesStart<'_>,
+) -> Option<&'static [u8]> {
     let ResolveResult::Bound(uri) = reader.resolve_element(tag.name()).0 else {
         return None;
     };
@@ -824,9 +827,7 @@ pub(crate) fn spreadsheet_section<'a>(
                     insertion.get_or_insert(start);
                 }
                 if matches!(event, Event::Start(_)) {
-                    reader
-                        .read_to_end(tag.name())
-                        .map_err(|error| error.to_string())?;
+                    skip_xml_element(reader)?;
                 }
             }
             Event::End(_) => return Ok((prefix, insertion.unwrap_or(start), event)),
@@ -918,7 +919,7 @@ fn sheet_data_reference(xml: &str) -> Result<String, String> {
     let (mut bottom, mut right) = (0, 0);
     loop {
         let child = if in_row { b"c".as_slice() } else { b"row" };
-        let (_, event) = next_spreadsheet_tag(&mut reader, |name| name == child)?;
+        let (_, event) = next_worksheet_child(&mut reader, namespace, |name| name == child)?;
         let tag = match &event {
             Event::Start(tag) | Event::Empty(tag) => tag,
             Event::End(_) if in_row => {
@@ -928,33 +929,29 @@ fn sheet_data_reference(xml: &str) -> Result<String, String> {
             Event::End(_) => break,
             _ => return Err("incomplete sheet data".to_owned()),
         };
-        if spreadsheet_namespace(&reader, tag) == namespace {
-            if !in_row {
-                worksheet_row_number(tag, &mut row_number);
-                next_column = 0;
-                in_row = matches!(event, Event::Start(_));
-                continue;
+        if !in_row {
+            worksheet_row_number(tag, &mut row_number);
+            next_column = 0;
+            in_row = matches!(event, Event::Start(_));
+            continue;
+        }
+        // A styled blank may omit r and follow the preceding cell in the row.
+        let position = match event_attribute(tag, b"r") {
+            Some(address) => cell_position(&address).ok(),
+            None if next_column < ruxcel_domain::limits::MAX_COLUMNS => {
+                row_number.checked_sub(1).map(|row| (row, next_column))
             }
-            // A styled blank may omit r and follow the preceding cell in the row.
-            let position = match event_attribute(tag, b"r") {
-                Some(address) => cell_position(&address).ok(),
-                None if next_column < ruxcel_domain::limits::MAX_COLUMNS => {
-                    row_number.checked_sub(1).map(|row| (row, next_column))
-                }
-                None => None,
-            };
-            if let Some((row, column)) = position {
-                next_column = column + 1;
-                top = top.min(row);
-                left = left.min(column);
-                bottom = bottom.max(row);
-                right = right.max(column);
-            }
+            None => None,
+        };
+        if let Some((row, column)) = position {
+            next_column = column + 1;
+            top = top.min(row);
+            left = left.min(column);
+            bottom = bottom.max(row);
+            right = right.max(column);
         }
         if matches!(event, Event::Start(_)) {
-            reader
-                .read_to_end(tag.name())
-                .map_err(|error| error.to_string())?;
+            skip_xml_element(&mut reader)?;
         }
     }
     if top == usize::MAX {
@@ -1262,7 +1259,10 @@ fn parse_layout_rows(xml: &str, mut formatted_row: impl FnMut(usize)) -> Layout 
     let mut rows = Vec::new();
     let mut previous = 0;
     let mut reader = NsReader::from_str(xml);
-    while let Ok((_, event)) = next_worksheet_tag(&mut reader) {
+    let Ok(namespace) = worksheet_namespace(&mut reader, "worksheet") else {
+        return (columns, rows, None);
+    };
+    while let Ok((_, event)) = next_worksheet_tag(&mut reader, namespace) {
         let tag = match event {
             Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"row" => tag,
             Event::Eof => break,
@@ -1380,14 +1380,50 @@ pub(crate) fn frozen_pane_counts(tag: &BytesStart<'_>) -> Option<(usize, usize)>
     Some((split(b"ySplit"), split(b"xSplit")))
 }
 
-// Skip unrelated subtrees, including extension elements that reuse row or cell names.
+pub(crate) fn worksheet_namespace(
+    reader: &mut NsReader<&[u8]>,
+    part: &str,
+) -> Result<Option<&'static [u8]>, String> {
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        if worksheet_root(reader, &event, part)? {
+            if let Event::Start(tag) | Event::Empty(tag) = event {
+                return Ok(spreadsheet_namespace(reader, &tag));
+            }
+        }
+    }
+}
+
+// Strict, Transitional and unqualified worksheets are accepted individually.
+// In one worksheet only the root namespace identifies its rows and cells.
+pub(crate) fn next_worksheet_child<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+    namespace: Option<&[u8]>,
+    include: impl Fn(&[u8]) -> bool,
+) -> Result<(usize, Event<'a>), String> {
+    loop {
+        let (start, event) = next_spreadsheet_tag(reader, &include)?;
+        match &event {
+            Event::Start(tag) | Event::Empty(tag)
+                if spreadsheet_namespace(reader, tag) != namespace =>
+            {
+                if matches!(event, Event::Start(_)) {
+                    skip_xml_element(reader)?;
+                }
+            }
+            _ => return Ok((start, event)),
+        }
+    }
+}
+
 pub(crate) fn next_worksheet_tag<'a>(
     reader: &mut NsReader<&'a [u8]>,
+    namespace: Option<&[u8]>,
 ) -> Result<(usize, Event<'a>), String> {
-    next_spreadsheet_tag(reader, |name| {
+    next_worksheet_child(reader, namespace, |name| {
         matches!(
             name,
-            b"worksheet" | b"sheetData" | b"row" | b"c" | b"hyperlinks" | b"hyperlink"
+            b"sheetData" | b"row" | b"c" | b"hyperlinks" | b"hyperlink"
         )
     })
 }
@@ -1445,6 +1481,21 @@ fn matches_namespace<R: std::io::BufRead>(
     }
 }
 
+// Consume the matching End through NsReader so local namespace declarations
+// expire before the next sibling. read_to_end bypasses its namespace stack.
+pub(crate) fn skip_xml_element(reader: &mut NsReader<&[u8]>) -> Result<(), String> {
+    let mut depth = 1usize;
+    while depth > 0 {
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            Event::Eof => return Err("incomplete XML element".to_owned()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn next_xml_tag<'a>(
     reader: &mut NsReader<&'a [u8]>,
     namespaces: &[&[u8]],
@@ -1460,9 +1511,7 @@ fn next_xml_tag<'a>(
                     return Ok((start, event));
                 }
                 if matches!(event, Event::Start(_)) {
-                    reader
-                        .read_to_end(tag.name())
-                        .map_err(|error| error.to_string())?;
+                    skip_xml_element(reader)?;
                 }
             }
             Event::End(_) | Event::Eof => return Ok((start, event)),
@@ -1496,21 +1545,27 @@ enum FormulaTarget<'a> {
 struct SheetDataPath {
     depth: usize,
     matched: usize,
+    namespace: Option<&'static [u8]>,
 }
 
 impl SheetDataPath {
     // Calamine recognizes these local names even within unrelated extensions.
     // Only the worksheet/sheetData/row/c path contributes cell values.
     fn skip_element<R: std::io::BufRead>(
-        &self,
+        &mut self,
         reader: &NsReader<R>,
         tag: &BytesStart<'_>,
         shared_string: bool,
     ) -> bool {
         match (self.matched, self.depth, tag.local_name().as_ref()) {
+            (0, 0, b"worksheet") => {
+                self.namespace = spreadsheet_namespace(reader, tag);
+                false
+            }
             (4, 4, b"is") if shared_string => true,
             (1, 1, b"sheetData") | (2, 2, b"row") | (3, 3, b"c") | (4, 4, b"v" | b"f" | b"is") => {
                 !matches_namespace(reader, tag, SPREADSHEET_NAMESPACES)
+                    || spreadsheet_namespace(reader, tag) != self.namespace
             }
             (_, _, b"sheetData") | (2, 2, _) | (3, 3, _) | (4, 4, _) => true,
             _ => false,
@@ -2614,14 +2669,9 @@ pub fn read_cell_style_ids(bytes: &[u8], parts: &[String]) -> Result<CellStyleId
     for (sheet, part) in parts.iter().enumerate() {
         let xml = zip_text(&mut archive, part)?;
         let mut reader = NsReader::from_str(&xml);
+        let namespace = worksheet_namespace(&mut reader, part)?;
         loop {
-            let event = reader.read_event().map_err(|error| error.to_string())?;
-            if worksheet_root(&reader, &event, part)? {
-                break;
-            }
-        }
-        loop {
-            let tag = match next_worksheet_tag(&mut reader)?.1 {
+            let tag = match next_worksheet_tag(&mut reader, namespace)?.1 {
                 Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"c" => tag,
                 Event::Eof => break,
                 _ => continue,
@@ -4373,9 +4423,7 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
         let event = reader.read_event().map_err(|error| error.to_string())?;
         if let Event::Start(tag) = &event {
             if path.skip_element(&reader, tag, shared_cell.is_some()) {
-                reader
-                    .read_to_end(tag.name())
-                    .map_err(|error| error.to_string())?;
+                skip_xml_element(&mut reader)?;
                 output.push_str(&xml[copied..start]);
                 copied = reader.buffer_position() as usize;
                 continue;

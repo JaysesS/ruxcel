@@ -113,6 +113,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     let mut path = SheetDataPath::default();
     let mut scratch = Vec::new();
     let mut root_seen = false;
+    let mut skipped_depth = 0usize;
     loop {
         if closed.load(Ordering::Relaxed) {
             return Ok(());
@@ -120,6 +121,17 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
         let event = reader
             .read_event_into(&mut buffer)
             .map_err(|error| error.to_string())?;
+        // Consume skipped subtrees through NsReader to restore sibling namespaces.
+        if skipped_depth > 0 {
+            match event {
+                Event::Start(_) => skipped_depth += 1,
+                Event::End(_) => skipped_depth -= 1,
+                Event::Eof => return Err("incomplete XML element".to_owned()),
+                _ => {}
+            }
+            buffer.clear();
+            continue;
+        }
         if !root_seen {
             root_seen = worksheet_root(&reader, &event, &sheet_part)?;
         }
@@ -128,11 +140,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 .as_mut()
                 .filter(|cell| cell.kind.as_deref() == Some("s"));
             if path.skip_element(&reader, tag, shared.is_some()) {
-                if matches!(event, Event::Start(_)) {
-                    reader
-                        .read_to_end_into(tag.name(), &mut scratch)
-                        .map_err(|error| error.to_string())?;
-                }
+                skipped_depth = usize::from(matches!(event, Event::Start(_)));
                 buffer.clear();
                 continue;
             }
@@ -147,9 +155,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 {
                     cell.value = Some(read_inline_string(&mut reader, &mut scratch)?.value);
                 } else {
-                    reader
-                        .read_to_end_into(tag.name(), &mut scratch)
-                        .map_err(|error| error.to_string())?;
+                    skipped_depth = 1;
                 }
                 buffer.clear();
                 continue;

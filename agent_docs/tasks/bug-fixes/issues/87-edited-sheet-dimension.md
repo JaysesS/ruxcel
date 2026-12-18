@@ -39,4 +39,23 @@ Blocked by: 31, 47
 - В отдельной среде openpyxl 3.1.5 при `read_only=True` и обычном чтении видны оба текста для A1, B3, C2 и E8. Потоковое чтение всех 13 файлов E46 подтвердило последнюю строку, включая `End` в B7 до и B8 после каждой вставки и формулы итогов в Report!A3 и Fields!A4:I4 у created, edited и rendered. Ручная приёмка desktop Excel остаётся в E46.
 - Пройдены `cargo fmt`, `cargo check`, Clippy с `-D warnings`, тест адаптера `patches_opened_workbook_without_python`, Ruff, `mypy scripts/*.py` и `python -m mypy --strict tests/e2e/installed/workbook.py`.
 
+### Исправления после ревью `6244768`
+
+На сборке `3b24266` после локального `xmlns=""` у парного `dimension`
+или `c` запись G8 оставляла диапазон A1 либо E8. Пропуск поддерева
+через `read_to_end` оставлял локальное пространство имён активным для
+соседних элементов. Теперь при пропуске учитываются события конца элементов.
+
+При совпадении адресов патчер мог заменить чужой `c` либо вернуть
+`unbound worksheet namespace`. Поиск и правка строк и ячеек учитывают
+пространство имён корня листа. При повторном открытии и в `scan_batches`
+чужое значение не появляется на месте очищенной или пустой оформленной ячейки.
+Проверены Strict, Transitional и элементы без пространства имён.
+
+В 15 новых случаях проверены локальные объявления, чужие поддеревья,
+запись, прямой Style, очистка и вставка строки. Расширенная выборка
+`python -m pytest -q tests/e2e/installed/workbook.py -k 'sheet_dimension or test_desktop_ or test_excel_acceptance_ or open_sparse_worksheet_round_trip or test_open_edit_insert_rows or test_open_edit_clear or test_clear_after_repeat_and_insert or test_open_edit_writes_first_cell_in_empty_sheet or test_open_edit_restyles_cleared_cells or test_table_totals_patch or test_open_edit_apply_spec_removes_and_restores_table_totals or test_template_shrinking_rows_frees_space_at_last_row or test_range_clear_sparse or namespace or prefixed or shared_strings or extension or test_open_edit_keeps or test_open_edit_applies or test_open_edit_preserves or test_open_edit_style or test_worksheet_readers_reject_missing_root or test_open_edit_add_worksheet or test_template_repeats or test_template_moves or test_template_clears or scan_batches or test_batch_config or shared_formula or test_worksheet_cdata'`
+прошла полностью (391 тест). Прошли 21 тест `ruxcel-adapters`, Cargo fmt,
+check, Clippy с `-D warnings`, Ruff и `python -m mypy --strict tests/e2e/installed/workbook.py`.
+
 ## Comments
