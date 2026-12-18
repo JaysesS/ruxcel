@@ -6226,11 +6226,12 @@ def test_table_name_boundaries(opened: bool, created: str, renamed: str) -> None
     # Act
     table = sheet.write_matrix("A1", [[11]], table=ruxcel.TableSpec(headers=["Qty"], name=created))
     stock.apply_spec(spec)
+    names_before_commit = (table.name, stock.name)
     workbook.commit()
     saved = workbook.to_bytes()
 
     # Assert
-    assert (table.name, stock.name) == (created, renamed)
+    assert names_before_commit == (table.name, stock.name) == (created, renamed)
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert restored.table(created).top_left.value == "Qty"
     assert restored.table(renamed).top_left.value == "Item"
@@ -6295,11 +6296,12 @@ def test_auto_table_name_skips_taken_names_after_delete(
 
     # Act
     added = sheet.write_matrix("E1", [[30]], table=spec)
+    names_before_commit = (second.name, added.name)
     workbook.commit()
     saved = workbook.to_bytes()
 
     # Assert
-    assert (second.name, added.name) == ("Table2", expected)
+    assert names_before_commit == (second.name, added.name) == ("Table2", expected)
     restored = ruxcel.Workbook.open_read_bytes(saved)
     report = restored.worksheet("Report")
     assert report.table("Table2").spec.range == "C1:C2"
