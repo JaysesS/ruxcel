@@ -1,7 +1,7 @@
 # 91. Согласовать диапазон Table после повторения строк выше неё
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 29, 47
 
 ## What to build
