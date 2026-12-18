@@ -1,7 +1,7 @@
 # 100. Не переназначать оборванные гиперссылки при записи соседней ячейки
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 63, 72
 
 ## What to build
@@ -14,11 +14,31 @@ Blocked by: 63, 72
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Проверить отсутствующий файл связей, отсутствующий ID и неподходящий Type. Обеспечить OSError без повреждения исходного файла и без выдачи изменённого XLSX.
-- [ ] Проверить допустимое повторное использование ID, внутреннюю location без r:id, фрагмент внешней ссылки, независимую проверку XML и повторное открытие. Учитывать исходный контракт metadata потока.
+- [x] Проверить отсутствующий файл связей, отсутствующий ID и неподходящий Type. Обеспечить OSError без повреждения исходного файла и без выдачи изменённого XLSX.
+- [x] Проверить допустимое повторное использование ID, внутреннюю location без r:id, фрагмент внешней ссылки, независимую проверку XML и повторное открытие. Учитывать исходный контракт metadata потока.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+## Answer
+
+Reader пропускал оборванный `r:id` или принимал `location` за внутреннюю
+ссылку. Патчер затем мог назначить этот ID соседней ячейке. Теперь при
+открытии Workbook каждый `r:id` гиперссылки требует отношения типа
+`hyperlink` с непустым `Target`. При ошибке открытие завершается `OSError`
+до правок и выдачи XLSX. Исходный файл проверен побайтно.
+
+С `metadata=False` поток по-прежнему читает подпись как TEXT. При
+`metadata=True` неверная связь в выбранном диапазоне даёт `ValueError`
+на первом `next()`. Запись B1 рядом со ссылками с общим ID проверена
+через ZIP/XML, повторное открытие и поток вместе с фрагментом URL и
+внутренней `location` без ID.
+
+После `bash target/ruxcel-rebuild.sh` на CPython 3.14 прошли
+
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'link or invalid_relationship'` — 200 тестов.
+- `cargo test --locked --offline --manifest-path src/adapters/Cargo.toml hyperlink` — 2 теста.
+- `cargo fmt` в режиме проверки, Clippy с `-D warnings` для adapters и `ruff-check` для installed E2E.

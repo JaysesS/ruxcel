@@ -16119,6 +16119,149 @@ def test_open_edit_removes_cell_hyperlink(clear: bool, variant: str, neighbor: b
         assert xml.find("{*}hyperlinks") is None
 
 
+_HYPERLINK_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (None, ""),
+        ('Id="rId1"', 'Id="other"'),
+        ('Target="https://old.example/"', ""),
+        ('Target="https://old.example/"', 'Target=""'),
+        (f'Type="{_HYPERLINK_REL_TYPE}"', ""),
+        (_HYPERLINK_REL_TYPE, _TABLE_REL_TYPE),
+        (_HYPERLINK_REL_TYPE, "https://other.example/hyperlink"),
+    ],
+    ids=[
+        "missing-part",
+        "missing-id",
+        "missing-target",
+        "empty-target",
+        "missing-type",
+        "wrong-type",
+        "foreign-type",
+    ],
+)
+def test_open_rejects_broken_hyperlink_relationship(
+    tmp_path: Path, original: str | None, replacement: str
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    link = ruxcel.Link("https://old.example/", "Keep me")
+    workbook.add_worksheet("Data").write("A1", link=link)
+    output = BytesIO()
+    with ZipFile(BytesIO(workbook.to_bytes())) as source, ZipFile(output, "w") as damaged:
+        for name in source.namelist():
+            contents = source.read(name)
+            if name == _REPORT_RELS:
+                if original is None:
+                    continue
+                contents = contents.replace(original.encode(), replacement.encode())
+            damaged.writestr(name, contents)
+    data = output.getvalue()
+    path = tmp_path / "source.xlsx"
+    path.write_bytes(data)
+
+    # Act / Assert
+    with pytest.raises(OSError, match="hyperlink relationship rId1"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with pytest.raises(OSError, match="hyperlink relationship rId1"):
+        ruxcel.Workbook.open_edit(path)
+    with pytest.raises(OSError, match="hyperlink relationship rId1"):
+        ruxcel.Workbook.open_read_bytes(data)
+    assert path.read_bytes() == data
+
+
+@pytest.mark.parametrize("reference", ['ref="A1"', ""], ids=["with-ref", "no-ref"])
+def test_open_rejects_broken_hyperlink_relationship_with_location(reference: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Data").write("A1", link="https://old.example/")
+    data = _replace_sheet_xml(
+        workbook.to_bytes(),
+        lambda xml: xml.replace(
+            '<hyperlink ref="A1" r:id="rId1"/>',
+            f'<hyperlink {reference} r:id="unknown" location="section"/>',
+        ),
+    )
+
+    # Act / Assert
+    with pytest.raises(OSError, match="hyperlink relationship unknown"):
+        ruxcel.Workbook.open_edit_bytes(data)
+
+
+def test_scan_batches_checks_broken_hyperlink_relationship_only_with_metadata() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    link = ruxcel.Link("https://old.example/#section", "Keep me")
+    workbook.add_worksheet("Data").write("A1", link=link)
+    data = _replace_zip_part(
+        workbook.to_bytes(),
+        _REPORT_RELS,
+        lambda xml: xml.replace(_HYPERLINK_REL_TYPE, _TABLE_REL_TYPE),
+    )
+    plain = ruxcel.BatchConfig(end_column="A")
+    metadata = ruxcel.BatchConfig(end_column="A", metadata=True)
+
+    # Act
+    with ruxcel.scan_batches(data, sheet="Data", config=plain) as batches:
+        cell = next(batches).rows[0][0]
+
+    # Assert
+    assert cell.type is ruxcel.CellType.TEXT
+    assert cell.value == "Keep me"
+
+    # Act / Assert
+    with (
+        ruxcel.scan_batches(data, sheet="Data", config=metadata) as batches,
+        pytest.raises(ValueError, match="hyperlink relationship rId1"),
+    ):
+        next(batches)
+
+
+def test_open_edit_adds_link_beside_shared_hyperlink_relationship() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Data")
+    old, new = "https://old.example/", "https://new.example/"
+    sheet.write("A1", link=ruxcel.Link(old, "Keep me"))
+    sheet.write_row("C1", ["Section", "Jump"])
+    data = _replace_sheet_xml(
+        workbook.to_bytes(),
+        lambda xml: xml.replace(
+            "</hyperlinks>",
+            '<hyperlink ref="C1" r:id="rId1" location="section"/>'
+            '<hyperlink ref="D1" location="Data!A1"/></hyperlinks>',
+        ),
+    )
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    config = ruxcel.BatchConfig(end_column="D", metadata=True)
+
+    # Act
+    edited.worksheet("Data").write("B1", link=new)
+    saved = edited.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Data")
+    with ruxcel.scan_batches(saved, sheet="Data", config=config) as batches:
+        row = next(batches).rows[0]
+
+    # Assert
+    assert _link_xml(saved) == {
+        "A1": (old, None),
+        "B1": (new, None),
+        "C1": (old, "section"),
+        "D1": (None, "Data!A1"),
+    }
+    with ZipFile(BytesIO(saved)) as archive:
+        rels = ElementTree.fromstring(archive.read(_REPORT_RELS))
+    assert [rel.get("Id") for rel in rels if rel.get("Target") == old] == ["rId1"]
+    assert reopened.cell("A1").link.display_text == "Keep me"
+    for address, cell, url in zip(
+        ("A1", "B1", "C1", "D1"), row, (old, new, f"{old}#section", "Data!A1"), strict=True
+    ):
+        assert reopened.cell(address).link.url == cell.link.url == url
+
+
 def test_open_edit_keeps_hyperlink_relationship_shared_with_neighbor() -> None:
     # Arrange
     source = ruxcel.Workbook.new()

@@ -1141,10 +1141,11 @@ fn read_sheet_links(
     let mut links = Vec::new();
     let mut reader = NsReader::from_str(&xml);
     while let Some((tag, id)) = next_worksheet_hyperlink(&mut reader)? {
-        let Some(bounds) = hyperlink_bounds(&tag, sheet) else {
+        let Some(target) = hyperlink_target(&tag, id.as_deref(), &relationships, sheet_part)?
+        else {
             continue;
         };
-        if let Some(target) = hyperlink_target(&tag, id.as_deref(), &relationships) {
+        if let Some(bounds) = hyperlink_bounds(&tag, sheet) {
             links.push((bounds, target));
         }
     }
@@ -1155,16 +1156,27 @@ fn hyperlink_target(
     tag: &BytesStart<'_>,
     id: Option<&str>,
     relationships: &str,
-) -> Option<LinkData> {
+    sheet_part: &str,
+) -> Result<Option<LinkData>, String> {
     let location = event_attribute(tag, b"location");
-    let Some(url) = id.and_then(|id| relationship_target(relationships, id)) else {
+    let Some(id) = id else {
         // A worksheet location is internal even when it has no leading '#'.
-        return location.map(|url| LinkData {
+        return Ok(location.map(|url| LinkData {
             url,
             display_text: None,
             internal: true,
-        });
+        }));
     };
+    let url = relationship_by_id(relationships, id)
+        .filter(|relation| {
+            event_attribute(relation, b"Type")
+                .as_deref()
+                .and_then(office_relationship_name)
+                == Some("hyperlink")
+        })
+        .and_then(|relation| event_attribute(&relation, b"Target"))
+        .filter(|target| !target.trim().is_empty())
+        .ok_or_else(|| format!("{sheet_part}: invalid hyperlink relationship {id}"))?;
     let mut target = LinkData {
         url,
         display_text: None,
@@ -1174,14 +1186,14 @@ fn hyperlink_target(
     if let Some(fragment) = location.filter(|s| !s.is_empty()) {
         match target.url.split_once('#') {
             Some((_, "")) => {}
-            Some(_) => return Some(target),
+            Some(_) => return Ok(Some(target)),
             None => target.url.push('#'),
         }
         target
             .url
             .push_str(fragment.strip_prefix('#').unwrap_or(&fragment));
     }
-    Some(target)
+    Ok(Some(target))
 }
 
 fn worksheet_link(mut target: LinkData, text: Option<&str>) -> LinkData {
@@ -3572,7 +3584,13 @@ mod tests {
                 SimpleFileOptions::default(),
             )
             .unwrap();
-        archive.write_all(br#"<Relationships><Relationship Id="rId1" Target="https://example.com"/></Relationships>"#).unwrap();
+        archive
+            .write_all(
+                br#"<Relationships><Relationship Id="rId1" Target="https://example.com"
+                    Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                    TargetMode="External"/></Relationships>"#,
+            )
+            .unwrap();
         let bytes = archive.finish().unwrap().into_inner();
         assert_eq!(
             read_links(&bytes, "xl/worksheets/sheet1.xml", 0).unwrap(),

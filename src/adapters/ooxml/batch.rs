@@ -621,7 +621,9 @@ fn read_links_part<R: Read + std::io::Seek>(
                     continue;
                 }
                 let id = relationship_id(&reader, &tag)?;
-                let Some(target) = hyperlink_target(&tag, id.as_deref(), &relationships) else {
+                let Some(target) =
+                    hyperlink_target(&tag, id.as_deref(), &relationships, sheet_part)?
+                else {
                     continue;
                 };
                 if area.first_row == area.last_row && area.first_column == area.last_column {
