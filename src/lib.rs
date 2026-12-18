@@ -1317,8 +1317,8 @@ impl ExcelTable {
         let sort = prepare_table_sort(&updated, |row, col| {
             // After a resize the old totals row can become part of the sorted body.
             state
-                .values
-                .get(&(updated.sheet, row, col))
+                .ooxml
+                .cell_value(&state, (updated.sheet, row, col))
                 .filter(|value| {
                     !matches!(value, CellValue::Formula(_)) || current.total_at(row, col).is_none()
                 })
@@ -1383,6 +1383,13 @@ impl ExcelTable {
                 state.ooxml.clears.insert(position);
             }
         }
+        state.ooxml.clear_grouped_links(BlockBounds {
+            sheet: table.sheet,
+            first_row: table.first_row,
+            first_column: table.first_column,
+            last_row: table.last_row,
+            last_column: table.last_column,
+        });
         state.tables.remove(index);
         if let Some(part) = state
             .ooxml
@@ -3167,7 +3174,7 @@ impl Worksheet {
             0,
             context,
         )?;
-        let sort = prepare_table_sort(&table, |r, c| Some(&rows[r - row][c - column]))
+        let sort = prepare_table_sort(&table, |r, c| Some(rows[r - row][c - column].clone()))
             .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         write_batch(
             self.index,
@@ -3385,7 +3392,9 @@ impl Worksheet {
             &context,
         )?;
         let sort = prepare_table_sort(&table, |row, col| {
-            state.values.get(&(self.index, row - header_shift, col))
+            state
+                .ooxml
+                .cell_value(&state, (self.index, row - header_shift, col))
         })
         .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         if let Some(headers) = &spec.headers {

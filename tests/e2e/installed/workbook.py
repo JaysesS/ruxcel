@@ -9736,6 +9736,212 @@ def test_excel_table_sort_rejects_formula_key_without_mutation() -> None:
     assert worksheet.cell("A3").number == 2
 
 
+def _table_link_source(reference: str, *, existing_table: bool) -> ruxcel.Workbook:
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Report")
+    sheet.write_matrix(
+        "A1",
+        [
+            ["Rank", "Label", "Code"],
+            [3, ruxcel.Link("https://example.com", "three"), "z"],
+            [1, "one", "a"],
+            [2, "two", "b"],
+        ],
+    )
+    sheet.write("D2", text="outside")
+    sheet.write("B5", text="below")
+    if existing_table:
+        sheet.add_table("A1:C4", ruxcel.TableSpec(header_first_row=True, name="Sales"))
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('ref="B2" r:id', f'ref="{reference}" r:id')
+    )
+    return ruxcel.Workbook.open_edit_bytes(data)
+
+
+def _assert_table_links(data: bytes, expected: dict[str, str]) -> None:
+    parts = _table_parts(data)
+    root = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+    rels = ElementTree.fromstring(parts[_REPORT_RELS])
+    links = [rel for rel in rels if rel.attrib["Type"].endswith("/hyperlink")]
+    assert all(link.get("TargetMode") == "External" for link in links)
+    targets = {link.attrib["Id"]: link.attrib["Target"] for link in links}
+    assert sorted(targets.values()) == sorted(set(expected.values()))
+    key = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    actual = [
+        (tag.attrib["ref"], targets[tag.attrib[key]]) for tag in root.findall(".//{*}hyperlink")
+    ]
+    assert sorted(actual) == sorted(expected.items())
+
+
+@pytest.mark.parametrize("operation", ["apply_spec", "add_table", "insert_header"])
+@pytest.mark.parametrize(("reference", "key"), [("B2:C2", "Code"), ("B2:B3", "Label")])
+def test_table_sort_rejects_grouped_link_key_atomically(
+    operation: str, reference: str, key: str
+) -> None:
+    # Arrange
+    workbook = _table_link_source(reference, existing_table=operation == "apply_spec")
+    sheet = workbook.worksheet("Report")
+    keys = [ruxcel.SortKey(key)]
+    expected_tables = ["Sales"] if operation == "apply_spec" else []
+    linked, label = ("C2", "z") if key == "Code" else ("B3", "one")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="Formula, Error, and Link cannot be sort keys"):
+        if operation == "apply_spec":
+            table = sheet.table("Sales")
+            spec = table.spec
+            spec.sort_by = keys
+            spec.name = "Changed"
+            table.apply_spec(spec)
+        elif operation == "insert_header":
+            spec = ruxcel.TableSpec(headers=["Rank", "Label", "Code"], sort_by=keys)
+            sheet.add_table("A2:C4", spec)
+        else:
+            sheet.add_table("A1:C4", ruxcel.TableSpec(header_first_row=True, sort_by=keys))
+
+    # Assert
+    saved = workbook.to_bytes()
+    _assert_table_links(saved, {reference: "https://example.com"})
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert [table.name for table in current.tables()] == expected_tables
+        assert [current.cell(f"A{row}").number for row in (2, 3, 4)] == [3, 1, 2]
+        assert current.cell(linked).link.url == "https://example.com"
+        assert current.cell(linked).link.display_text == label
+        assert current.cell("D2").value == "outside"
+
+
+@pytest.mark.parametrize(
+    ("reference", "remaining"),
+    [("B2:C2", None), ("B2:D2", "D2"), ("B2:B1048576", "B5:B1048576")],
+)
+def test_table_delete_trims_grouped_link(reference: str, remaining: str | None) -> None:
+    # Arrange
+    workbook = _table_link_source(reference, existing_table=True)
+    sheet = workbook.worksheet("Report")
+    url = "https://example.com"
+
+    # Act
+    sheet.table("Sales").delete()
+    before_commit = sheet.cell("B2").type
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert before_commit is ruxcel.CellType.EMPTY
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.tables() == []
+        for address in ("B2", "C2", "B3", "B4"):
+            assert current.cell(address).type is ruxcel.CellType.EMPTY
+        for address, label in (("D2", "outside"), ("B5", "below")):
+            cell = current.cell(address)
+            if remaining and remaining.startswith(address):
+                assert cell.type is ruxcel.CellType.LINK
+                assert cell.link.url == url
+                assert cell.link.display_text == label
+            else:
+                assert cell.type is ruxcel.CellType.TEXT
+                assert cell.value == label
+        if remaining == "B5:B1048576":
+            assert current.cell("B1048576").link.url == url
+    _assert_table_links(saved, {remaining: url} if remaining else {})
+
+
+@pytest.mark.parametrize("existing_table", [True, False], ids=["apply_spec", "add_table"])
+@pytest.mark.parametrize(
+    ("reference", "refs", "linked"),
+    [
+        ("B2:C2", ["B4:C4"], {"B4", "C4"}),
+        ("B2:D2", ["B4:C4", "D2"], {"B4", "C4", "D2"}),
+        ("B2:B3", ["B2", "B4"], {"B2", "B4"}),
+    ],
+    ids=["horizontal", "across_edge", "vertical"],
+)
+def test_table_sort_moves_grouped_link(
+    existing_table: bool, reference: str, refs: list[str], linked: set[str]
+) -> None:
+    # Arrange
+    workbook = _table_link_source(reference, existing_table=existing_table)
+    sheet = workbook.worksheet("Report")
+    keys = [ruxcel.SortKey("Rank")]
+    labels = {
+        "B2": "one",
+        "C2": "a",
+        "B3": "two",
+        "C3": "b",
+        "B4": "three",
+        "C4": "z",
+        "D2": "outside",
+        "B5": "below",
+    }
+
+    # Act
+    if existing_table:
+        table = sheet.table("Sales")
+        spec = table.spec
+        spec.sort_by = keys
+        table.apply_spec(spec)
+    else:
+        sheet.add_table("A1:C4", ruxcel.TableSpec(header_first_row=True, sort_by=keys))
+    before_commit = sheet.cell("C4").type
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert before_commit is (ruxcel.CellType.LINK if "C4" in linked else ruxcel.CellType.TEXT)
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert [current.cell(f"A{row}").number for row in (2, 3, 4)] == [1, 2, 3]
+        for address, label in labels.items():
+            cell = current.cell(address)
+            if address in linked:
+                assert cell.type is ruxcel.CellType.LINK
+                assert cell.link.url == "https://example.com"
+                assert cell.link.display_text == label
+            else:
+                assert cell.type is ruxcel.CellType.TEXT
+                assert cell.value == label
+        assert current.cell("D4").type is ruxcel.CellType.EMPTY
+
+    _assert_table_links(saved, dict.fromkeys(refs, "https://example.com"))
+    assert _xml_report_text(saved).items() >= labels.items()
+
+
+@pytest.mark.parametrize("insert_header", [False, True])
+def test_table_sort_swaps_linked_formula_and_plain_link(insert_header: bool) -> None:
+    # Arrange
+    formula_url = "https://example.com/formula"
+    plain_url = "https://example.com/plain"
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_matrix(
+        "A1",
+        [["Rank", "Code"], [2, ruxcel.Formula("=40+2", 42)], [1, ruxcel.Link(plain_url, "one")]],
+    )
+    report.write("D2", link=formula_url)
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('ref="D2" r:id', 'ref="B2" r:id')
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    keys = [ruxcel.SortKey("Rank")]
+    plain, formula = ("B3", "B4") if insert_header else ("B2", "B3")
+
+    # Act
+    if insert_header:
+        sheet.add_table("A2:B3", ruxcel.TableSpec(headers=["Rank", "Code"], sort_by=keys))
+    else:
+        sheet.add_table("A1:B3", ruxcel.TableSpec(header_first_row=True, sort_by=keys))
+    saved = workbook.to_bytes()
+
+    # Assert
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.cell(plain).link.url == plain_url
+        assert current.cell(plain).link.display_text == "one"
+        assert current.cell(formula).link.url == formula_url
+    _assert_table_links(saved, {plain: plain_url, formula: formula_url})
+    xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+    _assert_formula_xml(xml, formula, "40+2", "n", "42")
+
+
 def test_opened_table_sort_moves_direct_styles_with_formula_and_link() -> None:
     # Arrange
     source = ruxcel.Workbook.new()

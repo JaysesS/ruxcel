@@ -39,6 +39,7 @@ use ruxcel_domain::styles::{
     AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, NumberFormatOrigin,
     SourceColor, SourceStyle, StyleData,
 };
+use ruxcel_domain::table_sort::TableSort;
 use ruxcel_domain::template::{repeat_row_entries, TemplateBlock};
 use ruxcel_domain::values::{CachedValue, CellValue, DateTimeValue, DateValue, LinkData};
 use ruxcel_domain::workbook::{
@@ -197,6 +198,16 @@ impl OoxmlMetadata {
         value.cloned()
     }
 
+    fn moved_cell_patch(&self, position: Position, value: &CellValue) -> CellValue {
+        // The source hyperlink element already carries the relationship for this area.
+        if let CellValue::Link(link) = value {
+            if self.grouped_link_at(position).is_some() {
+                return CellValue::Text(link.display_text.as_ref().unwrap_or(&link.url).clone());
+            }
+        }
+        value.clone()
+    }
+
     pub fn clear_grouped_links(&mut self, range: BlockBounds) {
         for GroupedLink { areas, .. } in self.grouped_links.values_mut() {
             let mut pieces = Vec::new();
@@ -214,17 +225,22 @@ impl OoxmlMetadata {
 }
 
 impl ruxcel_application::table_sort_service::TableSortMetadata for OoxmlMetadata {
-    fn prepare_sorted_rows(&mut self, state: &mut WorkbookState, table: &TableData) {
+    fn prepare_sorted_rows(&mut self, state: &mut WorkbookState, sort: &TableSort<'_>) {
         if self.origin.is_none() {
             return;
         }
+        for group in self.grouped_links.values_mut() {
+            sort.reorder_areas(&mut group.areas);
+        }
+        let table = sort.table;
         let last_row = table.last_row - usize::from(table.totals.is_some());
         for row in table.first_body_row()..=last_row {
             for column in table.first_column..=table.last_column {
                 let position = (table.sheet, row, column);
                 state.styles.entry(position).or_insert_with(default_style);
-                if let Some(value) = state.values.get(&position).cloned() {
-                    self.patches.insert(position, value);
+                if let Some(value) = state.values.get(&position) {
+                    self.patches
+                        .insert(position, self.moved_cell_patch(position, value));
                     self.clears.remove(&position);
                 } else {
                     self.patches.remove(&position);
@@ -5619,28 +5635,12 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
     fn finish_template(&mut self, state: &WorkbookState, sheets: &HashSet<usize>) {
         // Even a template without placeholders produces a new workbook.
         self.recalculate_on_open = true;
-        self.patches.extend(
-            state
-                .values
-                .iter()
-                .filter(|((sheet, ..), _)| sheets.contains(sheet))
-                .map(|(&position, value)| {
-                    // The original hyperlink element covers the repeated group. Only copy
-                    // the visible cell text here, without creating another relationship.
-                    if let CellValue::Link(link) = value {
-                        if self
-                            .grouped_links
-                            .values()
-                            .flat_map(|group| &group.areas)
-                            .any(|area| area.contains(position))
-                        {
-                            let text = link.display_text.as_ref().unwrap_or(&link.url);
-                            return (position, CellValue::Text(text.clone()));
-                        }
-                    }
-                    (position, value.clone())
-                }),
-        );
+        for (&position, value) in &state.values {
+            if sheets.contains(&position.0) {
+                self.patches
+                    .insert(position, self.moved_cell_patch(position, value));
+            }
+        }
         // Styled blanks have an OOXML style ID but no value in the workbook.
         for &position in self.source_style_ids.keys() {
             if sheets.contains(&position.0) && !self.unmapped_cells.contains_key(&position) {

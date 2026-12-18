@@ -334,6 +334,9 @@ pub fn patch_xlsx(
             if state.ooxml.clear_sheets.contains(&worksheet) {
                 cells_changed = true;
                 clear_sheet_data(&mut xml)?;
+            } else {
+                // Move source links before writing replacements at their old coordinates.
+                patch_source_hyperlinks(&mut xml, worksheet, state.ooxml)?;
             }
             for &(_, row, column) in state
                 .ooxml
@@ -371,26 +374,16 @@ pub fn patch_xlsx(
                     state.date_1904,
                     state.formula_caches.get(&(worksheet, row, column)),
                 )?;
-                match value {
-                    CellValue::Link(target) => {
-                        let link = if is_internal_link(target) {
-                            format!("location=\"{}\"", xml_escape_attribute(&target.url))
-                        } else {
-                            let id = link_ids
-                                .get(&(worksheet, row, column))
-                                .ok_or_else(|| "missing hyperlink relationship".to_owned())?;
-                            format!(r#"xmlns:r="{relationship_ns}" r:id="{id}""#)
-                        };
-                        patch_hyperlink(&mut xml, &cell_reference(row, column), &link)?;
-                    }
-                    // Materializing a shared formula preserves its source link.
-                    // Explicit writes already removed the cell from the link areas.
-                    CellValue::Formula(_)
-                        if state
-                            .ooxml
-                            .grouped_link_at((worksheet, row, column))
-                            .is_some() => {}
-                    _ => remove_hyperlink(&mut xml, &cell_reference(row, column))?,
+                if let CellValue::Link(target) = value {
+                    let link = if is_internal_link(target) {
+                        format!("location=\"{}\"", xml_escape_attribute(&target.url))
+                    } else {
+                        let id = link_ids
+                            .get(&(worksheet, row, column))
+                            .ok_or_else(|| "missing hyperlink relationship".to_owned())?;
+                        format!(r#"xmlns:r="{relationship_ns}" r:id="{id}""#)
+                    };
+                    patch_hyperlink(&mut xml, &cell_reference(row, column), &link)?;
                 }
             }
             // A clear removes the old value even if a later style creates a blank.
@@ -402,9 +395,6 @@ pub fn patch_xlsx(
             {
                 cells_changed = true;
                 remove_cell(&mut xml, &cell_reference(row, column))?;
-            }
-            if !state.ooxml.grouped_links.is_empty() {
-                patch_grouped_hyperlinks(&mut xml, worksheet, state.ooxml)?;
             }
             for (&(_, row, column), _) in state
                 .styles
@@ -2343,7 +2333,7 @@ fn is_cell_hyperlink(tag: &BytesStart<'_>, reference: &str) -> bool {
         .is_some_and(|bounds| Some(bounds) == cell_range_or_cell(reference).ok())
 }
 
-fn patch_grouped_hyperlinks(
+fn patch_source_hyperlinks(
     xml: &mut String,
     sheet: usize,
     metadata: &OoxmlMetadata,
@@ -2352,13 +2342,24 @@ fn patch_grouped_hyperlinks(
         let Some(original) = hyperlink_bounds(tag, sheet) else {
             return Ok(None);
         };
-        if original.first_row == original.last_row && original.first_column == original.last_column
-        {
-            return Ok(None);
+        let single = original.first_row == original.last_row
+            && original.first_column == original.last_column;
+        let mut anchor = (sheet, original.first_row, original.first_column);
+        if single {
+            // insert_xml_rows shifts single-cell refs. A link over a formula is
+            // still keyed by its original anchor, just like a multi-cell link.
+            for &(index, row, count) in metadata.row_insertions.iter().rev() {
+                if index == sheet && anchor.1 >= row + count {
+                    anchor.1 -= count;
+                }
+            }
         }
-        let anchor = (sheet, original.first_row, original.first_column);
         let Some(group) = metadata.grouped_links.get(&anchor) else {
-            return Ok(None);
+            let position = (sheet, original.first_row, original.first_column);
+            let replaced = metadata.patches.contains_key(&position)
+                || metadata.clears.contains(&position)
+                || metadata.template_clears.contains(&position);
+            return Ok((single && replaced).then(String::new));
         };
         let areas = &group.areas;
         if areas.as_slice() == [original] {
@@ -2441,12 +2442,6 @@ fn worksheet_hyperlink_ids(xml: &str) -> Result<HashSet<String>, String> {
         links.extend(id);
     }
     Ok(links)
-}
-
-fn remove_hyperlink(xml: &mut String, reference: &str) -> Result<(), String> {
-    edit_hyperlinks(xml, |tag| {
-        Ok(is_cell_hyperlink(tag, reference).then(String::new))
-    })
 }
 
 fn edit_hyperlinks(
@@ -2802,7 +2797,7 @@ fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
     if let Some(cell) = find_cell(xml, reference)? {
         xml.replace_range(cell.range, "");
     }
-    remove_hyperlink(xml, reference)
+    Ok(())
 }
 
 fn relationship_target(xml: &str, id: &str) -> Option<String> {

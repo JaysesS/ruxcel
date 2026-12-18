@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 
 use crate::error::DomainError;
+use crate::operations::BlockBounds;
 use crate::values::CellValue;
 use crate::workbook::{SortColumn, TableData, WorkbookState};
 
@@ -14,12 +15,12 @@ enum SortValue {
     DateTime((i32, u8, u8, u8, u8, u8, u32)),
 }
 
-fn sort_value(value: Option<&CellValue>) -> Result<SortValue, DomainError> {
+fn sort_value(value: Option<CellValue>) -> Result<SortValue, DomainError> {
     Ok(match value {
         None | Some(CellValue::Blank) => SortValue::Blank,
-        Some(CellValue::Text(value)) => SortValue::Text(value.clone()),
-        Some(CellValue::Number(value)) => SortValue::Number(*value),
-        Some(CellValue::Boolean(value)) => SortValue::Boolean(*value),
+        Some(CellValue::Text(value)) => SortValue::Text(value),
+        Some(CellValue::Number(value)) => SortValue::Number(value),
+        Some(CellValue::Boolean(value)) => SortValue::Boolean(value),
         Some(CellValue::Date(value)) => SortValue::Date((value.year, value.month, value.day)),
         Some(CellValue::DateTime(value)) => SortValue::DateTime((
             value.date.year,
@@ -59,10 +60,46 @@ pub struct TableSort<'a> {
     rows: Vec<usize>,
 }
 
-pub fn prepare_table_sort<'table, 'cell>(
-    table: &'table TableData,
-    value_at: impl Fn(usize, usize) -> Option<&'cell CellValue>,
-) -> Result<TableSort<'table>, DomainError> {
+impl TableSort<'_> {
+    /// Move only the part of each rectangle inside the sorted body.
+    pub fn reorder_areas(&self, areas: &mut Vec<BlockBounds>) {
+        let body = BlockBounds {
+            sheet: self.table.sheet,
+            first_row: self.table.first_body_row(),
+            last_row: self.table.last_row - usize::from(self.table.totals.is_some()),
+            first_column: self.table.first_column,
+            last_column: self.table.last_column,
+        };
+        for area in std::mem::take(areas) {
+            let Some((inside, outside)) = area.split_intersection(body) else {
+                areas.push(area);
+                continue;
+            };
+            areas.extend(outside);
+            // The permutation maps each destination row to its original row.
+            let rows = inside.first_row..=inside.last_row;
+            let mut first_row = body.first_row;
+            for run in self
+                .rows
+                .chunk_by(|a, b| rows.contains(a) == rows.contains(b))
+            {
+                if rows.contains(&run[0]) {
+                    areas.push(BlockBounds {
+                        first_row,
+                        last_row: first_row + run.len() - 1,
+                        ..inside
+                    });
+                }
+                first_row += run.len();
+            }
+        }
+    }
+}
+
+pub fn prepare_table_sort(
+    table: &TableData,
+    value_at: impl Fn(usize, usize) -> Option<CellValue>,
+) -> Result<TableSort<'_>, DomainError> {
     if table.sort_by.is_empty() {
         return Ok(TableSort {
             table,
@@ -189,8 +226,9 @@ mod tests {
     use crate::workbook::{SortColumn, SortKeyData, TableData, WorkbookDefaults, WorkbookState};
 
     fn sort_table_rows(state: &mut WorkbookState, table: &TableData) -> Result<(), DomainError> {
-        let sort =
-            prepare_table_sort(table, |row, col| state.values.get(&(table.sheet, row, col)))?;
+        let sort = prepare_table_sort(table, |row, col| {
+            state.values.get(&(table.sheet, row, col)).cloned()
+        })?;
         apply_table_sort(state, &sort);
         Ok(())
     }
