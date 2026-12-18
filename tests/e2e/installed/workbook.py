@@ -9736,6 +9736,271 @@ def test_excel_table_sort_rejects_formula_key_without_mutation() -> None:
     assert worksheet.cell("A3").number == 2
 
 
+def _table_formula_source(operation: str) -> bytes:
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_matrix("B1", [["Rank", "V"], [2, ruxcel.Formula("=A2", 100)], [1, 400]])
+    report.write("D2", formula=ruxcel.Formula("=B2", 2))
+    if operation in ("apply_spec", "delete"):
+        report.add_table("B1:C3", ruxcel.TableSpec(header_first_row=True, name="Sales"))
+    return source.to_bytes()
+
+
+def _change_formula_table(sheet: ruxcel.Worksheet, operation: str) -> None:
+    keys = [ruxcel.SortKey("Rank")]
+    if operation == "delete":
+        sheet.table("Sales").delete()
+    elif operation == "apply_spec":
+        table = sheet.table("Sales")
+        spec = table.spec
+        spec.sort_by = keys
+        table.apply_spec(spec)
+    elif operation == "insert_header":
+        spec = ruxcel.TableSpec(headers=["Rank", "V"], name="Sales", sort_by=keys)
+        sheet.add_table("B2:C3", spec)
+    else:
+        spec = ruxcel.TableSpec(header_first_row=True, name="Sales", sort_by=keys)
+        sheet.add_table("B1:C3", spec)
+
+
+def _shared_table_formulas(operation: str, expression: str) -> bytes:
+    return _replace_sheet_xml(
+        _table_formula_source(operation),
+        lambda xml: xml.replace(
+            "<f>A2</f>", f'<f t="shared" ref="C2:D2" si="0">{expression}</f>'
+        ).replace("<f>B2</f>", '<f t="shared" si="0"/>'),
+    )
+
+
+@pytest.mark.parametrize("operation", ["add_table", "apply_spec", "delete", "delete_new"])
+@pytest.mark.parametrize("read_first", [False, True], ids=["unread", "read"])
+def test_table_materializes_shared_formula_across_edge(operation: str, read_first: bool) -> None:
+    # Arrange
+    data = _shared_table_formulas(operation, "A2")
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    if operation == "delete_new":
+        sheet.add_table("B1:C3", ruxcel.TableSpec(header_first_row=True, name="Sales"))
+        operation = "delete"
+    if read_first:
+        assert sheet.cell("D2").formula.expression == "=B2"
+
+    # Act
+    _change_formula_table(sheet, operation)
+    immediate = sheet.cell("D2").formula
+    moved = sheet.cell("C3").formula if operation != "delete" else None
+    saved = workbook.to_bytes()
+    workbook.commit()
+    repeated = workbook.to_bytes()
+
+    # Assert
+    assert (immediate.expression, immediate.cached_value) == ("=B2", 2)
+    if operation != "delete":
+        assert moved is not None
+        assert (moved.expression, moved.cached_value) == ("=A2", 100)
+    for output in saved, repeated:
+        xml = ElementTree.fromstring(_checked_sheet_xml(output))
+        assert xml.find(".//{*}f[@t='shared']") is None
+        _assert_formula_xml(xml, "D2", "B2", "n", "2")
+        restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
+        outside = restored.cell("D2").formula
+        assert (outside.expression, outside.cached_value) == ("=B2", 2)
+        if operation == "delete":
+            assert restored.tables() == []
+            assert xml.find(".//{*}c[@r='C2']") is None
+            assert restored.cell("C2").type is ruxcel.CellType.EMPTY
+        else:
+            assert restored.table("Sales").spec.range == "B1:C3"
+            assert restored.cell("C2").number == 400
+            _assert_formula_xml(xml, "C3", "A2", "n", "100")
+            inside = restored.cell("C3").formula
+            assert (inside.expression, inside.cached_value) == ("=A2", 100)
+
+
+@pytest.mark.parametrize("operation", ["add_table", "insert_header", "apply_spec", "delete"])
+def test_table_rejects_oversized_shared_formula_before_mutation(operation: str) -> None:
+    # Arrange
+    data = _shared_table_formulas(operation, "1+" * 4095 + "Z1")
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="Report!D2: formula.*8192"):
+        _change_formula_table(sheet, operation)
+
+    # Assert
+    assert sheet.cell("B2").number == 2
+    assert sheet.cell("D2").formula.cached_value == 2
+    assert _table_parts(workbook.to_bytes()) == _table_parts(data)
+
+
+def test_table_sort_after_header_insert_shifts_shared_formula_once() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.open_edit_bytes(_shared_table_formulas("insert_header", "A2"))
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    _change_formula_table(sheet, "insert_header")
+    saved = workbook.to_bytes()
+
+    # Assert
+    xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+    assert xml.find(".//{*}f[@t='shared']") is None
+    _assert_formula_xml(xml, "C4", "A3", "n", "100")
+    _assert_formula_xml(xml, "D3", "B3", "n", "2")
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.table("Sales").spec.range == "B2:C4"
+        assert current.cell("C3").number == 400
+        assert current.cell("C4").formula.expression == "=A3"
+        assert current.cell("D3").formula.expression == "=B3"
+
+
+def _table_with_grouped_total(kind: str) -> bytes:
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_matrix(
+        "B1",
+        [["Rank", "V"], [2, 3], [1, 4]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales", totals={"V": "sum"}),
+    )
+    report.write("D4", formula=ruxcel.Formula("=B4", 2))
+    if kind == "shared":
+        anchor = '<f t="shared" ref="C4:D4" si="0">A4</f>'
+        follower = '<f t="shared" si="0"/>'
+    else:
+        anchor = '<f t="array" ref="C4:D4">A4</f>'
+        follower = ""
+    return _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace("<f>SUBTOTAL(109,[V])</f>", anchor).replace(
+            "<f>B4</f>", follower
+        ),
+    )
+
+
+@pytest.mark.parametrize("remove", [True, False], ids=["remove", "replace"])
+def test_table_apply_spec_materializes_shared_total(remove: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.open_edit_bytes(_table_with_grouped_total("shared"))
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Sales")
+    spec = table.spec
+    spec.totals = None if remove else {"V": "average"}
+    spec.sort_by = [ruxcel.SortKey("Rank")]
+
+    # Act
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+
+    # Assert
+    xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+    assert xml.find(".//{*}f[@t='shared']") is None
+    _assert_formula_xml(xml, "D4", "B4", "n", "2")
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.cell("B2").number == 1
+        assert current.cell("D4").formula.expression == "=B4"
+        if remove:
+            assert current.cell("C4").type is ruxcel.CellType.EMPTY
+        else:
+            assert current.cell("C4").formula.expression == "=SUBTOTAL(101,[V])"
+
+
+def test_table_rejects_partial_array_in_obsolete_totals_before_sort() -> None:
+    # Arrange
+    data = _table_with_grouped_total("array")
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Sales")
+    spec = table.spec
+    spec.totals = None
+    spec.sort_by = [ruxcel.SortKey("Rank")]
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="ExcelTable.apply_spec: Report!B1:C3: .*array formula"):
+        table.apply_spec(spec)
+
+    # Assert
+    assert table.spec.totals == {"V": "sum"}
+    assert sheet.cell("B2").number == 2
+    assert _table_parts(workbook.to_bytes()) == _table_parts(data)
+
+
+def _table_with_array(operation: str, kind: str, group: str) -> bytes:
+    metadata = ' cm="1"' if kind == "spill" else ""
+    return _replace_sheet_xml(
+        _table_formula_source(operation),
+        lambda xml: xml.replace(
+            '<c r="C2"><f>A2</f>',
+            f'<c r="C2"{metadata}><f t="array" ref="{group}">A2</f>',
+        ).replace("<f>B2</f>", ""),
+    )
+
+
+@pytest.mark.parametrize("operation", ["add_table", "insert_header", "apply_spec", "delete"])
+@pytest.mark.parametrize("kind", ["array", "spill"])
+@pytest.mark.parametrize("read_first", [False, True], ids=["unread", "read"])
+def test_table_rejects_partial_formula_group(operation: str, kind: str, read_first: bool) -> None:
+    # Arrange
+    data = _table_with_array(operation, kind, "C2:C4")
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    if read_first:
+        assert sheet.cell("C2").formula.expression == "=A2"
+    expected_tables = ["Sales"] if operation in ("apply_spec", "delete") else []
+    method = "add_table" if operation == "insert_header" else operation
+    target = "B2:C3" if operation == "insert_header" else "B1:C3"
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"{method}: Report!{target}: .*{kind} formula"):
+        _change_formula_table(sheet, operation)
+
+    # Assert
+    saved = workbook.to_bytes()
+    assert _table_parts(saved) == _table_parts(data)
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert [table.name for table in current.tables()] == expected_tables
+        assert current.cell("B2").number == 2
+        assert current.cell("B3").number == 1
+        assert current.cell("C2").formula.cached_value == 100
+        assert current.cell("C3").number == 400
+        assert current.cell("D2").number == 2
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=f"{kind} formula"):
+        sheet.write("C4", number=4)
+
+
+@pytest.mark.parametrize("kind", ["array", "spill"])
+def test_table_delete_clears_whole_array_or_spill_anchor(kind: str) -> None:
+    # Arrange
+    group = "C2:D2" if kind == "spill" else "C2:C3"
+    data = _table_with_array("delete", kind, group)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.table("Sales").delete()
+    saved = workbook.to_bytes()
+
+    # Assert
+    xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+    assert xml.find(".//{*}f") is None
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.tables() == []
+        assert current.cell("C2").type is ruxcel.CellType.EMPTY
+        assert current.cell("C3").type is ruxcel.CellType.EMPTY
+        if kind == "spill":
+            assert current.cell("D2").type is ruxcel.CellType.EMPTY
+        else:
+            assert current.cell("D2").number == 2
+
+    # Act
+    sheet.write("C3", number=3)
+
+    # Assert
+    assert sheet.cell("C3").number == 3
+
+
 def _table_link_source(reference: str, *, existing_table: bool) -> ruxcel.Workbook:
     source = ruxcel.Workbook.new()
     sheet = source.add_worksheet("Report")

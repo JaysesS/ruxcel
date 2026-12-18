@@ -311,15 +311,8 @@ pub fn prepare_write_range(
     }) {
         return Err(DomainError::new("cannot write to a non-anchor merged cell"));
     }
-    apply_formula_group_change(
-        state,
-        sheet,
-        first_row,
-        first_column,
-        last_row,
-        last_column,
-        false,
-    )
+    let groups = validated_formula_groups(state, &[range], false)?;
+    Ok(apply_validated_groups(state, &groups))
 }
 
 pub fn clear_range(
@@ -339,15 +332,8 @@ pub fn clear_range(
             "cannot clear a Table header, totals row or boundary",
         ));
     }
-    let change = apply_formula_group_change(
-        state,
-        range.sheet,
-        range.first_row,
-        range.first_column,
-        range.last_row,
-        range.last_column,
-        true,
-    )?;
+    let groups = validated_formula_groups(state, &[range], true)?;
+    let change = apply_validated_groups(state, &groups);
     clear_cells(state, |position| range.contains(position), removed);
     Ok(change)
 }
@@ -482,11 +468,30 @@ pub fn merge(
         .split_intersection(anchor)
         .expect("anchor is in merge");
     let clears = |position| bounds.contains(position) && !anchor.contains(position);
+    let change = clear_formula_groups(state, bounds, &interior)?;
+    clear_cells(state, clears, removed);
+    state.merges.push(merge);
+    Ok((interior, change))
+}
+
+pub fn clear_table_formula_groups(
+    state: &mut WorkbookState,
+    range: BlockBounds,
+) -> Result<FormulaGroupChange, DomainError> {
+    clear_formula_groups(state, range, &[range])
+}
+
+fn clear_formula_groups(
+    state: &mut WorkbookState,
+    bounds: BlockBounds,
+    interior: &[BlockBounds],
+) -> Result<FormulaGroupChange, DomainError> {
+    let clears = |position| interior.iter().any(|area| area.contains(position));
     let mut groups = Vec::new();
     for group in state
         .formula_groups
         .iter()
-        .filter(|group| group.sheet == merge.sheet)
+        .filter(|group| group.sheet == bounds.sheet)
     {
         if !interior.iter().any(|area| {
             intersects(
@@ -504,37 +509,76 @@ pub fn merge(
         let clears_anchor = clears((group.sheet, group.anchor.0, group.anchor.1));
         validate_formula_group_change(
             std::slice::from_ref(group),
-            merge.sheet,
-            merge.first_row.max(group.first_row),
-            merge.first_column.max(group.first_column),
-            merge.last_row.min(group.last_row),
-            merge.last_column.min(group.last_column),
+            bounds.sheet,
+            bounds.first_row.max(group.first_row),
+            bounds.first_column.max(group.first_column),
+            bounds.last_row.min(group.last_row),
+            bounds.last_column.min(group.last_column),
             clears_anchor,
         )?;
-        if let FormulaGroupKind::Shared(members) = &group.kind {
-            for &(row, column) in members {
-                let position = (group.sheet, row, column);
-                if clears(position) {
-                    continue;
-                }
-                if let Some(CellValue::Formula(expression)) = state.values.get(&position) {
-                    // Shared groups only come from opened workbooks, patched verbatim.
-                    validate_length_at(
-                        expression,
-                        &state.worksheets[group.sheet],
-                        row,
-                        column,
-                        None,
-                    )?;
-                }
-            }
-        }
+        validate_shared_formulas(state, group, clears)?;
         groups.push(group.clone());
     }
-    let change = apply_validated_groups(state, &groups);
-    clear_cells(state, clears, removed);
-    state.merges.push(merge);
-    Ok((interior, change))
+    Ok(apply_validated_groups(state, &groups))
+}
+
+pub fn prepare_table_formula_groups(
+    state: &mut WorkbookState,
+    sorted_body: Option<BlockBounds>,
+    header_shift: usize,
+    changed_totals: &[Position],
+) -> Result<FormulaGroupChange, DomainError> {
+    let mut changes = Vec::new();
+    if let Some(mut body) = sorted_body {
+        body.first_row -= header_shift;
+        body.last_row -= header_shift;
+        changes.push(body);
+    }
+    for &(sheet, row, column) in changed_totals {
+        changes.push(BlockBounds {
+            sheet,
+            first_row: row,
+            last_row: row,
+            first_column: column,
+            last_column: column,
+        });
+    }
+    let groups = validated_formula_groups(state, &changes, false)?;
+    for group in &groups {
+        validate_shared_formulas(state, group, |position| changed_totals.contains(&position))?;
+    }
+    // Inserting headers materializes moved shared groups itself. Leave them
+    // intact until the insertion has passed its own checks.
+    if header_shift != 0 {
+        return Ok(FormulaGroupChange::default());
+    }
+    Ok(apply_validated_groups(state, &groups))
+}
+
+fn validate_shared_formulas(
+    state: &WorkbookState,
+    group: &FormulaGroup,
+    clears: impl Fn(Position) -> bool,
+) -> Result<(), DomainError> {
+    if let FormulaGroupKind::Shared(members) = &group.kind {
+        for &(row, column) in members {
+            let position = (group.sheet, row, column);
+            if clears(position) {
+                continue;
+            }
+            if let Some(CellValue::Formula(expression)) = state.values.get(&position) {
+                // Shared groups only come from opened workbooks, patched verbatim.
+                validate_length_at(
+                    expression,
+                    &state.worksheets[group.sheet],
+                    row,
+                    column,
+                    None,
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn unmerge(
@@ -1005,34 +1049,39 @@ pub fn insert_rows(
     })
 }
 
-fn apply_formula_group_change(
-    state: &mut WorkbookState,
-    sheet: usize,
-    first_row: usize,
-    first_column: usize,
-    last_row: usize,
-    last_column: usize,
+fn validated_formula_groups(
+    state: &WorkbookState,
+    areas: &[BlockBounds],
     clear: bool,
-) -> Result<FormulaGroupChange, DomainError> {
-    validate_formula_group_change(
-        &state.formula_groups,
-        sheet,
-        first_row,
-        first_column,
-        last_row,
-        last_column,
-        clear,
-    )?;
-    let groups = state
+) -> Result<Vec<FormulaGroup>, DomainError> {
+    for area in areas {
+        validate_formula_group_change(
+            &state.formula_groups,
+            area.sheet,
+            area.first_row,
+            area.first_column,
+            area.last_row,
+            area.last_column,
+            clear,
+        )?;
+    }
+    Ok(state
         .formula_groups
         .iter()
         .filter(|group| {
-            group.sheet == sheet
-                && intersects(group, first_row, first_column, last_row, last_column)
+            areas.iter().any(|area| {
+                group.sheet == area.sheet
+                    && intersects(
+                        group,
+                        area.first_row,
+                        area.first_column,
+                        area.last_row,
+                        area.last_column,
+                    )
+            })
         })
         .cloned()
-        .collect::<Vec<_>>();
-    Ok(apply_validated_groups(state, &groups))
+        .collect())
 }
 
 fn apply_validated_groups(

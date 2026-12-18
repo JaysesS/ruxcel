@@ -1324,7 +1324,16 @@ impl ExcelTable {
                 })
         })
         .map_err(|error| PyValueError::new_err(format!("{target}: {error}")))?;
-        remove_obsolete_totals(&mut state, &current, &updated);
+        let obsolete = obsolete_totals(&state, &current, &updated);
+        let changed_totals = obsolete
+            .iter()
+            .copied()
+            .chain(totals.iter().map(|(position, _)| *position))
+            .collect::<Vec<_>>();
+        state.prepare_table_formula_groups(&sort, 0, &changed_totals, &target)?;
+        for position in obsolete {
+            write_cell_value(&mut state, position, CellValue::Blank);
+        }
         // The newly included cells are still at their original coordinates.
         apply_table_column_formats(&mut state.state, &updated, Some(&current), default_style);
         sort_table_rows(&mut state, &sort);
@@ -1362,6 +1371,18 @@ impl ExcelTable {
             ));
         }
         let table = table.clone();
+        let range = BlockBounds {
+            sheet: table.sheet,
+            first_row: table.first_row,
+            first_column: table.first_column,
+            last_row: table.last_row,
+            last_column: table.last_column,
+        };
+        let context = format!(
+            "ExcelTable.delete: {}!{}",
+            state.worksheets[table.sheet],
+            cell_range_reference(&table)
+        );
         materialize_intersecting_write_blocks(
             &mut state,
             table.sheet,
@@ -1370,6 +1391,12 @@ impl ExcelTable {
             table.last_row,
             table.last_column,
         );
+        state
+            .hydrate_formula_groups()
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        let change = domain::operations::clear_table_formula_groups(&mut state.state, range)
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        record_formula_group_change(&mut state, change);
         for row in table.first_row..=table.last_row {
             for column in table.first_column..=table.last_column {
                 let position = (table.sheet, row, column);
@@ -1383,13 +1410,7 @@ impl ExcelTable {
                 state.ooxml.clears.insert(position);
             }
         }
-        state.ooxml.clear_grouped_links(BlockBounds {
-            sheet: table.sheet,
-            first_row: table.first_row,
-            first_column: table.first_column,
-            last_row: table.last_row,
-            last_column: table.last_column,
-        });
+        state.ooxml.clear_grouped_links(range);
         state.tables.remove(index);
         if let Some(part) = state
             .ooxml
@@ -3029,6 +3050,30 @@ impl WorkbookSession {
         Ok(totals)
     }
 
+    fn prepare_table_formula_groups(
+        &mut self,
+        sort: &TableSort<'_>,
+        header_shift: usize,
+        changed_totals: &[domain::operations::Position],
+        context: &str,
+    ) -> PyResult<()> {
+        let body = sort.body();
+        if body.is_none() && changed_totals.is_empty() {
+            return Ok(());
+        }
+        self.hydrate_formula_groups()
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        let change = domain::operations::prepare_table_formula_groups(
+            &mut self.state,
+            body,
+            header_shift,
+            changed_totals,
+        )
+        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        record_formula_group_change(self, change);
+        Ok(())
+    }
+
     fn validate_formula_group_change(
         &self,
         sheet: usize,
@@ -3397,6 +3442,7 @@ impl Worksheet {
                 .cell_value(&state, (self.index, row - header_shift, col))
         })
         .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        state.prepare_table_formula_groups(&sort, header_shift, &[], &context)?;
         if let Some(headers) = &spec.headers {
             materialize_intersecting_write_blocks(
                 &mut state,
@@ -4780,7 +4826,12 @@ fn is_builtin_table_style(style: &str) -> bool {
     }
 }
 
-fn remove_obsolete_totals(state: &mut WorkbookSession, current: &TableData, updated: &TableData) {
+fn obsolete_totals(
+    state: &WorkbookState,
+    current: &TableData,
+    updated: &TableData,
+) -> Vec<domain::operations::Position> {
+    let mut obsolete = Vec::new();
     let row = current.last_row;
     for column in current.first_column..=current.last_column {
         let position = (current.sheet, row, column);
@@ -4788,9 +4839,10 @@ fn remove_obsolete_totals(state: &mut WorkbookSession, current: &TableData, upda
             && updated.total_at(row, column).is_none()
             && matches!(state.values.get(&position), Some(CellValue::Formula(_)))
         {
-            write_cell_value(state, position, CellValue::Blank);
+            obsolete.push(position);
         }
     }
+    obsolete
 }
 
 fn sort_table_rows(state: &mut WorkbookSession, sort: &TableSort<'_>) {

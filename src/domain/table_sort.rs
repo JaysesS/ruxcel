@@ -61,17 +61,20 @@ pub struct TableSort<'a> {
 }
 
 impl TableSort<'_> {
-    /// Move only the part of each rectangle inside the sorted body.
-    pub fn reorder_areas(&self, areas: &mut Vec<BlockBounds>) {
-        if self.rows.is_empty() {
-            return;
-        }
-        let body = BlockBounds {
+    pub fn body(&self) -> Option<BlockBounds> {
+        (!self.rows.is_empty()).then(|| BlockBounds {
             sheet: self.table.sheet,
             first_row: self.table.first_body_row(),
             last_row: self.table.last_row - usize::from(self.table.totals.is_some()),
             first_column: self.table.first_column,
             last_column: self.table.last_column,
+        })
+    }
+
+    /// Move only the part of each rectangle inside the sorted body.
+    pub fn reorder_areas(&self, areas: &mut Vec<BlockBounds>) {
+        let Some(body) = self.body() else {
+            return;
         };
         for area in std::mem::take(areas) {
             let Some((inside, outside)) = area.split_intersection(body) else {
