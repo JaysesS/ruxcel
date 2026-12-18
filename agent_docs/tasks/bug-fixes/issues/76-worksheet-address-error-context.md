@@ -50,3 +50,26 @@ ReadWorkbook и отказы `merge` при пересечении с сущес
 - `python -m pytest -q tests/e2e/installed/workbook.py -k 'worksheet_reports_invalid_coordinates or write_reports_operation or merge or fill or worksheet_named_style or worksheet_applies_named_styles or worksheet_missing_named_style or nonfinite_numbers or worksheet_batch or worksheet_writes_arrow or worksheet_reports_missing_dataframe or worksheet_rejects_dataframe or worksheet_rejects_unsupported or worksheet_writes_two_dimensional or worksheet_writes_numpy or excel_table_rejects_row_overflow or excel_table_rejects_invalid_headers or workbook_opens_read_only'` — 201 passed.
 - `cargo test --manifest-path src/domain/Cargo.toml --locked --offline --lib -- limits::tests operations::tests::merge` — 3 passed.
 - `cargo fmt -- --check` и `cargo clippy --locked --offline --all-targets -- -D warnings` прошли в корне и для `src/domain`. Расширение проверено через установленный wheel, `ruff-check` для `tests/e2e/installed/workbook.py` прошёл.
+
+### После ревью `adda0a7`
+
+Четыре ветки `prepare_table` подставляли `add_table` независимо от вызывающего
+метода. Теперь при пересечении с merge или Table и при неверных `totals`,
+`column_formats` или имени сообщение содержит исходную операцию и координаты.
+Правила имён не менялись. При сдвиге заголовка `add_table` сообщает причину
+отказа без второго префикса `insert_rows`. Текст прямого `insert_rows` сохранён.
+
+Для всех 12 методов проверка типа координат отложена до получения имени
+листа. Нестроковый ввод вызывает `TypeError` с операцией, параметром и листом
+без вызова `str` или `repr`. Для подклассов `str` используется исходная строка.
+Сигнатуры и docstrings всех 12 методов сверены с установленным `4f4c5ad`,
+изменений нет. Stubs не менялись.
+
+После пересборки wheel на CPython 3.14 прошли 410 тестов. К предыдущей
+выборке `-k` добавлены `or worksheet_reports_non_string_coordinates or worksheet_uses_original_coordinates or table_creation_reports_operation or insert_rows or add_table`.
+В обоих режимах проверены 36 отказов Table с сопоставлением XML и 24 отказа
+для нестроковых координат с отложенной записью. Отдельно в памяти проверены
+именованные аргументы, подклассы `str`, сдвиг при занятой `B1048576`,
+`ExcelTable.top_left`, `Range.merge`, `Range.unmerge` и защита ReadWorkbook.
+`cargo fmt -- --check`, `cargo clippy --locked --offline --all-targets -- -D warnings`
+и `ruff-check` прошли.

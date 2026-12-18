@@ -4941,6 +4941,91 @@ def test_worksheet_reports_invalid_coordinates(
     assert xml.find("{*}tableParts") is None
 
 
+class _NonStringAddress:
+    def __str__(self) -> str:
+        raise AssertionError("unexpected address conversion")
+
+    def __repr__(self) -> str:
+        raise AssertionError("unexpected address representation")
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize(
+    ("invoke", "context"),
+    [
+        (lambda ws, arg: ws.cell(arg), "cell: address"),
+        (lambda ws, arg: ws.range(arg), "range: address"),
+        (lambda ws, arg: ws.write(arg, number=1), "write: address"),
+        (lambda ws, arg: ws.set_named_style(arg, "header"), "set_named_style: address"),
+        (lambda ws, arg: ws.fill_range(arg, 1), "fill_range: address"),
+        (lambda ws, arg: ws.merge(arg), "merge: range"),
+        (lambda ws, arg: ws.unmerge(arg), "unmerge: range"),
+        (
+            lambda ws, arg: ws.add_table(arg, ruxcel.TableSpec(header_first_row=True)),
+            "add_table: range",
+        ),
+        (lambda ws, arg: ws.write_row(arg, [1]), "write_row: address"),
+        (lambda ws, arg: ws.write_column(arg, [1]), "write_column: address"),
+        (lambda ws, arg: ws.write_matrix(arg, [[1]]), "write_matrix: address"),
+        (
+            lambda ws, arg: ws.write_dataframe(
+                arg, pytest.importorskip("pyarrow").table({"x": [1]})
+            ),
+            "write_dataframe: address",
+        ),
+    ],
+)
+def test_worksheet_reports_non_string_coordinates(
+    opened: bool,
+    invoke: Callable[
+        [ruxcel.Worksheet, _NonStringAddress],
+        ruxcel.Cell | ruxcel.Range | ruxcel.ExcelTable | None,
+    ],
+    context: str,
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Данные 1")
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Данные 1")
+    sheet.write_row("A1", [10, 20])
+    invalid = _NonStringAddress()
+
+    # Act
+    with pytest.raises(TypeError) as error:
+        invoke(sheet, invalid)
+    pending = sheet.cell("A1").number, sheet.cell("B1").number
+    workbook.commit()
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Данные 1")
+
+    # Assert
+    assert str(error.value) == f"{context} must be a string (Данные 1)"
+    assert pending == (10, 20)
+    assert (reopened.cell("A1").number, reopened.cell("B1").number) == (10, 20)
+
+
+def test_worksheet_uses_original_coordinates_from_str_subclass() -> None:
+    # Arrange
+    class Address(str):
+        def __str__(self) -> str:
+            return "Z9"
+
+    sheet = ruxcel.Workbook.new().add_worksheet("Report")
+
+    # Act
+    sheet.write(Address("A1"), number=7)
+    sheet.fill_range(Address("B1:C1"), 8)
+    with pytest.raises(ValueError) as error:
+        sheet.cell(Address("a1"))
+
+    # Assert
+    assert str(error.value) == "cell: Report!a1: invalid address"
+    assert [sheet.cell(address).number for address in ("A1", "B1", "C1")] == [7, 8, 8]
+    assert sheet.cell("Z9").type is ruxcel.CellType.EMPTY
+
+
 def _open_table_without_header_row() -> ruxcel.Workbook:
     source = ruxcel.Workbook.new()
     sheet = source.add_worksheet("Report")
@@ -5607,6 +5692,57 @@ def _table_parts(data: bytes) -> dict[str, bytes]:
             if name.startswith(("xl/worksheets/", "xl/tables/"))
             or name in ("xl/styles.xml", "xl/sharedStrings.xml", "[Content_Types].xml")
         }
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+@pytest.mark.parametrize("operation", ["add_table", "write_matrix", "write_dataframe"])
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("merge", "range intersects a merge or table"),
+        ("table", "range intersects a merge or table"),
+        ("totals", "totals must name columns and use a supported function"),
+        ("formats", "column_formats must name columns with non-empty formats"),
+        ("invalid", "invalid or duplicate table name"),
+        ("duplicate", "invalid or duplicate table name"),
+    ],
+)
+def test_table_creation_reports_operation(
+    opened: bool, operation: str, case: str, reason: str
+) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    sheet.write_matrix("A1", [["Item"], [11]])
+    if case == "merge":
+        sheet.merge("A1:B1")
+    before = _table_parts(workbook.to_bytes())
+    column = "D" if case == "table" else "A"
+    address = f"{column}1:{column}2" if operation == "add_table" else f"{column}1"
+    spec = ruxcel.TableSpec(
+        header_first_row=True,
+        name={"invalid": "bad name", "duplicate": "Stock"}.get(case),
+        totals={"Missing": "sum"} if case == "totals" else None,
+        column_formats={"Missing": "0"} if case == "formats" else None,
+    )
+    if operation == "write_dataframe":
+        frame = pytest.importorskip("pyarrow").table({"Item": [22]})
+
+    # Act
+    with pytest.raises(ValueError) as error:
+        if operation == "add_table":
+            sheet.add_table(address, spec)
+        elif operation == "write_matrix":
+            sheet.write_matrix(address, [["Item"], [22]], table=spec)
+        else:
+            sheet.write_dataframe(address, frame, table=spec)
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert str(error.value) == f"{operation}: Report!{address}: {reason}"
+    assert [table.name for table in sheet.tables()] == ["Stock"]
+    assert _table_parts(saved) == before
 
 
 def _assert_rejected_headers_preserve_data(
@@ -6702,14 +6838,14 @@ def test_add_table_rejects_shift_past_last_row(opened: bool) -> None:
     before = _table_parts(workbook.to_bytes())
 
     # Act
-    with pytest.raises(ValueError, match="exceeds worksheet bounds") as error:
+    with pytest.raises(ValueError) as error:
         sheet.add_table("A1:A1", ruxcel.TableSpec(headers=["Name"]))
-
-    # Assert
-    assert str(error.value).startswith("add_table: Report!A1:A1:")
     workbook.commit()
     saved = workbook.to_bytes()
     parts = _table_parts(saved)
+
+    # Assert
+    assert str(error.value) == "add_table: Report!A1:A1: insertion exceeds worksheet bounds"
     assert parts == before
     assert ElementTree.fromstring(parts["xl/tables/table2.xml"]).get("ref") == "D1048574:D1048576"
     cells = _xml_values_formats_and_bold(saved)

@@ -1142,7 +1142,7 @@ impl ExcelTable {
             index: sheet,
             state: Rc::clone(&self.state),
         }
-        .cell(address)
+        .cell(AddressArgument::Text(address))
     }
 
     fn apply_spec(&self, spec: PyRef<'_, TableSpec>) -> PyResult<()> {
@@ -1662,6 +1662,37 @@ fn column_from_python(
 }
 
 // Defer argument errors until the binding knows the operation and worksheet.
+enum AddressArgument {
+    Text(String),
+    WrongType,
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for AddressArgument {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        if value.is_instance_of::<PyString>() {
+            String::extract(value).map(Self::Text)
+        } else {
+            Ok(Self::WrongType)
+        }
+    }
+}
+
+impl AddressArgument {
+    fn text(self, operation: &str, parameter: &str, sheet: &str) -> PyResult<String> {
+        match self {
+            Self::Text(text) => Ok(text),
+            Self::WrongType => Err(PyTypeError::new_err(argument_message(
+                operation,
+                parameter,
+                "must be a string",
+                Some(sheet),
+            ))),
+        }
+    }
+}
+
 enum IntegerArgument<T = usize> {
     Value(T),
     OutOfRange,
@@ -2981,6 +3012,20 @@ impl ReadWorkbook {
 }
 
 impl Worksheet {
+    fn write_address(
+        &self,
+        operation: &str,
+        parameter: &str,
+        address: AddressArgument,
+    ) -> PyResult<(String, String)> {
+        let state = self.state.borrow();
+        let sheet = &state.worksheets[self.index];
+        let address = address.text(operation, parameter, sheet)?;
+        state.ensure_writable()?;
+        let context = format!("{operation}: {sheet}!{address}");
+        Ok((address, context))
+    }
+
     fn range_with_context(
         &self,
         address: &str,
@@ -3085,10 +3130,11 @@ impl Worksheet {
         self.state.borrow().worksheets[self.index].clone()
     }
 
-    fn set_named_style(&self, address: String, name: String) -> PyResult<()> {
+    fn set_named_style(&self, address: AddressArgument, name: String) -> PyResult<()> {
         let mut state = self.state.borrow_mut();
-        state.ensure_writable()?;
         let sheet = &state.worksheets[self.index];
+        let address = address.text("set_named_style", "address", sheet)?;
+        state.ensure_writable()?;
         let (row, column) =
             cell_position(&address, format_args!("set_named_style: {sheet}!{address}"))?;
         state.ensure_formula_groups()?;
@@ -3211,11 +3257,14 @@ impl Worksheet {
     /// Raises:
     ///     ValueError: The range or table configuration is invalid, or pending
     ///         writes require commit() before header insertion or sorting.
-    fn add_table(&self, range: String, spec: PyRef<'_, TableSpec>) -> PyResult<ExcelTable> {
-        let mut state = self.state.borrow_mut();
-        state.ensure_writable()?;
-        let context = format!("add_table: {}!{range}", state.worksheets[self.index]);
+    fn add_table(
+        &self,
+        range: AddressArgument,
+        spec: PyRef<'_, TableSpec>,
+    ) -> PyResult<ExcelTable> {
+        let (range, context) = self.write_address("add_table", "range", range)?;
         let (first_row, first_column, last_row, last_column) = cell_range(&range, &context)?;
+        let mut state = self.state.borrow_mut();
         let spec = spec.clone();
         if state.requires_commit && (spec.headers.is_some() || !spec.sort_by.is_empty()) {
             return Err(PyValueError::new_err(format!(
@@ -3279,8 +3328,10 @@ impl Worksheet {
                 1_048_575,
                 16_383,
             );
-            insert_rows(&mut state, self.index, first_row, 1, "above")
-                .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+            insert_rows(&mut state, self.index, first_row, 1, "above").map_err(|error| {
+                let reason = error.strip_prefix("insert_rows: ").unwrap_or(&error);
+                PyValueError::new_err(format!("{context}: {reason}"))
+            })?;
             for (column, header) in headers.iter().enumerate() {
                 let position = (self.index, first_row, first_column + column);
                 let value = CellValue::Text(header.clone());
@@ -3312,11 +3363,10 @@ impl Worksheet {
             .ok_or_else(|| PyValueError::new_err(format!("table: table not found: {name}")))
     }
 
-    fn merge(&self, range: String) -> PyResult<()> {
-        let mut state = self.state.borrow_mut();
-        state.ensure_writable()?;
-        let context = format!("merge: {}!{range}", state.worksheets[self.index]);
+    fn merge(&self, range: AddressArgument) -> PyResult<()> {
+        let (range, context) = self.write_address("merge", "range", range)?;
         let (first_row, first_column, last_row, last_column) = cell_range(&range, &context)?;
+        let mut state = self.state.borrow_mut();
         let merge = Merge {
             sheet: self.index,
             first_row,
@@ -3358,11 +3408,10 @@ impl Worksheet {
         Ok(())
     }
 
-    fn unmerge(&self, range: String) -> PyResult<()> {
-        let mut state = self.state.borrow_mut();
-        state.ensure_writable()?;
-        let context = format!("unmerge: {}!{range}", state.worksheets[self.index]);
+    fn unmerge(&self, range: AddressArgument) -> PyResult<()> {
+        let (range, context) = self.write_address("unmerge", "range", range)?;
         let (first_row, first_column, last_row, last_column) = cell_range(&range, &context)?;
+        let mut state = self.state.borrow_mut();
         materialize_intersecting_write_blocks(
             &mut state,
             self.index,
@@ -3453,21 +3502,22 @@ impl Worksheet {
         Ok(())
     }
 
-    fn range(&self, address: String) -> PyResult<Range> {
+    fn range(&self, address: AddressArgument) -> PyResult<Range> {
         let sheet = &self.state.borrow().worksheets[self.index];
+        let address = address.text("range", "address", sheet)?;
         self.range_with_context(&address, format_args!("range: {sheet}!{address}"))
     }
 
-    fn fill_range(&self, address: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.state.borrow().ensure_writable()?;
-        let context = format!("fill_range: {}!{address}", self.name());
+    fn fill_range(&self, address: AddressArgument, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (address, context) = self.write_address("fill_range", "address", address)?;
         self.range_with_context(&address, &context)?
             .fill_with_context(value, Some(context))
     }
 
-    fn cell(&self, address: String) -> PyResult<Cell> {
+    fn cell(&self, address: AddressArgument) -> PyResult<Cell> {
         let mut state = self.state.borrow_mut();
         let sheet = &state.worksheets[self.index];
+        let address = address.text("cell", "address", sheet)?;
         let (row, column) = cell_position(&address, format_args!("cell: {sheet}!{address}"))?;
         materialize_intersecting_write_blocks(&mut state, self.index, row, column, row, column);
         let value = state.ooxml.cell_value(&state, (self.index, row, column));
@@ -3622,9 +3672,8 @@ impl Worksheet {
     }
 
     #[pyo3(signature = (address, **aliases))]
-    fn write(&self, address: String, aliases: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-        self.state.borrow().ensure_writable()?;
-        let context = format!("write: {}!{address}", self.name());
+    fn write(&self, address: AddressArgument, aliases: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let (address, context) = self.write_address("write", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
         let Some(aliases) = aliases else {
             return Err(PyTypeError::new_err(
@@ -3726,9 +3775,8 @@ impl Worksheet {
         Ok(())
     }
 
-    fn write_row(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.state.borrow().ensure_writable()?;
-        let context = format!("write_row: {}!{address}", self.name());
+    fn write_row(&self, address: AddressArgument, values: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (address, context) = self.write_address("write_row", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
         let timezone = self.state.borrow().defaults.timezone.clone();
         let (values, formula_caches) = batch_cell_values(values, &timezone, &context)?;
@@ -3743,9 +3791,8 @@ impl Worksheet {
         )
     }
 
-    fn write_column(&self, address: String, values: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.state.borrow().ensure_writable()?;
-        let context = format!("write_column: {}!{address}", self.name());
+    fn write_column(&self, address: AddressArgument, values: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (address, context) = self.write_address("write_column", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
         let timezone = self.state.borrow().defaults.timezone.clone();
         let (values, formula_caches) = batch_cell_values(values, &timezone, &context)?;
@@ -3766,12 +3813,11 @@ impl Worksheet {
     #[pyo3(signature = (address, values, table=None))]
     fn write_matrix(
         &self,
-        address: String,
+        address: AddressArgument,
         values: &Bound<'_, PyAny>,
         table: Option<PyRef<'_, TableSpec>>,
     ) -> PyResult<Option<ExcelTable>> {
-        self.state.borrow().ensure_writable()?;
-        let context = format!("write_matrix: {}!{address}", self.name());
+        let (address, context) = self.write_address("write_matrix", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
         let timezone = self.state.borrow().defaults.timezone.clone();
         let (mut rows, mut formula_caches) = if let Some(rows) = buffer_matrix(values, &context)? {
@@ -3820,12 +3866,11 @@ impl Worksheet {
     #[pyo3(signature = (address, values, table=None))]
     fn write_dataframe(
         &self,
-        address: String,
+        address: AddressArgument,
         values: &Bound<'_, PyAny>,
         table: Option<PyRef<'_, TableSpec>>,
     ) -> PyResult<Option<ExcelTable>> {
-        self.state.borrow().ensure_writable()?;
-        let context = format!("write_dataframe: {}!{address}", self.name());
+        let (address, context) = self.write_address("write_dataframe", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
         let module = values
             .get_type()
@@ -4388,18 +4433,18 @@ fn prepare_table(
                 .values()
                 .any(|total| !matches!(total.as_str(), "sum" | "average" | "count" | "min" | "max"))
     }) {
-        return Err(PyValueError::new_err(
-            "add_table: totals must name columns and use a supported function",
-        ));
+        return Err(PyValueError::new_err(format!(
+            "{context}: totals must name columns and use a supported function"
+        )));
     }
     if table
         .column_formats
         .iter()
         .any(|(header, format)| !table.headers.contains(header) || format.is_empty())
     {
-        return Err(PyValueError::new_err(
-            "add_table: column_formats must name columns with non-empty formats",
-        ));
+        return Err(PyValueError::new_err(format!(
+            "{context}: column_formats must name columns with non-empty formats"
+        )));
     }
     if table
         .style
@@ -4427,9 +4472,9 @@ fn prepare_table(
             .iter()
             .any(|existing| existing.name.eq_ignore_ascii_case(&table.name))
     {
-        return Err(PyValueError::new_err(
-            "add_table: invalid or duplicate table name",
-        ));
+        return Err(PyValueError::new_err(format!(
+            "{context}: invalid or duplicate table name"
+        )));
     }
     if state.merges.iter().any(|merge| {
         merge.sheet == table.sheet
@@ -4444,9 +4489,9 @@ fn prepare_table(
             && existing.first_column <= table.last_column
             && table.first_column <= existing.last_column
     }) {
-        return Err(PyValueError::new_err(
-            "add_table: range intersects a merge or table",
-        ));
+        return Err(PyValueError::new_err(format!(
+            "{context}: range intersects a merge or table"
+        )));
     }
     if let Some(row) = domain::operations::table_totals_source_row(&table, header_shift) {
         materialize_intersecting_values(
@@ -4901,11 +4946,11 @@ impl Range {
             index: self.sheet,
             state: Rc::clone(&self.state),
         }
-        .merge(format!(
+        .merge(AddressArgument::Text(format!(
             "{}:{}",
             cell_reference(self.first_row, self.first_column),
             cell_reference(self.last_row, self.last_column)
-        ))
+        )))
     }
 
     fn unmerge(&self) -> PyResult<()> {
@@ -4913,11 +4958,11 @@ impl Range {
             index: self.sheet,
             state: Rc::clone(&self.state),
         }
-        .unmerge(format!(
+        .unmerge(AddressArgument::Text(format!(
             "{}:{}",
             cell_reference(self.first_row, self.first_column),
             cell_reference(self.last_row, self.last_column)
-        ))
+        )))
     }
 
     fn fill(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
