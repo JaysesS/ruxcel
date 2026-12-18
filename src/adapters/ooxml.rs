@@ -147,7 +147,8 @@ pub struct OoxmlMetadata {
     pub patches: HashMap<(usize, usize, usize), CellValue>,
     pub source_style_ids: CellStyleIds,
     pub(crate) source_xfs: SourceXfs,
-    // XML cells without an IR value, keyed by logical position. Keep the original row for templates.
+    // XML cells without an IR value at open. Keep the source row across writes
+    // so Template copies the original attributes before applying value patches.
     pub unmapped_cells: HashMap<Position, usize>,
     // Original hyperlink anchor -> surviving rectangles in current worksheet coordinates.
     pub grouped_links: HashMap<Position, GroupedLink>,
@@ -5540,8 +5541,15 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
                 .filter(|(sheet, ..)| sheets.contains(sheet))
                 .copied(),
         );
-        // Clear original cells before writing repeated values and styles.
-        self.clears.retain(|(sheet, ..)| !sheets.contains(sheet));
+        // A sort can clear a cell that still has source XML. Once that clear
+        // moves to template_clears, never copy the old content back into place.
+        self.clears.retain(|position| {
+            if !sheets.contains(&position.0) {
+                return true;
+            }
+            self.unmapped_cells.remove(position);
+            false
+        });
     }
 
     fn repeat_block(&mut self, block: &TemplateBlock, count: usize) -> Result<(), String> {

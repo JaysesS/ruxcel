@@ -3780,18 +3780,23 @@ def test_write_implicit_styled_blank_preserves_extension_attributes() -> None:
     assert _number_and_format(restored.cell("C2")) == (6, "0.00")
 
 
-@pytest.mark.parametrize("compile_book", [False, True], ids=["open-template", "compile"])
-@pytest.mark.parametrize("count", [0, 1, 3])
-def test_template_repeats_implicit_styled_blank(compile_book: bool, count: int) -> None:
-    # Arrange
+def _template_with_styled_blank(*, implicit: bool) -> bytes:
     source = ruxcel.Workbook.new()
     sheet = source.add_worksheet("Input")
     sheet.write_column("B2", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
     sheet.cell("C3").set_style(ruxcel.Style(number_format="0.00"))
-    data = _replace_sheet_xml(
+    address = "" if implicit else 'r="C3" '
+    return _replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace('<c r="C3" ', '<c xmlns:x="urn:other" x:note="kept" '),
+        lambda xml: xml.replace('<c r="C3" ', f'<c {address}xmlns:x="urn:other" x:note="kept" '),
     )
+
+
+@pytest.mark.parametrize("compile_book", [False, True], ids=["open-template", "compile"])
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_template_repeats_implicit_styled_blank(compile_book: bool, count: int) -> None:
+    # Arrange
+    data = _template_with_styled_blank(implicit=True)
     template = (
         ruxcel.Template.compile(ruxcel.Workbook.open_edit_bytes(data))
         if compile_book
@@ -3815,6 +3820,100 @@ def test_template_repeats_implicit_styled_blank(compile_book: bool, count: int) 
     assert [c.get("{urn:other}note") for c in cells[1::2]] == ["kept"] * count
     dimension = f"B2:C{count + 1}" if count else "A1"
     assert root.find(f"{{*}}dimension[@ref='{dimension}']") is not None
+
+
+@pytest.mark.parametrize("implicit", [True, False], ids=["implicit", "explicit"])
+@pytest.mark.parametrize("before_compile", [True, False], ids=["before-compile", "after-render"])
+def test_template_write_preserves_styled_blank_attributes(
+    implicit: bool, before_compile: bool
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.open_edit_bytes(_template_with_styled_blank(implicit=implicit))
+    context = {"items": [{"name": "Ada"}] * 3}
+
+    # Act
+    if before_compile:
+        workbook.worksheet("Input").write("C3", number=6)
+    template = ruxcel.Template.compile(workbook)
+    rendered = template.render(context)
+    if not before_compile:
+        rendered.worksheet("Input").write("C2", number=6)
+    output = rendered.to_bytes()
+
+    # Assert
+    root = ElementTree.fromstring(_checked_sheet_xml(output))
+    cells = root.findall("{*}sheetData/{*}row/{*}c")
+    assert [c.get("r") for c in cells] == ["B2", "C2", "B3", "C3", "B4", "C4"]
+    assert [c.get("{urn:other}note") for c in cells[1::2]] == ["kept"] * 3
+    expected = ["6", "6", "6"] if before_compile else ["6", None, None]
+    assert [c.findtext("{*}v") for c in cells[1::2]] == expected
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    assert _number_and_format(restored.cell("C2")) == (6, "0.00")
+
+
+def test_template_clear_removes_only_the_edited_styled_blank_copy() -> None:
+    # Arrange
+    template = ruxcel.Workbook.open_template_bytes(_template_with_styled_blank(implicit=True))
+    context = {"items": [{"name": "Ada"}, {"name": "Lin"}]}
+    rendered = template.render(context)
+    sheet = rendered.worksheet("Input")
+
+    # Act
+    sheet.write_matrix("C2", [[4], [9]])
+    sheet.cell("C2").clear()
+    edited = ruxcel.Template.compile(rendered).render({}).to_bytes()
+    fresh = template.render(context).to_bytes()
+
+    # Assert
+    root = ElementTree.fromstring(_checked_sheet_xml(edited))
+    cells = root.findall("{*}sheetData/{*}row/{*}c")
+    assert [c.get("r") for c in cells] == ["B2", "B3", "C3"]
+    assert cells[-1].get("{urn:other}note") == "kept"
+    restored = ruxcel.Workbook.open_read_bytes(edited).worksheet("Input")
+    assert restored.cell("C2").style.number_format == "General"
+    assert _number_and_format(restored.cell("C3")) == (9, "0.00")
+    original = ElementTree.fromstring(_checked_sheet_xml(fresh))
+    blanks = original.findall(".//{*}c[@{urn:other}note='kept']")
+    assert [c.get("r") for c in blanks] == ["C2", "C3"]
+    assert all(c.find("{*}v") is None for c in blanks)
+
+
+def test_template_sort_does_not_restore_replaced_xml_value() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Input")
+    sheet.write_matrix(
+        "A1",
+        [["Rank", "Note"], [2, 99], [1, None]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Items"),
+    )
+    sheet.write_column("A5", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace(
+            '<c r="B2"><v>99</v></c>', '<c r="B2" t="d"><v>2026-12-17</v></c>'
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    edited = workbook.worksheet("Input")
+    table = edited.table("Items")
+    spec = table.spec
+    spec.sort_by = [ruxcel.SortKey("Rank")]
+
+    # Act
+    edited.write_matrix("B2", [[6]])
+    workbook.commit()
+    table.apply_spec(spec)
+    rendered = ruxcel.Template.compile(workbook).render({"items": [{"name": "Ada"}]})
+    output = rendered.to_bytes()
+
+    # Assert
+    root = ElementTree.fromstring(_checked_sheet_xml(output))
+    assert root.find(".//{*}c[@r='B2']/{*}v") is None
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    assert restored.cell("B2").type is ruxcel.CellType.EMPTY
+    assert restored.cell("B3").number == 6
+    assert restored.cell("A5").value == "Ada"
 
 
 def test_insert_rows_then_edit_implicit_styled_blanks() -> None:

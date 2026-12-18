@@ -4967,7 +4967,6 @@ fn write_cell_value(
 ) {
     state.formula_caches.remove(&position);
     state.values.insert(position, value.clone());
-    state.ooxml.unmapped_cells.remove(&position);
     state.ooxml.clear_grouped_links(BlockBounds {
         sheet: position.0,
         first_row: position.1,
