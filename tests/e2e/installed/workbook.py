@@ -8374,15 +8374,17 @@ def test_add_table_preserves_dependent_array_formula(read_first: bool) -> None:
         assert dependent.cell("A2").type is ruxcel.CellType.EMPTY
 
 
-def _report_with_array(group: str) -> ruxcel.Workbook:
+def _report_with_array(group: str | None) -> ruxcel.Workbook:
+    if group is None:
+        anchor, tag = "B2", '<f t="array">'
+    else:
+        anchor, tag = group.split(":")[0], f'<f t="array" ref="{group}">'
+
     source = ruxcel.Workbook.new()
     report = source.add_worksheet("Report")
     report.write("A2", number=7)
-    report.write(group.split(":")[0], formula="=A2:A3")
-    data = _replace_sheet_xml(
-        source.to_bytes(),
-        lambda xml: xml.replace("<f>", f'<f t="array" ref="{group}">'),
-    )
+    report.write(anchor, formula="=A2:A3")
+    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<f>", tag))
     return ruxcel.Workbook.open_edit_bytes(data)
 
 
@@ -8439,6 +8441,27 @@ def test_add_table_rejects_invalid_array_shift(group: str, reason: str) -> None:
     assert report.tables() == []
     assert report.cell("A2").number == 7
     assert report.cell(group.split(":")[0]).formula.expression == "=A2:A3"
+    assert _table_parts(workbook.to_bytes()) == before
+
+
+@pytest.mark.parametrize("totals", [None, {"Value": "sum"}], ids=["no-totals", "totals"])
+def test_add_table_reports_array_without_range(totals: dict[str, str] | None) -> None:
+    # Arrange
+    workbook = _report_with_array(None)
+    report = workbook.worksheet("Report")
+    spec = ruxcel.TableSpec(headers=["Value"], totals=totals)
+    before = _table_parts(workbook.to_bytes())
+
+    # Act
+    with pytest.raises(ValueError) as error:
+        report.add_table("A2:A2", spec)
+
+    # Assert
+    assert str(error.value) == (
+        "add_table: Report!A2:A2: Report!B2: formula group: array formula has no range"
+    )
+    assert report.tables() == []
+    assert report.cell("A2").number == 7
     assert _table_parts(workbook.to_bytes()) == before
 
 

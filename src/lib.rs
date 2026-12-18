@@ -2990,7 +2990,8 @@ impl WorkbookSession {
         current: Option<&TableData>,
         context: &str,
     ) -> PyResult<TableTotals> {
-        self.ensure_formula_groups()?;
+        self.hydrate_formula_groups()
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         domain::operations::validate_table_totals(
             table,
             source_row,
