@@ -1,7 +1,7 @@
 # 87. Обновлять границы данных открытого листа при сохранении
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 31, 47
 
 ## What to build
