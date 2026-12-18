@@ -5019,6 +5019,15 @@ pub(crate) fn is_internal_link(link: &LinkData) -> bool {
     link.url.starts_with('#')
 }
 
+pub fn validate_external_link(link: &LinkData) -> Result<(), DomainError> {
+    if !is_internal_link(link) && link.url.contains(invalid_xml_character) {
+        return Err(DomainError::new(
+            "external link contains an invalid XML character",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), DomainError> {
     // Leave unmodified values in the source package untouched.
     let values = if workbook.metadata.origin.is_some() {

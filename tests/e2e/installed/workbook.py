@@ -14325,12 +14325,67 @@ def _link_xml(data: bytes) -> dict[str, tuple[str | None, str | None]]:
     }
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/a\x01b",
+        "https://example.com/#p\x01",
+        "https://example.com/\x00",
+        "https://example.com/\ufffe",
+        "https://example.com/#\uffff",
+    ],
+)
+@pytest.mark.parametrize(
+    ("write", "context"),
+    [
+        (lambda sheet, link: sheet.write("B1", link=link), "write: Report!B1"),
+        (lambda sheet, link: sheet.write("B1", link=link.url), "write: Report!B1"),
+        (
+            lambda sheet, link: sheet.write_matrix("A1", [["changed", link]]),
+            "write_matrix: Report!A1",
+        ),
+    ],
+    ids=["link", "string", "matrix"],
+)
+def test_invalid_external_link_preserves_cells(
+    opened: bool,
+    url: str,
+    write: Callable[[ruxcel.Worksheet, ruxcel.Link], None],
+    context: str,
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    neighbor = "https://example.com/doc?id=1&x=%20"
+    workbook.add_worksheet("Report").write_row("A1", [ruxcel.Link(neighbor, "keep"), "original"])
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    report = workbook.worksheet("Report")
+    invalid = ruxcel.Link(url, "jump")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=f"{context}.*link.*XML"):
+        write(report, invalid)
+
+    # Assert
+    data, snapshots = _report_round_trip(workbook, "A1", "B1")
+    for snapshot in snapshots:
+        assert snapshot["A1"].value == neighbor
+        assert snapshot["B1"].value == "original"
+    assert _link_xml(data) == {"A1": (neighbor, None)}
+    with ZipFile(BytesIO(data)) as archive:
+        for name in archive.namelist():
+            if name.endswith(".xml"):
+                ElementTree.fromstring(archive.read(name))
+
+
 @pytest.mark.parametrize("edited", [False, True], ids=["new", "edited"])
 @pytest.mark.parametrize(
     ("url", "label"),
     [
         ("https://example.com/doc?id=1&x=2#section", None),
         ("https://example.com/doc?id=1&x=2#section", "A & B"),
+        ("https://example.com/doc?id=1&x=2#p%01&z", "A\x01 & B"),
         ("https://example.com/doc#section", "A\rB"),
         ("https://example.com/doc#section", "_x0041_"),
         ("https://example.com/doc#section", "_x0😀"),

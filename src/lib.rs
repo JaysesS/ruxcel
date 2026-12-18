@@ -3861,7 +3861,7 @@ impl Worksheet {
                     self.state.borrow().ooxml.stored_formula_length(),
                 )?
             }
-            "link" => CellValue::Link(link_from_python(&value)?),
+            "link" => checked_link(link_from_python(&value)?, &context)?,
             "error" => CellValue::Error(error_from_python(&value)?),
             _ => return Err(PyTypeError::new_err("write: unknown semantic alias")),
         };
@@ -4481,6 +4481,12 @@ fn checked_formula(
     Ok(CellValue::Formula(expression))
 }
 
+fn checked_link(link: LinkData, context: &str) -> PyResult<CellValue> {
+    ooxml::validate_external_link(&link)
+        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+    Ok(CellValue::Link(link))
+}
+
 fn batch_cell_values(
     values: &Bound<'_, PyAny>,
     timezone: &str,
@@ -4539,7 +4545,7 @@ fn cell_value_from_python(
         return Ok(CellValue::Boolean(value.extract()?));
     }
     if let Ok(value) = value.extract::<PyRef<'_, LinkValue>>() {
-        return Ok(CellValue::Link(value.data.clone()));
+        return checked_link(value.data.clone(), context);
     }
     if let Ok(value) = error_from_python(value) {
         return Ok(CellValue::Error(value));
