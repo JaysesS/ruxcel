@@ -38,6 +38,7 @@ pub trait TemplateContext {
 
 pub trait TemplateMetadata {
     fn has_origin(&self) -> bool;
+    fn has_unmapped_value_in_row(&self, sheet: usize, row: usize) -> bool;
     fn formula_patches(&self) -> Vec<((usize, usize, usize), String)>;
     fn prepare_template(&mut self, state: &WorkbookState, first_rows: &HashMap<usize, usize>);
     fn repeat_block(&mut self, block: &TemplateBlock, count: usize) -> Result<(), String>;
@@ -64,7 +65,10 @@ impl TemplateService {
         mut repeat_styles: impl FnMut(&TemplateBlock, usize) -> Result<(), String>,
     ) -> Result<HashSet<Position>, C::Error> {
         let mut replacements = HashSet::new();
-        let mut blocks = find_blocks(&workbook.state).map_err(|error| context.error(error))?;
+        let mut blocks = find_blocks(&workbook.state, |sheet, row| {
+            workbook.metadata.has_unmapped_value_in_row(sheet, row)
+        })
+        .map_err(|error| context.error(error))?;
         if !blocks.is_empty() && workbook.metadata.has_origin() {
             // The group range can reach a marker even when that row has no formula cells.
             codec

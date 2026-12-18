@@ -63,3 +63,28 @@ Blocked by: 54, 60, 88
 - Та же команда с `-k 'xml_date or table or sort or apply_spec or implicit_styled_blank or grouped_link or formula_groups or unmapped or clear_after_repeat'` — 687 тестов.
 - Дополнительно через установленный API проверены CDATA, префикс пространства имён у `v`, пустое `v`, отложенные записи числа и Blank перед добавлением итогов, а также явная замена при создании отсортированной Table через `write_matrix`.
 - Прошли 13 тестов операций домена и 21 тест адаптера. Для корневого crate, domain и adapters прошли Cargo fmt и Clippy с `-D warnings`. Прошли Ruff и строгий mypy для `workbook.py`, mypy для `scripts/*.py`.
+
+### Исправления после ревью `2b631b0`
+
+При переименовании Table или заголовка `apply_spec` отклонял прежнюю дату
+в A3, хотя функция `sum` оставалась на той же позиции. Теперь такой итог
+сохраняется. Замена функции на `max` по-прежнему отклоняется. Для обычной
+Formula переименование обновляет структурированную ссылку. Проверены XML
+листа и Table при сохранении и повторной записи открытой книги.
+
+При удалении Table с anchor spill в C2 ссылка поверх даты в D2 оставалась
+после очистки значения. Теперь очищается и пересечение ссылки с областью
+spill. Проверены одиночная ссылка и диапазон D2:E2, сохранность прямого
+Style в D2 и ссылки в E2, состояние сразу после удаления и после открытия.
+
+При повторении строк дата рядом с открывающим или закрывающим marker
+терялась вместе со строкой. `Template.render` теперь проверяет исходные
+непустые значения на обеих строках до подстановки. Проверены дата со
+ссылкой и без неё, пустая и непустая коллекции, `open_template_bytes`,
+`Template.compile` и успешный render после явной очистки даты.
+
+На пересобранном wheel CPython 3.14 прошли 107 тестов, включая 14 новых
+случаев. Команда для повторения проверки — `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -k 'xml_date or renames_table_or_header or marker or spill or existing_total or reuses_own_totals or table_sort_does_not_restore or grouped_link'`.
+Прошли 29 тестов domain и 4 теста application, Cargo fmt и Clippy
+с `-D warnings` для корневого crate, domain, application и adapters,
+Ruff, строгий mypy для `workbook.py` и mypy для `scripts/*.py`.

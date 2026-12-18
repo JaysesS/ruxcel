@@ -3092,11 +3092,13 @@ impl WorkbookSession {
         let mut totals = Vec::new();
         for (column, formula) in domain::formulas::table_subtotals(table) {
             let position = (table.sheet, table.last_row, column);
-            // Preserve the original expression or an unsupported source value.
-            if current.is_some_and(|old| table.keeps_total(old, column))
-                && (matches!(self.values.get(&position), Some(CellValue::Formula(_)))
-                    || self.ooxml.has_unmapped_value(position))
-            {
+            // Validation already rejected replacement of an unmapped value.
+            // Only a formula may need rebuilding after a rename.
+            if current.is_some_and(|old| {
+                self.ooxml.has_unmapped_value(position)
+                    || (table.keeps_total(old, column)
+                        && matches!(self.values.get(&position), Some(CellValue::Formula(_))))
+            }) {
                 continue;
             }
             domain::formulas::validate_length_at(
@@ -5224,6 +5226,9 @@ fn record_formula_group_change(
     let mut cleared_spills = change.cleared_spills;
     // Some source results (e.g. ISO dates) have no value in the Workbook IR.
     if !change.spill_ranges.is_empty() {
+        for &area in &change.spill_ranges {
+            state.ooxml.clear_grouped_links(area);
+        }
         state.ooxml.unmapped_cells.retain(|&position, _| {
             if change
                 .spill_ranges

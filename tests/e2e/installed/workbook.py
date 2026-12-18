@@ -7928,8 +7928,7 @@ def test_table_creation_rejects_totals_over_xml_date(operation: str, context: st
     assert restored.cell("A2").number == 1
 
 
-def test_apply_spec_preserves_xml_date_under_existing_total() -> None:
-    # Arrange
+def _open_table_with_total_cell(cell: str) -> ruxcel.Workbook:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Data").write_matrix(
         "A1",
@@ -7938,12 +7937,14 @@ def test_apply_spec_preserves_xml_date_under_existing_total() -> None:
     )
     data = _replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace(
-            '<c r="A3"><f>SUBTOTAL(109,[Value])</f></c>',
-            '<c r="A3" t="d"><v>2026-12-17</v></c>',
-        ),
+        lambda xml: xml.replace('<c r="A3"><f>SUBTOTAL(109,[Value])</f></c>', cell),
     )
-    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    return ruxcel.Workbook.open_edit_bytes(data)
+
+
+def test_apply_spec_preserves_xml_date_under_existing_total() -> None:
+    # Arrange
+    workbook = _open_table_with_total_cell('<c r="A3" t="d"><v>2026-12-17</v></c>')
     table = workbook.worksheet("Data").table("DataTbl")
     spec = table.spec
     spec.totals = {"Value": "max"}
@@ -7969,6 +7970,51 @@ def test_apply_spec_preserves_xml_date_under_existing_total() -> None:
     # Assert
     assert restored.table("DataTbl").spec.style == "TableStyleDark2"
     _assert_xml_date(saved, "A3")
+
+
+@pytest.mark.parametrize(("name", "header"), [("RenamedTbl", "Value"), ("DataTbl", "Amount")])
+@pytest.mark.parametrize("kind", ["xml_date", "formula"])
+def test_apply_spec_renames_table_or_header_with_existing_total(
+    name: str, header: str, kind: str
+) -> None:
+    # Arrange
+    cell = (
+        '<c r="A3" t="d"><v>2026-12-17</v></c>'
+        if kind == "xml_date"
+        else '<c r="A3"><f>SUBTOTAL(109,DataTbl[Value])</f></c>'
+    )
+    workbook = _open_table_with_total_cell(cell)
+    table = workbook.worksheet("Data").table("DataTbl")
+    spec = table.spec
+    if name != "DataTbl":
+        spec.name = name
+    else:
+        spec.headers = [header]
+        spec.totals = {header: "sum"}
+
+    # Act
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+    repeated = reopened.to_bytes()
+
+    # Assert
+    for current in table, reopened.worksheet("Data").table(name):
+        assert current.name == name
+        assert current.spec.headers == [header]
+        assert current.spec.totals == {header: "sum"}
+    for data in saved, repeated:
+        parts = _table_parts(data)
+        definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
+        assert definition.get("name") == definition.get("displayName") == name
+        column = definition.find(".//{*}tableColumn")
+        assert column is not None and column.get("name") == header
+        assert column.get("totalsRowFunction") == "sum"
+        if kind == "xml_date":
+            _assert_xml_date(data, "A3")
+        else:
+            sheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
+            assert sheet.findtext(".//{*}c[@r='A3']/{*}f") == f"SUBTOTAL(109,[{header}])"
 
 
 @pytest.mark.parametrize(("key", "linked"), [("Label", False), ("Value", False), ("Value", True)])
@@ -10529,6 +10575,50 @@ def test_table_delete_clears_whole_array_or_spill_anchor(kind: str) -> None:
 
     # Assert
     assert sheet.cell("C3").number == 3
+
+
+@pytest.mark.parametrize("reference", ["D2", "D2:E2"])
+def test_table_delete_clears_linked_xml_date_in_spill(reference: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_matrix(
+        "B1",
+        [["Rank", "V"], [2, ruxcel.Formula("=SEQUENCE(1,2)")], [1, 400]],
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales"),
+    )
+    report.write("D2", number=99, style=ruxcel.Style(number_format="0.000"))
+    report.write("E2", text="Keep")
+    links = f'<hyperlinks><hyperlink ref="{reference}" location="Report!A1"/></hyperlinks>'
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace('ref="C2"', 'ref="C2:D2"')
+        .replace("><v>99</v>", ' t="d"><v>2026-12-17</v>')
+        .replace("</sheetData>", "</sheetData>" + links),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    _assert_xml_date(data, "D2")
+    assert sheet.cell("D2").link.url == "Report!A1"
+
+    # Act
+    sheet.table("Sales").delete()
+    saved = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        assert current.cell("D2").type is ruxcel.CellType.EMPTY
+        assert current.cell("D2").style.number_format == "0.000"
+        if reference == "D2:E2":
+            assert current.cell("E2").link.url == "Report!A1"
+            assert current.cell("E2").link.display_text == "Keep"
+        else:
+            assert current.cell("E2").value == "Keep"
+    xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+    assert xml.find(".//{*}c[@r='D2']/{*}v") is None
+    expected = ["E2"] if reference == "D2:E2" else []
+    assert [link.get("ref") for link in xml.findall(".//{*}hyperlink")] == expected
 
 
 def _table_link_source(reference: str, *, existing_table: bool) -> ruxcel.Workbook:
@@ -14128,6 +14218,49 @@ def test_template_rejects_bad_markers(opened: bool, rows: list[str]) -> None:
     # Act / Assert
     with pytest.raises(ValueError, match="repeating row"):
         _report_template(source, opened).render(context)
+
+
+@pytest.mark.parametrize("address", ["B1", "B3"])
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+def test_template_rejects_marker_beside_xml_date(address: str, linked: bool, opened: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Data")
+    sheet.write_column("A1", ["{{#rows}}", "{{ item.n }}", "{{/rows}}"])
+    sheet.write_matrix(address, [[99]])
+    sheet.write_matrix(
+        "A4",
+        [["Value", "Label"], [2, 3], [1, 11]],
+        table=ruxcel.TableSpec(header_first_row=True, name="DataTbl"),
+    )
+    data = _with_xml_date(source, address, linked=linked)
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    template = (
+        ruxcel.Workbook.open_template_bytes(data) if opened else ruxcel.Template.compile(workbook)
+    )
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="marker must occupy its own row"):
+        template.render({"rows": []})
+    with pytest.raises(ValueError, match="marker must occupy its own row"):
+        template.render({"rows": [{"n": 7}]})
+
+    # Assert
+    _assert_xml_date(workbook.to_bytes(), address)
+
+    # Act
+    workbook.worksheet("Data").cell(address).clear()
+    rendered = ruxcel.Template.compile(workbook).render({"rows": [{"n": 7}]})
+    saved = rendered.to_bytes()
+
+    # Assert
+    xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+    assert xml.find(".//{*}hyperlink") is None
+    assert xml.find(".//{*}c[@t='d']") is None
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Data")
+    assert restored.cell("A1").number == 7
+    assert restored.table("DataTbl").spec.range == "A2:B4"
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])

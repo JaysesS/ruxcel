@@ -839,13 +839,14 @@ pub fn validate_table_totals(
     let existing_totals = current.filter(|old| old.totals.is_some() && old.last_row == source_row);
     for column in table.first_column..=table.last_column {
         let cell = value_at((table.sheet, source_row, column));
-        // A declared total can cover an unsupported source value instead of a formula.
+        // An unmapped value can stay under the same function even after a rename.
         if existing_totals.is_some_and(|old| {
+            let previous = old.total_at(source_row, column);
+            let requested = table.total_at(table.last_row, column);
             (old.first_column..=old.last_column).contains(&column)
-                && (table.total_at(table.last_row, column).is_none()
-                    || table.keeps_total(old, column)
-                    || (old.total_at(source_row, column).is_some()
-                        && !matches!(cell, TableCell::Unmapped)))
+                && (requested.is_none()
+                    || requested == previous
+                    || (previous.is_some() && !matches!(cell, TableCell::Unmapped)))
         }) {
             continue;
         }

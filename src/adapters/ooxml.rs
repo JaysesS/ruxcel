@@ -5752,6 +5752,12 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
         self.origin.is_some()
     }
 
+    fn has_unmapped_value_in_row(&self, sheet: usize, row: usize) -> bool {
+        self.unmapped_cells.keys().any(|&position| {
+            position.0 == sheet && position.1 == row && self.has_unmapped_value(position)
+        })
+    }
+
     fn formula_patches(&self) -> Vec<((usize, usize, usize), String)> {
         self.patches
             .iter()

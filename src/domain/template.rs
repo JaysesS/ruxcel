@@ -64,7 +64,10 @@ impl TemplateBlock {
     }
 }
 
-pub fn find_blocks(state: &WorkbookState) -> Result<Vec<TemplateBlock>, String> {
+pub fn find_blocks(
+    state: &WorkbookState,
+    has_unmapped_value_in_row: impl Fn(usize, usize) -> bool,
+) -> Result<Vec<TemplateBlock>, String> {
     let mut markers = state
         .values
         .iter()
@@ -90,7 +93,7 @@ pub fn find_blocks(state: &WorkbookState) -> Result<Vec<TemplateBlock>, String> 
                     )
             })
             .count();
-        if populated != 1 {
+        if populated != 1 || has_unmapped_value_in_row(sheet, row) {
             return Err("Template: marker must occupy its own row".to_owned());
         }
         if opening {
