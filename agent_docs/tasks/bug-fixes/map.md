@@ -117,7 +117,7 @@
 - [80. Проверять имена новых таблиц и переименования до изменения Workbook](issues/80-table-name-validation.md) — resolved. Подтверждена проверка новых имён и автоподбор при коллизиях до и после commit, включая неизменность старых имён (`ca4dd3e`).
 - [81. Сохранять завершающую фигурную скобку в выражении Formula](issues/81-formula-trailing-brace.md) — resolved. Проверены оба края формулы, шаблоны, cache и границы длины с префиксами писателя (`482c0e5`).
 - [82. Разрешать выходной лист Pivot по фактической связи](issues/82-pivot-output-relationships.md) — ready-for-agent.
-- [83. Учитывать числовые ссылки XML в пространстве имён атрибута связи](issues/83-relationship-attribute-namespace.md) — ready-for-agent.
+- [83. Учитывать числовые ссылки XML в пространстве имён атрибута связи](issues/83-relationship-attribute-namespace.md) — resolved. Подтверждена равнозначность URI для связей Workbook, Link, Table и Pivot (`1322c5b`).
 
 ## Решены
 

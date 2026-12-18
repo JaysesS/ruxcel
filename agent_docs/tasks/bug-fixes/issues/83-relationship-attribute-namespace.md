@@ -1,7 +1,7 @@
 # 83. Учитывать числовые ссылки XML в пространстве имён атрибута связи
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 63, 72, 77
 
 ## What to build
