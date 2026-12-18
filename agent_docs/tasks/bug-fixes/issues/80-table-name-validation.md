@@ -1,7 +1,7 @@
 # 80. Проверять имена новых таблиц и переименования до изменения Workbook
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 27, 30, 35
 
 ## What to build
