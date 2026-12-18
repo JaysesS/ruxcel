@@ -1,7 +1,7 @@
 # 103. Проверять тип кеша при создании Formula
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 41
 
 ## What to build
