@@ -1,7 +1,7 @@
 # 81. Сохранять завершающую фигурную скобку в выражении Formula
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
