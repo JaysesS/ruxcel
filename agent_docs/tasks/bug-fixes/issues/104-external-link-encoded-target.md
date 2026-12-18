@@ -1,7 +1,7 @@
 # 104. Сохранять закодированные символы в адресе внешней гиперссылки
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 63, 70, 95
 
 ## What to build

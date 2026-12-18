@@ -142,7 +142,7 @@
 - [101. Принимать заявленные числовые форматы native memoryview](issues/101-native-memoryview-formats.md) — resolved. Проверены числовые ctypes, нативные n и N, пустые измерения, снимок и атомарный отказ (`5189bad`).
 - [102. Принимать Mapping согласно аннотациям Python API](issues/102-python-mapping-inputs.md) — resolved. Проверены MappingProxyType, UserDict, независимость снимков, вложенные пути и корректные ошибки API (`1454880`).
 - [103. Проверять тип кеша при создании Formula](issues/103-formula-cache-types.md) — resolved. Проверены допустимые типы кеша, подклассы, диагностика Formula и независимость числовой записи (`db0ef24`).
-- [104. Сохранять закодированные символы в адресе внешней гиперссылки](issues/104-external-link-encoded-target.md) — ready-for-agent.
+- [104. Сохранять закодированные символы в адресе внешней гиперссылки](issues/104-external-link-encoded-target.md) — resolved. Проверены все 256 октетов в двух регистрах, XML, соседние адреса и два сохранения (`4db4a48`).
 
 ## Решены
 
