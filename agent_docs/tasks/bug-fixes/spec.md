@@ -134,3 +134,4 @@ A1-адреса, функции и структурированные ссылк
 - [101. Принимать заявленные числовые форматы native memoryview](issues/101-native-memoryview-formats.md)
 - [102. Принимать Mapping согласно аннотациям Python API](issues/102-python-mapping-inputs.md)
 - [103. Проверять тип кеша при создании Formula](issues/103-formula-cache-types.md)
+- [104. Сохранять закодированные символы в адресе внешней гиперссылки](issues/104-external-link-encoded-target.md)
