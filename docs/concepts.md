@@ -41,6 +41,17 @@ Check `cell.type` before using a typed property such as `cell.number`,
   Ruxcel does not evaluate formulas. A cached result may be absent or out
   of date, so recalculate in Excel before relying on it.
 
+### DataFrame values
+
+[Worksheet.write_dataframe](api.md#ruxcel.Worksheet.write_dataframe) raises
+`ValueError` for numeric `NaN`. When pandas builds a column from `[1, None]`,
+it may turn `None` into `NaN` in a `float64` column. Values that reach
+Ruxcel as `None`, `pd.NA` or `pd.NaT` become blank cells. For a numeric
+column with a blank, use `pd.Series([1, pd.NA], dtype="Float64")`.
+
+For Arrow decimal columns, use `Decimal128` or `Decimal256` with values up
+to 15 significant digits. `Decimal32` and `Decimal64` are unsupported.
+
 ## Styles and tables
 
 `cell.style` describes formatting applied directly to the cell. It excludes
@@ -69,7 +80,10 @@ pending writes.
 [Workbook.commit](api.md#ruxcel.Workbook.commit) applies pending changes in
 memory without creating a file. After writing to any sheet, call it before
 inserting rows or using [Worksheet.add_table](api.md#ruxcel.Worksheet.add_table)
-to insert a header row or sort existing rows.
+to insert a header row or sort existing rows. Also call it before sorting
+with [ExcelTable.apply_spec](api.md#ruxcel.ExcelTable.apply_spec). This
+includes reapplying a table specification that still has `sort_by` keys,
+even if you changed only the totals.
 
 ## Best-effort editing
 

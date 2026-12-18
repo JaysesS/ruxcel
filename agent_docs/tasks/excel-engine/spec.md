@@ -240,15 +240,16 @@ ws.range("A2:A100").set_style(emphasis)
 wb = Workbook.open_edit(
     "report.xlsx",
     named_styles={
-        "header": Style(font=Font(bold=True), fill=Fill(color="#1F4E78")),
+        "header": Style(font=Font(bold=True), fill=Fill(color=Color.hex("#1F4E78"))),
         "currency": Style(number_format="#,##0.00 ₽"),
     },
 )
+ws = wb.worksheet("Report")
 ws.range("A1:F1").set_named_style("header")
 ```
 
-`named_styles` передаётся в `Workbook.new`, `Workbook.open_edit` или их
-`_bytes`-версии и задаёт library-only неизменяемый registry уровня
+`named_styles` передаётся в `Workbook.new`, `Workbook.open_edit` или
+`Workbook.open_edit_bytes` и задаёт library-only неизменяемый registry уровня
 редактируемого Workbook. `set_named_style` сразу разрешает имя в Style и
 применяет его как обычный полный Style; имя не сериализуется в XLSX, а ячейка
 не хранит обратную связь с registry. Открытая книга не импортирует Excel named
@@ -325,6 +326,7 @@ table = ws.write_matrix("A2", rows, table=spec)
 
 current = table.spec              # отсоединённый изменяемый snapshot
 current.totals = {"Amount": "sum"}
+wb.commit()                       # current сохраняет sort_by
 table.apply_spec(current)         # атомарная валидация и применение
 
 same = ws.table("Sales")
@@ -381,10 +383,11 @@ blank всегда идёт в конце независимо от направ
 См. [60](../bug-fixes/issues/60-protect-table-headers-totals.md).
 
 Перед `add_table` со вставкой явных заголовков или сортировкой существующих
-строк требуется завершить отложенные записи через `commit()`. Это относится
-и к записям на других листах. Создание таблицы над готовым диапазоном без
-сдвига и сортировки такого требования не добавляет
-([52](../bug-fixes/issues/52-add-table-commit.md)).
+строк требуется завершить отложенные записи через `commit()`. То же правило
+действует для `apply_spec` с непустым `sort_by`, даже если ключи сортировки
+остались прежними. Учитываются и записи на других листах.
+Создание таблицы над готовым диапазоном без сдвига и сортировки не требует
+`commit()` ([52](../bug-fixes/issues/52-add-table-commit.md)).
 
 `column_formats` относится к спецификации столбцов и применяется к телу.
 Изменение прямого стиля или очистка отдельной ячейки не меняет этот
@@ -517,6 +520,16 @@ batch не отзываются. Поток не строит Workbook IR и mat
 extras: `ruxcel[pandas]`, `ruxcel[polars]`, `ruxcel[arrow]`. Вызов adapter API
 без нужного extra завершается ImportError с инструкцией установки. pandas и
 Polars проходят через Arrow; индекс DataFrame и Polars row index не записываются.
+
+`write_dataframe` проверяет значения, которые передаёт pandas. Числовой
+`NaN` вызывает `ValueError`. Например, pandas может преобразовать `[1, None]`
+в столбец `float64` с `NaN` ещё до вызова. Если в столбце сохранились
+`None`, `pd.NA` или `pd.NaT`, они записываются как Blank. Для чисел с
+пропусками подходит `pd.Series([1, pd.NA], dtype="Float64")`.
+
+Для десятичных чисел Arrow поддерживаются схемы `Decimal128` и `Decimal256`
+с общим ограничением в 15 значащих цифр. Схемы `Decimal32` и `Decimal64`
+не поддерживаются и вызывают `ValueError`.
 
 MultiIndex, nested Arrow types, object/string/datetime64 buffers, non-contiguous
 или big-endian NumPy/memoryview buffers завершаются `ValueError`. Поддерживается

@@ -618,8 +618,12 @@ class ExcelTable:
         If an opened table has no header row, its first row contains data.
         Renaming columns updates their metadata without creating a header row.
 
+        After writes on any sheet, call Workbook.commit() before applying
+        a spec with nonempty sort_by, even if the sort keys are unchanged.
+
         Raises:
-            ValueError: The new specification conflicts with table bounds or data.
+            ValueError: The specification conflicts with table bounds or data,
+                or pending writes require commit() before sorting.
         """
     def delete(self) -> None:
         """Remove the table from its worksheet.
@@ -1012,6 +1016,14 @@ class Worksheet:
         self, address: str, values: _DataFrame, table: TableSpec
     ) -> ExcelTable:
         """Write an Arrow, pandas, or Polars frame, optionally as a table.
+
+        Numeric NaN raises ValueError. For example, pandas may convert
+        [1, None] to a float64 column with NaN before this call. Values
+        received as None, pd.NA or pd.NaT become blanks. For a nullable
+        numeric column, use pd.Series([1, pd.NA], dtype="Float64").
+
+        Ruxcel accepts Arrow Decimal128 and Decimal256 values with up to
+        15 significant digits. Decimal32 and Decimal64 schemas are unsupported.
 
         Returns:
             The created table when a table specification is supplied; otherwise None.
