@@ -1,7 +1,7 @@
 # 90. Проверять группы Formula при объединении ячеек
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 37, 56
 
 ## What to build
