@@ -5,6 +5,7 @@ import sys
 import warnings
 import zlib
 from array import array
+from collections import UserDict
 from collections.abc import Callable, Hashable
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -9122,6 +9123,93 @@ def test_removing_table_column_format_keeps_direct_overrides() -> None:
         assert current.cell("A3").style.number_format == "0.000"
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
+def test_table_spec_mapping_snapshot(opened: bool) -> None:
+    # Arrange
+    workbook = _table_workbook(opened)
+    sheet = workbook.worksheet("Report")
+    totals = {"Amount": "sum"}
+    formats = UserDict({"Amount": "0.00"})
+
+    # Act
+    spec = ruxcel.TableSpec(
+        name="Sales", headers=["Amount"], totals=MappingProxyType(totals), column_formats=formats
+    )
+    totals.clear()
+    formats.clear()
+    table = sheet.write_matrix("A1", [[3]], table=spec)
+    workbook.commit()
+    saved = workbook.to_bytes()
+
+    # Assert
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    for snapshot in spec, table.spec, restored.table("Sales").spec:
+        assert snapshot.totals == {"Amount": "sum"}
+        assert snapshot.column_formats == {"Amount": "0.00"}
+    definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table2.xml"])
+    amount = definition.find(".//{*}tableColumn[@name='Amount']")
+    assert amount is not None and amount.get("totalsRowFunction") == "sum"
+    assert _xml_values_formats_and_bold(saved)["A2"] == ("3", "0.00", False)
+
+
+def test_table_spec_mapping_rejects_pairs() -> None:
+    # Arrange
+    spec = ruxcel.TableSpec(totals={"Amount": "sum"}, column_formats={"Amount": "0.00"})
+    totals = [("Amount", "max")]
+    formats = [("Amount", "0%")]
+
+    # Act / Assert
+    with pytest.raises(TypeError, match="TableSpec.*totals"):
+        ruxcel.TableSpec(totals=totals)
+    with pytest.raises(TypeError, match="TableSpec.*column_formats"):
+        ruxcel.TableSpec(column_formats=formats)
+    with pytest.raises(TypeError, match="TableSpec.*totals"):
+        spec.totals = totals
+    with pytest.raises(TypeError, match="TableSpec.*column_formats"):
+        spec.column_formats = formats
+    assert spec.totals == {"Amount": "sum"}
+    assert spec.column_formats == {"Amount": "0.00"}
+
+
+def test_table_spec_mapping_setters_preserve_snapshot_on_error() -> None:
+    # Arrange
+    workbook = _workbook_with_table_totals(opened=True)
+    sheet = workbook.worksheet("Report")
+    table = sheet.table("Items")
+    spec = table.spec
+    spec.column_formats = {"Sum": "0%"}
+    totals = UserDict({"Sum": "max"})
+    formats = {"Sum": "0.00"}
+
+    # Act / Assert
+    with pytest.raises(TypeError, match="TableSpec.*totals"):
+        spec.totals = UserDict({"Sum": "max", "Qty": 3})
+    with pytest.raises(ValueError, match="totals"):
+        spec.totals = MappingProxyType({})
+    with pytest.raises(TypeError, match="TableSpec.*column_formats"):
+        spec.column_formats = MappingProxyType({"Sum": "0.00", 1: "0%"})
+    assert spec.totals == {"Sum": "sum"}
+    assert spec.column_formats == {"Sum": "0%"}
+
+    # Act
+    spec.totals = totals
+    spec.column_formats = MappingProxyType(formats)
+    totals.clear()
+    formats.clear()
+    original = table.spec
+    table.apply_spec(spec)
+    saved = workbook.to_bytes()
+
+    # Assert
+    assert original.totals == {"Sum": "sum"}
+    assert original.column_formats == {}
+    for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.table("Items").spec.totals == {"Sum": "max"}
+        assert current.table("Items").spec.column_formats == {"Sum": "0.00"}
+    definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table1.xml"])
+    assert definition.find(".//{*}tableColumn[@name='Sum'][@totalsRowFunction='max']") is not None
+
+
 def test_excel_table_column_formats_round_trip() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -13646,6 +13734,68 @@ def test_template_rejects_bad_markers(opened: bool, rows: list[str]) -> None:
     # Act / Assert
     with pytest.raises(ValueError, match="repeating row"):
         _report_template(source, opened).render(context)
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+def test_template_mapping_context_and_repeating_items(opened: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_column(
+        "A1",
+        ["{{ root.label }}", "{{#items}}", "{{ item.name }} / {{ root.team.name }}", "{{/items}}"],
+    )
+    report.write("B3", text="{{ item.cost }}")
+    template = _report_template(source, opened)
+    team = UserDict({"name": "Sales"})
+    first = {"name": "Ada", "cost": 3}
+    items = [MappingProxyType(first), UserDict({"name": "Lin", "cost": 7})]
+    context = UserDict({"label": "Q1", "team": team, "items": items, "extra": []})
+
+    # Act
+    rendered = template.render(MappingProxyType(context))
+    first["cost"] = 9
+    team["name"] = "Purchasing"
+    changed = template.render(context).worksheet("Report")
+    data, stages = _report_round_trip(rendered, "A1", "A2", "A3", "B2", "B3")
+
+    # Assert
+    assert changed.cell("A2").value == "Ada / Purchasing"
+    assert changed.cell("B2").number == 9
+    for cells in stages:
+        assert cells["A1"].value == "Q1"
+        assert cells["A2"].value == "Ada / Sales"
+        assert cells["A3"].value == "Lin / Sales"
+        assert cells["B2"] == _TemplateCell(ruxcel.CellType.NUMBER, "3")
+        assert cells["B3"] == _TemplateCell(ruxcel.CellType.NUMBER, "7")
+    assert_package_relationships(data)
+    assert _xml_report_text(data) == {"A1": "Q1", "A2": "Ada / Sales", "A3": "Lin / Sales"}
+
+
+def test_template_mapping_errors_allow_retry() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_column("A1", ["{{#items}}", "{{ item.cost }}", "{{/items}}"])
+    template = ruxcel.Template.compile(source)
+    row = UserDict({"cost": 3})
+
+    # Act / Assert
+    with pytest.raises(TypeError, match=r"Template\.render.*context"):
+        template.render([("items", [row])])
+    with pytest.raises(ValueError, match="repeating rows"):
+        template.render({"items": MappingProxyType(row)})
+    with pytest.raises(TypeError, match=r"Template\.render"):
+        template.render(UserDict({"items": [[("cost", 3)]]}))
+    with pytest.raises(ValueError, match="missing path"):
+        template.render(MappingProxyType({"items": [UserDict({"number": 3})]}))
+
+    # Act
+    result = template.render(UserDict({"items": [row]})).worksheet("Report")
+
+    # Assert
+    assert result.cell("A1").number == 3
+    assert report.cell("A2").value == "{{ item.cost }}"
 
 
 def test_template_repeats_rows() -> None:
@@ -18844,6 +18994,40 @@ def test_worksheet_serializes_direct_style_for_created_and_edited_cells() -> Non
                 element.tag.endswith("color") and element.attrib.get("rgb", "").upper() == "FF8C0671"
                 for element in font
             )
+
+
+def test_named_styles_mapping_snapshot(tmp_path: Path) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Report").write("A1", number=3)
+    data = source.to_bytes()
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(data)
+    style = ruxcel.Style(number_format="0.00")
+    styles = UserDict({"amount": style})
+
+    # Act / Assert
+    with pytest.raises(TypeError, match=r"Workbook\.new.*named_styles"):
+        ruxcel.Workbook.new(named_styles=[("amount", style)])
+    with pytest.raises(TypeError, match=r"Workbook\.open_edit_bytes.*named_styles"):
+        ruxcel.Workbook.open_edit_bytes(data, named_styles=UserDict({1: style}))
+    with pytest.raises(TypeError, match=r"Workbook\.open_edit.*named_styles"):
+        ruxcel.Workbook.open_edit(path, named_styles=MappingProxyType({"amount": "0.00"}))
+
+    # Act
+    fresh = ruxcel.Workbook.new(named_styles=styles)
+    fresh.add_worksheet("Report").write("A1", number=3)
+    edited = ruxcel.Workbook.open_edit_bytes(data, named_styles=MappingProxyType(styles))
+    opened = ruxcel.Workbook.open_edit(path, named_styles=styles)
+    styles.clear()
+    for book in fresh, edited, opened:
+        book.worksheet("Report").cell("A1").set_named_style("amount")
+
+    # Assert
+    assert path.read_bytes() == data
+    for book in fresh, edited, opened:
+        assert book.worksheet("Report").cell("A1").style.number_format == "0.00"
+        assert _xml_values_formats_and_bold(book.to_bytes())["A1"] == ("3", "0.00", False)
 
 
 def test_worksheet_applies_named_styles() -> None:

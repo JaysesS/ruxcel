@@ -33,7 +33,8 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyAny, PyBool, PyBytes, PyDateTime, PyDict, PyFloat, PyInt, PyString, PyType, PyTzInfo,
+    PyAny, PyBool, PyBytes, PyDateTime, PyDict, PyFloat, PyInt, PyMapping, PyString, PyType,
+    PyTzInfo,
 };
 use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
@@ -275,7 +276,7 @@ struct Template {
 }
 
 struct PythonTemplateContext<'py> {
-    context: &'py Bound<'py, PyDict>,
+    context: &'py Bound<'py, PyMapping>,
     timezone: &'py str,
 }
 
@@ -288,18 +289,17 @@ impl TemplateContext for PythonTemplateContext<'_> {
     }
 
     fn collection(&self, name: &str) -> PyResult<Vec<Self::Item>> {
-        let collection = self
-            .context
-            .get_item(name)?
-            .ok_or_else(|| PyValueError::new_err("Template: missing path"))?;
-        if collection.is_instance_of::<PyDict>() || collection.extract::<String>().is_ok() {
+        let collection = template_field(self.context, name)?;
+        if collection.is_instance_of::<PyMapping>() || collection.extract::<String>().is_ok() {
             return Err(PyValueError::new_err(
-                "Template: repeating rows require a collection",
+                "Template.render: repeating rows require a collection",
             ));
         }
         collection
             .try_iter()
-            .map_err(|_| PyValueError::new_err("Template: repeating rows require a collection"))?
+            .map_err(|_| {
+                PyValueError::new_err("Template.render: repeating rows require a collection")
+            })?
             .map(|item| item.map(|item| item.unbind()))
             .collect()
     }
@@ -604,7 +604,7 @@ impl Workbook {
         named_styles: Option<&Bound<'_, PyAny>>,
         defaults: Option<PyRef<'_, WorkbookDefaults>>,
     ) -> PyResult<Self> {
-        let styles = named_styles_from_python(named_styles)?;
+        let styles = named_styles_from_python(named_styles, "Workbook.new")?;
         Ok(Self {
             state: Rc::new(RefCell::new(WorkbookSession::new(
                 WorkbookService::<(), ()>::create(
@@ -657,7 +657,7 @@ impl Workbook {
         py: Python<'_>,
     ) -> PyResult<Self> {
         let mut state = open_session(py, WorkbookSource::Bytes(bytes), "open_edit", options)?;
-        state.named_styles = named_styles_from_python(named_styles)?;
+        state.named_styles = named_styles_from_python(named_styles, "Workbook.open_edit_bytes")?;
         Ok(Self {
             state: Rc::new(RefCell::new(state)),
         })
@@ -673,7 +673,7 @@ impl Workbook {
         py: Python<'_>,
     ) -> PyResult<Self> {
         let mut state = open_session(py, WorkbookSource::Path(&path), "open_edit", options)?;
-        state.named_styles = named_styles_from_python(named_styles)?;
+        state.named_styles = named_styles_from_python(named_styles, "Workbook.open_edit")?;
         Ok(Self {
             state: Rc::new(RefCell::new(state)),
         })
@@ -800,17 +800,36 @@ fn save_path_from_python(path: &Bound<'_, PyAny>) -> PyResult<PathBuf> {
     Ok(path)
 }
 
+fn mapping_snapshot<T: PyTypeInfo, V>(
+    value: &Bound<'_, PyAny>,
+    message: &str,
+    convert: impl Fn(&Bound<'_, T>) -> PyResult<V>,
+) -> PyResult<HashMap<String, V>> {
+    let invalid = || PyTypeError::new_err(message.to_owned());
+    let mapping = value.cast::<PyMapping>().map_err(|_| invalid())?;
+    let mut result = HashMap::new();
+    for key in mapping.try_iter()? {
+        let key = key?;
+        let name = key.cast::<PyString>().map_err(|_| invalid())?.to_str()?;
+        let value = mapping.get_item(&key)?;
+        let value = value.cast::<T>().map_err(|_| invalid())?;
+        result.insert(name.to_owned(), convert(value)?);
+    }
+    Ok(result)
+}
+
 fn named_styles_from_python(
     named_styles: Option<&Bound<'_, PyAny>>,
+    operation: &str,
 ) -> PyResult<HashMap<String, StyleData>> {
-    let mut styles = HashMap::new();
-    if let Some(named_styles) = named_styles {
-        for item in named_styles.call_method0("items")?.try_iter()? {
-            let (name, style) = item?.extract::<(String, PyRef<'_, Style>)>()?;
-            styles.insert(name, style.resolve_full());
-        }
-    }
-    Ok(styles)
+    let Some(styles) = named_styles else {
+        return Ok(HashMap::new());
+    };
+    mapping_snapshot(
+        styles,
+        &format!("{operation}: named_styles must be a Mapping[str, Style]"),
+        |style: &Bound<'_, Style>| Ok(style.try_borrow()?.resolve_full()),
+    )
 }
 
 #[pymethods]
@@ -912,6 +931,24 @@ impl WorkbookDefaults {
     }
 }
 
+fn table_mapping(value: &Bound<'_, PyAny>, field: &str) -> PyResult<HashMap<String, String>> {
+    mapping_snapshot(
+        value,
+        &format!("TableSpec: {field} must be a Mapping[str, str]"),
+        |text: &Bound<'_, PyString>| text.extract(),
+    )
+}
+
+fn table_totals(totals: Option<&Bound<'_, PyAny>>) -> PyResult<Option<HashMap<String, String>>> {
+    let totals = totals
+        .map(|value| table_mapping(value, "totals"))
+        .transpose()?;
+    if totals.as_ref().is_some_and(HashMap::is_empty) {
+        return Err(PyValueError::new_err("TableSpec: totals must not be empty"));
+    }
+    Ok(totals)
+}
+
 #[pymethods]
 impl TableSpec {
     #[new]
@@ -922,9 +959,9 @@ impl TableSpec {
         header_first_row: bool,
         name: Option<String>,
         style: Option<String>,
-        totals: Option<HashMap<String, String>>,
+        totals: Option<&Bound<'_, PyAny>>,
         range: Option<String>,
-        column_formats: Option<HashMap<String, String>>,
+        column_formats: Option<&Bound<'_, PyAny>>,
         sort_by: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         if headers.is_some() && header_first_row {
@@ -940,9 +977,10 @@ impl TableSpec {
         if name.as_ref().is_some_and(String::is_empty) {
             return Err(PyValueError::new_err("TableSpec: name must not be empty"));
         }
-        if totals.as_ref().is_some_and(HashMap::is_empty) {
-            return Err(PyValueError::new_err("TableSpec: totals must not be empty"));
-        }
+        let totals = table_totals(totals)?;
+        let column_formats = column_formats
+            .map(|value| table_mapping(value, "column_formats"))
+            .transpose()?;
         let sort_by = sort_by
             .map(|sort_by| {
                 sort_by
@@ -1015,11 +1053,8 @@ impl TableSpec {
     }
 
     #[setter]
-    fn set_totals(&mut self, totals: Option<HashMap<String, String>>) -> PyResult<()> {
-        if totals.as_ref().is_some_and(HashMap::is_empty) {
-            return Err(PyValueError::new_err("TableSpec: totals must not be empty"));
-        }
-        self.totals = totals;
+    fn set_totals(&mut self, totals: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        self.totals = table_totals(totals)?;
         Ok(())
     }
 
@@ -1039,8 +1074,9 @@ impl TableSpec {
     }
 
     #[setter]
-    fn set_column_formats(&mut self, column_formats: HashMap<String, String>) {
-        self.column_formats = column_formats;
+    fn set_column_formats(&mut self, column_formats: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.column_formats = table_mapping(column_formats, "column_formats")?;
+        Ok(())
     }
 
     #[getter]
@@ -1446,7 +1482,10 @@ impl Template {
         }
     }
 
-    fn render(&self, context: &Bound<'_, PyDict>) -> PyResult<Workbook> {
+    fn render(&self, context: &Bound<'_, PyAny>) -> PyResult<Workbook> {
+        let context = context
+            .cast::<PyMapping>()
+            .map_err(|_| PyTypeError::new_err("Template.render: context must be a Mapping"))?;
         let mut operation_log = self.state.operation_log.clone();
         let mut opened = OpenedWorkbook {
             state: self.state.state.clone(),
@@ -1488,7 +1527,7 @@ impl Template {
 
 fn render_template_text_with_item(
     text: &str,
-    context: &Bound<'_, PyDict>,
+    context: &Bound<'_, PyMapping>,
     item: Option<&Bound<'_, PyAny>>,
     timezone: &str,
     source: (&str, usize, usize),
@@ -1520,7 +1559,7 @@ fn render_template_text_with_item(
         } else if let Some(path) = path.strip_prefix("item.") {
             let item =
                 item.ok_or_else(|| PyValueError::new_err("Template: malformed placeholder"))?;
-            template_object_path(item, path)?
+            template_path(item, path)?
         } else {
             return Err(PyValueError::new_err("Template: malformed placeholder"));
         };
@@ -1563,7 +1602,7 @@ fn template_cell_value(
     cell_value_from_python(value, timezone, context.as_deref().unwrap_or("write"))
 }
 
-fn template_formula_cache(text: &str, context: &Bound<'_, PyDict>) -> PyResult<FormulaCache> {
+fn template_formula_cache(text: &str, context: &Bound<'_, PyMapping>) -> PyResult<FormulaCache> {
     let Some(path) = text
         .strip_prefix("{{")
         .and_then(|text| text.strip_suffix("}}"))
@@ -1579,7 +1618,7 @@ fn template_formula_cache(text: &str, context: &Bound<'_, PyDict>) -> PyResult<F
         .and_then(|value| value.cached_value.clone()))
 }
 
-fn render_template_formula(expression: &str, context: &Bound<'_, PyDict>) -> PyResult<String> {
+fn render_template_formula(expression: &str, context: &Bound<'_, PyMapping>) -> PyResult<String> {
     let mut output = String::new();
     let mut remaining = expression;
     while !remaining.is_empty() {
@@ -1659,26 +1698,22 @@ fn template_formula_literal(value: &Bound<'_, PyAny>) -> PyResult<String> {
     }
 }
 
-fn template_path<'py>(context: &Bound<'py, PyDict>, path: &str) -> PyResult<Bound<'py, PyAny>> {
-    let mut value: Bound<'py, PyAny> = context
-        .get_item(path.split('.').next().unwrap())?
-        .ok_or_else(|| PyValueError::new_err("Template: missing path"))?;
-    for part in path.split('.').skip(1) {
-        value = value
-            .cast::<PyDict>()?
-            .get_item(part)?
-            .ok_or_else(|| PyValueError::new_err("Template: missing path"))?;
+fn template_field<'py>(mapping: &Bound<'py, PyMapping>, key: &str) -> PyResult<Bound<'py, PyAny>> {
+    if !mapping.contains(key)? {
+        return Err(PyValueError::new_err("Template.render: missing path"));
     }
-    Ok(value)
+    mapping.get_item(key)
 }
 
-fn template_object_path<'py>(value: &Bound<'py, PyAny>, path: &str) -> PyResult<Bound<'py, PyAny>> {
-    let mut value = value.clone();
+fn template_path<'py>(context: &Bound<'py, PyAny>, path: &str) -> PyResult<Bound<'py, PyAny>> {
+    let mut value = context.clone();
     for part in path.split('.') {
-        value = value
-            .cast::<PyDict>()?
-            .get_item(part)?
-            .ok_or_else(|| PyValueError::new_err("Template: missing path"))?;
+        let mapping = value.cast::<PyMapping>().map_err(|_| {
+            PyTypeError::new_err(format!(
+                "Template.render: expected a Mapping for path {path}"
+            ))
+        })?;
+        value = template_field(mapping, part)?;
     }
     Ok(value)
 }

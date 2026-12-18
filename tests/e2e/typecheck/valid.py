@@ -1,7 +1,9 @@
 from array import array
+from collections import UserDict
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from pathlib import Path
+from types import MappingProxyType
 from typing import assert_type
 
 import pandas
@@ -144,9 +146,22 @@ assert_type(scanner, ruxcel.BatchScanner)
 scanner.close()
 with ruxcel.scan_batches(Path("report.xlsx"), sheet="Report", config=config) as batches:
     assert_type(batches, ruxcel.BatchScanner)
+assert_type(
+    ruxcel.TableSpec(
+        totals=MappingProxyType({"value": "sum"}), column_formats=UserDict({"value": "0.00"})
+    ),
+    ruxcel.TableSpec,
+)
 spec = ruxcel.TableSpec()
+spec.totals = UserDict({"value": "max"})
+spec.column_formats = MappingProxyType({"value": "0%"})
 spec.sort_by = [ruxcel.SortKey("value")]
 assert_type(ruxcel.SortKey(1).column, str | int)
+
+styled = ruxcel.Workbook.new(named_styles=MappingProxyType({"number": style}))
+template = ruxcel.Template.compile(styled)
+assert_type(template.render(UserDict({"amount": 3})), ruxcel.Workbook)
+assert_type(template.render(MappingProxyType({"amount": 7})), ruxcel.Workbook)
 
 assert_type(workbook.to_bytes(), bytes)
 workbook.save(Path("report.xlsx"))
