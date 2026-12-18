@@ -927,7 +927,7 @@ pub fn insert_rows(
     };
     let target_sheet = state.worksheets[sheet].clone();
     let mut values = std::collections::HashMap::new();
-    let mut changed_formulas = HashSet::new();
+    let mut changed_sources = HashSet::new();
     for (&position, value) in &state.values {
         let destination = shift_position(position);
         let value = match value {
@@ -942,21 +942,45 @@ pub fn insert_rows(
                     &state.tables,
                 )?;
                 if shifted != *formula {
-                    validate_length_at(
-                        &shifted,
-                        &state.worksheets[position.0],
-                        position.1,
-                        position.2,
-                        stored_length,
-                    )
-                    .map_err(|error| DomainError::new(format!("insert_rows: {error}")))?;
-                    changed_formulas.insert(destination);
+                    changed_sources.insert(position);
                 }
                 CellValue::Formula(shifted)
             }
             value => value.clone(),
         };
         values.insert(destination, value);
+    }
+    // Moving a shared group or rewriting any member emits every member as a
+    // standalone formula, even when its own expression did not change.
+    for group in &state.formula_groups {
+        let moved = group.sheet == sheet && group.first_row >= row;
+        if let FormulaGroupKind::Shared(members) = &group.kind {
+            let positions = members.iter().map(|&(r, c)| (group.sheet, r, c));
+            if moved
+                || positions
+                    .clone()
+                    .any(|position| changed_sources.contains(&position))
+            {
+                changed_sources.extend(positions);
+            }
+        } else if moved {
+            changed_sources.insert((sheet, group.anchor.0, group.anchor.1));
+        }
+    }
+    let mut changed_formulas = HashSet::new();
+    for &source in &changed_sources {
+        let destination = shift_position(source);
+        if let Some(CellValue::Formula(expression)) = values.get(&destination) {
+            validate_length_at(
+                expression,
+                &state.worksheets[source.0],
+                source.1,
+                source.2,
+                stored_length,
+            )
+            .map_err(|error| DomainError::new(format!("insert_rows: {error}")))?;
+            changed_formulas.insert(destination);
+        }
     }
     let mut formula_caches = std::collections::HashMap::new();
     for (&position, cache) in &state.formula_caches {
@@ -1003,29 +1027,13 @@ pub fn insert_rows(
         .map(|table| (table.sheet, table.name.clone()))
         .collect();
     state.formula_groups.retain_mut(|group| {
-        let moved = group.sheet == sheet && group.first_row >= row;
-        if let FormulaGroupKind::Shared(members) = &group.kind {
-            // A shared anchor cannot represent a shift that affects only some followers.
-            let positions = members
-                .iter()
-                .map(|&(row, column)| shift_position((group.sheet, row, column)))
-                .filter(|position| matches!(values.get(position), Some(CellValue::Formula(_))));
-            if moved
-                || positions
-                    .clone()
-                    .any(|position| changed_formulas.contains(&position))
-            {
-                changed_formulas.extend(positions);
-                return false;
-            }
-        } else if moved {
+        if matches!(group.kind, FormulaGroupKind::Shared(_)) {
+            return !changed_sources.contains(&(group.sheet, group.anchor.0, group.anchor.1));
+        }
+        if group.sheet == sheet && group.first_row >= row {
             group.first_row += count;
             group.last_row += count;
             group.anchor.0 += count;
-            let anchor = (sheet, group.anchor.0, group.anchor.1);
-            if matches!(values.get(&anchor), Some(CellValue::Formula(_))) {
-                changed_formulas.insert(anchor);
-            }
         }
         true
     });

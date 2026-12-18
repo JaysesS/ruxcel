@@ -9834,6 +9834,52 @@ def test_table_rejects_oversized_shared_formula_before_mutation(operation: str) 
     assert _table_parts(workbook.to_bytes()) == _table_parts(data)
 
 
+@pytest.mark.parametrize("operation", ["insert_rows", "add_table"])
+def test_insert_rows_rejects_oversized_shared_formula_outside_table(operation: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_matrix("B2", [[2, 4], [1, 8]])
+    prefix = "1+" * 4095
+    report.write("D2", formula=ruxcel.Formula("=" + prefix + "Z1", 11))
+    report.write("E2", formula=ruxcel.Formula("=0", 22))
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace("<f>", '<f t="shared" ref="D2:E2" si="0">', 1).replace(
+            "<f>0</f>", '<f t="shared" si="0"/>'
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    sheet = workbook.worksheet("Report")
+    context = "add_table: Report!B2:C3" if operation == "add_table" else "insert_rows"
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"{context}: Report!E2: formula.*8192"):
+        if operation == "add_table":
+            _change_formula_table(sheet, "insert_header")
+        else:
+            sheet.insert_rows(2)
+
+    # Assert
+    assert sheet.tables() == []
+    assert sheet.cell("B2").number == 2
+    assert sheet.cell("B3").number == 1
+    assert sheet.cell("E2").formula.cached_value == 22
+    assert _table_parts(workbook.to_bytes()) == _table_parts(data)
+
+    # Act
+    sheet.insert_rows(5)
+    saved = workbook.to_bytes()
+
+    # Assert
+    xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+    assert xml.find(".//{*}c[@r='D2']/{*}f[@t='shared'][@ref='D2:E2']") is not None
+    assert xml.find(".//{*}c[@r='E2']/{*}f[@t='shared'][@si='0']") is not None
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+    assert reopened.cell("E2").formula.expression == "=" + prefix + "AA1"
+    assert reopened.cell("E2").formula.cached_value == 22
+
+
 def test_table_sort_after_header_insert_shifts_shared_formula_once() -> None:
     # Arrange
     workbook = ruxcel.Workbook.open_edit_bytes(_shared_table_formulas("insert_header", "A2"))

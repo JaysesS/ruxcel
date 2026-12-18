@@ -46,3 +46,22 @@ Blocked by: 27, 35, 56, 89
   Команда `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'table or merge or formula_group or shared_formula or spill or array_formula or range_clear' --tb=short` дала 704 passed.
 - `cargo test --offline --locked --manifest-path src/domain/Cargo.toml -- operations::tests table_sort::tests` дал 16 passed.
 - Прошли `cargo fmt -- --check` и `cargo clippy --locked --offline --all-targets -- -D warnings` для основного и domain crates, хук `ruff-check` и `mypy scripts/*.py` для трёх файлов.
+
+### После ревью `9818e92`
+
+На `9c21ded` оба варианта `test_insert_rows_rejects_oversized_shared_formula_outside_table`
+воспроизвели пропуск проверки для группы D2:E2 справа от Table. При вставке
+строки 2 явно или через заголовки `add_table` текст E2 не менялся, но
+самостоятельное выражение с AA1 в E3 занимало 8 193 символа.
+
+Теперь перед сдвигом листа проверяется итоговый текст всех формул, которые
+вставка запишет отдельно. При отказе ошибка называет операцию и исходную
+ячейку `Report!E2`. Данные, Table и XML не меняются. Вставка строки 5
+сохраняет shared-группу. Отдельно через установленный API проверены допустимые
+8 192 символа в E3 для обеих операций и отказ при раскрытии группы на другом
+листе из-за изменения ссылки одного из её участников.
+
+После `bash target/ruxcel-rebuild.sh` оба новых варианта прошли.
+`target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'insert_rows or add_table or shifted_formula_length or oversized_shared_formula or table_sort_after_header_insert or table_rejects_partial_formula_group' --tb=short`
+дал 233 passed. Прошли 12 тестов `operations::tests`, форматирование и Clippy
+для domain, хук `ruff-check` и проверка типов трёх скриптов.
