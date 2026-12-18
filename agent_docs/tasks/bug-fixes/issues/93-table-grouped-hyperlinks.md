@@ -1,7 +1,7 @@
 # 93. Учитывать диапазоны гиперссылок при сортировке и удалении Table
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 27, 37, 63
 
 ## What to build
