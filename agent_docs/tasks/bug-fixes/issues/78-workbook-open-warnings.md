@@ -1,7 +1,7 @@
 # 78. Предупреждать о неподдерживаемых частях при каждом способе открытия
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
