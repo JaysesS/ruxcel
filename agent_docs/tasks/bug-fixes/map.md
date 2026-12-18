@@ -139,7 +139,7 @@
 - [98. Сохранить границы источника и вывода Pivot при сдвиге строк](issues/98-pivot-structural-ranges.md) — resolved. Проверены защита диапазона источника, сдвиг вывода и повторная вставка в исходной и открытой книге (`978ce5c`).
 - [99. Переносить диапазоны исходного sortState при сдвиге Table](issues/99-table-sort-state-shift.md) — resolved. Проверены прямые и вложенные параметры сортировки, повторное сохранение и перенос в обе стороны (`af2a9f5`).
 - [100. Не переназначать оборванные гиперссылки при записи соседней ячейки](issues/100-hyperlink-relationship-target.md) — resolved. Проверены отказ при оборванной связи, совместные идентификаторы, внутренняя ссылка и оба режима потока (`83760c1`).
-- [101. Принимать заявленные числовые форматы native memoryview](issues/101-native-memoryview-formats.md) — ready-for-agent.
+- [101. Принимать заявленные числовые форматы native memoryview](issues/101-native-memoryview-formats.md) — resolved. Проверены числовые ctypes, нативные n и N, пустые измерения, снимок и атомарный отказ (`5189bad`).
 - [102. Принимать Mapping согласно аннотациям Python API](issues/102-python-mapping-inputs.md) — ready-for-agent.
 - [103. Проверять тип кеша при создании Formula](issues/103-formula-cache-types.md) — ready-for-agent.
 - [104. Сохранять закодированные символы в адресе внешней гиперссылки](issues/104-external-link-encoded-target.md) — ready-for-agent.

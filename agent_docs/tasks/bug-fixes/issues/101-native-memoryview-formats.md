@@ -1,7 +1,7 @@
 # 101. Принимать заявленные числовые форматы native memoryview
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 69
 
 ## What to build
