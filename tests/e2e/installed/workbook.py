@@ -3682,13 +3682,225 @@ def test_template_repeating_rows_update_sheet_dimension(count: int, expected: st
     assert root.find(f"{{*}}dimension[@ref='{expected}']") is not None
 
 
-def test_open_edit_sheet_dimension_includes_implicit_styled_blank() -> None:
-    # Arrange
+def _implicit_styled_blank() -> bytes:
     source = ruxcel.Workbook.new()
     sheet = source.add_worksheet("Input")
     sheet.write("B2", text="start")
     sheet.cell("C2").set_style(ruxcel.Style(number_format="0.00"))
-    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace('<c r="C2" ', "<c "))
+    return _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace('<c r="C2" ', "<c "))
+
+
+def test_read_implicit_styled_blank() -> None:
+    # Arrange
+    data = _implicit_styled_blank()
+
+    # Act
+    read = ruxcel.Workbook.open_read_bytes(data)
+    edited = ruxcel.Workbook.open_edit_bytes(data)
+    unchanged = edited.to_bytes()
+
+    # Assert
+    for book in read, edited:
+        sheet = book.worksheet("Input")
+        assert sheet.cell("B2").value == "start"
+        assert sheet.cell("C2").type is ruxcel.CellType.EMPTY
+        assert sheet.cell("C2").style.number_format == "0.00"
+    with ZipFile(BytesIO(data)) as original, ZipFile(BytesIO(unchanged)) as saved:
+        assert saved.read("xl/worksheets/sheet1.xml") == original.read("xl/worksheets/sheet1.xml")
+
+
+@pytest.mark.parametrize(
+    ("operation", "addresses", "dimension", "number_format"),
+    [
+        ("clear_before", ["C2"], "C2", "0.00"),
+        ("clear", ["B2"], "B2", "General"),
+        ("write", ["B2", "C2"], "B2:C2", "0.00"),
+        ("style", ["B2", "C2"], "B2:C2", "0%"),
+    ],
+)
+def test_edit_implicit_styled_blank(
+    operation: str, addresses: list[str], dimension: str, number_format: str
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.open_edit_bytes(_implicit_styled_blank())
+    sheet = workbook.worksheet("Input")
+
+    # Act
+    if operation == "clear_before":
+        sheet.cell("B2").clear()
+    elif operation == "clear":
+        sheet.cell("C2").clear()
+    elif operation == "write":
+        sheet.write("C2", number=6)
+    else:
+        sheet.cell("C2").set_style(ruxcel.Style(number_format="0%"))
+    current_format = sheet.cell("C2").style.number_format
+    workbook.commit()
+    outputs = workbook.to_bytes(), workbook.to_bytes()
+
+    # Assert
+    assert current_format == sheet.cell("C2").style.number_format == number_format
+    for data in outputs:
+        assert_package_relationships(data)
+        restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Input")
+        assert restored.cell("B2").value == ("" if operation == "clear_before" else "start")
+        assert restored.cell("C2").style.number_format == number_format
+        if operation == "write":
+            assert restored.cell("C2").number == 6
+        else:
+            assert restored.cell("C2").type is ruxcel.CellType.EMPTY
+        with ZipFile(BytesIO(data)) as archive:
+            root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert [c.get("r") for c in root.findall("{*}sheetData/{*}row/{*}c")] == addresses
+        assert root.find(f"{{*}}dimension[@ref='{dimension}']") is not None
+
+
+@pytest.mark.parametrize("compile_book", [False, True], ids=["open-template", "compile"])
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_template_repeats_implicit_styled_blank(compile_book: bool, count: int) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Input")
+    sheet.write_column("B2", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    sheet.cell("C3").set_style(ruxcel.Style(number_format="0.00"))
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace('<c r="C3" ', '<c xmlns:x="urn:other" x:note="kept" '),
+    )
+    template = (
+        ruxcel.Template.compile(ruxcel.Workbook.open_edit_bytes(data))
+        if compile_book
+        else ruxcel.Workbook.open_template_bytes(data)
+    )
+
+    # Act
+    result = template.render({"items": [{"name": "Ada"}] * count})
+    output = result.to_bytes()
+
+    # Assert
+    assert_package_relationships(output)
+    for book in result, ruxcel.Workbook.open_read_bytes(output):
+        rendered = book.worksheet("Input")
+        for row in range(2, 2 + count):
+            assert rendered.cell(f"B{row}").value == "Ada"
+            assert rendered.cell(f"C{row}").style.number_format == "0.00"
+        assert rendered.cell(f"C{2 + count}").style.number_format == "General"
+    with ZipFile(BytesIO(output)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    cells = root.findall("{*}sheetData/{*}row/{*}c")
+    assert [c.get("r") for c in cells] == [f"{col}{r}" for r in range(2, 2 + count) for col in "BC"]
+    assert [c.get("{urn:other}note") for c in cells[1::2]] == ["kept"] * count
+    dimension = f"B2:C{count + 1}" if count else "A1"
+    assert root.find(f"{{*}}dimension[@ref='{dimension}']") is not None
+
+
+def test_insert_rows_then_edit_implicit_styled_blanks() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Input")
+    sheet.write("B2", text="start")
+    sheet.write("E2", text="end")
+    for column, code in zip("ACDF", ("0.0", "0.00", "0.000", "0.0000"), strict=True):
+        sheet.cell(f"{column}2").set_style(ruxcel.Style(number_format=code))
+    foreign = '<x:c xmlns:x="urn:other" s="1"/>'
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace('<c r="A2" ', "<c ")
+        .replace('<c r="C2" ', f'{foreign}<m:c xmlns:m="{main}" ')
+        .replace('<c r="D2" ', "<c ")
+        .replace('<c r="F2" ', "<c "),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    edited = workbook.worksheet("Input")
+
+    # Act
+    edited.insert_rows(2)
+    edited.cell("B3").clear()
+    edited.write("D3", number=4)
+    edited.cell("F3").set_style(ruxcel.Style(number_format="0%"))
+    output = workbook.to_bytes()
+
+    # Assert
+    for current in edited, ruxcel.Workbook.open_read_bytes(output).worksheet("Input"):
+        assert current.cell("A3").style.number_format == "0.0"
+        assert current.cell("B3").type is ruxcel.CellType.EMPTY
+        assert current.cell("C3").style.number_format == "0.00"
+        assert _number_and_format(current.cell("D3")) == (4, "0.000")
+        assert current.cell("E3").value == "end"
+        assert current.cell("F3").style.number_format == "0%"
+    with ZipFile(BytesIO(output)) as archive:
+        xml = archive.read("xl/worksheets/sheet1.xml").decode()
+    assert foreign in xml
+    root = ElementTree.fromstring(xml)
+    cells = root.findall(f"{{*}}sheetData/{{*}}row/{{{main}}}c")
+    assert [c.get("r") for c in cells] == ["A3", "C3", "D3", "E3", "F3"]
+    assert root.find("{*}dimension[@ref='A3:F3']") is not None
+
+
+def test_implicit_styled_blank_at_worksheet_limit() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Input")
+    sheet.write("XFC1048575", text="start")
+    sheet.write("XFC1048576", text="end")
+    sheet.cell("XFD1048576").set_style(ruxcel.Style(number_format="0.00"))
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('<c r="XFD1048576" ', "<c ")
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+    edited = workbook.worksheet("Input")
+    edited.cell("XFC1048576").clear()
+    workbook.commit()
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"worksheet bounds.*Input!1"):
+        edited.insert_rows(1)
+
+    # Assert
+    unchanged = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(unchanged).worksheet("Input")
+    assert restored.cell("XFD1048576").style.number_format == "0.00"
+    with ZipFile(BytesIO(unchanged)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    cells = root.findall("{*}sheetData/{*}row/{*}c")
+    assert [c.get("r") for c in cells] == ["XFC1048575", "XFD1048576"]
+    assert root.find("{*}dimension[@ref='XFC1048575:XFD1048576']") is not None
+
+    # Act
+    edited.cell("XFD1048576").clear()
+    workbook.commit()
+    edited.insert_rows(1)
+    output = workbook.to_bytes()
+
+    # Assert
+    moved = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    assert moved.cell("XFC1048576").value == "start"
+    with ZipFile(BytesIO(output)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert [c.get("r") for c in root.findall("{*}sheetData/{*}row/{*}c")] == ["XFC1048576"]
+    assert root.find("{*}dimension[@ref='XFC1048576']") is not None
+
+
+@pytest.mark.parametrize("content", ["<v>6</v>", "<f>1+2</f>"], ids=["value", "formula"])
+def test_reject_cell_content_without_address(content: str) -> None:
+    # Arrange
+    data = _replace_sheet_xml(
+        _implicit_styled_blank(), lambda xml: xml.replace("</row>", f"<c>{content}</c></row>")
+    )
+
+    # Act / Assert
+    with pytest.raises(OSError, match="cell has no reference"):
+        ruxcel.Workbook.open_read_bytes(data)
+    with pytest.raises(OSError, match="cell has no reference"):
+        ruxcel.Workbook.open_edit_bytes(data)
+    with pytest.raises(OSError, match="cell has no reference"):
+        ruxcel.Workbook.open_template_bytes(data)
+
+
+def test_open_edit_sheet_dimension_includes_implicit_styled_blank() -> None:
+    # Arrange
+    data = _implicit_styled_blank()
     workbook = ruxcel.Workbook.open_edit_bytes(data)
 
     # Act

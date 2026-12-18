@@ -905,21 +905,24 @@ pub(crate) fn patch_sheet_dimension(xml: &mut String) -> Result<(), String> {
 }
 
 // Only direct worksheet/sheetData/row/c elements describe saved cells.
-fn sheet_data_reference(xml: &str) -> Result<String, String> {
+pub(crate) fn visit_worksheet_cells(
+    xml: &str,
+    part: &str,
+    mut visit: impl FnMut((usize, usize), &BytesStart<'_>, Option<usize>),
+) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
-    let (_, _, Event::Start(data)) = worksheet_section(&mut reader, b"sheetData", |_| false)?
+    let namespace = worksheet_namespace(&mut reader, part)?;
+    let (_, Event::Start(_)) =
+        next_worksheet_child(&mut reader, namespace, |name| name == b"sheetData")?
     else {
-        return Ok("A1".to_owned());
+        return Ok(());
     };
-    let namespace = spreadsheet_namespace(&reader, &data);
     let mut in_row = false;
     let mut row_number = 0;
     let mut next_column = 0;
-    let (mut top, mut left) = (usize::MAX, usize::MAX);
-    let (mut bottom, mut right) = (0, 0);
     loop {
         let child = if in_row { b"c".as_slice() } else { b"row" };
-        let (_, event) = next_worksheet_child(&mut reader, namespace, |name| name == child)?;
+        let (start, event) = next_worksheet_child(&mut reader, namespace, |name| name == child)?;
         let tag = match &event {
             Event::Start(tag) | Event::Empty(tag) => tag,
             Event::End(_) if in_row => {
@@ -936,24 +939,43 @@ fn sheet_data_reference(xml: &str) -> Result<String, String> {
             continue;
         }
         // A styled blank may omit r and follow the preceding cell in the row.
-        let position = match event_attribute(tag, b"r") {
-            Some(address) => cell_position(&address).ok(),
-            None if next_column < ruxcel_domain::limits::MAX_COLUMNS => {
+        let address = event_attribute(tag, b"r");
+        let position = match &address {
+            Some(address) => match cell_position(address) {
+                Ok(position) => Some(position),
+                Err(error) if cell_style_id(tag).is_some() => return Err(error.to_string()),
+                Err(_) => None,
+            },
+            None if matches!(event, Event::Empty(_))
+                && next_column < ruxcel_domain::limits::MAX_COLUMNS =>
+            {
                 row_number.checked_sub(1).map(|row| (row, next_column))
             }
             None => None,
         };
         if let Some((row, column)) = position {
             next_column = column + 1;
-            top = top.min(row);
-            left = left.min(column);
-            bottom = bottom.max(row);
-            right = right.max(column);
+            let implicit = address
+                .is_none()
+                .then(|| start + 1 + tag.name().as_ref().len());
+            visit((row, column), tag, implicit);
         }
         if matches!(event, Event::Start(_)) {
             skip_xml_element(&mut reader)?;
         }
     }
+    Ok(())
+}
+
+fn sheet_data_reference(xml: &str) -> Result<String, String> {
+    let (mut top, mut left) = (usize::MAX, usize::MAX);
+    let (mut bottom, mut right) = (0, 0);
+    visit_worksheet_cells(xml, "worksheet", |(row, column), _, _| {
+        top = top.min(row);
+        left = left.min(column);
+        bottom = bottom.max(row);
+        right = right.max(column);
+    })?;
     if top == usize::MAX {
         return Ok("A1".to_owned());
     }
@@ -2670,30 +2692,32 @@ fn worksheet_root<R: std::io::BufRead>(
     }
 }
 
+fn cell_style_id(tag: &BytesStart<'_>) -> Option<usize> {
+    event_attribute(tag, b"s")?.trim().parse().ok()
+}
+
 pub fn read_cell_style_ids(bytes: &[u8], parts: &[String]) -> Result<CellStyleIds, String> {
+    read_cell_metadata(bytes, parts, |_| {})
+}
+
+fn read_cell_metadata(
+    bytes: &[u8],
+    parts: &[String],
+    mut record_implicit_blank: impl FnMut(Position),
+) -> Result<CellStyleIds, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut ids = HashMap::new();
     for (sheet, part) in parts.iter().enumerate() {
         let xml = zip_text(&mut archive, part)?;
-        let mut reader = NsReader::from_str(&xml);
-        let namespace = worksheet_namespace(&mut reader, part)?;
-        loop {
-            let tag = match next_worksheet_tag(&mut reader, namespace)?.1 {
-                Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"c" => tag,
-                Event::Eof => break,
-                _ => continue,
-            };
-            let Some(reference) = event_attribute(&tag, b"r") else {
-                continue;
-            };
-            let Some(style_id) =
-                event_attribute(&tag, b"s").and_then(|value| value.trim().parse::<usize>().ok())
-            else {
-                continue;
-            };
-            let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
-            ids.insert((sheet, row, column), style_id);
-        }
+        visit_worksheet_cells(&xml, part, |(row, column), tag, implicit| {
+            let position = (sheet, row, column);
+            if implicit.is_some() {
+                record_implicit_blank(position);
+            }
+            if let Some(style_id) = cell_style_id(tag) {
+                ids.insert(position, style_id);
+            }
+        })?;
     }
     Ok(ids)
 }
@@ -4647,8 +4671,12 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             normalized_sheets.insert(index, checked);
         }
     }
+    let mut unmapped_cells = HashMap::new();
+    let ids = read_cell_metadata(bytes, &sheets.parts, |position| {
+        unmapped_cells.insert(position, position.1);
+    })?;
     let (source_styles, source_style_ids, source_xfs) =
-        read_direct_styles(bytes, &mut archive, &sheets)?;
+        read_direct_styles(bytes, &mut archive, &sheets, ids)?;
     let aliases;
     let source = if sheets.needs_aliases
         || shared_strings.needs_normalization
@@ -4677,7 +4705,6 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     let mut merges = Vec::new();
 
     let mut formula_caches = HashMap::new();
-    let mut unmapped_cells = HashMap::new();
     let mut grouped_links = HashMap::new();
     let relationship_parts = RelationshipParts::new(&archive);
     for (worksheet, name) in worksheets.iter().enumerate() {
@@ -4833,8 +4860,8 @@ fn read_direct_styles(
     bytes: &[u8],
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     sheets: &WorkbookSheets,
+    ids: CellStyleIds,
 ) -> Result<(DirectStyles, CellStyleIds, SourceXfs), String> {
-    let ids = read_cell_style_ids(bytes, &sheets.parts)?;
     let Some(part) = &sheets.styles_part else {
         return Ok(Default::default());
     };

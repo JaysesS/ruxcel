@@ -281,6 +281,21 @@ pub fn patch_xlsx(
             }
             let mut source_links = worksheet_hyperlink_ids(&xml)?;
             let repeated = state.ooxml.repeated_sheets.contains(&worksheet);
+            let insertions = state
+                .ooxml
+                .row_insertions
+                .iter()
+                .filter(|(sheet, ..)| *sheet == worksheet);
+            let first_shifted = if repeated {
+                0
+            } else {
+                insertions
+                    .clone()
+                    .map(|(_, row, _)| *row)
+                    .min()
+                    .unwrap_or(MAX_ROWS)
+            };
+            anchor_implicit_blanks(&mut xml, worksheet, &state, first_shifted)?;
             let mut repeated_cells = Vec::new();
             if repeated {
                 for (&(sheet, row, column), &source_row) in &state.ooxml.unmapped_cells {
@@ -297,11 +312,6 @@ pub fn patch_xlsx(
             } else {
                 HashMap::new()
             };
-            let insertions = state
-                .ooxml
-                .row_insertions
-                .iter()
-                .filter(|(sheet, ..)| *sheet == worksheet);
             let mut remaining: usize = insertions.clone().map(|(_, _, count)| count).sum();
             let mut cells_changed = repeated || remaining != 0;
             for &(_, row, count) in insertions {
@@ -1909,6 +1919,41 @@ fn patch_array_formula(
             _ => {}
         }
     }
+}
+
+// An implicit blank follows its left neighbour. Give it a stable address before
+// editing that row, so removing or replacing cells cannot move or duplicate it.
+fn anchor_implicit_blanks(
+    xml: &mut String,
+    worksheet: usize,
+    state: &PatchState<'_>,
+    first_shifted: usize,
+) -> Result<(), String> {
+    let rows = state
+        .ooxml
+        .patches
+        .keys()
+        .chain(&state.ooxml.clears)
+        .chain(state.styles.keys())
+        .filter_map(|&(sheet, row, _)| (sheet == worksheet).then_some(row))
+        .collect::<HashSet<_>>();
+    if first_shifted == MAX_ROWS && rows.is_empty() {
+        return Ok(());
+    }
+    let mut output = String::new();
+    let mut copied = 0;
+    visit_worksheet_cells(xml, "worksheet", |(row, column), _, implicit| {
+        if let Some(offset) = implicit.filter(|_| row >= first_shifted || rows.contains(&row)) {
+            output.push_str(&xml[copied..offset]);
+            output.push_str(&format!(r#" r="{}""#, cell_reference(row, column)));
+            copied = offset;
+        }
+    })?;
+    if copied != 0 {
+        output.push_str(&xml[copied..]);
+        *xml = output;
+    }
+    Ok(())
 }
 
 fn patch_cell(
