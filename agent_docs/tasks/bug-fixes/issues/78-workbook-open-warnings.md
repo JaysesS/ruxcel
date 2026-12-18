@@ -31,6 +31,6 @@ Blocked by: none
 
 После `bash target/ruxcel-rebuild.sh` на CPython 3.14 прошли проверки
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k open_unsupported_ooxml_warning` — 18 passed. Для path и bytes во всех режимах проверены одна запись при двух неподдерживаемых частях, отключение предупреждения, обычная книга и значение A1, в том числе после render.
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py` — 1726 passed.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k open_unsupported_ooxml_warning` — 30 passed на сборке `172e6a5` после ревью. Для path и bytes во всех режимах проверено ровно одно предупреждение для chart и drawing по отдельности и вместе. Проверены отключение предупреждения, обычная книга и значение A1, в том числе после render.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py` — 1726 passed до расширения выборки при ревью.
 - `cargo fmt --check`, `cargo clippy --locked --offline --all-targets -- -D warnings` и `target/ruxcel-check/bin/pre-commit run ruff-check --files tests/e2e/installed/workbook.py` прошли.

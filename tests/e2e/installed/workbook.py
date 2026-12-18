@@ -12312,18 +12312,33 @@ def test_open_edit_adds_missing_cells_for_all_value_types() -> None:
 
 @pytest.mark.parametrize("operation", ["open_read", "open_edit", "open_template"])
 @pytest.mark.parametrize("as_path", [False, True], ids=["bytes", "path"])
-@pytest.mark.parametrize("case", ["unsupported", "disabled", "plain"])
+@pytest.mark.parametrize(
+    ("parts", "disabled"),
+    [
+        pytest.param(("chart",), False, id="chart"),
+        pytest.param(("drawing",), False, id="drawing"),
+        pytest.param(("chart", "drawing"), False, id="both"),
+        pytest.param(("chart", "drawing"), True, id="disabled"),
+        pytest.param((), False, id="plain"),
+    ],
+)
 def test_open_unsupported_ooxml_warning(
-    operation: str, as_path: bool, case: str, tmp_path: Path
+    operation: str,
+    as_path: bool,
+    parts: tuple[str, ...],
+    disabled: bool,
+    tmp_path: Path,
 ) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write("A1", text="Original")
     package = BytesIO(workbook.to_bytes())
-    if case != "plain":
+    if parts:
         with ZipFile(package, "a") as archive:
-            archive.writestr("xl/charts/chart1.xml", "<chartSpace/>")
-            archive.writestr("xl/drawings/drawing1.xml", "<wsDr/>")
+            if "chart" in parts:
+                archive.writestr("xl/charts/chart1.xml", "<chartSpace/>")
+            if "drawing" in parts:
+                archive.writestr("xl/drawings/drawing1.xml", "<wsDr/>")
 
     source: bytes | Path = package.getvalue()
     if as_path:
@@ -12332,7 +12347,7 @@ def test_open_unsupported_ooxml_warning(
     method = operation if as_path else f"{operation}_bytes"
     open_workbook = getattr(ruxcel.Workbook, method)
     options: tuple[ruxcel.OpenOptions, ...] = ()
-    if case == "disabled":
+    if disabled:
         options = (ruxcel.OpenOptions(warn_on_unsupported_artifacts=False),)
 
     # Act
@@ -12341,7 +12356,7 @@ def test_open_unsupported_ooxml_warning(
     restored = opened.render({}) if operation == "open_template" else opened
 
     # Assert
-    if case == "unsupported":
+    if parts and not disabled:
         (warning,) = captured
         assert warning.category is UserWarning
         assert str(warning.message).startswith(f"{method}: unsupported OOXML")
