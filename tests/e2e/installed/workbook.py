@@ -13768,6 +13768,115 @@ def test_template_preserves_formula_outside_repeating_rows(opened: bool, formula
         assert xml.findtext(".//{*}c[@r='C1']/{*}f") == formula[1:]
 
 
+def _template_with_formula_groups() -> bytes:
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("S")
+    sheet.write("A1", formula=ruxcel.Formula("=C1:C2", 3))
+    sheet.write("A2", number=1)
+    sheet.write("B1", text="{{ root.title }}")
+    sheet.write_column("B3", ["{{#items}}", "{{item.a}}", "{{/items}}"])
+    sheet.write_column("C1", [3, 1])
+    sheet.write("D1", formula=ruxcel.Formula("=C1+1", 4))
+    sheet.write("D2", formula=ruxcel.Formula("=C2+1", 2))
+    sheet.write("E1", formula=ruxcel.Formula("=SEQUENCE(2)", 1))
+    sheet.write("E2", number=2)
+    sheet.write("F1", link="https://example.com")
+
+    return _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace("<f>C1:C2", '<f t="array" ref="A1:A2" ca="1">C1:C2')
+        .replace("<f>C1+1", '<f t="shared" ref="D1:D2" si="7">C1+1')
+        .replace("<f>C2+1</f>", '<f t="shared" si="7"/>')
+        .replace('ref="E1"', 'ref="E1:E2"'),
+    )
+
+
+def _open_grouped_template(
+    data: bytes, origin: str
+) -> tuple[ruxcel.Template, ruxcel.Workbook | None]:
+    if origin == "bytes":
+        return ruxcel.Workbook.open_template_bytes(data), None
+    source = ruxcel.Workbook.open_edit_bytes(data)
+    if origin == "read":
+        _ = source.worksheet("S").cell("A1").formula
+    if origin == "edited":
+        source.worksheet("S").write("B2", text="edited")
+    return ruxcel.Template.compile(source), source
+
+
+@pytest.mark.parametrize("origin", ["bytes", "compiled", "read", "edited"])
+def test_template_preserves_formula_groups_above_repeating_rows(origin: str) -> None:
+    # Arrange
+    template, _ = _open_grouped_template(_template_with_formula_groups(), origin)
+
+    # Act
+    rendered = template.render({"title": "Report", "items": [{"a": "Ada"}]})
+    first = rendered.to_bytes()
+    rendered.commit()
+    second = rendered.to_bytes()
+
+    # Assert
+    for saved in (first, second):
+        xml = ElementTree.fromstring(_checked_sheet_xml(saved))
+        _assert_formula_xml(xml, "A1", "C1:C2", "n", "3")
+        _assert_formula_xml(xml, "D1", "C1+1", "n", "4")
+        _assert_formula_xml(xml, "D2", "", "n", "2")
+        _assert_formula_xml(xml, "E1", "_xlfn.SEQUENCE(2)", "n", "1")
+        assert xml.find(".//{*}c[@r='A1']/{*}f[@t='array'][@ref='A1:A2'][@ca='1']") is not None
+        assert xml.find(".//{*}c[@r='D1']/{*}f[@t='shared'][@ref='D1:D2'][@si='7']") is not None
+        assert xml.find(".//{*}c[@r='D2']/{*}f[@t='shared'][@si='7']") is not None
+        assert xml.find(".//{*}c[@r='E1'][@cm='1']/{*}f[@t='array'][@ref='E1:E2']") is not None
+        sheet = ruxcel.Workbook.open_edit_bytes(saved).worksheet("S")
+        assert sheet.cell("B1").value == "Report"
+        assert sheet.cell("B2").value == ("edited" if origin == "edited" else "")
+        assert sheet.cell("B3").value == "Ada"
+        assert sheet.cell("A1").formula.cached_value == 3
+        assert sheet.cell("A2").number == 1
+        assert sheet.cell("D2").formula.expression == "=C2+1"
+        assert sheet.cell("D2").formula.cached_value == 2
+        assert sheet.cell("E1").formula.cached_value == 1
+        assert sheet.cell("E2").number == 2
+        assert sheet.cell("F1").link.url == "https://example.com"
+        with pytest.raises(ValueError, match="array formula"):
+            sheet.write("A2", number=9)
+        with pytest.raises(ValueError, match="spill formula"):
+            sheet.write("E2", number=9)
+
+
+@pytest.mark.parametrize("origin", ["bytes", "compiled", "read"])
+@pytest.mark.parametrize("column", ["A", "D", "E"], ids=["array", "shared", "spill"])
+def test_template_rejects_empty_formula_group_member_at_marker(origin: str, column: str) -> None:
+    # Arrange
+    data = _replace_sheet_xml(
+        _template_with_formula_groups(),
+        lambda xml: xml.replace(f'ref="{column}1:{column}2"', f'ref="{column}1:{column}3"'),
+    )
+    template, source = _open_grouped_template(data, origin)
+
+    # Act / Assert
+    for items in ([{"a": "Ada"}], []):
+        with pytest.raises(ValueError, match=r"Template\.render.*S!3:5.*formula"):
+            template.render({"title": "Report", "items": items})
+
+    # Assert
+    if source is not None:
+        assert source.worksheet("S").cell("B1").value == "{{ root.title }}"
+        assert source.worksheet("S").cell("B3").value == "{{#items}}"
+        assert _checked_sheet_xml(source.to_bytes()) == _checked_sheet_xml(data)
+
+
+@pytest.mark.parametrize("address", ["B4", "B6"], ids=["inside", "below"])
+def test_template_rejects_formula_in_or_below_repeating_rows(address: str) -> None:
+    # Arrange
+    source = _workbook_with_repeating_rows("Data")
+    source.worksheet("Data").write(address, formula="=1+2")
+    template = ruxcel.Workbook.open_template_bytes(source.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"Template\.render.*Data!3:5.*formula"):
+        template.render({"items": [{"name": "Ada"}]})
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize("commit", [False, True], ids=["pending", "committed"])
 def test_template_repeats_direct_font_with_range_patch(opened: bool, commit: bool) -> None:

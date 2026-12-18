@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ruxcel_domain::formulas::{
     cell_reference, references_rows, validate_length_at, StoredFormulaLength,
@@ -11,7 +11,7 @@ use ruxcel_domain::template::{
 use ruxcel_domain::values::{CellValue, FormulaCache};
 use ruxcel_domain::workbook::WorkbookState;
 
-use crate::workbook_service::OpenedWorkbook;
+use crate::workbook_service::{OpenedWorkbook, WorkbookCodec};
 
 pub trait TemplateContext {
     type Item;
@@ -32,11 +32,11 @@ pub trait TemplateContext {
 pub trait TemplateMetadata {
     fn has_origin(&self) -> bool;
     fn formula_patches(&self) -> Vec<((usize, usize, usize), String)>;
-    fn prepare_template(&mut self, state: &mut WorkbookState, sheets: &HashSet<usize>);
+    fn prepare_template(&mut self, state: &WorkbookState, first_rows: &HashMap<usize, usize>);
     fn repeat_block(&mut self, block: &TemplateBlock, count: usize) -> Result<(), String>;
     fn exceeds_bounds(&self, block: &TemplateBlock, count: usize) -> Result<bool, String>;
     fn insert_patch(&mut self, position: (usize, usize, usize), value: CellValue);
-    fn finish_template(&mut self, state: &WorkbookState, sheets: &HashSet<usize>);
+    fn finish_template(&mut self, state: &WorkbookState, first_rows: &HashMap<usize, usize>);
 }
 
 pub struct TemplateService;
@@ -45,6 +45,7 @@ impl TemplateService {
     /// Return only typed replacements that need a format after pending styles are resolved.
     pub fn render<M: TemplateMetadata, C: TemplateContext>(
         workbook: &mut OpenedWorkbook<M>,
+        codec: &impl WorkbookCodec<Metadata = M>,
         context: &C,
         render_formulas: bool,
         stored_length: Option<StoredFormulaLength>,
@@ -52,18 +53,23 @@ impl TemplateService {
     ) -> Result<HashSet<Position>, C::Error> {
         let mut replacements = HashSet::new();
         let mut blocks = find_blocks(&workbook.state).map_err(|error| context.error(error))?;
-        let sheets = blocks
-            .iter()
-            .map(|block| block.sheet)
-            .collect::<HashSet<_>>();
+        if !blocks.is_empty() && workbook.metadata.has_origin() {
+            // The group range can reach a marker even when that row has no formula cells.
+            codec
+                .hydrate_formula_groups(workbook)
+                .map_err(|error| context.error(format!("Template.render: {error}")))?;
+        }
+        blocks.sort_by_key(|block| (block.sheet, std::cmp::Reverse(block.first_row)));
+        let mut first_rows = HashMap::new();
+        for block in &blocks {
+            Self::validate_formulas(workbook, context, block)?;
+            // Blocks render bottom-up, so the last entry per sheet is its first affected row.
+            first_rows.insert(block.sheet, block.first_row);
+        }
         if workbook.metadata.has_origin() {
             workbook
                 .metadata
-                .prepare_template(&mut workbook.state, &sheets);
-        }
-        blocks.sort_by_key(|block| (block.sheet, std::cmp::Reverse(block.first_row)));
-        for block in &blocks {
-            Self::validate_formulas(workbook, context, block)?;
+                .prepare_template(&workbook.state, &first_rows);
         }
         for (position, value) in &mut workbook.state.values {
             let (sheet, row, column) = *position;
@@ -137,7 +143,9 @@ impl TemplateService {
             Self::validate_formulas(workbook, context, block)?;
         }
         if workbook.metadata.has_origin() {
-            workbook.metadata.finish_template(&workbook.state, &sheets);
+            workbook
+                .metadata
+                .finish_template(&workbook.state, &first_rows);
         }
         Ok(replacements)
     }

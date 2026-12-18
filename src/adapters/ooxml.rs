@@ -5557,6 +5557,10 @@ impl BatchReader for OoxmlBatchReader {
     }
 }
 
+fn affected_by_repeat(first_rows: &HashMap<usize, usize>, (sheet, row, _): Position) -> bool {
+    first_rows.get(&sheet).is_some_and(|&first| row >= first)
+}
+
 impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
     fn has_origin(&self) -> bool {
         self.origin.is_some()
@@ -5572,22 +5576,29 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
             .collect()
     }
 
-    fn prepare_template(&mut self, state: &mut WorkbookState, sheets: &HashSet<usize>) {
-        self.repeated_sheets.extend(sheets);
+    fn prepare_template(&mut self, state: &WorkbookState, first_rows: &HashMap<usize, usize>) {
+        self.repeated_sheets.extend(first_rows.keys());
+        // Keep original formula groups above the first marker. Explicit patches still apply.
         self.template_clears.extend(
             state
                 .values
                 .keys()
                 .chain(state.source_styles.keys())
-                .chain(self.unmapped_cells.keys())
+                .filter(|&&position| affected_by_repeat(first_rows, position))
+                .copied(),
+        );
+        // The patcher copies raw cells for the entire sheet, including styled blanks.
+        self.template_clears.extend(
+            self.unmapped_cells
+                .keys()
                 .chain(self.clears.iter())
-                .filter(|(sheet, ..)| sheets.contains(sheet))
+                .filter(|(sheet, ..)| first_rows.contains_key(sheet))
                 .copied(),
         );
         // A sort can clear a cell that still has source XML. Once that clear
         // moves to template_clears, never copy the old content back into place.
         self.clears.retain(|position| {
-            if !sheets.contains(&position.0) {
+            if !first_rows.contains_key(&position.0) {
                 return true;
             }
             self.unmapped_cells.remove(position);
@@ -5655,18 +5666,20 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
         self.patches.insert(position, value);
     }
 
-    fn finish_template(&mut self, state: &WorkbookState, sheets: &HashSet<usize>) {
+    fn finish_template(&mut self, state: &WorkbookState, first_rows: &HashMap<usize, usize>) {
         // Even a template without placeholders produces a new workbook.
         self.recalculate_on_open = true;
         for (&position, value) in &state.values {
-            if sheets.contains(&position.0) {
+            if affected_by_repeat(first_rows, position) {
                 self.patches
                     .insert(position, self.moved_cell_patch(position, value));
             }
         }
         // Styled blanks have an OOXML style ID but no value in the workbook.
         for &position in self.source_style_ids.keys() {
-            if sheets.contains(&position.0) && !self.unmapped_cells.contains_key(&position) {
+            if affected_by_repeat(first_rows, position)
+                && !self.unmapped_cells.contains_key(&position)
+            {
                 self.patches.entry(position).or_insert(CellValue::Blank);
             }
         }

@@ -1453,6 +1453,7 @@ impl Template {
         };
         let replacements = TemplateService::render(
             &mut opened,
+            &OoxmlCodec,
             &PythonTemplateContext {
                 context,
                 timezone: &self.state.defaults.timezone,
