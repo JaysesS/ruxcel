@@ -542,7 +542,11 @@ pub fn patch_xlsx(
         }
         // Check the surviving links after removing the Pivot's own relationships.
         // A vendor relationship may still need a part scheduled for deletion.
-        if !deleted_pivot_parts.is_empty() && name.ends_with(".rels") {
+        if !deleted_pivot_parts.is_empty()
+            && name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("rels"))
+        {
             check_relationship_targets(&name, &contents, |part| {
                 if deleted_pivot_parts
                     .iter()
@@ -698,7 +702,11 @@ fn check_relationship_targets(
     check: impl Fn(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     let directory = part_directory(source);
-    if directory.rsplit('/').next() != Some("_rels") {
+    if !directory
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("_rels"))
+    {
         return Ok(());
     }
     // Targets are relative to the owning part, not its _rels directory.

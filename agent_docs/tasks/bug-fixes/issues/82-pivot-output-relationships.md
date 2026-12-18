@@ -61,3 +61,21 @@ Reader разрешает выходные листы по внутренним 
 MIME без учёта регистра.
 
 После пересборки `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'pivot or recalculation or relationship or content_type or worksheet_target or table_part or excel_table_delete'` — 199 passed, отдельно `-k pivot` — 82 passed. Примеры `bash target/recheck-b82.sh` дали ожидаемые результаты. Повторно прошли Rust-тест Pivot, fmt, clippy и Ruff из списка выше. У mypy те же 34 ошибки вне изменённых строк.
+
+### Повторная проверка
+
+На `1322c5b` при двух `location` можно было вставить строку внутри вывода,
+а при двух `worksheetSource` удалить исходную Table. Теперь reader отклоняет
+неоднозначные `location`, `cacheSource` и `worksheetSource`. Для определений
+Pivot и их связей он проверяет первый корневой элемент, сохраняя комментарии
+и инструкции обработки XML. Дубли атрибутов проверяются по URI пространства
+имён и локальному имени с учётом символьных ссылок, как в B83.
+
+Проверка ссылок на удаляемые части распознаёт `_rels` и `.rels` в любом
+регистре без изменения имён в ZIP. В `bash target/recheck-b82b.sh` все
+контрольные примеры дали ожидаемый результат. При двух повторных отказах
+`save()` для каждого конфликта исходный файл сохранился без временных файлов.
+
+После пересборки та же выборка pytest дала 232 passed, отдельно `-k pivot`
+— 107 passed. Прошли Rust-тест Pivot, fmt, clippy и Ruff. У mypy остаются
+34 ошибки вне изменённых строк.
