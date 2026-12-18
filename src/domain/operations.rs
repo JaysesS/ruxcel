@@ -343,14 +343,20 @@ pub fn clear_range(
         range.last_column,
         true,
     )?;
-    clear_values(state, |position| range.contains(position), removed);
-    state
-        .styles
-        .retain(|&position, _| !range.contains(position));
+    clear_cells(state, |position| range.contains(position), removed);
+    Ok(change)
+}
+
+fn clear_cells(
+    state: &mut WorkbookState,
+    matches: impl Fn(Position) -> bool,
+    removed: impl FnMut(Position),
+) {
+    clear_values(state, &matches, removed);
+    state.styles.retain(|&position, _| !matches(position));
     state
         .source_styles
-        .retain(|&position, _| !range.contains(position));
-    Ok(change)
+        .retain(|&position, _| !matches(position));
 }
 
 fn clear_values(
@@ -433,17 +439,26 @@ pub fn clear_worksheet(
     Ok(cleared_tables)
 }
 
-pub fn merge(state: &mut WorkbookState, merge: Merge) -> Result<Vec<Position>, DomainError> {
+pub fn merge(
+    state: &mut WorkbookState,
+    merge: Merge,
+    removed: impl FnMut(Position),
+) -> Result<(Vec<BlockBounds>, FormulaGroupChange), DomainError> {
     if merge.first_row == merge.last_row && merge.first_column == merge.last_column {
         return Err(DomainError::new("range must contain multiple cells"));
     }
-    if state.tables.iter().any(|table| {
-        table.sheet == merge.sheet
-            && table.first_row <= merge.last_row
-            && merge.first_row <= table.last_row
-            && table.first_column <= merge.last_column
-            && merge.first_column <= table.last_column
-    }) {
+    let bounds = BlockBounds {
+        sheet: merge.sheet,
+        first_row: merge.first_row,
+        first_column: merge.first_column,
+        last_row: merge.last_row,
+        last_column: merge.last_column,
+    };
+    if state
+        .tables
+        .iter()
+        .any(|table| bounds.intersects_table(table))
+    {
         return Err(DomainError::new("range intersects an Excel Table"));
     }
     if state
@@ -453,24 +468,54 @@ pub fn merge(state: &mut WorkbookState, merge: Merge) -> Result<Vec<Position>, D
     {
         return Err(DomainError::new("range intersects an existing merge"));
     }
-    let mut removed = Vec::new();
-    for row in merge.first_row..=merge.last_row {
-        for column in merge.first_column..=merge.last_column {
-            if (row, column) == (merge.first_row, merge.first_column) {
-                continue;
-            }
-            let position = (merge.sheet, row, column);
-            let value = state.values.remove(&position);
-            state.formula_caches.remove(&position);
-            let style = state.styles.remove(&position);
-            let source_style = state.source_styles.remove(&position);
-            if value.is_some() || style.is_some() || source_style.is_some() {
-                removed.push(position);
-            }
+    let anchor = BlockBounds {
+        last_row: merge.first_row,
+        last_column: merge.first_column,
+        ..bounds
+    };
+    let (_, interior) = bounds
+        .split_intersection(anchor)
+        .expect("anchor is in merge");
+    let mut groups = Vec::new();
+    for group in state
+        .formula_groups
+        .iter()
+        .filter(|group| group.sheet == merge.sheet)
+    {
+        if !interior.iter().any(|area| {
+            intersects(
+                group,
+                area.first_row,
+                area.first_column,
+                area.last_row,
+                area.last_column,
+            )
+        }) {
+            continue;
         }
+        // Validate the entire affected part of the group, even when it spans both areas.
+        // Keeping an array's anchor prevents a full clear even if all its cells overlap.
+        let clears_anchor = bounds.contains((group.sheet, group.anchor.0, group.anchor.1))
+            && group.anchor != (merge.first_row, merge.first_column);
+        validate_formula_group_change(
+            std::slice::from_ref(group),
+            merge.sheet,
+            merge.first_row.max(group.first_row),
+            merge.first_column.max(group.first_column),
+            merge.last_row.min(group.last_row),
+            merge.last_column.min(group.last_column),
+            clears_anchor,
+        )?;
+        groups.push(group.clone());
     }
+    let change = apply_validated_groups(state, &groups);
+    clear_cells(
+        state,
+        |position| bounds.contains(position) && !anchor.contains(position),
+        removed,
+    );
     state.merges.push(merge);
-    Ok(removed)
+    Ok((interior, change))
 }
 
 pub fn unmerge(
@@ -968,8 +1013,16 @@ fn apply_formula_group_change(
         })
         .cloned()
         .collect::<Vec<_>>();
+    Ok(apply_validated_groups(state, &groups))
+}
+
+fn apply_validated_groups(
+    state: &mut WorkbookState,
+    groups: &[FormulaGroup],
+) -> FormulaGroupChange {
     let mut change = FormulaGroupChange::default();
-    for group in &groups {
+    for group in groups {
+        let sheet = group.sheet;
         match &group.kind {
             FormulaGroupKind::Shared(members) => {
                 change
@@ -1001,7 +1054,7 @@ fn apply_formula_group_change(
                 && group.kind == changed.kind
         })
     });
-    Ok(change)
+    change
 }
 
 fn intersects(
@@ -1225,6 +1278,7 @@ mod tests {
                 last_row: 0,
                 last_column: 1,
             },
+            |_| {},
         )
         .unwrap();
         assert!(state.values.contains_key(&(0, 0, 0)));

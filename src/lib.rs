@@ -3434,7 +3434,7 @@ impl Worksheet {
     fn merge(&self, range: AddressArgument) -> PyResult<()> {
         let (range, context) = self.write_address("merge", "range", range)?;
         let (first_row, first_column, last_row, last_column) = cell_range(&range, &context)?;
-        let mut state = self.state.borrow_mut();
+        let state = &mut *self.state.borrow_mut();
         let merge = Merge {
             sheet: self.index,
             first_row,
@@ -3442,37 +3442,28 @@ impl Worksheet {
             last_row,
             last_column,
         };
-        materialize_intersecting_write_blocks(
-            &mut state,
+        state.ensure_formula_groups()?;
+        materialize_intersecting_values(
+            state,
             self.index,
             first_row,
             first_column,
             last_row,
             last_column,
         );
-        let removed = domain::operations::merge(&mut state.state, merge)
-            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        let (interior, change) = domain::operations::merge(&mut state.state, merge, |position| {
+            if state.ooxml.origin.is_some() {
+                state.ooxml.clears.insert(position);
+            }
+        })
+        .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         state.ooxml.recalculate_on_open = true;
-        state.ooxml.clears.extend(removed);
         // XML-only cells and hyperlink ranges need not have an entry in the domain.
-        let bounds = BlockBounds {
-            sheet: self.index,
-            first_row,
-            first_column,
-            last_row,
-            last_column,
-        };
-        let anchor = BlockBounds {
-            last_row: first_row,
-            last_column: first_column,
-            ..bounds
-        };
-        let (_, interior) = bounds
-            .split_intersection(anchor)
-            .expect("anchor is in merge");
         for area in interior {
             clear_cell_metadata(&mut state.ooxml, area);
+            take_intersecting_styles(state, area, |_, _| {});
         }
+        record_formula_group_change(state, change);
         Ok(())
     }
 

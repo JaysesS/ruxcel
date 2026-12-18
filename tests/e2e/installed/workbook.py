@@ -18962,6 +18962,170 @@ def test_worksheet_merges_and_unmerges_cells() -> None:
     worksheet.range("C1:D1").unmerge()
 
 
+@pytest.mark.parametrize("read_first", [False, True], ids=["unread", "read"])
+@pytest.mark.parametrize(
+    ("merged", "removed", "kept", "expression", "cache"),
+    [
+        ("A1:B1", "B1", "B2", "=C2+1", 22),
+        ("A2:B2", "B2", "B1", "=C1+1", 11),
+        ("B1:B2", "B2", "B1", "=C1+1", 11),
+    ],
+    ids=["remove-anchor", "remove-follower", "keep-merge-anchor"],
+)
+def test_merge_materializes_surviving_shared_formula(
+    merged: str, removed: str, kept: str, expression: str, cache: int, read_first: bool
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_column("A1", [1, 2])
+    report.write("B1", formula=ruxcel.Formula("=C1+1", 11))
+    report.write("B2", formula=ruxcel.Formula("=C2+1", 22))
+    shared = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace(
+            "<f>C1+1</f>", '<f t="shared" ref="B1:B2" si="0">C1+1</f>'
+        ).replace("<f>C2+1</f>", '<f t="shared" si="0"/>'),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(shared)
+    sheet = workbook.worksheet("Report")
+    if read_first:
+        assert sheet.cell("B2").formula.expression == "=C2+1"
+
+    # Act
+    sheet.merge(merged)
+    immediate = sheet.cell(kept).formula
+    saved = workbook.to_bytes()
+    workbook.commit()
+    repeated = workbook.to_bytes()
+
+    # Assert
+    assert (immediate.expression, immediate.cached_value) == (expression, cache)
+    assert sheet.cell(removed).type is ruxcel.CellType.EMPTY
+    for data in saved, repeated:
+        xml = ElementTree.fromstring(_checked_sheet_xml(data))
+        assert xml.find(f".//{{*}}mergeCell[@ref='{merged}']") is not None
+        assert xml.find(f".//{{*}}c[@r='{removed}']") is None
+        assert xml.find(".//{*}f[@t='shared']") is None
+        _assert_formula_xml(xml, kept, expression[1:], "n", str(cache))
+        reopened = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+        formula = reopened.cell(kept).formula
+        assert (formula.expression, formula.cached_value) == (expression, cache)
+        assert reopened.cell(removed).type is ruxcel.CellType.EMPTY
+
+
+def _report_with_merge_formula_groups(kind: str) -> ruxcel.Workbook:
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("A1", number=1)
+    report.write("B1", formula="=SEQUENCE(3)")
+    report.write("B3", number=3, style=ruxcel.Style(number_format="0.000"))
+    report.write("C3", formula=ruxcel.Formula("=D3+1", 33))
+    report.write("C4", formula=ruxcel.Formula("=D4+1", 44))
+
+    def group_formulas(xml: str) -> str:
+        if kind == "array":
+            xml = xml.replace('<c r="B1" cm="1">', '<c r="B1">')
+        return (
+            xml.replace('ref="B1"', 'ref="B1:B3"')
+            .replace("<f>D3+1</f>", '<f t="shared" ref="C3:C4" si="0">D3+1</f>')
+            .replace("<f>D4+1</f>", '<f t="shared" si="0"/>')
+        )
+
+    return ruxcel.Workbook.open_edit_bytes(_replace_sheet_xml(source.to_bytes(), group_formulas))
+
+
+@pytest.mark.parametrize(
+    ("kind", "merged"),
+    [
+        ("array", "A1:B1"),
+        ("array", "A2:C2"),
+        ("array", "B1:B3"),
+        ("array", "A2:C3"),
+        ("spill", "A2:C2"),
+        ("spill", "B1:B3"),
+        ("spill", "A1:B3"),
+        ("spill", "A2:C3"),
+    ],
+)
+def test_merge_rejects_protected_formula_changes_atomically(kind: str, merged: str) -> None:
+    # Arrange
+    workbook = _report_with_merge_formula_groups(kind)
+    sheet = workbook.worksheet("Report")
+    sheet.write_column("A2", [20, 30])
+    before = _checked_sheet_xml(workbook.to_bytes())
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"merge: Report!{merged}: .*{kind} formula"):
+        sheet.range(merged).merge()
+
+    # Assert
+    assert sheet.cell("A3").number == 30
+    assert sheet.cell("B1").formula.expression.endswith("SEQUENCE(3)")
+    assert _number_and_format(sheet.cell("B3")) == (3, "0.000")
+    assert sheet.cell("C3").formula.cached_value == 33
+    workbook.commit()
+    assert _checked_sheet_xml(workbook.to_bytes()) == before
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=rf"{kind} formula"):
+        sheet.cell("B2").clear()
+
+
+@pytest.mark.parametrize("kind", ["array", "spill"])
+def test_merge_keeps_protected_formula_at_top_left(kind: str) -> None:
+    # Arrange
+    workbook = _report_with_merge_formula_groups(kind)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.merge("B1:C1")
+    data = workbook.to_bytes()
+
+    # Assert
+    assert sheet.cell("B1").formula.expression.endswith("SEQUENCE(3)")
+    xml = ElementTree.fromstring(_checked_sheet_xml(data))
+    assert xml.find(".//{*}f[@t='array'][@ref='B1:B3']") is not None
+    restored = ruxcel.Workbook.open_edit_bytes(data).worksheet("Report")
+
+    # Act / Assert
+    for current in sheet, restored:
+        with pytest.raises(ValueError, match=rf"{kind} formula"):
+            current.write("B2", number=2)
+
+
+@pytest.mark.parametrize(("kind", "merged"), [("array", "A1:B3"), ("spill", "A1:B1")])
+def test_merge_clears_whole_array_or_spill_anchor(kind: str, merged: str) -> None:
+    # Arrange
+    workbook = _report_with_merge_formula_groups(kind)
+    sheet = workbook.worksheet("Report")
+
+    # Act
+    sheet.range(merged).merge()
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    for current in sheet, restored:
+        assert current.cell("A1").number == 1
+        assert current.cell("B1").type is ruxcel.CellType.EMPTY
+        assert current.cell("B3").type is ruxcel.CellType.EMPTY
+        assert current.cell("B3").style.number_format == ("0.000" if kind == "spill" else "General")
+        assert current.cell("C4").formula.expression == "=D4+1"
+    xml = ElementTree.fromstring(_checked_sheet_xml(data))
+    assert xml.find(".//{*}f[@t='array']") is None
+    assert xml.find(".//{*}f[@t='shared'][@ref='C3:C4']") is not None
+    assert xml.find(f".//{{*}}mergeCell[@ref='{merged}']") is not None
+
+    # Act
+    sheet.unmerge(merged)
+    sheet.write("B2", number=5)
+
+    # Assert
+    assert sheet.cell("B2").number == 5
+
+
 def test_open_edit_merge_removes_interior_xml_cells() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
