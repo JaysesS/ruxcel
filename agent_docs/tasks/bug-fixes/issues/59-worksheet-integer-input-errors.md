@@ -1,7 +1,7 @@
 # 59. Согласовать ошибки числовых границ Worksheet и BatchConfig
 
 Type: task
-Status: resolved
+Status: claimed
 Blocked by: 48
 
 ## What to build
@@ -95,3 +95,15 @@ PY
 Оба теста теперь ловят подмену цели связи на отсутствующий part.
 `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'batch_config or scan_batches'`
 — 39 passed.
+
+### Изоляция типизаторов после ревью 60f49d7
+
+На `e09e0b2` проверка mypy для wheel прошла в чистом окружении и упала
+при добавлении `MYPYPATH`, указывающего на временный каталог внутри
+`target` с файлом `ruxcel.pyi` из одной строки `class Synthetic: ...`.
+Дочерние процессы теперь получают только `PATH`, как в `tests/e2e/conftest.py`.
+
+Через `runpy` на готовых установках `sdist0` и `wheel0` из
+`target/release-test-hu0Qd1nJ/pytest-of-*/pytest-0/` прошли 8 из 8 проверок.
+Для каждой установки mypy и Pyright запускались с указанным синтетическим
+`MYPYPATH` и без него. Строгий mypy и Ruff для файла теста прошли.

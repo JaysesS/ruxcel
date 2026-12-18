@@ -53,7 +53,7 @@ def test_installed_package_has_a_checked_typing_contract(
         check=False,
         capture_output=True,
         cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": ""},
+        env={"PATH": os.environ["PATH"]},
         text=True,
     )
 
