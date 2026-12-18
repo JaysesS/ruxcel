@@ -1,6 +1,6 @@
 # Ruxcel 0.1.0 — что осталось до измерений и выпуска
 
-Локальная проверка 2026-12-18 на ревизии библиотеки `4db4a48`. [Вопросы для сессии](benchmarks/grilling.md) ·
+Локальная проверка 2026-12-18 на ревизии библиотеки `cfb7bf1`. [Вопросы для сессии](benchmarks/grilling.md) ·
 [Разбивка на задачи](benchmarks/grilling.md#разбивка-на-задачи) ·
 [Каталог бенчмарков](../../benchmarks/README.md) · [Правила оптимизации](optimization/spec.md).
 
@@ -17,11 +17,11 @@
 | Фича | resolved | ready-for-agent | ready-for-human | needs-info | Всего |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [Benchmarks](benchmarks/map.md) | 0 | 7 | 0 | 3 | 10 |
-| [Bug fixes](bug-fixes/map.md) | 102 | 0 | 0 | 2 | 104 |
+| [Bug fixes](bug-fixes/map.md) | 103 | 0 | 0 | 2 | 105 |
 | [Excel Engine](excel-engine/map.md) | 42 | 6 | 2 | 1 | 51 |
 | [Optimization](optimization/map.md) | 2 | 8 | 0 | 2 | 12 |
 | [Tech debt](tech-debt/map.md) | 25 | 0 | 0 | 0 | 25 |
-| **Всего** | 171 | 21 | 2 | 8 | 202 |
+| **Всего** | 172 | 21 | 2 | 8 | 203 |
 
 ## Что проверено на установленном пакете
 
@@ -30,7 +30,7 @@
 
 | Область | Проверки | Задачи bug-fixes |
 | --- | --- | --- |
-| Данные Table | Стабильность ссылок, атомарность, заголовки, сортировка, строка итогов и прямое оформление | [27](bug-fixes/issues/27-stable-excel-table-handles.md), [35](bug-fixes/issues/35-atomic-table-write.md), [39](bug-fixes/issues/39-table-spec-serialization.md), [47](bug-fixes/issues/47-edited-table-totals.md), [51](bug-fixes/issues/51-table-header-uniqueness.md), [52](bug-fixes/issues/52-add-table-commit.md), [54](bug-fixes/issues/54-apply-spec-totals-bounds.md), [60](bug-fixes/issues/60-protect-table-headers-totals.md), [64](bug-fixes/issues/64-preserve-table-column-formats.md), [72](bug-fixes/issues/72-deleted-table-relationships.md), [80](bug-fixes/issues/80-table-name-validation.md), [91](bug-fixes/issues/91-template-table-range.md), [92](bug-fixes/issues/92-template-table-protected-rows.md), [93](bug-fixes/issues/93-table-grouped-hyperlinks.md), [99](bug-fixes/issues/99-table-sort-state-shift.md) |
+| Данные Table | Стабильность ссылок, атомарность, заголовки, сортировка, строка итогов и прямое оформление | [27](bug-fixes/issues/27-stable-excel-table-handles.md), [35](bug-fixes/issues/35-atomic-table-write.md), [39](bug-fixes/issues/39-table-spec-serialization.md), [47](bug-fixes/issues/47-edited-table-totals.md), [51](bug-fixes/issues/51-table-header-uniqueness.md), [52](bug-fixes/issues/52-add-table-commit.md), [54](bug-fixes/issues/54-apply-spec-totals-bounds.md), [60](bug-fixes/issues/60-protect-table-headers-totals.md), [64](bug-fixes/issues/64-preserve-table-column-formats.md), [72](bug-fixes/issues/72-deleted-table-relationships.md), [80](bug-fixes/issues/80-table-name-validation.md), [91](bug-fixes/issues/91-template-table-range.md), [92](bug-fixes/issues/92-template-table-protected-rows.md), [93](bug-fixes/issues/93-table-grouped-hyperlinks.md), [99](bug-fixes/issues/99-table-sort-state-shift.md), [105](bug-fixes/issues/105-table-source-xml-values.md) |
 | Очередь и Template | Чтение при пересечении блоков, snapshot, повторение, перенос оформления и высоты, разреженная очистка, пропущенные значения | [28](bug-fixes/issues/28-overlapping-block-read-order.md), [29](bug-fixes/issues/29-template-pending-writes.md), [37](bug-fixes/issues/37-sparse-range-clear.md), [38](bug-fixes/issues/38-insert-source-style.md), [50](bug-fixes/issues/50-repeating-style-precedence.md), [58](bug-fixes/issues/58-repeating-row-heights.md), [68](bug-fixes/issues/68-template-missing-values.md), [75](bug-fixes/issues/75-fill-formula-cache.md) |
 | Formula | Ссылки A1, имена таблиц и листов, пересечения с повторяемыми строками, shared и array groups, различие отсутствующего и пустого cache | [30](bug-fixes/issues/30-insert-row-reference-tokens.md), [31](bug-fixes/issues/31-open-edit-insert-dependent-sheets.md), [32](bug-fixes/issues/32-template-formula-range-intersection.md), [36](bug-fixes/issues/36-stream-empty-formula-cache.md), [41](bug-fixes/issues/41-formula-cache-writer.md), [56](bug-fixes/issues/56-shared-formula-relative-references.md), [77](bug-fixes/issues/77-edited-formula-recalculation.md), [79](bug-fixes/issues/79-formula-length-before-mutation.md), [81](bug-fixes/issues/81-formula-trailing-brace.md), [89](bug-fixes/issues/89-table-insert-formula-groups.md), [90](bug-fixes/issues/90-merge-formula-groups.md), [94](bug-fixes/issues/94-table-formula-groups.md), [97](bug-fixes/issues/97-template-formula-groups.md) |
 | OOXML | Новый и пустой лист, связи и имена parts, защита источника Pivot, панели и их сдвиг, книги без styles, ссылки, общие строки и границы разреженных листов | [33](bug-fixes/issues/33-open-edit-add-worksheet.md), [44](bug-fixes/issues/44-self-closing-sheet-data.md), [45](bug-fixes/issues/45-pivot-source-after-rename.md), [46](bug-fixes/issues/46-absolute-package-targets.md), [48](bug-fixes/issues/48-edited-freeze-panes.md), [49](bug-fixes/issues/49-workbook-without-styles-part.md), [63](bug-fixes/issues/63-hyperlink-fragment-and-label.md), [65](bug-fixes/issues/65-shared-strings-reader.md), [66](bug-fixes/issues/66-insert-rows-pane-bounds.md), [67](bug-fixes/issues/67-sparse-worksheet-open.md), [70](bug-fixes/issues/70-internal-link-writer.md), [71](bug-fixes/issues/71-worksheet-cdata-values.md), [82](bug-fixes/issues/82-pivot-output-relationships.md), [83](bug-fixes/issues/83-relationship-attribute-namespace.md), [87](bug-fixes/issues/87-edited-sheet-dimension.md), [95](bug-fixes/issues/95-external-link-xml.md), [96](bug-fixes/issues/96-internal-link-origin.md), [98](bug-fixes/issues/98-pivot-structural-ranges.md), [100](bug-fixes/issues/100-hyperlink-relationship-target.md), [104](bug-fixes/issues/104-external-link-encoded-target.md) |
@@ -104,15 +104,16 @@
 
 ## Границы аудита
 
-Проверка кода `4db4a48` на Linux x86_64. На CPython 3.14.0
+Проверка кода `cfb7bf1` на Linux x86_64. На CPython 3.14.0
 прошли `make lint` и `make test`. В четырёх Rust crates выполнено 60 тестов
 (6, 29, 4, 21), без пропусков. Все семь проверок pytest прошли.
 Они включают сборку, чистую установку wheel и sdist с extras, mypy и
 pyright на корректных и некорректных вызовах и запуск полного
 набора workbook на обеих установках. Отдельно через установленный
-extension прошли 2 659 E2E без пропусков. Время `make test` составило
-9 мин 36,208 с, отдельного E2E-прогона — 399,23 с. Во время проверки шли
-параллельные сборки. Это время проверки, по нему нельзя оценить
+extension прошли 2 695 E2E без пропусков. Время `make test` составило
+6 мин 24,215 с, отдельного E2E-прогона — 540,07 с. При отдельном E2E-прогоне шли
+параллельные сборки. Успешный запуск `make test` выполнен отдельно.
+По времени этих проверок нельзя оценить
 производительность библиотеки.
 
 Отдельно прошли `cargo fmt -- --check` и Clippy с `-D warnings` для
