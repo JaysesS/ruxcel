@@ -1,7 +1,7 @@
 # 105. Не терять исходные значения XML без представления в Workbook при изменении Table
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 54, 60, 88
 
 ## What to build
