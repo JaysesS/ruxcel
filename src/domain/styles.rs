@@ -1,11 +1,36 @@
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct StyleData {
     pub number_format: String,
+    pub number_format_explicit: bool,
     pub font: FontData,
     pub fill: FillData,
     pub border: BorderData,
     pub alignment: AlignmentData,
     pub source: Option<SourceStyle>,
+}
+
+impl StyleData {
+    pub fn has_explicit_number_format(&self) -> bool {
+        self.number_format != "General"
+            || self.number_format_explicit
+            || self
+                .source
+                .as_ref()
+                .is_some_and(|s| s.number_format_changed)
+    }
+}
+
+// Explicitness guides typed template replacements, but does not change the
+// formatting itself. An explicit General can still equal the default Style.
+impl PartialEq for StyleData {
+    fn eq(&self, other: &Self) -> bool {
+        self.number_format == other.number_format
+            && self.font == other.font
+            && self.fill == other.fill
+            && self.border == other.border
+            && self.alignment == other.alignment
+            && self.source == other.source
+    }
 }
 
 // Patches keep the original style and mark only the groups they override.

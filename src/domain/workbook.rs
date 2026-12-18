@@ -121,6 +121,17 @@ impl TableData {
         self.first_row + usize::from(self.has_header_row)
     }
 
+    pub fn body_format_at(&self, row: usize, column: usize) -> Option<&str> {
+        if row < self.first_body_row()
+            || row > self.last_row
+            || (row == self.last_row && self.totals.is_some())
+        {
+            return None;
+        }
+        let header = self.headers.get(column.checked_sub(self.first_column)?)?;
+        self.column_formats.get(header).map(String::as_str)
+    }
+
     pub fn total_at(&self, row: usize, column: usize) -> Option<&str> {
         if row != self.last_row {
             return None;

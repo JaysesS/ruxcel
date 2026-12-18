@@ -1513,11 +1513,11 @@ fn template_cell_value(
     if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
         return Ok(CellValue::Formula(value.expression.clone()));
     }
+    let context = source.map(|(sheet, row, column)| {
+        format!("Template.render: {sheet}!{}", cell_reference(row, column))
+    });
     let datetime = PyModule::import(value.py(), "datetime")?;
     if value.is_instance(&datetime.getattr("datetime")?)? {
-        let context = source.map(|(sheet, row, column)| {
-            format!("Template.render: {sheet}!{}", cell_reference(row, column))
-        });
         return datetime_from_python_in_timezone(
             value,
             timezone,
@@ -1528,7 +1528,7 @@ fn template_cell_value(
     if value.is_instance(&datetime.getattr("date")?)? {
         return Ok(CellValue::Date(date_from_python(value)?));
     }
-    cell_value_from_python(value, timezone, "write")
+    cell_value_from_python(value, timezone, context.as_deref().unwrap_or("write"))
 }
 
 fn template_formula_cache(text: &str, context: &Bound<'_, PyDict>) -> PyResult<FormulaCache> {
@@ -2551,13 +2551,16 @@ impl Style {
                 *patch != AlignmentPatch::default()
             }
         };
+        let format_changed = !matches!(self.patch, NumberFormatPatch::Unset);
         if let Some(source) = &mut style.source {
-            source.number_format_changed |= !matches!(self.patch, NumberFormatPatch::Unset);
+            source.number_format_changed |= format_changed;
             source.font_changed |= font_changed;
             source.fill_changed |= fill_changed;
             source.border_changed |= border_changed;
             source.alignment_changed |= alignment_changed;
             source.alignment_reset |= matches!(self.alignment, AlignmentStylePatch::Reset);
+        } else {
+            style.number_format_explicit |= format_changed;
         }
         style
     }
@@ -2576,6 +2579,7 @@ impl Style {
 fn default_style() -> StyleData {
     StyleData {
         number_format: "General".to_owned(),
+        number_format_explicit: false,
         source: Default::default(),
         font: default_font(),
         fill: default_fill(),

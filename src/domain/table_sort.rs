@@ -222,6 +222,7 @@ mod tests {
         };
         StyleData {
             number_format: "General".to_owned(),
+            number_format_explicit: false,
             source: Default::default(),
             font: FontData {
                 name: "Calibri".to_owned(),

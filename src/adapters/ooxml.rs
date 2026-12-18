@@ -2583,6 +2583,7 @@ pub(crate) fn read_styles_part<R: Read + std::io::Seek>(
 pub(crate) fn default_style() -> StyleData {
     StyleData {
         number_format: "General".to_owned(),
+        number_format_explicit: false,
         source: Default::default(),
         font: default_font(),
         fill: default_fill(),
@@ -2894,6 +2895,8 @@ fn read_style_definitions(
                     });
                     StyleData {
                         number_format: item.number_format(&number_formats).to_owned(),
+                        // Unknown built-ins also read as General. Keep their source XF intact.
+                        number_format_explicit: item.index(b"numFmtId").is_some_and(|id| id != 0),
                         source: Some(SourceStyle {
                             id,
                             ..Default::default()

@@ -556,11 +556,17 @@ pub fn apply_inferred_format(
         .styles
         .get(&position)
         .or_else(|| state.source_styles.get(&position));
-    if let Some(style) = existing {
-        // A placeholder supplies its own format. Ordinary numbers always keep
-        // an existing style, including a font-only style with General.
-        if matches!(value, CellValue::Number(_))
-            || (matches!(origin, FormatOrigin::Template) && style.number_format != "General")
+    if matches!(value, CellValue::Number(_)) && existing.is_some() {
+        return;
+    }
+    if matches!(origin, FormatOrigin::Template) {
+        let (sheet, row, column) = position;
+        // A Table can identify an explicit General even after saving. Do not
+        // reapply its other formats over a changed or cleared direct style.
+        if existing.is_some_and(StyleData::has_explicit_number_format)
+            || state.tables.iter().any(|table| {
+                table.sheet == sheet && table.body_format_at(row, column) == Some("General")
+            })
         {
             return;
         }

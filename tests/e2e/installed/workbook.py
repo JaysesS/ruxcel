@@ -10972,6 +10972,38 @@ def test_template_datetime_overflow_keeps_source(placeholder: str) -> None:
     )
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+@pytest.mark.parametrize(
+    ("invalid", "error"),
+    [(float("inf"), ValueError), (10**18 + 1, ValueError), (object(), TypeError)],
+    ids=["infinite", "precision", "unsupported"],
+)
+def test_template_scalar_errors_name_source(
+    opened: bool, invalid: Hashable, error: type[ValueError] | type[TypeError]
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A2", text="{{ root.n }}")
+    sheet.write("A3", text="{{#items}}")
+    sheet.write("B4", text="{{ item.n }}")
+    sheet.write("A5", text="{{/items}}")
+    template = _report_template(workbook, opened)
+
+    # Act
+    with pytest.raises(error) as root_error:
+        template.render({"n": invalid, "items": []})
+    with pytest.raises(error) as item_error:
+        template.render({"n": 7, "items": [{"n": invalid}]})
+    result = template.render({"n": 7, "items": [{"n": 8}]}).worksheet("Report")
+
+    # Assert
+    assert str(root_error.value).startswith("Template.render: Report!A2: ")
+    assert str(item_error.value).startswith("Template.render: Report!B4: ")
+    assert result.cell("A2").number == 7
+    assert result.cell("B3").number == 8
+
+
 @pytest.fixture(params=[None, "NA", "NaT"])
 def missing_scalar(request: pytest.FixtureRequest) -> Hashable | None:
     if request.param is None:
@@ -11073,6 +11105,154 @@ def test_template_dates_keep_formats_in_repeated_rows(opened: bool, bold: bool) 
     assert restored.cell("A3").date == day
     assert restored.cell("B1").datetime == midnight
     assert restored.cell("D3").number == 46023
+
+
+@pytest.mark.parametrize("format_id", [11, 20, 37, 46, 49, 164])
+@pytest.mark.parametrize("patch_font", [False, True], ids=["opened", "compiled-patch"])
+def test_template_preserves_source_number_format_id(format_id: int, patch_font: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("A1", text="{{ root.when }}", style=ruxcel.Style(number_format="0.000"))
+    data = workbook.to_bytes()
+    style_id = _xml_style_ids(data)["A1"]
+
+    def set_source_format(xml: str) -> str:
+        styles = ElementTree.fromstring(xml)
+        xf = styles.findall("{*}cellXfs/{*}xf")[style_id]
+        xf.attrib.update(numFmtId=str(format_id), quotePrefix="1", pivotButton="1")
+        (custom,) = styles.findall("{*}numFmts/{*}numFmt")
+        custom.attrib.update(numFmtId="164", formatCode="General")
+        return ElementTree.tostring(styles, encoding="unicode")
+
+    source = _replace_zip_part(data, "xl/styles.xml", set_source_format)
+    if patch_font:
+        edited = ruxcel.Workbook.open_edit_bytes(source)
+        edited.worksheet("Report").range("A1:A1").patch_style(
+            ruxcel.Style(font=ruxcel.Font(bold=True))
+        )
+        template = ruxcel.Template.compile(edited)
+    else:
+        template = ruxcel.Workbook.open_template_bytes(source)
+    moment = datetime.combine(date(2026, 1, 1), time(12))
+
+    # Act
+    rendered = template.render({"when": moment})
+    saved = rendered.to_bytes()
+    reopened = ruxcel.Workbook.open_edit_bytes(saved)
+
+    # Assert
+    assert rendered.worksheet("Report").cell("A1").datetime == moment
+    for package in saved, reopened.to_bytes():
+        assert_package_relationships(package)
+        styles, xf = _xml_direct_style(package, "A1")
+        assert xf.get("numFmtId") == str(format_id)
+        assert xf.get("quotePrefix") == xf.get("pivotButton") == "1"
+        custom = styles.find("{*}numFmts/{*}numFmt[@numFmtId='164']")
+        assert custom is not None and custom.get("formatCode") == "General"
+        cell = ruxcel.Workbook.open_read_bytes(package).worksheet("Report").cell("A1")
+        assert cell.type is ruxcel.CellType.NUMBER
+        assert cell.number == 46023.5
+        assert _cell_font(cell).bold is patch_font
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])
+def test_compiled_template_keeps_explicit_general(opened: bool) -> None:
+    # Arrange
+    general = ruxcel.Style(number_format="General")
+    named = {"serial": general}
+    workbook = ruxcel.Workbook.new(named_styles=named)
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_row("A1", ["{{ root.day }}"] * 5)
+    sheet.range("A1:B1").set_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes(), named_styles=named)
+        sheet = workbook.worksheet("Report")
+    sheet.range("B1:B1").patch_style(general)
+    sheet.cell("C1").set_style(ruxcel.Style(number_format=None))
+    sheet.set_named_style("D1", "serial")
+    sheet.cell("E1").set_style(ruxcel.Style.default())
+    sheet.write("F1", text="{{ root.day }}", style=general)
+    day = date(2026, 1, 1)
+
+    # Act
+    template = ruxcel.Template.compile(workbook)
+    rendered = template.render({"day": day})
+    rendered.commit()
+    saved = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(saved)
+    assert restored.cell("A1").date == day
+    assert _cell_font(restored.cell("A1")).bold is True
+    assert _cell_font(restored.cell("B1")).bold is True
+    for address in ("B1", "C1", "D1", "E1", "F1"):
+        assert rendered.worksheet("Report").cell(address).style.number_format == "General"
+        assert _number_and_format(restored.cell(address)) == (46023, "General")
+        _, xf = _xml_direct_style(saved, address)
+        assert xf.get("numFmtId") == "0"
+
+
+def test_template_explicit_general_without_styles_part() -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.open_edit_bytes(_without_styles_part())
+    sheet = workbook.worksheet("Sales")
+    sheet.write("B2", text="{{ root.day }}", style=ruxcel.Style(number_format="General"))
+    template = ruxcel.Template.compile(workbook)
+
+    # Act
+    rendered = template.render({"day": date(2026, 1, 1)})
+    saved = rendered.to_bytes()
+
+    # Assert
+    assert_package_relationships(saved)
+    with ZipFile(BytesIO(saved)) as archive:
+        assert "xl/styles.xml" not in archive.namelist()
+    assert ruxcel.Workbook.open_read_bytes(saved).worksheet("Sales").cell("B2").number == 46023
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["compiled", "opened"])
+def test_template_respects_general_table_column_without_restoring_overrides(opened: bool) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    formats = {"Date": "General", "When": "General", "Serial": "0.000"}
+    spec = ruxcel.TableSpec(
+        name="Events", headers=["Date", "When", "Serial"], column_formats=formats
+    )
+    row = ["{{ root.day }}", "{{ root.when }}", "{{ root.day }}"]
+    sheet.write_matrix("B2", [row, row], table=spec)
+    sheet.cell("C3").patch_style(ruxcel.Style(number_format="dd/mm/yyyy hh:mm:ss"))
+    sheet.range("D3:D4").clear()
+    sheet.write("D3", text="{{ root.day }}")
+    sheet.write("B5", text="{{ root.day }}")
+    template = _report_template(workbook, opened)
+    day = date(2026, 1, 1)
+    moment = datetime.combine(day, time(12))
+
+    # Act
+    rendered = template.render({"day": day, "when": moment})
+    saved = rendered.to_bytes()
+    restored = ruxcel.Workbook.open_edit_bytes(saved).worksheet("Report")
+
+    # Assert
+    assert_package_relationships(saved)
+    assert _number_and_format(restored.cell("B3")) == (46023, "General")
+    assert _number_and_format(restored.cell("C4")) == (46023.5, "General")
+    for current in rendered.worksheet("Report"), restored:
+        assert current.table("Events").spec.column_formats == formats
+        assert current.cell("C3").datetime == moment
+        assert current.cell("C3").style.number_format == "dd/mm/yyyy hh:mm:ss"
+        assert current.cell("D3").date == current.cell("B5").date == day
+        assert current.cell("D4").type is ruxcel.CellType.EMPTY
+        assert current.cell("D4").style.number_format == "General"
+    for address in ("B3", "C4"):
+        _, xf = _xml_direct_style(saved, address)
+        assert xf.get("numFmtId") == "0"
+    xml = _xml_values_formats_and_bold(saved)
+    assert xml["C3"][:2] == ("46023.5", "dd/mm/yyyy hh:mm:ss")
+    assert xml["D3"][:2] == ("46023", "yyyy-mm-dd")
 
 
 def _xml_report_text(data: bytes) -> dict[str, str | None]:
