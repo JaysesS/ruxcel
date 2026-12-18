@@ -1,7 +1,7 @@
 # 77. Запрашивать пересчёт формул после edit и render
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
