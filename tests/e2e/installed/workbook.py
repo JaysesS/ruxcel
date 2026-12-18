@@ -15076,11 +15076,12 @@ def _desktop_pivot(data: bytes) -> bytes:
 
 def _assert_desktop_bindings(
     archive: ZipFile,
-    workbook: ElementTree.Element,
-    sheet: ElementTree.Element,
+    sheets: tuple[str, str],
     *,
-    pivot: bool,
+    tables: int,
+    pivot: bool = False,
 ) -> None:
+    workbook, _ = _assert_recalculation(archive)
     namespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     key = f"{{{namespace}}}id"
 
@@ -15098,10 +15099,11 @@ def _assert_desktop_bindings(
         "/xl/workbook.xml": "sheet.main",
         "/xl/worksheets/sheet1.xml": "worksheet",
         "/xl/worksheets/sheet2.xml": "worksheet",
-        "/xl/tables/table1.xml": "table",
         "/xl/styles.xml": "styles",
         "/xl/sharedStrings.xml": "sharedStrings",
     }
+    for index in range(1, tables + 1):
+        expected[f"/xl/tables/table{index}.xml"] = "table"
     if pivot:
         expected["/xl/pivotTables/pivotTable1.xml"] = "pivotTable"
         expected["/xl/pivotCache/pivotCacheDefinition1.xml"] = "pivotCacheDefinition"
@@ -15114,13 +15116,15 @@ def _assert_desktop_bindings(
     rels = "xl/_rels/workbook.xml.rels"
     link(rels, "styles", "styles.xml")
     link(rels, "sharedStrings", "sharedStrings.xml")
-    for idx, name in enumerate(("Report", "Summary"), 1):
+    for idx, name in enumerate(sheets, 1):
         (tab,) = workbook.findall(f"{{*}}sheets/{{*}}sheet[@name='{name}']")
         assert tab.get(key) == link(rels, "worksheet", f"worksheets/sheet{idx}.xml")
-    (table,) = sheet.findall("{*}tableParts/{*}tablePart")
-    assert table.get(key) == link(
-        "xl/worksheets/_rels/sheet1.xml.rels", "table", "../tables/table1.xml"
-    )
+        if idx <= tables:
+            sheet = ElementTree.fromstring(archive.read(f"xl/worksheets/sheet{idx}.xml"))
+            (table,) = sheet.findall("{*}tableParts/{*}tablePart")
+            assert table.get(key) == link(
+                f"xl/worksheets/_rels/sheet{idx}.xml.rels", "table", f"../tables/table{idx}.xml"
+            )
     if pivot:
         (entry,) = workbook.findall("{*}pivotCaches/{*}pivotCache[@cacheId='1']")
         cache = "pivotCache/pivotCacheDefinition1.xml"
@@ -15192,9 +15196,10 @@ def test_desktop_sales_report(tmp_path: Path, mode: str, amount: int) -> None:
         assert restored.worksheet("Summary").cell("A2").number == 30
         assert_package_relationships(data)
         with ZipFile(BytesIO(data)) as archive:
-            root, _ = _assert_recalculation(archive)
+            _assert_desktop_bindings(
+                archive, ("Report", "Summary"), tables=1, pivot=mode != "created"
+            )
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-            _assert_desktop_bindings(archive, root, sheet, pivot=mode != "created")
             assert sheet.find("{*}mergeCells/{*}mergeCell[@ref='C1:D1']") is not None
             (column,) = sheet.findall("{*}cols/{*}col[@min='1'][@max='1']")
             assert 18 <= float(column.attrib["width"]) < 19
@@ -15210,6 +15215,82 @@ def test_desktop_sales_report(tmp_path: Path, mode: str, amount: int) -> None:
                 assert (sort.get("ref"), sort.get("descending")) == ("A2:A3", "1")
 
 
+@pytest.mark.parametrize("mode", ["created", "edited", "rendered"])
+def test_excel_acceptance_totals(tmp_path: Path, mode: str) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    report = workbook.add_worksheet("Report")
+    report.write_matrix("A1", [["Amount"], ["{{ root.amount }}" if mode == "rendered" else 5]])
+    report.add_table("A1:A2", ruxcel.TableSpec(header_first_row=True, name="Sales"))
+    totals = {
+        "Amount": "sum",
+        "@Amount": "sum",
+        "Average": "average",
+        "Count": "count",
+        "Min": "min",
+        "Max": "max",
+        "FILTER(X)": "sum",
+        "A\rB": "sum",
+        "A_x000D_B": "sum",
+    }
+    rows = [[10, 100, 2, 4, 9, 5, 6, 8, 10], [20, 300, 8, 3, 3, 12, 7, 9, 9]]
+    workbook.add_worksheet("Fields").write_matrix("A1", [list(totals), *rows])
+    if mode == "edited":
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    elif mode == "rendered":
+        workbook = ruxcel.Workbook.open_template_bytes(workbook.to_bytes()).render({"amount": 5})
+    sales = workbook.worksheet("Report").table("Sales")
+    spec = sales.spec
+    spec.totals = {"Amount": "sum"}
+    path = tmp_path / f"totals-{mode}.xlsx"
+
+    # Act
+    sales.apply_spec(spec)
+    workbook.worksheet("Fields").add_table(
+        "A1:I3", ruxcel.TableSpec(header_first_row=True, name="Metrics", totals=totals)
+    )
+    workbook.save(path)
+    repeated = workbook.to_bytes()
+
+    # Assert
+    expected = [
+        "SUBTOTAL(109,[Amount])",
+        "SUBTOTAL(109,['@Amount])",
+        "SUBTOTAL(101,[Average])",
+        "SUBTOTAL(103,[Count])",
+        "SUBTOTAL(105,[Min])",
+        "SUBTOTAL(104,[Max])",
+        "SUBTOTAL(109,G2:G3)",
+        "SUBTOTAL(109,H2:H3)",
+        "SUBTOTAL(109,[A_x000D_B])",
+    ]
+    for data in path.read_bytes(), repeated:
+        restored = ruxcel.Workbook.open_read_bytes(data)
+        single = restored.worksheet("Report")
+        assert single.cell("A2").number == 5
+        assert single.table("Sales").spec.range == "A1:A3"
+        assert single.cell("A3").formula.expression == "=SUBTOTAL(109,[Amount])"
+        fields = restored.worksheet("Fields")
+        assert fields.table("Metrics").spec.totals == totals
+        assert [fields.cell(f"{col}1").value for col in "ABCDEFGHI"] == list(totals)
+        for row, values in enumerate(rows, 2):
+            assert [fields.cell(f"{col}{row}").number for col in "ABCDEFGHI"] == values
+        assert_package_relationships(data)
+        with ZipFile(BytesIO(data)) as archive:
+            _assert_desktop_bindings(archive, ("Report", "Fields"), tables=2)
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            _assert_formula_xml(sheet, "A3", expected[0], "n", None)
+            metrics = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+            assert metrics.find(".//{*}f[@t='array']") is None
+            for col, expression in zip("ABCDEFGHI", expected, strict=True):
+                _assert_formula_xml(metrics, f"{col}4", expression, "n", None)
+            for index, ref, filtered in [(1, "A1:A3", "A1:A2"), (2, "A1:I4", "A1:I3")]:
+                table = ElementTree.fromstring(archive.read(f"xl/tables/table{index}.xml"))
+                assert table.get("ref") == ref
+                assert table.get("totalsRowCount") == table.get("totalsRowShown") == "1"
+                assert table.find(f"{{*}}autoFilter[@ref='{filtered}']") is not None
+
+
 def _desktop_insertion_source(*, merged: bool) -> bytes:
     workbook = ruxcel.Workbook.new()
     data = workbook.add_worksheet("Sales Data")
@@ -15222,8 +15303,10 @@ def _desktop_insertion_source(*, merged: bool) -> bytes:
     data.write_column("D4", ["Details", "Details"])
     data.write("B7", text="End")
     data.freeze_panes(5, 1)
-    workbook.add_worksheet("Summary").write(
-        "A1", formula=ruxcel.Formula("=SUM('Sales Data'!$B$3:$B$5)", 60)
+    summary = workbook.add_worksheet("Summary")
+    summary.write("A1", formula=ruxcel.Formula("=SUM('Sales Data'!$B$3:$B$5)", 60))
+    summary.write(
+        "A2", formula=ruxcel.Formula("='Sales Data'!B3+'Sales Data'!$B4+'Sales Data'!B$5", 60)
     )
     return _replace_sheet_xml(
         workbook.to_bytes(),
@@ -15256,6 +15339,8 @@ def test_desktop_insert_rows(
     workbook = ruxcel.Workbook.open_edit(path)
     report = workbook.worksheet("Sales Data")
     expected = f"=SUM('Sales Data'!{references})"
+    first, middle, last = value_rows
+    mixed = f"='Sales Data'!B{first}+'Sales Data'!$B{middle}+'Sales Data'!B${last}"
     destination = tmp_path / f"after-insert-{row}.xlsx"
 
     # Act
@@ -15266,6 +15351,7 @@ def test_desktop_insert_rows(
     # Assert
     assert _link_xml(source) == {"D3:D5": ("https://example.com", None)}
     with ZipFile(BytesIO(source)) as archive:
+        _assert_desktop_bindings(archive, ("Sales Data", "Summary"), tables=0)
         original = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
     assert original.find(".//{*}pane[@topLeftCell='B6']") is not None
     assert (original.find("{*}mergeCells/{*}mergeCell[@ref='C3:C5']") is not None) == (row != 4)
@@ -15276,10 +15362,13 @@ def test_desktop_insert_rows(
         assert sales.cell(f"B{row}").type is ruxcel.CellType.EMPTY
         assert [sales.cell(f"B{n}").number for n in value_rows] == [10, 20, 30]
         assert restored.worksheet("Summary").cell("A1").formula.expression == expected
+        assert restored.worksheet("Summary").cell("A2").formula.expression == mixed
         with ZipFile(BytesIO(data)) as archive:
+            _assert_desktop_bindings(archive, ("Sales Data", "Summary"), tables=0)
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
             summary = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
         assert summary.findtext(".//{*}c[@r='A1']/{*}f") == expected[1:]
+        assert summary.findtext(".//{*}c[@r='A2']/{*}f") == mixed[1:]
         (pane,) = sheet.findall(".//{*}pane[@state='frozen']")
         assert pane.get("topLeftCell") == top_left
         merges = sheet.findall("{*}mergeCells/{*}mergeCell")
