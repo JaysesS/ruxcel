@@ -3952,7 +3952,8 @@ impl Worksheet {
         let (address, context) = self.write_address("write_matrix", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
         let (timezone, stored_length) = self.state.borrow().batch_settings();
-        let (mut rows, mut formula_caches) = if let Some(rows) = buffer_matrix(values, &context)? {
+        let buffer_rows = buffer_matrix(values, (row, column), &context)?;
+        let (mut rows, mut formula_caches) = if let Some(rows) = buffer_rows {
             let formula_caches = empty_formula_caches(&rows);
             (rows, formula_caches)
         } else {
@@ -4410,6 +4411,7 @@ fn datetime_from_utc(
 
 fn buffer_matrix(
     values: &Bound<'_, PyAny>,
+    (first_row, first_column): (usize, usize),
     context: &str,
 ) -> PyResult<Option<Vec<Vec<CellValue>>>> {
     let memoryview = PyModule::import(values.py(), "builtins")?.getattr("memoryview")?;
@@ -4436,10 +4438,19 @@ fn buffer_matrix(
     let format = view.getattr("format")?.extract::<String>()?;
     let (order, code) = native_buffer_format(&format).ok_or_else(invalid_buffer)?;
     let (height, width) = view.getattr("shape")?.extract::<(usize, usize)>()?;
-    if height == 0 || width == 0 {
+    if height == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    domain::limits::validate_range(
+        context,
+        first_row,
+        first_column,
+        first_row + height - 1,
+        first_column + width.saturating_sub(1),
+    )
+    .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    if width == 0 {
         // Empty rows still count towards worksheet bounds, even though there are no bytes.
-        domain::limits::validate_range(context, 0, 0, height.saturating_sub(1), 0)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         return Ok(Some(vec![Vec::new(); height]));
     }
     let rows = if matches!(order, "" | "@") {

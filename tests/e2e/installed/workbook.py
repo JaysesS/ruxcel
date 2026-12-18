@@ -21403,6 +21403,41 @@ def test_write_matrix_snapshots_native_memoryview(
             assert sheet.cell(address).number == restored.cell(address).number == value
 
 
+@pytest.mark.parametrize(
+    ("address", "values"),
+    [
+        pytest.param(
+            "XFD1",
+            memoryview(((ctypes.c_double * 2) * 1).from_buffer_copy(pack("2d", 1, float("nan")))),
+            id="ctypes-column",
+        ),
+        pytest.param("A1048576", memoryview(numpy.array([[1], [numpy.nan]])), id="numpy-row"),
+    ],
+)
+def test_write_matrix_checks_memoryview_bounds_before_numbers(
+    address: str, values: memoryview
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write(address, number=7)
+
+    # Act
+    with pytest.raises(
+        ValueError, match=f"write_matrix: Report!{address}: range exceeds worksheet bounds"
+    ):
+        sheet.write_matrix(address, values)
+    pending = sheet.cell(address).number
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert pending == restored.cell(address).number == 7
+    xml = ElementTree.fromstring(_checked_sheet_xml(data))
+    assert [cell.get("r") for cell in xml.findall(".//{*}c")] == [address]
+
+
 def test_write_matrix_empty_native_memoryview_preserves_row_bounds() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -21412,7 +21447,7 @@ def test_write_matrix_empty_native_memoryview_preserves_row_bounds() -> None:
     no_columns = memoryview(((ctypes.c_int * 0) * 2)())
 
     # Act
-    sheet.write_matrix("A1", no_rows)
+    sheet.write_matrix("XFD1", no_rows)
     sheet.write_matrix("A1", no_columns)
     with pytest.raises(ValueError, match="worksheet bounds"):
         sheet.write_matrix("B1048576", no_columns)
@@ -21420,6 +21455,7 @@ def test_write_matrix_empty_native_memoryview_preserves_row_bounds() -> None:
 
     # Assert
     assert sheet.cell("A1").number == 7
+    assert sheet.cell("XFD1").type is ruxcel.CellType.EMPTY
     assert sheet.cell("B1048576").type is ruxcel.CellType.EMPTY
 
 
