@@ -3858,6 +3858,74 @@ def test_open_edit_sheet_dimension_ignores_foreign_rows_and_cells(
         assert restored.cell("G8").style.number_format == "0.00"
 
 
+@pytest.mark.parametrize(
+    "namespace",
+    ["http://purl.oclc.org/ooxml/spreadsheetml/main", ""],
+    ids=["strict", "unqualified"],
+)
+def test_open_edit_clear_preserves_foreign_sheet_data(namespace: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Input").write("E8", text="start")
+    foreign = (
+        f'<sheetData xmlns="{namespace}"><row r="9"><c r="X9"><v>99</v></c></row></sheetData>'
+    )
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace("<sheetData>", foreign + "<sheetData>")
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    workbook.worksheet("Input").clear()
+    output = workbook.to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(output)) as archive:
+        xml = archive.read("xl/worksheets/sheet1.xml").decode()
+    assert foreign in xml
+    root = ElementTree.fromstring(xml)
+    main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    assert root.find(f"{main}dimension[@ref='A1']") is not None
+    (cleared,) = root.findall(f"{main}sheetData")
+    assert len(cleared) == 0
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    assert restored.cell("E8").type is ruxcel.CellType.EMPTY
+    assert restored.cell("X9").type is ruxcel.CellType.EMPTY
+
+
+@pytest.mark.parametrize(
+    "namespace",
+    ["http://purl.oclc.org/ooxml/spreadsheetml/main", "urn:other"],
+    ids=["strict", "vendor"],
+)
+def test_open_edit_write_ignores_foreign_array_formula(namespace: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Input").write("E8", text="start")
+    foreign = (
+        f'<x:c xmlns:x="{namespace}" r="G8">'
+        '<x:f t="array" ref="G8:H8">1+2</x:f><x:v>3</x:v></x:c>'
+    )
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('<c r="E8"', foreign + '<c r="E8"')
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    workbook.worksheet("Input").write("G8", text="finish")
+    output = workbook.to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(output)) as archive:
+        xml = archive.read("xl/worksheets/sheet1.xml").decode()
+    assert foreign in xml
+    assert ElementTree.fromstring(xml).find("{*}dimension[@ref='E8:G8']") is not None
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    assert restored.cell("E8").value == "start"
+    assert restored.cell("G8").value == "finish"
+    assert restored.cell("H8").type is ruxcel.CellType.EMPTY
+
+
 def test_open_edit_keeps_untouched_sheet_dimension() -> None:
     # Arrange
     source = ruxcel.Workbook.new()

@@ -2698,40 +2698,26 @@ fn patch_freeze_panes(
 
 fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
+    let namespace = worksheet_namespace(&mut reader, "worksheet")?;
     let mut removed = Vec::new();
     let mut has_data = false;
     loop {
-        let (start, event) = next_spreadsheet_tag(&mut reader, |name| {
+        let (start, event) = next_worksheet_child(&mut reader, namespace, |name| {
             matches!(
                 name,
-                b"worksheet"
-                    | b"cols"
-                    | b"sheetData"
-                    | b"hyperlinks"
-                    | b"tableParts"
-                    | b"pivotTableParts"
+                b"cols" | b"sheetData" | b"hyperlinks" | b"tableParts" | b"pivotTableParts"
             )
         })?;
-        let tag = match &event {
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() != b"worksheet" => {
-                tag
-            }
-            Event::Eof => break,
+        let (tag, contents) = match event {
+            Event::Start(tag) => (tag, Some(skip_xml_element(&mut reader)?)),
+            Event::Empty(tag) => (tag, None),
+            Event::End(_) | Event::Eof => break,
             _ => continue,
-        };
-        let contents = if matches!(event, Event::Start(_)) {
-            Some(
-                reader
-                    .read_to_end(tag.name())
-                    .map_err(|error| error.to_string())?,
-            )
-        } else {
-            None
         };
         if tag.local_name().as_ref() == b"sheetData" {
             has_data = true;
             if let Some(contents) = contents {
-                removed.push(contents.start as usize..contents.end as usize);
+                removed.push(contents);
             }
         } else {
             removed.push(start..reader.buffer_position() as usize);

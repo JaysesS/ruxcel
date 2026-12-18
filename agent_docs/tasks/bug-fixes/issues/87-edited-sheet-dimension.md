@@ -58,4 +58,23 @@ Blocked by: 31, 47
 прошла полностью (391 тест). Прошли 21 тест `ruxcel-adapters`, Cargo fmt,
 check, Clippy с `-D warnings`, Ruff и `python -m mypy --strict tests/e2e/installed/workbook.py`.
 
+### Исправления после ревью `9a2b1df`
+
+На этой сборке `Worksheet.clear()` стирала содержимое чужого `sheetData`
+рядом с основным. Теперь очистка выбирает разделы в пространстве имён
+корня листа. При ленивой загрузке Formula groups исходный XML проходит
+тот же отбор ячеек, что и при чтении значений. Чужой `c` с array Formula
+для G8:H8 больше не блокирует запись в G8.
+
+На листе Transitional проверены соседний `sheetData` из Strict и без
+пространства имён, а также `x:c` из Strict и `urn:other`. В этих случаях
+сохранность чужого XML проверена отдельно от значений после повторного
+открытия. Совместимость с произвольными расширениями OOXML остаётся
+за пределами проверки.
+
+Прошли четыре новые регрессии и смежные проверки (всего 295 тестов)
+через `python -m pytest -q tests/e2e/installed/workbook.py -k 'sheet_dimension or foreign or clear or formula_group or array_formula or shared_formula or spill or namespace or prefixed or test_desktop_ or test_excel_acceptance_'`,
+21 тест `ruxcel-adapters`, Cargo fmt, check, Clippy с `-D warnings`,
+Ruff и `python -m mypy --strict tests/e2e/installed/workbook.py`.
+
 ## Comments

@@ -1481,19 +1481,23 @@ fn matches_namespace<R: std::io::BufRead>(
     }
 }
 
-// Consume the matching End through NsReader so local namespace declarations
-// expire before the next sibling. read_to_end bypasses its namespace stack.
-pub(crate) fn skip_xml_element(reader: &mut NsReader<&[u8]>) -> Result<(), String> {
-    let mut depth = 1usize;
-    while depth > 0 {
+// Return the inner byte range and consume the matching End through NsReader so
+// local declarations expire before the next sibling. read_to_end bypasses its namespace stack.
+pub(crate) fn skip_xml_element(
+    reader: &mut NsReader<&[u8]>,
+) -> Result<std::ops::Range<usize>, String> {
+    let start = reader.buffer_position() as usize;
+    let mut depth = 0usize;
+    loop {
+        let end = reader.buffer_position() as usize;
         match reader.read_event().map_err(|error| error.to_string())? {
             Event::Start(_) => depth += 1,
+            Event::End(_) if depth == 0 => return Ok(start..end),
             Event::End(_) => depth -= 1,
             Event::Eof => return Err("incomplete XML element".to_owned()),
             _ => {}
         }
     }
-    Ok(())
 }
 
 fn next_xml_tag<'a>(
@@ -1619,9 +1623,7 @@ fn read_sheet_formulas(
 ) -> Result<(), String> {
     let name = &worksheets[sheet];
     let mut shared = HashMap::new();
-    let mut reader = XmlReader::from_str(xml);
-    reader.config_mut().trim_text(false);
-    let mut buffer = Vec::new();
+    let mut reader = NsReader::from_str(xml);
     let mut cell = None;
     let mut formula = None;
     let mut path = SheetDataPath::default();
@@ -1630,11 +1632,17 @@ fn read_sheet_formulas(
             .map_err(|error| format!("{name}!{}: {error}", cell_reference(cell.row, cell.column)))
     };
     loop {
-        let event = reader
-            .read_event_into(&mut buffer)
-            .map_err(|error| error.to_string())?;
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        // Lazy formula groups come from the original XML, before Calamine normalization.
+        if let Event::Start(tag) | Event::Empty(tag) = &event {
+            if path.skip_element(&reader, tag, false) {
+                if matches!(event, Event::Start(_)) {
+                    skip_xml_element(&mut reader)?;
+                }
+                continue;
+            }
+        }
         if !path.includes(&event) {
-            buffer.clear();
             continue;
         }
         match event {
@@ -1692,7 +1700,6 @@ fn read_sheet_formulas(
             }
             _ => {}
         }
-        buffer.clear();
     }
     for group in shared.into_values() {
         match &mut target {
