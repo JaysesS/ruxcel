@@ -19978,7 +19978,7 @@ def test_dataframe_timestamp_out_of_range_before_shift_is_atomic(
         assert [current.cell(f"B{row}").value for row in (2, 3, 4)] == ["Keep", "Old", "Last"]
 
 
-@pytest.mark.parametrize("adapter", ["arrow", "pandas", "polars"])
+@pytest.mark.parametrize("adapter", ["arrow", "pandas", "polars", "object", "category"])
 @pytest.mark.parametrize(
     ("source_zone", "seconds"),
     [("Asia/Tokyo", 253_402_300_799), ("America/New_York", -62_135_596_800)],
@@ -19999,6 +19999,9 @@ def test_dataframe_timestamp_outside_source_year_range_is_atomic(
         frame = pyarrow.table({"Time": column})
         if adapter == "polars":
             frame = pytest.importorskip("polars").from_arrow(frame)
+        elif adapter in ("object", "category"):
+            pandas = pytest.importorskip("pandas")
+            frame = pandas.DataFrame({"Time": pandas.Series(list(column), dtype=adapter)})
 
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
@@ -20029,8 +20032,10 @@ def test_dataframe_timestamp_outside_source_year_range_is_atomic(
         ),
         ("+05:30", 253_402_280_999, 253_402_281_000, datetime.combine(date.max, time(18, 29, 59))),
         ("-03:30", -62_135_584_200, -62_135_584_201, datetime.combine(date.min, time(3, 30))),
+        ("+23:59", 253_402_214_459, 253_402_214_460, datetime.combine(date.max, time(0, 0, 59))),
+        ("-23:59", -62_135_510_460, -62_135_510_461, datetime.combine(date.min, time(23, 59))),
     ],
-    ids=["tokyo", "new-york", "positive-offset", "negative-offset"],
+    ids=["tokyo", "new-york", "positive-offset", "negative-offset", "max-offset", "min-offset"],
 )
 def test_arrow_timestamp_source_limits(
     source_zone: str, valid: int, invalid: int, expected: datetime
@@ -20054,17 +20059,19 @@ def test_arrow_timestamp_source_limits(
     assert sheet.cell("A2").datetime == expected
 
 
-def test_arrow_timestamp_unknown_source_zone_at_year_limit() -> None:
+@pytest.mark.parametrize("zone", ["Unknown/Zone", "+01:60", "-00:99", "+24:00", "-24:01"])
+def test_arrow_timestamp_invalid_source_zone_at_year_limit(zone: str) -> None:
     # Arrange
     pyarrow = pytest.importorskip("pyarrow")
-    dtype = pyarrow.timestamp("s", "Unknown/Zone")
-    frame = pyarrow.table({"Time": pyarrow.array([253_402_300_799], type=dtype)})
+    dtype = pyarrow.timestamp("s", zone)
+    frame = pyarrow.table({"Time": pyarrow.array([253_402_288_800], type=dtype)})
     sheet = ruxcel.Workbook.new().add_worksheet("Report")
     sheet.write("B2", text="Keep")
 
     # Act / Assert
-    with pytest.raises(ValueError, match=r"^write_dataframe: Report!B2: .*Unknown/Zone"):
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!B2: .*timezone") as error:
         sheet.write_dataframe("B2", frame)
+    assert zone in str(error.value)
     assert sheet.cell("B2").value == "Keep"
 
 
@@ -20117,6 +20124,91 @@ def test_pandas_object_timestamp_rejected_before_arrow_conversion(
         sheet.write_dataframe("A1", frame)
     for current in sheet, ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report"):
         assert [[current.cell(f"{c}{r}").value for c in "AB"] for r in (1, 2, 3)] == original
+
+
+@pytest.mark.parametrize("categorical", [False, True], ids=["object", "categorical"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["local-first", "utc-first"])
+@pytest.mark.parametrize(
+    ("zone", "edge", "normal"),
+    [
+        (
+            "Asia/Tokyo",
+            datetime(9999, 12, 31, 16, tzinfo=UTC),
+            datetime.combine(date(2025, 12, 31), time(15)),
+        ),
+        (
+            "America/New_York",
+            datetime(1, 1, 1, 1, tzinfo=UTC),
+            datetime.combine(date(2026, 1, 1), time(5)),
+        ),
+    ],
+    ids=["maximum", "minimum"],
+)
+def test_pandas_mixed_timestamp_zones_keep_each_instant(
+    zone: str, edge: datetime, normal: datetime, reverse: bool, categorical: bool
+) -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    moments = [datetime(2026, 1, 1, tzinfo=ZoneInfo(zone)), edge]
+    expected = [normal, edge.replace(tzinfo=None)]
+    if reverse:
+        moments.reverse()
+        expected.reverse()
+    series = pandas.Series(moments, dtype=object)
+    if categorical:
+        series = series.astype("category")
+    frame = pandas.DataFrame({"Time": series})
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+
+    # Act
+    sheet.write_matrix("A2", [[moment] for moment in moments])
+    sheet.write_dataframe("B1", frame)
+    workbook.commit()
+
+    # Assert
+    for column in "AB":
+        assert [sheet.cell(f"{column}{row}").datetime for row in (2, 3)] == expected
+
+
+def test_pandas_object_timestamp_does_not_hide_invalid_typed_column() -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    moment = datetime(9999, 12, 31, 16, tzinfo=UTC)
+    series = pandas.Series(pandas.to_datetime([253_402_300_799], unit="s", utc=True))
+    frame = pandas.DataFrame(
+        {"raw": pandas.Series([moment], dtype=object), "typed": series.dt.tz_convert("Asia/Tokyo")}
+    )
+    frame.columns = ["Time", "Time"]
+    sheet = ruxcel.Workbook.new().add_worksheet("Report")
+    sheet.write("A1", text="Keep")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!A1: .*out of range"):
+        sheet.write_dataframe("A1", frame)
+    assert sheet.cell("A1").value == "Keep"
+    assert sheet.cell("B2").type is ruxcel.CellType.EMPTY
+
+
+def test_pandas_categorical_ignores_unused_timestamp_zone() -> None:
+    # Arrange
+    pandas = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    unused = datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Tokyo"))
+    edge = datetime(9999, 12, 31, 16, tzinfo=UTC)
+    categories = pandas.Index([unused, edge], dtype=object)
+    times = pandas.Categorical.from_codes([-1, 1], categories=categories)
+    frame = pandas.DataFrame({"Time": times})
+    sheet = ruxcel.Workbook.new().add_worksheet("Report")
+
+    # Act
+    sheet.write_dataframe("A1", frame)
+
+    # Assert
+    assert sheet.cell("A2").type is ruxcel.CellType.EMPTY
+    assert sheet.cell("A3").datetime == edge.replace(tzinfo=None)
 
 
 def test_pandas_categorical_ignores_unused_out_of_range_timestamp() -> None:

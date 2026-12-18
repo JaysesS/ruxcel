@@ -3963,6 +3963,7 @@ impl Worksheet {
         })?;
         let table_type = pyarrow.getattr("Table")?;
         let record_batch_type = pyarrow.getattr("RecordBatch")?;
+        let mut checked_source_years = Vec::new();
         let dataframe = if module == "pandas" || module.starts_with("pandas.") {
             let pandas = PyModule::import(values.py(), "pandas")?;
             let multi_index = pandas.getattr("MultiIndex")?;
@@ -3974,7 +3975,8 @@ impl Worksheet {
                     "{context}: pandas MultiIndex is not supported"
                 )));
             }
-            validate_pandas_object_timestamps(values, &pandas.getattr("NaT")?, &context)?;
+            checked_source_years =
+                validate_pandas_object_timestamps(values, &pandas.getattr("NaT")?, &context)?;
             if columns.getattr("is_unique")?.is_truthy()? {
                 let kwargs = PyDict::new(values.py());
                 kwargs.set_item("preserve_index", false)?;
@@ -4005,8 +4007,12 @@ impl Worksheet {
         let zone = (timezone != "UTC")
             .then(|| zone_info(values.py(), &timezone))
             .transpose()?;
-        let mut rows =
-            arrow_table_values(dataframe.extract::<PyTable>()?, &context, zone.as_ref())?;
+        let mut rows = arrow_table_values(
+            dataframe.extract::<PyTable>()?,
+            &context,
+            zone.as_ref(),
+            &checked_source_years,
+        )?;
         let Some(spec) = table else {
             let formula_caches = empty_formula_caches(&rows);
             write_batch(
@@ -4035,7 +4041,8 @@ fn validate_pandas_object_timestamps(
     frame: &Bound<'_, PyAny>,
     nat: &Bound<'_, PyAny>,
     context: &str,
-) -> PyResult<()> {
+) -> PyResult<Vec<bool>> {
+    let mut checked = Vec::new();
     // Arrow can read the placeholder year 1972 from a pandas.Timestamp outside
     // Python datetime's range when converting object columns.
     for item in frame.call_method0("items")?.try_iter()? {
@@ -4046,24 +4053,28 @@ fn validate_pandas_object_timestamps(
         } else {
             dtype
         };
-        if !value_dtype.eq("object")? {
-            continue;
-        }
-        // Check the actual rows, not unused entries in the category dictionary.
-        for value in series.try_iter()? {
-            let value = value?;
-            if value.is_instance_of::<PyDateTime>() && !value.is(nat) {
-                datetime_year_from_python(&value, context)?;
+        let mut checked_datetime = false;
+        if value_dtype.eq("object")? {
+            // Only used Python datetimes carry their own zone. Arrow scalars
+            // in object columns still need the check against the Arrow field.
+            for value in series.try_iter()? {
+                let value = value?;
+                if value.is_instance_of::<PyDateTime>() && !value.is(nat) {
+                    datetime_year_from_python(&value, context)?;
+                    checked_datetime = true;
+                }
             }
         }
+        checked.push(checked_datetime);
     }
-    Ok(())
+    Ok(checked)
 }
 
 fn arrow_table_values(
     table: PyTable,
     context: &str,
     zone: Option<&Bound<'_, PyTzInfo>>,
+    checked_source_years: &[bool],
 ) -> PyResult<Vec<Vec<CellValue>>> {
     let (batches, schema) = table.into_inner();
     if schema.fields().is_empty() {
@@ -4083,8 +4094,10 @@ fn arrow_table_values(
                     .columns()
                     .iter()
                     .zip(schema.fields())
-                    .map(|(array, field)| {
-                        arrow_cell_value(array, field.data_type(), row, zone, context)
+                    .enumerate()
+                    .map(|(column, (array, field))| {
+                        let checked = checked_source_years.get(column).copied().unwrap_or(false);
+                        arrow_cell_value(array, field.data_type(), row, checked, zone, context)
                     })
                     .collect::<PyResult<Vec<_>>>()?,
             );
@@ -4097,6 +4110,7 @@ fn arrow_cell_value(
     array: &ArrayRef,
     data_type: &DataType,
     row: usize,
+    source_year_checked: bool,
     zone: Option<&Bound<'_, PyTzInfo>>,
     context: &str,
 ) -> PyResult<CellValue> {
@@ -4135,7 +4149,10 @@ fn arrow_cell_value(
                 .div_euclid(86_400_000),
         ),
         DataType::Timestamp(unit, source) => {
-            datetime_from_arrow_timestamp(array, *unit, row, source.as_deref(), zone, context)
+            // Arrow infers a single zone from mixed pandas objects. Only the original
+            // objects tell us which local year each instant came from.
+            let source = source.as_deref().filter(|_| !source_year_checked);
+            datetime_from_arrow_timestamp(array, *unit, row, source, zone, context)
         }
         DataType::Decimal128(_, scale) => arrow_decimal(
             &arrow_array::<Decimal128Array>(array)?
@@ -4152,7 +4169,14 @@ fn arrow_cell_value(
         DataType::Dictionary(_, value_type) => {
             let flattened = cast(array, value_type.as_ref())
                 .map_err(|error| PyValueError::new_err(error.to_string()))?;
-            arrow_cell_value(&flattened, value_type, row, zone, context)
+            arrow_cell_value(
+                &flattened,
+                value_type,
+                row,
+                source_year_checked,
+                zone,
+                context,
+            )
         }
         _ => Err(PyValueError::new_err(format!(
             "write_dataframe: unsupported Arrow type: {data_type}"
@@ -4261,10 +4285,16 @@ fn datetime_from_arrow_timestamp(
 
 fn arrow_source_timezone<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyTzInfo>> {
     if name.starts_with(['+', '-']) {
-        // Arrow stores fixed offsets as ±HH:MM, which aren't ZoneInfo keys.
+        // Unlike time.fromisoformat, %z rejects invalid minutes instead of carrying
+        // them into the next hour. Keep accepting whole-hour ISO offsets.
+        let offset = if name.len() == 3 {
+            format!("{name}:00")
+        } else {
+            name.to_owned()
+        };
         return Ok(PyModule::import(py, "datetime")?
-            .getattr("time")?
-            .call_method1("fromisoformat", (format!("00:00{name}"),))?
+            .getattr("datetime")?
+            .call_method1("strptime", (offset, "%z"))?
             .getattr("tzinfo")?
             .cast_into::<PyTzInfo>()?);
     }
