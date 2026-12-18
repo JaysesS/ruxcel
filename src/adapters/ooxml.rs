@@ -2147,24 +2147,22 @@ impl WorkbookSheets {
 enum WorkbookTarget {
     Worksheet(String),
     Styles(String),
+    Connections(String),
     Other,
 }
 
 fn workbook_target(tag: &BytesStart<'_>) -> Result<WorkbookTarget, String> {
-    let internal = matches!(
-        event_attribute(tag, b"TargetMode").as_deref(),
-        None | Some("Internal")
-    );
-    let target = event_attribute(tag, b"Target").filter(|_| internal);
+    let target = internal_target(tag);
     let kind = event_attribute(tag, b"Type").ok_or("missing relationship Type")?;
-    match kind.trim() {
-        "" => Err("empty relationship Type".to_owned()),
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
-        | "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet" => {
-            Ok(target.map_or(WorkbookTarget::Other, WorkbookTarget::Worksheet))
+    if kind.trim().is_empty() {
+        return Err("empty relationship Type".to_owned());
+    }
+    match office_relationship_name(&kind) {
+        Some("worksheet") => Ok(target.map_or(WorkbookTarget::Other, WorkbookTarget::Worksheet)),
+        Some("connections") => {
+            Ok(target.map_or(WorkbookTarget::Other, WorkbookTarget::Connections))
         }
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
-        | "http://purl.oclc.org/ooxml/officeDocument/relationships/styles" => {
+        Some("styles") => {
             let target = target
                 .filter(|target| valid_part_target("xl", target))
                 .ok_or("invalid styles relationship")?;
@@ -2419,7 +2417,7 @@ fn xml_unescape(value: &str) -> String {
 
 pub fn has_unsupported_artifacts(bytes: &[u8]) -> Result<bool, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    Ok((0..archive.len()).any(|index| {
+    if (0..archive.len()).any(|index| {
         archive.by_index(index).is_ok_and(|file| {
             [
                 "xl/charts/",
@@ -2431,6 +2429,18 @@ pub fn has_unsupported_artifacts(bytes: &[u8]) -> Result<bool, String> {
             .iter()
             .any(|prefix| file.name().starts_with(prefix))
         })
+    }) {
+        return Ok(true);
+    }
+
+    // The connections part has no fixed path. Only inspect the workbook relationship.
+    let xml = zip_text(&mut archive, "xl/_rels/workbook.xml.rels")?;
+    let targets = workbook_targets(&xml, &mut WorkbookSheets::default())?;
+    Ok(targets.into_values().any(|target| match target {
+        WorkbookTarget::Connections(path) if valid_part_target("xl", &path) => archive
+            .index_for_name(&normalize_part("xl", &path))
+            .is_some(),
+        _ => false,
     }))
 }
 
