@@ -7,6 +7,7 @@ import zlib
 from array import array
 from collections import UserDict, defaultdict
 from collections.abc import Callable, Hashable, Iterator, Mapping
+from configparser import ConfigParser
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from importlib.metadata import version
@@ -13772,6 +13773,28 @@ def test_template_mapping_context_and_repeating_items(opened: bool) -> None:
     assert _xml_report_text(data) == {"A1": "Q1", "A2": "Ada / Sales", "A3": "Lin / Sales"}
 
 
+@pytest.mark.parametrize("proxy", [False, True], ids=["direct", "proxy"])
+def test_template_mapping_reads_config_sections(proxy: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write("B2", text="{{ root.team.cost }}")
+    template = ruxcel.Template.compile(source)
+    config = ConfigParser()
+    config.read_dict({"team": {"cost": "100"}})
+    context = MappingProxyType(config) if proxy else config
+
+    # Act
+    result = template.render(context)
+    data, stages = _report_round_trip(result, "B2")
+
+    # Assert
+    for cells in stages:
+        assert cells["B2"] == _TemplateCell(ruxcel.CellType.TEXT, "100")
+    assert_package_relationships(data)
+    assert _xml_report_text(data) == {"B2": "100"}
+
+
 class _ChangingCosts(Mapping[str, ruxcel.Formula]):
     def __init__(self) -> None:
         self.quantity = 0
@@ -13798,11 +13821,11 @@ def test_template_mapping_reads_formula_and_cache_together(opened: bool) -> None
     report = source.add_worksheet("Report")
     report.write("B2", text="{{ root.team.cost }}")
     template = _report_template(source, opened)
-    context = UserDict({"team": _ChangingCosts()})
+    costs = _ChangingCosts()
 
     # Act
-    first = template.render(context)
-    second = template.render(context)
+    first = template.render(UserDict({"team": costs}))
+    second = template.render({"team": MappingProxyType(costs)})
     data, stages = _report_round_trip(first, "B2")
 
     # Assert
@@ -13828,8 +13851,9 @@ def test_template_mapping_path_errors_identify_source(formula: bool) -> None:
     team: defaultdict[str, int] = defaultdict(int)
 
     # Act / Assert
-    with pytest.raises(ValueError, match=r"^Template\.render: Report!D5: missing path"):
-        template.render({"team": MappingProxyType(team)})
+    for costs in team, MappingProxyType(team):
+        with pytest.raises(ValueError, match=r"^Template\.render: Report!D5: missing path"):
+            template.render({"team": costs})
     with pytest.raises(TypeError, match=r"^Template\.render: Report!D5: .*Mapping"):
         template.render(UserDict({"team": [("cost", 3)]}))
 

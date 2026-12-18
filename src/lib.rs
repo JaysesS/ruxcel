@@ -28,13 +28,13 @@ use domain::workbook::{
     WorkbookState,
 };
 use pyo3::exceptions::{
-    PyAttributeError, PyImportError, PyOSError, PyOverflowError, PyTypeError, PyUserWarning,
-    PyValueError,
+    PyAttributeError, PyImportError, PyKeyError, PyOSError, PyOverflowError, PyTypeError,
+    PyUserWarning, PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyAny, PyBool, PyBytes, PyDateTime, PyDict, PyFloat, PyInt, PyMapping, PyString, PyType,
-    PyTzInfo,
+    PyAny, PyBool, PyBytes, PyDateTime, PyDict, PyDictKeys, PyFloat, PyInt, PyMapping,
+    PyMappingProxy, PyString, PyType, PyTzInfo,
 };
 use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
@@ -1701,10 +1701,22 @@ fn template_field<'py>(
     mapping: &Bound<'py, PyMapping>,
     key: &str,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    // A unique default distinguishes None without a second lookup or defaultdict insertion.
-    let missing = PyDict::new(mapping.py());
-    let value = mapping.call_method1("get", (key, &missing))?;
-    Ok((!value.is(&missing)).then_some(value))
+    // Guard dict.__missing__ without asking a generic Mapping to fetch the value twice.
+    if let Ok(dict) = mapping.cast::<PyDict>() {
+        if !dict.contains(key)? {
+            return Ok(None);
+        }
+    } else if mapping.is_instance_of::<PyMappingProxy>() {
+        let keys = mapping.call_method0("keys")?;
+        if keys.is_instance_of::<PyDictKeys>() && !keys.contains(key)? {
+            return Ok(None);
+        }
+    }
+    match mapping.get_item(key) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is_instance_of::<PyKeyError>(mapping.py()) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn template_path<'py>(
