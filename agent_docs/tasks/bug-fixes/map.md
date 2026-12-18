@@ -130,7 +130,7 @@
 - [89. Сохранять группы Formula при вставке заголовков Table](issues/89-table-insert-formula-groups.md) — resolved. Сохранены XML и защита массива при явной вставке и добавлении заголовков независимо от чтения Formula (`eeeef49`).
 - [90. Проверять группы Formula при объединении ячеек](issues/90-merge-formula-groups.md) — resolved. Сохранены оставшиеся shared Formula, проверены недопустимые пересечения array и spill и защита после повторного открытия (`851b823`).
 - [91. Согласовать диапазон Table после повторения строк выше неё](issues/91-template-table-range.md) — resolved. Таблица и имеющийся фильтр следуют за повторениями строк. Проверены итоги, сохранность настроек, XML и повторное открытие (`b341aea`).
-- [92. Не изменять заголовки и итоги Table через подстановку](issues/92-template-table-protected-rows.md) — ready-for-agent.
+- [92. Не изменять заголовки и итоги Table через подстановку](issues/92-template-table-protected-rows.md) — resolved. Подстановки в заголовок и итоги отклоняются с адресом исходной ячейки, проверены допустимые замены в теле и рядом с Table (`1ca5e9b`).
 - [93. Учитывать диапазоны гиперссылок при сортировке и удалении Table](issues/93-table-grouped-hyperlinks.md) — ready-for-agent.
 - [94. Учитывать группы Formula при изменении и удалении Table](issues/94-table-formula-groups.md) — ready-for-agent.
 - [95. Отклонять недопустимые в XML символы внешних ссылок](issues/95-external-link-xml.md) — ready-for-agent.

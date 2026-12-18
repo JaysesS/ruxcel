@@ -1,7 +1,7 @@
 # 92. Не изменять заголовки и итоги Table через подстановку
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 60, 68
 
 ## What to build
