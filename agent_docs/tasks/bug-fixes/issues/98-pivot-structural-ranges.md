@@ -1,7 +1,7 @@
 # 98. Сохранить границы источника и вывода Pivot при сдвиге строк
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 45, 82, 91
 
 ## What to build
