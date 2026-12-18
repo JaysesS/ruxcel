@@ -1,0 +1,81 @@
+main {padding-top:32px}
+aside {padding-top:38px}
+#search {background:var(--surface);font-size:14px}
+#search kbd {background:var(--panel)}
+.group {margin-top:38px}
+.group h2 {margin-bottom:13px}
+.group a {color:#b4beb6;padding:11px 12px;gap:12px}
+.group a[aria-current] {background:#202d1a}
+.migrations a {justify-content:space-between;font-size:13px}
+.migrations .icon {width:15px;opacity:.65;transition:transform .22s}
+.migrations a:hover .icon {transform:translateX(3px);opacity:1}
+.intro {margin-bottom:27px}
+.stack {flex:none;width:29%;max-width:330px;color:var(--accent);background:radial-gradient(ellipse,#a6fc4a09,transparent 70%)}
+#picked {font:700 15px var(--mono);transition:transform .32s var(--spring)}
+.crumb {font:600 11px var(--mono);color:var(--accent)}
+.crumb .icon {width:17px}
+.crumb i:nth-child(2) {color:var(--muted)}
+h1 {font-weight:550;margin:16px 0}
+h1::after {content:".";color:var(--accent)}
+#subtitle {max-width:56ch;font-size:16px}
+.example {background:var(--surface);border-color:var(--edge);box-shadow:none;grid-template-columns:repeat(2,minmax(0,1fr))}
+#code,.panel-top {background:var(--surface)}
+.panel-top {min-height:53px;padding:0 21px}
+.panel-top span,.panel-top b {font-weight:500;font-size:14px}
+.panel-top small,.sheet-name span {font:12px var(--mono)}
+pre {font-size:14px;line-height:1.85;padding:19px 0}
+#code .line.active {background:#22301e}
+.preview {border-left:0;background:#111412}
+.paper {padding:24px 6% 20px}
+.sheet-name {margin-bottom:15px;font-size:14px;font-weight:500}
+.worksheet {border-radius:8px;--edge:#353c37}
+.worksheet td {height:40px}
+.worksheet th {background:#1b201d}
+.worksheet th.marked {background:var(--tint);color:var(--accent)}
+.selected {background:#324724;animation:none}
+.readout {font-size:13px;gap:10px;margin-top:20px}
+.readout b {font-weight:600}
+.readout span {letter-spacing:.07em;font-size:11px}
+.after {grid-column:1/-1;margin:0;padding:16px 21px;border-top:1px solid var(--edge);gap:12px}
+.after p {margin-right:auto;max-width:51ch}
+.after a {font-size:13px;gap:8px}
+.after .icon {width:16px}
+.after .secondary {background:var(--panel)}
+#reference {margin-top:38px}
+#reference h2 {font-weight:550;font-size:23px}
+#reference summary {font-weight:400}
+#reference summary:hover,details[open] summary {color:var(--accent)}
+dialog {background:var(--surface)}
+dialog input {background:var(--surface);color:var(--ink)}
+.seg::before {background:var(--tint)}
+@media(max-width:1230px) {
+  pre {font-size:12.5px}
+  .paper {padding:18px 5%}
+  .worksheet td {height:36px}
+  .after {gap:8px}
+  .after a {padding:10px}
+  .after p {font-size:13px}
+}
+@media(max-width:1000px) {
+  aside {display:contents}
+  .group {display:none}
+  #search {position:absolute;top:17px;right:calc(5% + 90px);width:38px;height:38px;overflow:hidden;font-size:0;gap:0}
+  #search kbd {display:none}
+}
+@media(max-width:760px) {
+  .example {grid-template-columns:100%}
+  .stack {display:none}
+  .after {display:grid;grid-template-columns:1fr 1fr;padding:16px}
+  .after p {grid-column:1/-1;margin:0 0 6px}
+  .after a {font-size:12px;padding:11px 4px;gap:6px}
+  pre {font-size:clamp(11px,3.35vw,13px)}
+  .worksheet td {height:40px}
+  .readout {font-size:12px}
+  .readout span {margin-left:auto}
+}
+@media(max-width:720px) {
+  #search {top:10px;height:36px;width:36px;padding:8px}
+}
+@media(max-width:360px) {
+  .after .icon {display:none}
+}

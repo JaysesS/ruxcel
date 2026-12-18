@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workbook guides · Ruxcel</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="guide.css">
+  <link rel="stylesheet" href="hybrid.css">
+  <script defer src="common.js"></script>
+  <script defer src="guide.js"></script>
+</head>
+<body class="hybrid">
+  <header id="site-header"></header>
+  <div class="frame">
+    <aside>
+      <button id="search"><i data-icon="search"></i> Search docs <kbd>/</kbd></button>
+      <div class="group">
+        <h2 class="label">Guides</h2>
+        <a href="#create"><i data-icon="sheet"></i>Create a workbook</a>
+        <a href="#read"><i data-icon="book"></i>Read a cell</a>
+        <a href="#edit"><i data-icon="edit"></i>Edit a workbook</a>
+      </div>
+      <div class="group">
+        <h2 class="label">Explore</h2>
+        <a href="trace.html"><i data-icon="layers"></i>How writes work</a>
+        <a href="#reference"><i data-icon="code"></i>API notes</a>
+      </div>
+      <div class="group migrations">
+        <h2 class="label">Switch to Ruxcel</h2>
+        <a href="compare.html?hybrid&amp;from=openpyxl">From openpyxl <i data-icon="right"></i></a>
+        <a href="compare.html?hybrid&amp;from=XlsxWriter">From XlsxWriter <i data-icon="right"></i></a>
+      </div>
+    </aside>
+    <main>
+      <div class="intro">
+        <div>
+          <div class="crumb label"><i data-icon="book"></i> Python guides <i data-icon="next"></i> <span id="topic"></span></div>
+          <h1></h1>
+          <p id="subtitle"></p>
+        </div>
+        <svg class="stack" viewBox="0 0 360 200" fill="none" aria-hidden="true">
+          <defs>
+            <pattern id="dots" width="17" height="17" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r="1" fill="#485345"/></pattern>
+            <linearGradient id="glass" x2="1" y2="1"><stop stop-color="#293b20"/><stop offset="1" stop-color="#172016"/></linearGradient>
+            <g id="plane" stroke-linejoin="round">
+              <path d="M40 74 160 14 320 94 200 154Z" fill="url(#glass)"/>
+              <path d="m80 54 160 80M120 34l160 80M80 94l120-60m-80 80 120-60m-80 80 120-60"/>
+            </g>
+          </defs>
+          <rect width="360" height="200" fill="url(#dots)"/>
+          <g stroke="#728764" stroke-dasharray="3 4"><path d="M40 74v32m160 48v32m120-92v32"/></g>
+          <use href="#plane" y="32" stroke="#516147"/>
+          <use href="#plane" y="16" stroke="#779b55"/>
+          <use href="#plane" stroke="currentColor"/>
+          <g id="picked">
+            <path d="M-40 0 0-20 40 0 0 20Z" fill="currentColor"/>
+            <text id="picked-address" transform="skewY(-26.565)" y="5" text-anchor="middle" fill="#101310"></text>
+          </g>
+          <g stroke="currentColor"><path d="M33 28h10m-5-5v10M299 168h10m-5-5v10"/></g>
+        </svg>
+      </div>
+      <div class="mobile seg" role="group" aria-label="Guides"><button>Create</button><button>Read</button><button>Edit</button></div>
+      <div class="example">
+        <section id="code" aria-label="Python example"></section>
+        <section class="preview" aria-label="Worksheet preview">
+          <div class="panel-top"><span><i data-icon="sheet"></i><b id="filename"></b></span><small>Preview</small></div>
+          <div class="paper">
+            <div class="sheet-name"><i data-icon="grid"></i>Sales <span>Select a cell</span></div>
+            <div id="cells"></div>
+            <div class="readout" role="status"></div>
+          </div>
+        </section>
+        <div class="after">
+          <p id="tip"></p>
+          <a class="secondary" href="compare.html"><i data-icon="compare"></i>Compare APIs</a>
+          <a class="primary" href="trace.html"><i data-icon="play"></i>Walkthrough</a>
+        </div>
+      </div>
+      <section id="reference">
+        <h2>API notes</h2>
+        <details><summary><code>Workbook.new()</code></summary>
+          <p>A new workbook starts with no worksheets. Add one with <code>book.add_worksheet("Sales")</code>. Each name must be unique.</p>
+        </details>
+        <details><summary><code>Worksheet.write_matrix()</code></summary>
+          <p>Pass the top-left address and rows of equal length. A ragged matrix raises <code>ValueError</code>. The first row contains ordinary cell values. Creating an Excel Table requires a separate table specification.</p>
+        </details>
+        <details><summary><code>Worksheet.cell()</code></summary>
+          <p>Use an A1 address. The <code>value</code> property returns a string. Use <code>number</code> for a numeric cell. Reading it on a text cell raises <code>TypeError</code>.</p>
+        </details>
+        <details><summary><code>Workbook.save()</code></summary>
+          <p>Save to a writable path. Pending writes are included automatically. Use <code>book.to_bytes()</code> for an in-memory XLSX.</p>
+        </details>
+      </section>
+    </main>
+  </div>
+  <dialog aria-label="Search guides">
+    <div><i data-icon="search"></i><input aria-label="Search docs" placeholder="Search examples and API notes…" autofocus><button aria-label="Close search" data-icon="close"></button></div>
+    <section id="results"></section>
+  </dialog>
+</body>
+</html>

@@ -45,3 +45,7 @@
 
 - [20: Общий test gate не запускает Rust unit-тесты внутренних crates](issues/20-run-all-rust-tests-in-common-gate.md) — resolved; make test запускает все четыре Rust crates и Python e2e.
 - [21: Вынести сортировку Excel Table из Python-адаптера](issues/21-move-excel-table-sort-out-of-python-adapter.md) — resolved; сортировка вынесена из Python-адаптера.
+
+## Сайт документации
+
+- [24. Исследовать дизайн сайта](issues/24-docs-site-design.md) — resolved. [Отдельный трекер](docs-site/map.md).
