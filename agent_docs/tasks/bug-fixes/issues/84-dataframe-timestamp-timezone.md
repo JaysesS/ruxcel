@@ -1,7 +1,7 @@
 # 84. Учитывать часовой пояс Workbook для timestamp из DataFrame
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
