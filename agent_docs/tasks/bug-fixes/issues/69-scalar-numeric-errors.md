@@ -1,7 +1,7 @@
 # 69. Согласовать ошибки числовых scalar и контекст отказа
 
 Type: task
-Status: resolved
+Status: claimed
 Blocked by: 62
 
 ## What to build
@@ -22,6 +22,11 @@ Blocked by: 62
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
 
 ## Comments
+
+При итоговой проверке `write_dataframe("B2", pyarrow.table({"v": [value]}))`
+на листе `Report` возвращает ValueError без листа и адреса. Воспроизведено
+для `float("inf")`, `1000000000000001` и `Decimal("1000000000000001")`.
+Контекст отказа нужен и для числовых значений DataFrame.
 
 ## Answer
 
@@ -73,3 +78,25 @@ NumPy и прежняя обработка Blank, текста и bool.
 `mypy --strict ruxcel.pyi tests/e2e/typecheck/valid.py`, rustfmt и Clippy.
 Дополнительный строгий mypy для `workbook.py` по-прежнему сообщает о 29
 ошибках вне изменённых строк.
+
+### Контекст ошибок write_dataframe
+
+На установленной сборке до исправления `arrow_number` и `arrow_decimal`
+передавали в проверку только имя операции. Теперь сохраняется полный
+контекст `write_dataframe: Report!B2`. До исправления шесть тестов для
+float и int и четыре для Decimal128 и Decimal256 воспроизвели потерю
+контекста. После пересборки все десять прошли. Проверены отказы после
+первого допустимого значения, сохранность данных и стиля в новой и открытой
+Workbook, `commit()`, повторное чтение и ZIP/XML.
+
+После `bash target/ruxcel-rebuild.sh` прошли 49 тестов.
+
+```bash
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k 'dataframe_numeric_error or dataframe_values_that_lose_excel_precision or worksheet_writes_arrow_pandas_and_polars_dataframes or arrow_record_batch_maps or matrix_and_dataframe_snapshot or unsupported_arrow_schema or nonfinite_numbers or numeric_alias or numeric_scalars'
+```
+
+Отдельно на обеих книгах сверены 12 числовых типов Arrow, включая
+15 значащих цифр, и отказы для UInt64, Float32, Dictionary, pandas
+и Polars. Прошли Ruff, `cargo fmt -- --check`,
+`cargo clippy --locked --offline --lib -- -D warnings` и строгий mypy
+для `workbook.py`, `ruxcel.pyi` и `tests/e2e/typecheck/valid.py`.

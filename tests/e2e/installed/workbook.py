@@ -20893,6 +20893,48 @@ def test_worksheet_rejects_unsupported_arrow_schema() -> None:
         worksheet.write_dataframe("A1", values)
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        float("inf"),
+        float("nan"),
+        1_000_000_000_000_001,
+        pytest.param(Decimal(1_000_000_000_000_001), id="decimal128"),
+        pytest.param(Decimal(-(10**39 + 1)), id="decimal256"),
+    ],
+)
+def test_dataframe_numeric_error_includes_destination_without_partial_writes(
+    opened: bool, value: float | Decimal
+) -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    frame = pyarrow.table({"v": [1, value]})
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write("B2", number=7, style=ruxcel.Style(number_format="0.000"))
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+        sheet = workbook.worksheet("Report")
+
+    # Act
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!B2: .*finite"):
+        sheet.write_dataframe("B2", frame)
+    pending = _number_and_format(sheet.cell("B2"))
+    workbook.commit()
+    data = workbook.to_bytes()
+    restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
+
+    # Assert
+    assert pending == (7, "0.000")
+    assert_package_relationships(data)
+    assert _xml_values_formats_and_bold(data) == {"B2": ("7", "0.000", False)}
+    for current in sheet, restored:
+        assert _number_and_format(current.cell("B2")) == (7, "0.000")
+        for address in ("B3", "B4"):
+            assert current.cell(address).type is ruxcel.CellType.EMPTY
+
+
 def test_worksheet_rejects_dataframe_values_that_lose_excel_precision() -> None:
     # Arrange
     pyarrow = pytest.importorskip("pyarrow")

@@ -4137,16 +4137,16 @@ fn arrow_cell_value(
         DataType::Boolean => Ok(CellValue::Boolean(
             arrow_array::<BooleanArray>(array)?.value(row),
         )),
-        DataType::Int8 => arrow_number(arrow_array::<Int8Array>(array)?.value(row)),
-        DataType::Int16 => arrow_number(arrow_array::<Int16Array>(array)?.value(row)),
-        DataType::Int32 => arrow_number(arrow_array::<Int32Array>(array)?.value(row)),
-        DataType::Int64 => arrow_number(arrow_array::<Int64Array>(array)?.value(row)),
-        DataType::UInt8 => arrow_number(arrow_array::<UInt8Array>(array)?.value(row)),
-        DataType::UInt16 => arrow_number(arrow_array::<UInt16Array>(array)?.value(row)),
-        DataType::UInt32 => arrow_number(arrow_array::<UInt32Array>(array)?.value(row)),
-        DataType::UInt64 => arrow_number(arrow_array::<UInt64Array>(array)?.value(row)),
-        DataType::Float32 => arrow_number(arrow_array::<Float32Array>(array)?.value(row)),
-        DataType::Float64 => arrow_number(arrow_array::<Float64Array>(array)?.value(row)),
+        DataType::Int8 => arrow_number(arrow_array::<Int8Array>(array)?.value(row), context),
+        DataType::Int16 => arrow_number(arrow_array::<Int16Array>(array)?.value(row), context),
+        DataType::Int32 => arrow_number(arrow_array::<Int32Array>(array)?.value(row), context),
+        DataType::Int64 => arrow_number(arrow_array::<Int64Array>(array)?.value(row), context),
+        DataType::UInt8 => arrow_number(arrow_array::<UInt8Array>(array)?.value(row), context),
+        DataType::UInt16 => arrow_number(arrow_array::<UInt16Array>(array)?.value(row), context),
+        DataType::UInt32 => arrow_number(arrow_array::<UInt32Array>(array)?.value(row), context),
+        DataType::UInt64 => arrow_number(arrow_array::<UInt64Array>(array)?.value(row), context),
+        DataType::Float32 => arrow_number(arrow_array::<Float32Array>(array)?.value(row), context),
+        DataType::Float64 => arrow_number(arrow_array::<Float64Array>(array)?.value(row), context),
         DataType::Utf8 => Ok(CellValue::Text(
             arrow_array::<StringArray>(array)?.value(row).to_owned(),
         )),
@@ -4174,12 +4174,14 @@ fn arrow_cell_value(
                 .value(row)
                 .to_string(),
             *scale,
+            context,
         ),
         DataType::Decimal256(_, scale) => arrow_decimal(
             &arrow_array::<Decimal256Array>(array)?
                 .value(row)
                 .to_string(),
             *scale,
+            context,
         ),
         DataType::Dictionary(_, value_type) => {
             let flattened = cast(array, value_type.as_ref())
@@ -4199,14 +4201,11 @@ fn arrow_cell_value(
     }
 }
 
-fn arrow_number(value: impl ToString) -> PyResult<CellValue> {
-    Ok(CellValue::Number(number_from_text(
-        &value.to_string(),
-        "write_dataframe",
-    )?))
+fn arrow_number(value: impl ToString, context: &str) -> PyResult<CellValue> {
+    number_from_text(&value.to_string(), context).map(CellValue::Number)
 }
 
-fn arrow_decimal(unscaled: &str, scale: i8) -> PyResult<CellValue> {
+fn arrow_decimal(unscaled: &str, scale: i8, context: &str) -> PyResult<CellValue> {
     let negative = unscaled.starts_with('-');
     let digits = unscaled.trim_start_matches('-');
     let value = if scale <= 0 {
@@ -4227,10 +4226,7 @@ fn arrow_decimal(unscaled: &str, scale: i8) -> PyResult<CellValue> {
             digits
         )
     };
-    Ok(CellValue::Number(number_from_text(
-        &value,
-        "write_dataframe",
-    )?))
+    number_from_text(&value, context).map(CellValue::Number)
 }
 
 fn arrow_array<T: Array + 'static>(array: &ArrayRef) -> PyResult<&T> {
