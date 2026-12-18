@@ -1,10 +1,11 @@
 # Автоматическая приёмка Excel Engine
 
 Подготовительная проверка [E50](issues/50-code-acceptance.md) на
-установленном Ruxcel 0.1.0 из `0cd0a32`, CPython 3.14.0.
+установленном Ruxcel 0.1.0 из `cc07fcd`, CPython 3.14.0.
 [Установленный API](../../../tests/e2e/installed/workbook.py) прошёл
-2 155 проверок без пропусков. **Приёмка открыта.** Замечания ревью B86
-и вопросы владельцу перечислены ниже.
+2 254 проверки без пропусков. В том числе прошли 10 проверок комплекта
+из 13 XLSX для [E46](issues/46-desktop-excel-acceptance.md).
+**Приёмка открыта.** Остаются вопросы владельцу и проверка в desktop Excel.
 
 Для воспроизведения команд этой матрицы и [Answer](issues/50-code-acceptance.md#answer)
 нужна среда `target/ruxcel-check` с установленным пакетом из проверяемой
@@ -40,9 +41,9 @@
 | 11 | Font, Fill, Border, Alignment, number format, высота, ширина | `worksheet_round_trips_full_direct_style_and_formula_cache`, `invalid_style_properties_raise_value_error`, `worksheet_normalizes_and_preserves_source_style_colors`, `desktop_sales_report` | Пройдено. Проверены RGB, прямые свойства, ошибки значений и XML размеров | E23, E25, B49 |
 | 12 | Merge и unmerge заполненной области | `worksheet_merges_and_unmerges_cells`, `open_edit_merge_removes_interior_xml_cells` | Пройдено. Сохраняется anchor, прежние значения внутри не восстанавливаются | E26 |
 | 13 | Очистка одной ячейки внутри merge | `cell_and_worksheet_clear_remove_content_and_layout`, `merge_then_clear_removes_interior_hyperlinks` | Пройдено. Удалены значение, стиль и merge | E27 |
-| 14 | Очистка листа с layout, Table и зависимым Pivot | `open_edit_clear_then_write_replaces_sheet_data_and_layout`, `clear_renamed_pivot_source_after_clearing_output` | Пройдено. Имя остаётся, источник на другом листе защищён до удаления вывода Pivot | E27, B45, B82 |
-| 30 | Freeze и снятие, две проекции листа | `worksheet_serializes_layout_and_freeze_panes`, `worksheet_removes_freeze_panes`, `freeze_panes_preserves_other_workbook_view` | Пройдено. Состояние нужной панели читается после записи. Вставка отдельно в E46 | E25, B48, B66 |
-| 33 | Строковое значение и typed accessors, разреженный лист | `worksheet_writes_number`, `worksheet_writes_links_and_excel_errors`, `open_sparse_worksheet_round_trip`, `formula_groups_reject_partial_array_and_spill_changes` | Пройдено для значений и TypeError. Момент внутренней загрузки метаданных публичная проверка не наблюдает | E15, E33, B56, B67 |
+| 14 | Очистка листа с layout, Table и зависимым Pivot | `open_edit_clear_then_write_replaces_sheet_data_and_layout`, `clear_renamed_pivot_source_after_clearing_output`, `open_edit_clear_preserves_foreign_sheet_data` | Пройдено. Имя и сторонний sheetData остаются, источник на другом листе защищён до удаления вывода Pivot | E27, B45, B82, B87 |
+| 30 | Freeze и снятие, две проекции листа, вставка строк | `worksheet_serializes_layout_and_freeze_panes`, `worksheet_removes_freeze_panes`, `freeze_panes_preserves_other_workbook_view`, `desktop_insert_rows` | Пройдено. Состояние нужной панели читается после записи. Координаты после вставки требуют сверки с Excel | E25, E34, E46, B48, B66 |
+| 33 | Строковое значение и typed accessors, разреженный лист, пустая ячейка без адреса | `worksheet_writes_number`, `worksheet_writes_links_and_excel_errors`, `open_sparse_worksheet_round_trip`, `formula_groups_reject_partial_array_and_spill_changes`, `read_implicit_styled_blank` | Пройдено для значений и TypeError. Пустая C2 сохраняет Style. Момент внутренней загрузки метаданных публичная проверка не наблюдает | E15, E33, B56, B67, B88 |
 | 34 | Новый файл, исходный calcPr отсутствует или отключён, edit и render | `new_workbook_requests_recalculation`, `no_op_preserves_recalculation_settings`, `value_edit_requests_recalculation`, `render_requests_recalculation` | Пройдено. При изменении запрошен пересчёт, cache сохранён. Фактический результат проверяет E46 | B77 |
 
 ## Batch, DataFrame, Arrow, buffer и streaming
@@ -63,7 +64,7 @@
 
 | № | Сценарий и fixture | Проверка | Результат и граница | Задачи |
 |---|---|---|---|---|
-| 19 | Sales, явные headers и header_first_row, apply_spec, totals, удаление | `excel_table_round_trip`, `excel_table_writes_all_totals_functions`, `table_column_format_is_independent_of_direct_style`, `excel_table_name_reuse_keeps_old_handles_invalid` | Пройдено при наличии body. Стиль, формат колонок, пять функций итогов и недействительные старые ссылки проверены. Нет решения для пустого body | E35–36, B27, B39, B47, B53, B64 |
+| 19 | Sales, явные headers и header_first_row, apply_spec, totals, удаление | `excel_table_round_trip`, `excel_table_writes_all_totals_functions`, `table_column_format_is_independent_of_direct_style`, `excel_table_name_reuse_keeps_old_handles_invalid`, `excel_acceptance_totals` | Пройдено при наличии body. Проверены стиль, формат колонок, пять функций итогов и недействительные старые ссылки. Итоги входят в dimension. Нет решения для пустого body | E35–36, E46, B27, B39, B47, B53, B64, B87 |
 | 20 | Два равных ключа, Formula, Style и Link в строках, blank в конце | `excel_table_apply_spec_sorts_body_atomically`, `opened_table_sort_moves_direct_styles_with_formula_and_link`, domain `keeps_blanks_last_with_descending_keys` | Пройдено. Порядок равных ключей сохранён, вместе со строкой переезжают ссылка и формула | E36, B35, B52 |
 | 21 | Прочитанный sortState у Sales и при редактировании totals | `desktop_sales_report`, `table_totals_patch_prefixed_xml_preserves_sort_state` | Пройдено. В XML сохранены диапазон и направление. Применение фильтров вне v1 | E37, B47 |
 | 22 | Sales → Summary, переименование, удаление вывода и общий cache | `desktop_sales_report`, `open_edit_marks_pivot_cache_for_refresh`, `clear_pivot_keeps_shared_cache_until_last_output` | Пройдено. Проверены связи, источник, записи и refreshOnLoad. Обновление в Excel ожидает E46 | E37, B45, B82–83 |
@@ -75,10 +76,10 @@
 | № | Сценарий и fixture | Проверка | Результат и граница | Задачи |
 |---|---|---|---|---|
 | 23 | `root.customer.name`, независимые результаты render и snapshot входной книги | `template_renders_scalar_placeholders`, `template_snapshots_batch_writes_and_styles` | Пройдено. Подставлено Ada, исходный шаблон не изменён | E38, B29 |
-| 24 | Одиночный placeholder с числом, датой и временем в root и item | `desktop_sales_report`, `template_missing_scalar_preserves_blank_and_formula_style`, `template_dates_keep_formats_in_repeated_rows` | Частично. A2 = 50 типа NUMBER. В обоих видах шаблона дата и полночь с форматами книги сохраняют DATE и DATETIME. В B86 остаются явные форматы и диагностика отказа | E38, B68, B86 |
+| 24 | Одиночный placeholder с числом, датой и временем в root и item | `desktop_sales_report`, `template_missing_scalar_preserves_blank_and_formula_style`, `template_dates_keep_formats_in_repeated_rows`, `template_scalar_errors_name_source` | Пройдено. A2 = 50 типа NUMBER. С форматами книги дата и полночь сохраняют DATE и DATETIME. При отказе указана исходная ячейка. Приоритет явных форматов разобран ниже | E38, B64, B68, B86 |
 | 25 | Текст с двумя значениями, дата, bool и None | `template_interpolates_multiple_scalars`, `template_distinguishes_escaped_braces_from_text` | Пройдено. В тексте получены `2024-01-02 and TRUE`, пустая подстановка и буквальные скобки | E38, B68 |
 | 26 | Пропущенный ключ, лишний ключ, явный None, недопустимый блок | `template_renders_scalar_placeholders`, `template_missing_scalar_in_repeating_rows`, `template_repeats_rows`, `template_rejects_bad_markers` | Пройдено. Отсутствующий путь и пересечение merge отклонены, лишний ключ проигнорирован. Непарные, разноимённые, вложенные и пересекающиеся маркеры дают ValueError в обоих видах шаблона | E38–39 |
-| 27 | 0, 1 и 2 элемента, группы строк со стилями и высотой | `template_repeats_rows`, `opened_template_repeats_rows_in_package`, `template_moves_row_heights`, `template_repeats_patched_styles_without_inheriting_markers` | Пройдено. Маркеры исчезают, значения, ссылки и оформление повторяются | E39, B50, B58 |
+| 27 | От 0 до 4 элементов, группы строк со стилями и высотой | `template_repeats_rows`, `opened_template_repeats_rows_in_package`, `template_moves_row_heights`, `template_repeats_patched_styles_without_inheriting_markers`, `template_repeating_rows_update_sheet_dimension`, `template_repeats_implicit_styled_blank` | Пройдено. Маркеры исчезают, значения, ссылки и оформление повторяются. Границы листа учитывают и пустые оформленные ячейки | E39, B50, B58, B87–88 |
 | 28 | Formula с cache и `{{ root.link }}` с подписью из context | `template_opens_from_bytes_and_renders_formula_placeholders`, `template_renders_link_from_context`, `opened_template_repeats_rows_in_package` | Пройдено. В обоих видах шаблона Link сохраняет тип, URL, подпись Example и внешнюю связь после повторного чтения | E38–39, B63 |
 | 29 | Формула `=1+{{ root.amount }}`, amount=7, параметр опущен или `render_formulas=True` | `template_leaves_formula_placeholders_untouched_by_default`, `template_opens_from_bytes_and_renders_formula_placeholders`, `template_checks_references_after_substitution` | Пройдено. По умолчанию выражение не изменилось в compile и open_template_bytes, после открытия и в XML. При явном True получено `=1+7`, подстановка внутри строки Excel и ссылка на блок отклонены | E38–39, B32, B81 |
 | 31 | Маркеры chart, drawing, slicer, ActiveX и связанные с Workbook части connections, шесть вариантов открытия | `open_unsupported_ooxml_warning`, `connections_warning_requires_internal_workbook_relationship`, `edit_preserves_connections` | Пройдено. Одно UserWarning с именем операции, в том числе при сочетании объектов. Для slicer и ActiveX проверены только синтетические пути частей | E22, B78, B85 |
@@ -124,8 +125,8 @@
 ### Повторная проверка B84–B86
 
 На `15f43f1` вне первого прогона из 1 998 тестов обнаружены три
-расхождения. На `0cd0a32` их исходные примеры покрыты автоматическими
-проверками.
+расхождения. На `cc07fcd` их исходные примеры и замечания ревью B86
+прошли повторную проверку.
 
 - [B84](../bug-fixes/issues/84-dataframe-timestamp-timezone.md).
   Arrow оставлял 2026-01-01 22:00 UTC при timezone `Europe/Moscow`.
@@ -138,9 +139,49 @@
   в открытой книге и подстановки даты и полуночи в открытом Template
   получался NUMBER с General. Batch в новой книге пропускал defaults дат.
   Для этих примеров теперь подтверждены DATE, DATETIME и форматы.
-  По замечаниям ревью ещё требуют доработки явный General в
-  `TableSpec.column_formats` при подстановке, сохранение исходных
-  ненулевых `numFmtId` и контекст ошибки числовой подстановки.
+  В обоих вариантах шаблона бесконечность и потеря точности дают
+  ValueError, неверный тип — TypeError. Диагностика содержит
+  `Template.render` и исходный адрес Report!A2 для root или Report!B4
+  для item. Повторный render с корректными числами проходит.
+
+#### Явные форматы в шаблонах
+
+| Сценарий | Проверка | Результат |
+|---|---|---|
+| Явный General, сброс, именованный стиль и прямой формат в теле Table | `compiled_template_keeps_explicit_general`, `template_respects_general_table_column_without_restoring_overrides` | При компиляции явный General и сброс сохранены. В обоих видах шаблона General столбца даёт NUMBER после открытия, отличный прямой формат сохраняет приоритет |
+| Исходные numFmtId 11, 20, 37, 46, 49 и 164 с кодом General у 164 | `template_preserves_source_number_format_id`, `template_preserves_source_xf_after_removing_table_format` | В XML сохранены ID, флаги XF и правка шрифта, в том числе после снятия формата Table. Для указанных кодов после открытия получен NUMBER 46023.5 |
+| Очистка, повторная запись и жирный шрифт в столбце General | `template_date_after_clearing_table_format_and_patching_font` | При компиляции очищенная A2 получает DATE и жирный шрифт, соседняя A3 сохраняет General. Если сначала сохранить шаблон, у обеих ячеек numFmtId=0 и после подстановки действует General столбца |
+| Снятие унаследованных General и 0.000 через apply_spec | `template_dates_after_removing_table_column_formats` | При отсутствии прямого кода дата получает формат книги. Прямой patch, включая совпадающий код, сохраняется при снятии в текущей книге |
+
+Граница восстановления из XLSX подтверждена отдельно в
+[B86](../bug-fixes/issues/86-batch-date-formats.md#answer).
+По исходному XF с `numFmtId=0` без других признаков нельзя отличить
+явный General от отсутствия формата. Без формата столбца Table в таком
+случае применяется формат даты Workbook.
+
+По [B64](../bug-fixes/issues/64-preserve-table-column-formats.md) формат
+столбца хранится отдельно от прямого Style. Если до снятия сохранить
+и снова открыть книгу, совпадающие коды ячейки и столбца `0.000`
+неразличимы и снимаются вместе. Отличающийся `0.0000%` сохраняется.
+Проверен и переход с `0.000` на General с последующим снятием. В открытой
+книге восстанавливается исходный `0.000`, отличный от последнего кода
+столбца. В новой книге исходного XF нет и применяется формат даты Workbook.
+
+### Границы листа и пустые ячейки
+
+| Сценарий | Проверка | Результат |
+|---|---|---|
+| Запись относительно B2 во всех направлениях, очистка и прямой Style | `open_edit_expands_sheet_dimension`, `open_edit_sheet_dimension_after_clear_or_style`, `open_edit_keeps_untouched_sheet_dimension` | После записи E8 границы B2:E8, со стилем в F9 — B2:F9. После очистки E8 остаётся B2, после очистки листа — A1. На нетронутом листе исходный dimension сохранён |
+| Отсутствующий dimension, чужие элементы с тем же именем и array Formula | `open_edit_sheet_dimension_preserves_extensions`, `open_edit_sheet_dimension_ignores_foreign_rows_and_cells`, `open_edit_write_ignores_foreign_array_formula` | Отсутствующий элемент не создаётся. При расчёте границ учтены ячейки в пространстве имён листа. Чужая Formula не мешает записи в G8 |
+| Пустая C2 с кодом 0.00 без атрибута r после B2 | `read_implicit_styled_blank`, `edit_implicit_styled_blank`, `open_edit_sheet_dimension_includes_implicit_styled_blank` | В read и edit прочитан формат 0.00. После очистки B2 сохранилась C2, после очистки C2 осталась B2. Запись числа и смена Style не дублируют C2. У неизменённого листа сохранён исходный XML |
+| Начало строки, соседние пустые ячейки, граница XFD1048576 | `insert_rows_then_edit_implicit_styled_blanks`, `implicit_styled_blank_at_worksheet_limit`, `reject_cell_content_without_address` | После вставки и правок позиции A3, C3, D3, E3 и F3 сохранены. Вставка за пределы листа отклонена без потери стиля, после очистки крайней ячейки проходит. Значение и Formula без r по-прежнему дают OSError при открытии |
+
+[B87](../bug-fixes/issues/87-edited-sheet-dimension.md) проверяет
+`dimension` по конечным ячейкам изменённого листа, включая пустые со стилем.
+[B88](../bug-fixes/issues/88-implicit-blank-style.md) проверяет их позиции.
+В начале строки пустая ячейка без адреса занимает A, далее — следующую
+колонку после предыдущей ячейки. В обоих вариантах шаблона при 0, 1 и 3
+повторах проверены также координаты, оформление и сторонний атрибут.
 
 ### Контрольные наблюдения
 
@@ -160,11 +201,10 @@
   на итерации. Произвольный путь SST не обещан. В B82 смешанный регистр
   файлов .rels проверен для Worksheet, Pivot и caches. Для
   `xl/_rels/workbook.xml.rels` нужен исходный регистр.
-- B47. При добавлении `sum` к Sales A1:A2 оба сохранения дают Table A1:A3
-  и `=SUBTOTAL(109,[Amount])` в A3. XML `dimension` у writer равен A1:A3,
-  у patcher и результата открытого Template остаётся A1:A2. Проверяемый
-  контракт размеров задаёт высоты и ширины. Видимость итогов в Excel
-  требует ручного контроля.
+- B47, B87. При добавлении `sum` к Sales A1:A2 оба сохранения дают
+  Table A1:A3 и `=SUBTOTAL(109,[Amount])` в A3. У writer, patcher
+  и результата открытого Template `dimension` теперь равен A1:A3.
+  Независимый reader видит итоги. Проверка в Excel остаётся в E46.
 - B72, B82, B83. `relationship_namespace_preserves_link_and_table`
   проверяет буквальные и числовые ссылки XML в URI. По контролю координатора
   `ExcelTable.delete` удаляет внутренние связи этого листа на ту же часть
@@ -175,18 +215,21 @@
 
 ## Входы для desktop Excel
 
-Следующая команда создаёт новый каталог внутри `target/` и десять XLSX.
-Сохранены воспроизводимые построители `_desktop_report`, `_desktop_pivot`
-и `_desktop_insertion_source` в [тестах](../../../tests/e2e/installed/workbook.py).
-Это синтетические входы. Прогон Windows 11 и desktop Excel и эталонная
-сверка остаются в [E46](issues/46-desktop-excel-acceptance.md) и
-[чек-листе](desktop-excel-checklist.md).
+По [команде подготовки комплекта](desktop-excel-checklist.md#подготовка-комплекта)
+на `cc07fcd` прошли 10 тестов и получены 13 XLSX в
+`target/desktop-excel-CS2NK7nq/` вместе с чек-листом и `SHA256SUMS`.
+Это локальный каталог вне Git. При повторном запуске
+[генераторов](../../../tests/e2e/installed/workbook.py) создаётся новый.
+Для всех файлов проверены SHA-256, CRC, отсутствие дублей частей и
+синтаксис XML. При обходе `worksheet.values` в отдельной среде
+`target/ruxcel-ooxml-check` с openpyxl 3.1.5 в обычном режиме и при
+`read_only=True` подтверждены строки отчётов, формулы итогов и End.
 
-```bash
-fixtures="$(mktemp -d target/excel-46-XXXXXXXX)" &&
-target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py -k test_desktop_ --basetemp="$fixtures" &&
-find "$fixtures" -type f -name '*.xlsx' | sort
-```
+Книги с Pivot собраны из синтетического OOXML. Для проверки с
+[исходной сводной таблицей Excel](desktop-excel-checklist.md#контроль-с-исходной-сводной-таблицей-excel)
+нужен файл из Excel. Открытие без восстановления, пересчёт, refresh
+и эталоны вставки на Windows 11 остаются в
+[E46](issues/46-desktop-excel-acceptance.md).
 
 `desktop_sales_report` проверяет каждый результат через `save`, затем
 `to_bytes` того же объекта и повторное открытие обоих. Независимый разбор
@@ -204,24 +247,39 @@ ZIP/XML сверяет обязательные части и их MIME, цеп�
 | `edited.xlsx` | 40, 10 | 50 | 50 |
 | `rendered.xlsx` | 50, 10 | 60 | 60 |
 
-Проверить открытие без repair, Table Sales A1:A3, формат `0.00`, заголовок
-C1:D1, высоту 24 и закрепление первой строки. В трёх книгах с Pivot
-проверить источник Sales и шкалу от красного (10) до зелёного (40).
+В [отчётах](desktop-excel-checklist.md#отчёты-и-pivot) сверить в Excel
+Table Sales A1:A3, формат `0.00`, заголовок C1:D1, высоту 24 и закрепление
+первой строки. В трёх книгах с Pivot проверить источник Sales и шкалу
+от красного (10) до зелёного (40).
+
+`excel_acceptance_totals` создаёт `totals-created.xlsx`,
+`totals-edited.xlsx` и `totals-rendered.xlsx`. Для Report и Fields
+после сохранения в файл и в bytes совпали диапазоны Table и `dimension`
+(A1:A3 и A1:I4 соответственно). В каждом файле проверены десять формул
+SUBTOTAL для пяти функций. Проверены заголовки с `@`, `FILTER(X)`,
+возвратом каретки и буквальным `_x000D_`. После пересчёта ожидаются 5
+в Report!A3 и 30, 400, 5, 2, 3, 12, 13, 17, 19 в Fields!A4:I4.
+[Чек-лист итогов](desktop-excel-checklist.md#итоги-table) задаёт также
+контрольную замену значения и фильтрацию.
 
 `desktop_insert_rows` сохраняет пары `before-insert-N.xlsx` и
 `after-insert-N.xlsx`. При сохранении в файл и повторно в bytes тест
 проверяет неизменность значений 10, 20, 30 в столбце B, пустую вставленную
-ячейку, merge, адрес и цель ссылки, `topLeftCell` и диапазон SUM.
-В чистой копии первого файла вставить целую
-строку перед N на листе Sales Data. Сравнить с парным результатом Ruxcel.
-Формула Summary!A1 суммирует указанный абсолютный диапазон на Sales Data,
-ожидается 60. Следующие координаты — наблюдения Ruxcel до сверки с Excel.
+ячейку, merge, адрес и цель ссылки, `topLeftCell` и две межлистовые формулы.
+End перемещается из B7 в B8 и входит в `dimension`. В Summary!A1
+используется SUM по абсолютному диапазону на Sales Data, в A2 — сумма
+трёх ячеек с разными видами ссылок. После пересчёта ожидается 60 в обеих.
+Координаты ниже получены в Ruxcel до [сверки с Excel](desktop-excel-checklist.md#вставка-целой-строки).
 
-| N | Исходный merge | Merge после | Hyperlink после | Верхняя левая видимая ячейка после | Диапазон SUM после |
-|---|---|---|---|---|---|
-| 1 | C3:C5 | C4:C6 | D4:D6 | B7 | `$B$4:$B$6` |
-| 4 | нет | нет | D3:D6 | B7 | `$B$3:$B$6` |
-| 7 | C3:C5 | C3:C5 | D3:D5 | B6 | `$B$3:$B$5` |
+| Перед N | Dimension после | Merge после | Hyperlink после | topLeftCell | SUM в A1 | Ссылки в A2 |
+|---|---|---|---|---|---|---|
+| 1 | B2:D8 | C4:C6 | D4:D6 | B7 | `$B$4:$B$6` | `B4, $B5, B$6` |
+| 4 | B1:D8 | нет | D3:D6 | B7 | `$B$3:$B$6` | `B3, $B5, B$6` |
+| 7 | B1:D8 | C3:C5 | D3:D5 | B6 | `$B$3:$B$5` | `B3, $B4, B$5` |
+
+В `after-insert-4.xlsx` у D4 есть стиль без значения, гиперссылка
+охватывает D3:D6. Обычное чтение openpyxl возвращает URL, потоковое —
+`None`. Отображение D4 в Excel ещё не проверено.
 
 Для вставки **внутри merge** отдельно взять `before-insert-1.xlsx` и
 вставить перед строкой 4. На этой сборке `insert_rows(4)` возвращает

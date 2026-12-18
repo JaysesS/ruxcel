@@ -30,7 +30,7 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
   Tables, Pivot/sortState, conditional formatting в пределах scope. Покрыть
   no-op, два сохранения одного объекта и повторное открытие, независимую
   ZIP/XML-проверку обязательных parts, content types, relationships и целей.
-- [ ] Подготовить валидные fixtures и ожидаемые наблюдения для 46, включая
+- [x] Подготовить валидные fixtures и ожидаемые наблюдения для 46, включая
   вставку и межлистовые ссылки. Подтвердить границу независимой IR из
   [технического долга 07](../../tech-debt/issues/07-workbook-domain-boundary.md).
 
@@ -45,7 +45,7 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
 
 ## Answer
 
-Подготовительная часть на базе `0cd0a32`. [Матрица](../acceptance-matrix.md)
+Подготовительная часть на базе `cc07fcd`. [Матрица](../acceptance-matrix.md)
 связывает 34 сценария и восемь строк scope с исходными данными,
 проверками и результатами. Использован установленный Ruxcel 0.1.0 из
 этой ревизии, CPython 3.14.0. Первый прогон на `15f43f1` дал 1 998
@@ -55,6 +55,18 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
   полночь, системы дат и serial 60. При повторной проверке прошли
   исходные примеры B84–B86 с часовым поясом DataFrame, предупреждением
   о connections и форматами дат в batch и открытом Template.
+- [x] Проверены [явные форматы в шаблонах](../acceptance-matrix.md#явные-форматы-в-шаблонах)
+  после доработок B86. Сохранены ненулевые numFmtId и флаги XF.
+  Проверены General, очистка и снятие формата Table, диагностика
+  `Template.render` с адресом исходной ячейки. В сохранённом XLSX
+  numFmtId=0 сам по себе не различает явный General и отсутствие
+  формата. После открытия одинаковые коды ячейки и столбца снимаются
+  вместе. Отличающийся исходный код восстанавливается по правилам B64.
+- [x] Проверены [границы листа и пустые ячейки](../acceptance-matrix.md#границы-листа-и-пустые-ячейки)
+  после B87 и B88. Существующий dimension учитывает сохранённые
+  ячейки, включая пустые со стилем. После очистки B2 сохранился формат
+  пустой C2 без явного адреса. Правки не дублируют C2. Значение и
+  Formula без адреса по-прежнему отклоняются при открытии.
 - [x] Проверены сортировка matrix и DataFrame по имени и индексу,
   неизменность формулы при опущенном `render_formulas`, подстановка
   Link из context, отказ при неверных маркерах и предупреждения для
@@ -64,13 +76,13 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
   размер Formula, атомарность, правки B73–B83. Лимиты потока ожидают
   [E48](48-streaming-load-contract.md) и [E49](49-enforce-streaming-limits.md).
 - [x] Подготовлены [входы и ожидаемые наблюдения E46](../acceptance-matrix.md#входы-для-desktop-excel).
-  На старом синтетическом Pivot три случая отклонил новый тест из-за
-  отсутствия поля Amount. Расширенная fixture содержит определение,
-  поле, две записи cache и связи. Семь сценариев прошли ZIP/XML и
-  повторное открытие, включая вставку и межлистовые формулы. Получено
-  десять XLSX. После вставки для обоих сохранений совпали значения
-  10, 20, 30, координаты merge и ссылки, её цель и `topLeftCell`.
-  Проверка в desktop Excel ещё не проводилась.
+  В локальном комплекте четыре отчёта, три книги с итогами и три пары
+  до и после вставки. Проверены ZIP/XML и повторное открытие, включая
+  связи синтетического Pivot, обе межлистовые формулы, merge, ссылку
+  и `topLeftCell`. В обычном режиме и при `read_only=True` openpyxl
+  3.1.5 видит End в B8 после вставки и формулы итогов в Report!A3 и
+  Fields!A4:I4. Для D4 под гиперссылкой после вставки перед строкой 4
+  получены URL и `None` соответственно. Это локальная сверка.
 - [x] Проверена граница [IR](../../tech-debt/issues/07-workbook-domain-boundary.md).
   `cargo tree --manifest-path src/application/Cargo.toml --locked --offline`
   показывает только application → domain → unicase.
@@ -80,7 +92,12 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
 
 ### Проверки
 
-- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -rs` — 2 155 passed, без пропусков.
+- `target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py --tb=short -rs` — 2 254 passed, без пропусков.
+- [Команда подготовки комплекта E46](../desktop-excel-checklist.md#подготовка-комплекта)
+  с новым `--basetemp` — 10 passed из общей выборки. Получены 13 XLSX
+  в `target/desktop-excel-CS2NK7nq/`. Проверены SHA-256, CRC, отсутствие
+  дублей частей и синтаксис XML. Независимый обход `worksheet.values`
+  выполнен через `target/ruxcel-ooxml-check/bin/python`.
 - `cargo test --manifest-path src/domain/Cargo.toml --locked --offline` — 27 passed.
 - `cargo test --manifest-path src/application/Cargo.toml --locked --offline` — 4 passed.
 - `target/ruxcel-check/bin/python -m mypy --strict tests/e2e/installed/workbook.py` — без ошибок.
@@ -88,12 +105,12 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
 - `target/ruxcel-check/bin/python scripts/check_api_docstrings.py` — complete.
   Установленный `ruxcel/__init__.pyi` совпадает с `ruxcel.pyi`.
 
-Остаются [замечания ревью B86](../acceptance-matrix.md#повторная-проверка-b84b86)
-и решения по лимитам потока (E48), Table без body (B53), границе ZIP
+Остаются решения по лимитам потока (E48), Table без body (B53), границе ZIP
 (B57), позиционным аргументам LoadLimits (Q5) и исходным ячейкам (Q6).
-После исправлений повторить проверку актуальной сборки. Общие `make lint`,
-`make test`, установка wheel и sdist и installed typing в этот этап
-не входили. Проверка в desktop Excel остаётся в E46.
+Общие `make lint`, `make test`, установка wheel и sdist и installed typing
+в этот этап не входили. В [E46](46-desktop-excel-acceptance.md) остаются
+проверки на Windows 11 в desktop Excel, включая открытие без восстановления,
+пересчёт, refresh, сводную таблицу из Excel и эталоны вставки строк.
 
 ### Q6. Неоднозначные значения исходных ячеек
 
