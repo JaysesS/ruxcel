@@ -22,14 +22,47 @@
 
 ## Повторная проверка после интеграции
 
-На `be98c36` повторно запущены автоматические проверки, связанные
-с 34 сценариями ниже. Через установленный пакет прошли 2 268 случаев без пропусков,
-включая 14 новых проверок [B88](../bug-fixes/issues/88-implicit-blank-style.md).
-Проверены атрибуты при записи в пустую ячейку, выход за границы листа,
+На `4db4a48` проверены все 34 сценария ниже. Через установленный пакет прошли
+2 659 проверок без пропусков. Пройдены и оба запуска с чистой установкой
+из wheel и sdist с extras. [Результаты общей проверки](issues/50-code-acceptance.md#общая-проверка-после-интеграции)
+оставляют открытыми вопросы владельцу и ручную приёмку.
+
+На `be98c36` прошли 2 268 проверок, включая 14 проверок [B88](../bug-fixes/issues/88-implicit-blank-style.md).
+Повторены запись в пустую ячейку с атрибутами, проверка границ листа,
 запись до компиляции и после повторов, очистка и сортировка без возврата
-старого XML-значения. Два запуска через wheel и sdist с extras также
-прошли. [Результаты общей проверки](issues/50-code-acceptance.md#общая-проверка-после-интеграции)
-не закрывают решения владельца и ручную приёмку.
+старого XML-значения. Дополнительные примеры после независимого ревью
+приведены в таблице. В колонке «Сценарии» указаны номера из основной матрицы.
+
+| Задача | Сценарии | Примеры проверок | Результат |
+|---|---|---|---|
+| [B69](../bug-fixes/issues/69-scalar-numeric-errors.md) | 16 | `dataframe_numeric_error_includes_destination_without_partial_writes`, `pandas_numeric_values_and_missing_cells_round_trip` | Числа Arrow с недопустимой точностью и бесконечность дают ошибку с координатой до записи |
+| [B84](../bug-fixes/issues/84-dataframe-timestamp-timezone.md) | 9, 16 | `dataframe_timestamp_outside_source_year_range_is_atomic`, `pandas_mixed_timestamp_scalar_keeps_python_datetime_zone` | Локальный год 0 или 10000 в исходном часовом поясе не допускается, даже когда год UTC допустим |
+| [B89](../bug-fixes/issues/89-table-insert-formula-groups.md) | 19 | `open_edit_insert_rows_preserves_dependent_array_formula`, `add_table_reports_array_without_range` | Сдвиг при вставке заголовков сохраняет массив и защиту ячеек на другом листе |
+| [B90](../bug-fixes/issues/90-merge-formula-groups.md) | 12 | `merge_materializes_surviving_shared_formula`, `merge_validates_only_surviving_shared_formula_lengths` | После удаления участника группы остальные формулы и их ссылки сохранены. Частичное удаление массива запрещено |
+| [B91](../bug-fixes/issues/91-template-table-range.md) | 19, 27 | `template_moves_table_with_repeating_rows`, `template_rejects_table_inside_repeating_rows` | Таблица и существующий фильтр следуют за блоками строк, итоги не попадают в фильтр |
+| [B92](../bug-fixes/issues/92-template-table-protected-rows.md) | 19, 23–25 | `template_rejects_table_header_substitution`, `template_renders_first_body_row_without_table_header` | Подстановка в заголовок или итог Table отклоняется. Подстановка в тело остаётся доступной |
+| [B93](../bug-fixes/issues/93-table-grouped-hyperlinks.md) | 19, 20 | `table_sort_rejects_grouped_link_key_atomically`, `table_sort_without_body_preserves_grouped_link` | Сортировка переносит гиперссылки вместе с данными, удаление не затрагивает соседей |
+| [B94](../bug-fixes/issues/94-table-formula-groups.md) | 19, 20 | `table_materializes_shared_formula_across_edge`, `insert_rows_rejects_oversized_shared_formula_outside_table` | Сортировка и удаление сохраняют формулы вне таблицы, защищённые диапазоны проверяются до записи |
+| [B95](../bug-fixes/issues/95-external-link-xml.md) | 6, 15 | `invalid_external_link_preserves_cells` | Недопустимый в XML символ в адресе или фрагменте внешней ссылки приводит к отказу до записи |
+| [B96](../bug-fixes/issues/96-internal-link-origin.md) | 27, 28 | `template_repeats_internal_link_without_hash`, `table_sort_distinguishes_internal_and_external_links_with_same_url` | После копирования внутренняя ссылка без начального знака решётки не создаёт внешнего отношения |
+| [B97](../bug-fixes/issues/97-template-formula-groups.md) | 27, 29 | `template_preserves_formula_groups_above_repeating_rows`, `template_rejects_formula_in_or_below_repeating_rows` | Группа над блоком защищена и после повторного открытия. Пересечение отклоняется |
+| [B98](../bug-fixes/issues/98-pivot-structural-ranges.md) | 22, 27 | `pivot_range_source_rejects_row_insertion`, `template_balanced_blocks_leave_pivot_source_in_place` | Перемещать обычный источник Pivot запрещено, при допустимом сдвиге вывода обновляются его границы |
+| [B99](../bug-fixes/issues/99-table-sort-state-shift.md) | 21, 27 | `row_shift_moves_table_sort_state`, `insert_rows_moves_only_table_sort_references` | Границы сортировки и её условий сдвигаются вместе с таблицей |
+| [B100](../bug-fixes/issues/100-hyperlink-relationship-target.md) | 2, 6, 18 | `open_rejects_broken_hyperlink_relationship`, `broken_hyperlink_relationship_is_checked_only_when_reading_links` | Пустая или неоднозначная связь даёт отказ, соседние адреса сохраняются. Несколько ссылок на одну запись допустимы |
+| [B101](../bug-fixes/issues/101-native-memoryview-formats.md) | 15 | `write_matrix_snapshots_native_memoryview`, `write_matrix_checks_memoryview_bounds_before_numbers` | Двумерные числовые memoryview с родным порядком байтов сохраняют снимок значений |
+| [B102](../bug-fixes/issues/102-python-mapping-inputs.md) | 19, 23 | `table_spec_mapping_snapshot`, `template_mapping_reads_config_sections` | Mapping принимается в TableSpec и Template.render, список пар отклоняется |
+| [B103](../bug-fixes/issues/103-formula-cache-types.md) | 6 | `formula_rejects_invalid_cache_type`, `formula_cache_accepts_scalar_subclasses` | Конструктор Formula проверяет тип кеша и указывает собственное имя в ошибке |
+| [B104](../bug-fixes/issues/104-external-link-encoded-target.md) | 6, 18 | `distinct_encoded_link_targets` | Уже закодированные символы внешнего адреса не кодируются повторно при сохранении |
+
+У pandas проверяется значение на входе в Ruxcel. Для `[1, None]` библиотека
+pandas может сама построить `float64` с числовым NaN до вызова. В этом
+случае запись отклоняется. Для пропуска подходит `pd.NA` в nullable-столбце
+`Float64` или `None` в `object`. Прямой вызов `write` с `10**25` допустим,
+но преобразование столбца `object` с таким числом может превысить предел
+целого в Arrow. У ошибки есть контекст операции и причина переполнения.
+Проверены Decimal128 и Decimal256. Для Decimal32 и Decimal64 данные,
+отличные от `null`, даже число 0, дают `ValueError`. Пустой столбец
+пишет заголовок, а `null` даёт пустую ячейку. См. [B69](../bug-fixes/issues/69-scalar-numeric-errors.md).
 
 ## Workbook, Cell, Style, layout и Range
 
