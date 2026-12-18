@@ -13489,14 +13489,15 @@ def _warning_workbook() -> bytes:
     return workbook.to_bytes()
 
 
-def _with_connections(data: bytes, target: str) -> bytes:
+def _with_connections(data: bytes, target: str, *, part: str | None = None) -> bytes:
+    if part is None:
+        part = f"xl/{target}"
     data = _replace_zip_part(
         data,
         "[Content_Types].xml",
         lambda xml: xml.replace(
             "</Types>",
-            f'<Override PartName="/xl/{target}" ContentType="{_CONNECTIONS_CONTENT_TYPE}"/>'
-            "</Types>",
+            f'<Override PartName="/{part}" ContentType="{_CONNECTIONS_CONTENT_TYPE}"/></Types>',
         ),
     )
     data = _replace_zip_part(
@@ -13511,7 +13512,7 @@ def _with_connections(data: bytes, target: str) -> bytes:
     package = BytesIO(data)
     with ZipFile(package, "a") as archive:
         archive.writestr(
-            f"xl/{target}",
+            part,
             '<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
             '<connection id="1" name="Example" type="1" refreshedVersion="6">'
             '<dbPr connection="DSN=Example" command="SELECT 1"/>'
@@ -13527,6 +13528,7 @@ def _with_connections(data: bytes, target: str) -> bytes:
     [
         pytest.param(("connections.xml",), False, id="connections"),
         pytest.param(("custom/refs.xml",), False, id="custom-connections"),
+        pytest.param(("CUSTOM/refs.xml",), False, id="mixed-case-connections"),
         pytest.param(("connections.xml",), True, id="connections-disabled"),
         pytest.param(("custom/refs.xml",), True, id="custom-connections-disabled"),
         pytest.param(
@@ -13548,9 +13550,9 @@ def test_open_unsupported_ooxml_warning(
 ) -> None:
     # Arrange
     data = _warning_workbook()
-    for target in ("connections.xml", "custom/refs.xml"):
+    for target in ("connections.xml", "custom/refs.xml", "CUSTOM/refs.xml"):
         if target in parts:
-            data = _with_connections(data, target)
+            data = _with_connections(data, target, part=f"xl/{target.lower()}")
     package = BytesIO(data)
     if parts:
         with ZipFile(package, "a") as archive:
@@ -13644,12 +13646,20 @@ def test_ignore_nested_connections_relationship() -> None:
     assert opened.worksheet("Report").cell("A1").value == "Original"
 
 
-@pytest.mark.parametrize("target", ["connections.xml", "custom/refs.xml"])
-def test_edit_preserves_connections(target: str) -> None:
+@pytest.mark.parametrize(
+    ("target", "part"),
+    [
+        ("connections.xml", "xl/connections.xml"),
+        ("custom/refs.xml", "xl/custom/refs.xml"),
+        pytest.param("CUSTOM/refs.xml", "xl/custom/refs.xml", id="mixed-case-target"),
+        pytest.param("custom/refs.xml", "xl/CUSTOM/Refs.xml", id="mixed-case-zip"),
+    ],
+)
+def test_edit_preserves_connections(target: str, part: str) -> None:
     # Arrange
-    data = _with_connections(_warning_workbook(), target)
+    data = _with_connections(_warning_workbook(), target, part=part)
     with ZipFile(BytesIO(data)) as source:
-        original = source.read(f"xl/{target}")
+        original = source.read(part)
     options = ruxcel.OpenOptions(warn_on_unsupported_artifacts=False)
     edited = ruxcel.Workbook.open_edit_bytes(data, options)
 
@@ -13660,18 +13670,27 @@ def test_edit_preserves_connections(target: str) -> None:
     repeated = edited.to_bytes()
 
     # Assert
-    assert_package_relationships(data)
-    for package, neighbor in ((unchanged, ""), (saved, "Edited"), (repeated, "Edited")):
-        assert_package_relationships(package)
+    for package, neighbor in (
+        (data, ""),
+        (unchanged, ""),
+        (saved, "Edited"),
+        (repeated, "Edited"),
+    ):
+        # The general check requires identical spelling. Check both names explicitly below.
+        if part == f"xl/{target}":
+            assert_package_relationships(package)
         with ZipFile(BytesIO(package)) as archive:
-            assert archive.read(f"xl/{target}") == original
+            matches = [name for name in archive.namelist() if name.lower() == part.lower()]
+            assert matches == [part]
+            assert archive.read(part) == original
             types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
             rels = ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
-        (override,) = types.findall(f'{{*}}Override[@PartName="/xl/{target}"]')
+        (override,) = types.findall(f'{{*}}Override[@PartName="/{part}"]')
         assert override.attrib["ContentType"] == _CONNECTIONS_CONTENT_TYPE
         (relationship,) = rels.findall('{*}Relationship[@Id="rId900"]')
         assert relationship.attrib["Type"] == _CONNECTIONS_REL_TYPE
         assert relationship.attrib["Target"] == target
+        assert relationship.get("TargetMode", "Internal") == "Internal"
         with warnings.catch_warnings(record=True, action="always") as captured:
             reopened = ruxcel.Workbook.open_read_bytes(package)
         assert [warning.category for warning in captured] == [UserWarning]

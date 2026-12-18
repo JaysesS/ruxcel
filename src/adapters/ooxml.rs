@@ -2436,12 +2436,19 @@ pub fn has_unsupported_artifacts(bytes: &[u8]) -> Result<bool, String> {
     // The connections part has no fixed path. Only inspect the workbook relationship.
     let xml = zip_text(&mut archive, "xl/_rels/workbook.xml.rels")?;
     let targets = workbook_targets(&xml, &mut WorkbookSheets::default())?;
-    Ok(targets.into_values().any(|target| match target {
-        WorkbookTarget::Connections(path) if valid_part_target("xl", &path) => archive
-            .index_for_name(&normalize_part("xl", &path))
-            .is_some(),
-        _ => false,
-    }))
+    let connections = targets
+        .into_values()
+        .filter_map(|target| match target {
+            WorkbookTarget::Connections(path) if valid_part_target("xl", &path) => {
+                Some(normalize_part("xl", &path).to_ascii_lowercase())
+            }
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
+    Ok(!connections.is_empty()
+        && archive
+            .file_names()
+            .any(|name| connections.contains(&name.to_ascii_lowercase())))
 }
 
 pub fn read_theme_colors(bytes: &[u8]) -> Result<Vec<Option<String>>, String> {
