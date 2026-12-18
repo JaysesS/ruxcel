@@ -303,6 +303,7 @@ pub fn patch_xlsx(
                 .iter()
                 .filter(|(sheet, ..)| *sheet == worksheet);
             let mut remaining: usize = insertions.clone().map(|(_, _, count)| count).sum();
+            let mut cells_changed = repeated || remaining != 0;
             for &(_, row, count) in insertions {
                 // Live cells and row attributes already passed bounds checks.
                 // A clear or shortened template can free the last source row.
@@ -321,6 +322,7 @@ pub fn patch_xlsx(
                 remaining -= count;
             }
             if state.ooxml.clear_sheets.contains(&worksheet) {
+                cells_changed = true;
                 clear_sheet_data(&mut xml)?;
             }
             for &(_, row, column) in state
@@ -340,6 +342,7 @@ pub fn patch_xlsx(
                 .iter()
                 .filter(|((index, ..), _)| *index == worksheet)
             {
+                cells_changed = true;
                 if let CellValue::Formula(expression) = value {
                     if let Some(group) = state.formula_groups.iter().find(|group| {
                         group.sheet == worksheet
@@ -380,6 +383,7 @@ pub fn patch_xlsx(
                 .iter()
                 .filter(|(index, ..)| *index == worksheet)
             {
+                cells_changed = true;
                 remove_cell(&mut xml, &cell_reference(row, column))?;
             }
             if !state.ooxml.grouped_links.is_empty() {
@@ -390,6 +394,7 @@ pub fn patch_xlsx(
                 .iter()
                 .filter(|((index, ..), _)| styles_xml.is_some() && *index == worksheet)
             {
+                cells_changed = true;
                 set_or_insert_cell_style(
                     &mut xml,
                     &cell_reference(row, column),
@@ -411,6 +416,9 @@ pub fn patch_xlsx(
                     .map(|(key, value)| (*key, value.as_str()))
                     .collect::<Vec<_>>();
                 patch_row(&mut xml, row + 1, RowEdit::Attributes(&values))?;
+            }
+            if cells_changed {
+                patch_sheet_dimension(&mut xml)?;
             }
             patch_layout(&mut xml, worksheet, &state)?;
             patch_merges(&mut xml, worksheet, &state.merges)?;

@@ -889,6 +889,85 @@ pub(crate) fn visit_worksheet_parts(
     }
 }
 
+pub(crate) fn patch_sheet_dimension(xml: &mut String) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    let (_, start, event) = worksheet_section(&mut reader, b"dimension", |_| false)?;
+    let (Event::Start(tag) | Event::Empty(tag)) = event else {
+        return Ok(());
+    };
+    let reference = sheet_data_reference(xml)?;
+    if event_attribute(&tag, b"ref").as_deref() != Some(&reference) {
+        let updated = tag_with_attributes(&tag, &[("ref", &reference)])?;
+        xml.replace_range(start + 1..start + 1 + tag.len(), &updated);
+    }
+    Ok(())
+}
+
+// Only direct worksheet/sheetData/row/c elements describe saved cells.
+fn sheet_data_reference(xml: &str) -> Result<String, String> {
+    let mut reader = NsReader::from_str(xml);
+    let (_, _, Event::Start(data)) = worksheet_section(&mut reader, b"sheetData", |_| false)?
+    else {
+        return Ok("A1".to_owned());
+    };
+    let namespace = spreadsheet_namespace(&reader, &data);
+    let mut in_row = false;
+    let mut row_number = 0;
+    let mut next_column = 0;
+    let (mut top, mut left) = (usize::MAX, usize::MAX);
+    let (mut bottom, mut right) = (0, 0);
+    loop {
+        let child = if in_row { b"c".as_slice() } else { b"row" };
+        let (_, event) = next_spreadsheet_tag(&mut reader, |name| name == child)?;
+        let tag = match &event {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::End(_) if in_row => {
+                in_row = false;
+                continue;
+            }
+            Event::End(_) => break,
+            _ => return Err("incomplete sheet data".to_owned()),
+        };
+        if spreadsheet_namespace(&reader, tag) == namespace {
+            if !in_row {
+                worksheet_row_number(tag, &mut row_number);
+                next_column = 0;
+                in_row = matches!(event, Event::Start(_));
+                continue;
+            }
+            // A styled blank may omit r and follow the preceding cell in the row.
+            let position = match event_attribute(tag, b"r") {
+                Some(address) => cell_position(&address).ok(),
+                None if next_column < ruxcel_domain::limits::MAX_COLUMNS => {
+                    row_number.checked_sub(1).map(|row| (row, next_column))
+                }
+                None => None,
+            };
+            if let Some((row, column)) = position {
+                next_column = column + 1;
+                top = top.min(row);
+                left = left.min(column);
+                bottom = bottom.max(row);
+                right = right.max(column);
+            }
+        }
+        if matches!(event, Event::Start(_)) {
+            reader
+                .read_to_end(tag.name())
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    if top == usize::MAX {
+        return Ok("A1".to_owned());
+    }
+    let first = cell_reference(top, left);
+    if (top, left) == (bottom, right) {
+        Ok(first)
+    } else {
+        Ok(format!("{first}:{}", cell_reference(bottom, right)))
+    }
+}
+
 pub fn patch_merges(
     xml: &mut String,
     worksheet: usize,

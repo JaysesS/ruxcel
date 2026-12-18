@@ -3607,6 +3607,165 @@ def test_open_edit_patches_reordered_cell_attributes_and_preserves_text_spaces()
         )
 
 
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [("B1", "B1:B2"), ("A2", "A2:B2"), ("B3", "B2:B3"), ("C2", "B2:C2"), ("E8", "B2:E8")],
+)
+def test_open_edit_expands_sheet_dimension(address: str, expected: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Input").write("B2", text="start")
+    workbook = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+
+    # Act
+    workbook.worksheet("Input").write(address, text="finish")
+    output = workbook.to_bytes()
+
+    # Assert
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    assert restored.cell("B2").value == "start"
+    assert restored.cell(address).value == "finish"
+    with ZipFile(BytesIO(output)) as archive:
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert sheet.find(f"{{*}}dimension[@ref='{expected}']") is not None
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected"), [("cell", "B2"), ("sheet", "A1"), ("style", "B2:F9")]
+)
+def test_open_edit_sheet_dimension_after_clear_or_style(operation: str, expected: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Input")
+    report.write("B2", text="start")
+    report.write("E8", text="finish")
+    workbook = ruxcel.Workbook.open_edit_bytes(source.to_bytes())
+    sheet = workbook.worksheet("Input")
+
+    # Act
+    if operation == "cell":
+        sheet.cell("E8").clear()
+    elif operation == "sheet":
+        sheet.clear()
+    else:
+        sheet.cell("F9").set_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    output = workbook.to_bytes()
+
+    # Assert
+    restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
+    if operation == "style":
+        assert _cell_font(restored.cell("F9")).bold is True
+    else:
+        assert restored.cell("E8").type is ruxcel.CellType.EMPTY
+    with ZipFile(BytesIO(output)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert root.find(f"{{*}}dimension[@ref='{expected}']") is not None
+
+
+@pytest.mark.parametrize(("count", "expected"), [(0, "A1"), (1, "B2"), (4, "B2:B5")])
+def test_template_repeating_rows_update_sheet_dimension(count: int, expected: str) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Input")
+    sheet.write_column("B2", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    template = ruxcel.Workbook.open_template_bytes(source.to_bytes())
+
+    # Act
+    result = template.render({"items": [{"name": "Ada"}] * count}).to_bytes()
+
+    # Assert
+    restored = ruxcel.Workbook.open_read_bytes(result).worksheet("Input")
+    assert [restored.cell(f"B{n}").value for n in range(2, 2 + count)] == ["Ada"] * count
+    assert restored.cell(f"B{2 + count}").type is ruxcel.CellType.EMPTY
+    with ZipFile(BytesIO(result)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert root.find(f"{{*}}dimension[@ref='{expected}']") is not None
+
+
+def test_open_edit_sheet_dimension_includes_implicit_styled_blank() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    sheet = source.add_worksheet("Input")
+    sheet.write("B2", text="start")
+    sheet.cell("C2").set_style(ruxcel.Style(number_format="0.00"))
+    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace('<c r="C2" ', "<c "))
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    workbook.worksheet("Input").write("B3", text="finish")
+    output = workbook.to_bytes()
+
+    # Assert
+    with ZipFile(BytesIO(output)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    first, blank = root.findall("{*}sheetData/{*}row[@r='2']/{*}c")
+    assert first.get("r") == "B2"
+    assert blank.get("r") is None and blank.get("s") is not None
+    assert root.find("{*}dimension[@ref='B2:C3']") is not None
+
+
+@pytest.mark.parametrize("present", [True, False], ids=["prefixed", "absent"])
+def test_open_edit_sheet_dimension_preserves_extensions(present: bool) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Input").write("B2", text="start")
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    other = '<x:dimension xmlns:x="urn:other" ref="J5"/>'
+    prefix = f'<s:dimension xmlns:s="{main}" xmlns:x="urn:other" x:ref="kept"'
+    dimension = f'{prefix} ref="B2"></s:dimension>' if present else ""
+    extension = (
+        '<extLst><ext uri="urn:other"><dimension ref="K8"/>'
+        '<row r="9"><c r="X9"/></row></ext></extLst>'
+    )
+    data = _replace_sheet_xml(
+        source.to_bytes(),
+        lambda xml: xml.replace('<dimension ref="B2"/>', other + dimension).replace(
+            "</worksheet>", extension + "</worksheet>"
+        ),
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    workbook.worksheet("Input").write("E8", text="finish")
+    output = workbook.to_bytes()
+
+    # Assert
+    assert ruxcel.Workbook.open_read_bytes(output).worksheet("Input").cell("E8").value == "finish"
+    with ZipFile(BytesIO(output)) as archive:
+        xml = archive.read("xl/worksheets/sheet1.xml").decode()
+    root = ElementTree.fromstring(xml)
+    assert other in xml and extension in xml
+    dimensions = root.findall(f"{{{main}}}dimension")
+    if present:
+        assert dimensions == [root[1]]
+        assert dimensions[0].attrib == {"{urn:other}ref": "kept", "ref": "B2:E8"}
+        assert "<s:dimension " in xml
+    else:
+        assert not dimensions
+
+
+def test_open_edit_keeps_untouched_sheet_dimension() -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    source.add_worksheet("Keep").write("B2", text="start")
+    source.add_worksheet("Input")
+    data = _replace_sheet_xml(
+        source.to_bytes(), lambda xml: xml.replace('ref="B2"', 'ref="A1:J42"')
+    )
+    workbook = ruxcel.Workbook.open_edit_bytes(data)
+
+    # Act
+    unchanged = workbook.to_bytes()
+    workbook.worksheet("Input").write("E8", text="finish")
+    edited = workbook.to_bytes()
+
+    # Assert
+    for output in unchanged, edited:
+        with ZipFile(BytesIO(output)) as archive:
+            root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert root.find("{*}dimension[@ref='A1:J42']") is not None
+
+
 def _replace_sheet_xml(data: bytes, replace: Callable[[str], str]) -> bytes:
     output = BytesIO()
     with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
@@ -15387,8 +15546,11 @@ def test_excel_acceptance_totals(tmp_path: Path, mode: str) -> None:
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
             _assert_formula_xml(sheet, "A3", expected[0], "n", None)
             metrics = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+            assert sheet.find("{*}dimension[@ref='A1:A3']") is not None
+            assert metrics.find("{*}dimension[@ref='A1:I4']") is not None
             assert metrics.find(".//{*}f[@t='array']") is None
             for col, expression in zip("ABCDEFGHI", expected, strict=True):
+                assert fields.cell(f"{col}4").formula.expression == f"={expression}"
                 _assert_formula_xml(metrics, f"{col}4", expression, "n", None)
             for index, ref, filtered in [(1, "A1:A3", "A1:A2"), (2, "A1:I4", "A1:I3")]:
                 table = ElementTree.fromstring(archive.read(f"xl/tables/table{index}.xml"))
@@ -15456,6 +15618,8 @@ def test_desktop_insert_rows(
 
     # Assert
     assert _link_xml(source) == {"D3:D5": ("https://example.com", None)}
+    original_sales = ruxcel.Workbook.open_read_bytes(source).worksheet("Sales Data")
+    assert original_sales.cell("B7").value == "End"
     with ZipFile(BytesIO(source)) as archive:
         _assert_desktop_bindings(archive, ("Sales Data", "Summary"), tables=0)
         original = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
@@ -15466,6 +15630,7 @@ def test_desktop_insert_rows(
         restored = ruxcel.Workbook.open_read_bytes(data)
         sales = restored.worksheet("Sales Data")
         assert sales.cell(f"B{row}").type is ruxcel.CellType.EMPTY
+        assert sales.cell("B8").value == "End"
         assert [sales.cell(f"B{n}").number for n in value_rows] == [10, 20, 30]
         assert restored.worksheet("Summary").cell("A1").formula.expression == expected
         assert restored.worksheet("Summary").cell("A2").formula.expression == mixed
@@ -15473,6 +15638,8 @@ def test_desktop_insert_rows(
             _assert_desktop_bindings(archive, ("Sales Data", "Summary"), tables=0)
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
             summary = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+        dimension = "B2:D8" if row == 1 else "B1:D8"
+        assert sheet.find(f"{{*}}dimension[@ref='{dimension}']") is not None
         assert summary.findtext(".//{*}c[@r='A1']/{*}f") == expected[1:]
         assert summary.findtext(".//{*}c[@r='A2']/{*}f") == mixed[1:]
         (pane,) = sheet.findall(".//{*}pane[@state='frozen']")

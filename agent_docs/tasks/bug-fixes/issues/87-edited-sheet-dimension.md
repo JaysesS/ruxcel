@@ -1,7 +1,7 @@
 # 87. Обновлять границы данных открытого листа при сохранении
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 31, 47
 
 ## What to build
@@ -14,12 +14,29 @@ Blocked by: 31, 47
 
 ## Ожидаемое поведение и Acceptance criteria
 
-- [ ] Воспроизвести на установленном API, проверить выход вверх, влево, вниз и вправо, вставку строк, Table с итогами и результат Template. Сверить ZIP/XML и повторное открытие, запись в файл и bytes, повторное сохранение.
-- [ ] Не оставлять объявленный диапазон, исключающий сохранённые ячейки. Учесть пустое содержимое, очистку, прямые стили, одиночную ячейку, префиксы, отсутствие необязательного dimension и неизменённые листы. Не обрабатывать чужие элементы с тем же локальным именем. Не обходить сетку пустых ячеек.
-- [ ] Сохранить корректные связи и исходные объекты. Проверить видимость последней строки в файлах E46. Проверка сторонним reader выполняется отдельно, без новой зависимости проекта.
+- [x] Воспроизвести на установленном API, проверить выход вверх, влево, вниз и вправо, вставку строк, Table с итогами и результат Template. Сверить ZIP/XML и повторное открытие, запись в файл и bytes, повторное сохранение.
+- [x] Не оставлять объявленный диапазон, исключающий сохранённые ячейки. Учесть пустое содержимое, очистку, прямые стили, одиночную ячейку, префиксы, отсутствие необязательного dimension и неизменённые листы. Не обрабатывать чужие элементы с тем же локальным именем. Не обходить сетку пустых ячеек.
+- [x] Сохранить корректные связи и исходные объекты. Проверить видимость последней строки в файлах E46. Проверка сторонним reader выполняется отдельно, без новой зависимости проекта.
 
 ## Контекст
 
 [Контракт Excel Engine](../../excel-engine/spec.md#implementation-decisions) и [автоматическая приёмка](../../excel-engine/issues/50-code-acceptance.md). Подтверждённое нарушение блокирует выпуск.
+
+## Answer
+
+На установленной сборке `f4a864a` пять вариантов записи из B2 оставляли
+`dimension ref="B2"`. OOXML Patcher менял ячейки, сохраняя исходные
+границы. После вставок, очистки, повторов Template, правок значений и
+прямых стилей он вычисляет границы по конечным `sheetData/row/c` изменённого
+листа. Включает пустые ячейки со стилем, в том числе без явного адреса.
+Для одной ячейки записывает её адрес, для пустого листа — `A1`.
+У существующего `worksheet/dimension` меняет только `ref`. Если элемента
+нет, сохраняет его отсутствие.
+
+Проверки на пересобранном wheel CPython 3.14 прошли.
+
+- `python -m pytest -q tests/e2e/installed/workbook.py -k 'sheet_dimension or test_desktop_ or test_excel_acceptance_ or open_sparse_worksheet_round_trip or test_open_edit_insert_rows or test_open_edit_clear or test_clear_after_repeat_and_insert or test_open_edit_writes_first_cell_in_empty_sheet or test_open_edit_restyles_cleared_cells or test_table_totals_patch or test_open_edit_apply_spec_removes_and_restores_table_totals or test_template_shrinking_rows_frees_space_at_last_row or test_range_clear_sparse'` — 85 тестов. Отдельно проверены XML и повторное открытие разреженного листа B2:XFD1048576.
+- В отдельной среде openpyxl 3.1.5 при `read_only=True` и обычном чтении видны оба текста для A1, B3, C2 и E8. Потоковое чтение всех 13 файлов E46 подтвердило последнюю строку, включая `End` в B7 до и B8 после каждой вставки и формулы итогов в Report!A3 и Fields!A4:I4 у created, edited и rendered. Ручная приёмка desktop Excel остаётся в E46.
+- Пройдены `cargo fmt`, `cargo check`, Clippy с `-D warnings`, тест адаптера `patches_opened_workbook_without_python`, Ruff, `mypy scripts/*.py` и `python -m mypy --strict tests/e2e/installed/workbook.py`.
 
 ## Comments
