@@ -4134,8 +4134,8 @@ fn arrow_cell_value(
                 .value(row)
                 .div_euclid(86_400_000),
         ),
-        DataType::Timestamp(unit, _) => {
-            datetime_from_arrow_timestamp(array, *unit, row, zone, context)
+        DataType::Timestamp(unit, source) => {
+            datetime_from_arrow_timestamp(array, *unit, row, source.as_deref(), zone, context)
         }
         DataType::Decimal128(_, scale) => arrow_decimal(
             &arrow_array::<Decimal128Array>(array)?
@@ -4209,6 +4209,7 @@ fn datetime_from_arrow_timestamp(
     array: &ArrayRef,
     unit: TimeUnit,
     row: usize,
+    source: Option<&str>,
     zone: Option<&Bound<'_, PyTzInfo>>,
     context: &str,
 ) -> PyResult<CellValue> {
@@ -4238,16 +4239,49 @@ fn datetime_from_arrow_timestamp(
         second: ((time / 1_000_000) % 60) as u8,
         microsecond: (time % 1_000_000) as u32,
     };
+    // A UTC offset is less than one day. Only these UTC dates can fall
+    // outside Python's year range in the source column's timezone.
+    if matches!((year, month, day), (1, 1, 1) | (9999, 12, 31)) {
+        if let Some(name) = source.filter(|&name| name != "UTC") {
+            Python::attach(|py| {
+                let source_zone = arrow_source_timezone(py, name).map_err(|error| {
+                    PyValueError::new_err(format!(
+                        "{context}: invalid timestamp timezone {name}: {error}"
+                    ))
+                })?;
+                datetime_from_utc(&utc, &source_zone, context)
+            })?;
+        }
+    }
     let Some(zone) = zone else {
         return Ok(CellValue::DateTime(utc));
     };
-    // Arrow stores instants as UTC ticks. Naive timestamps also mean UTC in Ruxcel.
+    datetime_from_utc(&utc, zone, context).map(CellValue::DateTime)
+}
+
+fn arrow_source_timezone<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyTzInfo>> {
+    if name.starts_with(['+', '-']) {
+        // Arrow stores fixed offsets as ±HH:MM, which aren't ZoneInfo keys.
+        return Ok(PyModule::import(py, "datetime")?
+            .getattr("time")?
+            .call_method1("fromisoformat", (format!("00:00{name}"),))?
+            .getattr("tzinfo")?
+            .cast_into::<PyTzInfo>()?);
+    }
+    zone_info(py, name)
+}
+
+fn datetime_from_utc(
+    utc: &DateTimeValue,
+    zone: &Bound<'_, PyTzInfo>,
+    context: &str,
+) -> PyResult<DateTimeValue> {
     // ZoneInfo.fromutc expects UTC fields tagged with the destination zone.
-    let tagged = datetime_with_zone(&utc, zone, false)?;
+    let tagged = datetime_with_zone(utc, zone, false)?;
     let local = zone
         .call_method1("fromutc", (tagged,))
         .map_err(|error| datetime_error(zone.py(), error, context))?;
-    datetime_parts(&local, context).map(CellValue::DateTime)
+    datetime_parts(&local, context)
 }
 
 fn buffer_matrix(

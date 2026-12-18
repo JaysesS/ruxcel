@@ -19965,6 +19965,96 @@ def test_dataframe_timestamp_out_of_range_before_shift_is_atomic(
         assert [current.cell(f"B{row}").value for row in (2, 3, 4)] == ["Keep", "Old", "Last"]
 
 
+@pytest.mark.parametrize("adapter", ["arrow", "pandas", "polars"])
+@pytest.mark.parametrize(
+    ("source_zone", "seconds"),
+    [("Asia/Tokyo", 253_402_300_799), ("America/New_York", -62_135_596_800)],
+    ids=["source-year-10000", "source-year-0"],
+)
+def test_dataframe_timestamp_outside_source_year_range_is_atomic(
+    adapter: str, source_zone: str, seconds: int
+) -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    ticks = [0, seconds]
+    if adapter == "pandas":
+        pandas = pytest.importorskip("pandas")
+        series = pandas.Series(pandas.to_datetime(ticks, unit="s", utc=True))
+        frame = pandas.DataFrame({"Time": series.dt.tz_convert(source_zone)})
+    else:
+        column = pyarrow.array(ticks, type=pyarrow.timestamp("s", source_zone))
+        frame = pyarrow.table({"Time": column})
+        if adapter == "polars":
+            frame = pytest.importorskip("polars").from_arrow(frame)
+
+    workbook = ruxcel.Workbook.new()
+    sheet = workbook.add_worksheet("Report")
+    sheet.write_column("B2", ["Keep", "Old", "Last"])
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!B2: .*out of range"):
+        sheet.write_dataframe("B2", frame)
+
+    for current in sheet, ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report"):
+        assert [current.cell(f"B{row}").value for row in (2, 3, 4)] == ["Keep", "Old", "Last"]
+
+
+@pytest.mark.parametrize(
+    ("source_zone", "valid", "invalid", "expected"),
+    [
+        (
+            "Asia/Tokyo",
+            253_402_268_399,
+            253_402_268_400,
+            datetime.combine(date.max, time(14, 59, 59)),
+        ),
+        (
+            "America/New_York",
+            -62_135_579_038,
+            -62_135_579_039,
+            datetime.combine(date.min, time(4, 56, 2)),
+        ),
+        ("+05:30", 253_402_280_999, 253_402_281_000, datetime.combine(date.max, time(18, 29, 59))),
+        ("-03:30", -62_135_584_200, -62_135_584_201, datetime.combine(date.min, time(3, 30))),
+    ],
+    ids=["tokyo", "new-york", "positive-offset", "negative-offset"],
+)
+def test_arrow_timestamp_source_limits(
+    source_zone: str, valid: int, invalid: int, expected: datetime
+) -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    dtype = pyarrow.timestamp("s", source_zone)
+    accepted = pyarrow.record_batch({"Time": pyarrow.array([valid], type=dtype)})
+    rejected = pyarrow.record_batch(
+        {"New": pyarrow.array([invalid], type=dtype).dictionary_encode()}
+    )
+    sheet = ruxcel.Workbook.new().add_worksheet("Report")
+
+    # Act
+    sheet.write_dataframe("A1", accepted)
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!A1: .*out of range"):
+        sheet.write_dataframe("A1", rejected)
+
+    # Assert
+    assert sheet.cell("A1").value == "Time"
+    assert sheet.cell("A2").datetime == expected
+
+
+def test_arrow_timestamp_unknown_source_zone_at_year_limit() -> None:
+    # Arrange
+    pyarrow = pytest.importorskip("pyarrow")
+    dtype = pyarrow.timestamp("s", "Unknown/Zone")
+    frame = pyarrow.table({"Time": pyarrow.array([253_402_300_799], type=dtype)})
+    sheet = ruxcel.Workbook.new().add_worksheet("Report")
+    sheet.write("B2", text="Keep")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!B2: .*Unknown/Zone"):
+        sheet.write_dataframe("B2", frame)
+    assert sheet.cell("B2").value == "Keep"
+
+
 @pytest.mark.parametrize(
     ("zone", "seconds"),
     [("UTC", 253_402_300_800), ("Europe/Moscow", 253_402_300_799)],
