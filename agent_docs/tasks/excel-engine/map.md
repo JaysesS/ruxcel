@@ -11,7 +11,7 @@
 
 - [48. Как применять LoadLimits при scan_batches](issues/48-streaming-load-contract.md) — needs-info.
 - [49. Применить лимиты к потоку и сверить все способы открытия](issues/49-enforce-streaming-limits.md) — ready-for-agent, после 48.
-- [50. Завершить код библиотеки и автоматическую проверку перед замерами](issues/50-code-acceptance.md) — ready-for-agent, после 49 и [bug-fixes 27–56, 58–86](../bug-fixes/map.md).
+- [50. Завершить код библиотеки и автоматическую проверку перед замерами](issues/50-code-acceptance.md) — ready-for-agent, после 49 и [bug-fixes 27–56, 58–87](../bug-fixes/map.md).
 - [51. Снять обязательные внутренние baseline на принятом коде](issues/51-release-baselines.md) — ready-for-agent, после 34, которая требует проверки 46 на принятом коде.
 - [34: Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md) — ready-for-agent, итог после 46.
 - [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — ready-for-agent.
