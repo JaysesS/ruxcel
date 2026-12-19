@@ -52,7 +52,7 @@ def compare(ids: list[str]) -> str:
                 x, y = c1-b, c2-ctrl
                 label = "↓" if max(x, y) < -d else "↑" if min(x, y) > d else "·"
                 values += [c1, ctrl, c2, d, x, y]
-            row = [f"{job['profile']} {job['mode']}", field.split("_")[0]]
+            row = [f"{job['profile']} {job['mode']}", field.removesuffix("_ns").removesuffix("_kib") + (" RSS" if field == "scattered_kib" else "")]
             row.extend(f"{v/scale:.5f}" if scale != 1 else str(v) for v in values)
             row += ["—"]*(13-len(row)) + [label]
             lines.append("| " + " | ".join(row) + " |")

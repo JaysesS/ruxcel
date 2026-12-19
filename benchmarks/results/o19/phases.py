@@ -60,11 +60,11 @@ def worker(job: Record) -> Record:
         rng.shuffle(order)
         t = now()
         for i in order:
-            assert sheet.cell(f"I{i+1}").value == rows[i][8]
+            assert sheet.cell(f"I{i+1}").value == str(rows[i][8])
         metrics.update(random_ns=now()-t, blocks=len(order), read_kib=rss_kib())
         t = now()
         for i in range(n):
-            assert sheet.cell(f"I{i+1}").value == rows[i][8]
+            assert sheet.cell(f"I{i+1}").value == str(rows[i][8])
         metrics.update(sequential_ns=now()-t)
         t = now()
         for i in order:
@@ -109,7 +109,7 @@ def summary(series: str) -> str:
     lines = [f"# O19 · {series}", "", "[Среда](manifest.json) · [Процессы](raw.jsonl)", "",
              "Диагностика с явным commit. Время в мс, RSS в МиБ, размер в байтах.",
              "Медиана [min–max] пяти процессов после прогрева." if meta["warmups"] else "Один процесс на вход без прогрева.",
-             "", "| Профиль | Строк | Режим | " + " | ".join(f.split("_")[0] for f in fields) + " |",
+             "", "| Профиль | Строк | Режим | " + " | ".join(f.replace("_ns"," (мс)").replace("_kib"," (МиБ)") for f in fields) + " |",
              "|---|---:|---|" + "---:|"*len(fields)]
     for i, job in enumerate(meta["jobs"]):
         group = [r for r in rows if r["job"] == i and r["phase"] == "measure"]
@@ -126,6 +126,8 @@ def summary(series: str) -> str:
         lines.append("| " + " | ".join(row) + " |")
     lines += ["", "```bash", meta["command"],
               f"python benchmarks/results/o19/phases.py --summary {series}", "```"]
+    if any(r["status"] != "ok" for r in rows):
+        lines += ["", "Серия остановлена при ошибке. Причина в raw.jsonl."]
     return "\n".join(lines)+"\n"
 
 
