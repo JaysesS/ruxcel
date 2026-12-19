@@ -73,11 +73,21 @@ impl WorkbookCodec for OoxmlCodec {
         state: &WorkbookState,
         metadata: &Self::Metadata,
     ) -> Result<Vec<u8>, ApplicationError> {
+        // Keep the editable snapshot intact when a general writer needs maps.
+        let mut expanded;
+        let scalar = metadata.origin.is_none() && scalar::supports(state);
+        let state = if !scalar && !state.dense.is_empty() {
+            expanded = state.clone();
+            expanded.expand_dense(default_style);
+            &expanded
+        } else {
+            state
+        };
         validate_cell_values(state, metadata)?;
         if let Some(origin) = &metadata.origin {
             return patch_xlsx(origin, state, metadata).map_err(ApplicationError::External);
         }
-        if scalar::supports(state) {
+        if scalar {
             return scalar::write(state);
         }
         let mut output = ZipBuffer::default();
@@ -224,7 +234,9 @@ impl OoxmlMetadata {
                 return Some(link_cell(link.target.clone(), value));
             }
         }
-        value.cloned()
+        value
+            .cloned()
+            .or_else(|| state.dense.get(position).map(|v| v.to_cell()))
     }
 
     pub fn table_cell(&self, state: &WorkbookState, position: Position) -> TableCell {
@@ -712,7 +724,7 @@ fn finalize_worksheets(
 ) -> Result<Vec<u8>, String> {
     let tables = state.map_or(&[][..], |state| state.tables.as_slice());
     let (style_ids, styles_xml, dxfs) = match state {
-        Some(state) => patch_xlsx_styles(&bytes, state, CellStyleIds::new(), None)?,
+        Some(state) => patch_xlsx_styles(&bytes, state, CellStyleIds::new(), None, &[])?,
         None => (CellStyleIds::new(), None, TableDxfIds::default()),
     };
     // Different URLs can produce the same writer target (e.g. %2F and %252F).
@@ -5211,6 +5223,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         .collect();
     Ok(OpenedWorkbook {
         state: WorkbookState {
+            dense: Default::default(),
             worksheets,
             date_1904,
             values,
@@ -5454,6 +5467,20 @@ fn validate_cell_values(
     state: &WorkbookState,
     metadata: &OoxmlMetadata,
 ) -> Result<(), DomainError> {
+    for (pos @ (sheet, row, column), value) in state.dense.cells() {
+        if let ruxcel_domain::dense::Scalar::Text(text) = value {
+            if text.len() > 32_767
+                && text.chars().count() > 32_767
+                && !state.values.contains_key(&pos)
+            {
+                let name = &state.worksheets[sheet];
+                let address = cell_reference(row, column);
+                return Err(DomainError::new(format!(
+                    "{name}!{address}: text exceeds 32,767 characters"
+                )));
+            }
+        }
+    }
     // Leave unmodified values in the source package untouched.
     let values = if metadata.origin.is_some() {
         &metadata.patches

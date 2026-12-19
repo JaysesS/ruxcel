@@ -1,0 +1,56 @@
+{
+  "series": "o18-mixed-h1",
+  "started_utc": "2026-12-19T19:24:56.022731+00:00",
+  "commit": "aa9068298ba09706895ce464aef07a1390676005",
+  "sources_sha256": "b11c6ed1dac486d3cc183279bd9b4da7d125b23a8c318751019c97336dadd9b3",
+  "runner_sha256": "7ccbb871997ba9d0ab25434a1a801f17d084d95b730778586f7e528aa9d448e6",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "e4ad5516cf21ae7427eae9b27e3b084ce9235a1ba275de61c6d177f416900b86",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34775432,
+    "free_disk_bytes": 6545932288,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": 16777216,
+  "command": "python benchmarks/results/o18/mixed.py --wheel target/o18/wheels/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --series o18-mixed-h1 --reference o18-mixed-a",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 1,
+  "repetitions": 5,
+  "order": "raw.jsonl order, one process at a time",
+  "reference": "o18-mixed-a",
+  "reference_jobs": [
+    0
+  ],
+  "jobs": [
+    {
+      "case": "W1",
+      "pair": "openpyxl",
+      "participant": "ruxcel",
+      "profile": "mixed",
+      "rows": 10000,
+      "columns": 20,
+      "control": false,
+      "mode": "chunks",
+      "fixture": "w1-v1-p1-mixed-10000x20.jsonl",
+      "input_sha256": "f055aa4b3d29e4f9ca202cf372731c1c481e5bb28ede44ade34a039766969ea8",
+      "cache_sha256": "e55b9a3615faf5a8cf2c820d6f89f259fc5c4ca1d1c2b60324ffdf8f25919998",
+      "input_bytes": 2605560
+    }
+  ],
+  "raw_sha256": "1542606b308aef50ae09f99cd891794979d590b637547fe5f1402240535ed8df"
+}

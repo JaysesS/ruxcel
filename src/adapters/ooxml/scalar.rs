@@ -1,23 +1,68 @@
-// Keep WorkbookState editable. Only the sorted references and string indices
-// are additional per-cell storage during serialization.
+// Only sparse edits need sorting. Merge them with the resident blocks on
+// each pass, keeping text borrowed from the workbook through ZIP output.
 use super::*;
+use ruxcel_domain::dense::Scalar;
+use ruxcel_domain::operations::style_with_number_format;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufWriter};
 
 type Cell<'a> = (&'a Position, &'a CellValue);
 
 pub(super) fn supports(state: &WorkbookState) -> bool {
-    state.values.len() >= 1024
+    (!state.dense.is_empty() || state.values.len() >= 1024)
         && simple_layout(state)
-        && state
-            .styles
-            .keys()
-            .all(|pos| state.values.contains_key(pos))
+        && (!state.dense.is_empty()
+            || state
+                .styles
+                .keys()
+                .all(|pos| state.values.contains_key(pos)))
         && state.values.iter().all(|(pos, value)| match value {
-            CellValue::Number(n) => n.is_finite(),
-            CellValue::Boolean(_) | CellValue::Text(_) | CellValue::Blank => true,
             CellValue::Date(_) | CellValue::DateTime(_) => state.styles.contains_key(pos),
-            _ => false,
+            _ => Scalar::from_cell(value).is_some(),
         })
+}
+
+#[derive(Default)]
+struct Sheet<'a> {
+    sparse: Vec<Cell<'a>>,
+    bounds: Option<BlockBounds>,
+}
+
+impl<'a> Sheet<'a> {
+    // An override wins, including Blank. Its old automatic format still
+    // applies unless an explicit style superseded it or a clear removed it.
+    fn cells<'s>(
+        &'s self,
+        state: &'a WorkbookState,
+        sheet: usize,
+    ) -> impl Iterator<Item = (Position, Scalar<'a>, Option<&'a str>)> + 's
+    where
+        'a: 's,
+    {
+        let mut sparse = self.sparse.iter().copied().peekable();
+        let mut dense = state.dense.sheet_cells(sheet).peekable();
+        std::iter::from_fn(move || loop {
+            let pos = match (sparse.peek(), dense.peek()) {
+                (Some((p, _)), Some((q, _))) => (**p).min(*q),
+                (Some((p, _)), None) => **p,
+                (None, Some((q, _))) => *q,
+                (None, None) => return None,
+            };
+            let base = dense.next_if(|(p, _)| *p == pos).map(|(_, v)| v);
+            let value = if let Some((_, v)) = sparse.next_if(|(p, _)| **p == pos) {
+                Scalar::from_cell(v).expect("checked by supports")
+            } else {
+                base.unwrap()
+            };
+            let format = base.and_then(|v| v.format(&state.defaults));
+            if !matches!(value, Scalar::Blank)
+                || format.is_some()
+                || state.styles.contains_key(&pos)
+            {
+                return Some((pos, value, format));
+            }
+        })
+    }
 }
 
 struct Strings<'a> {
@@ -27,29 +72,66 @@ struct Strings<'a> {
 }
 
 impl<'a> Strings<'a> {
-    fn new(cells: &[Cell<'a>]) -> Self {
-        // A separate SST part and its cell indices only paid for themselves
-        // with frequent reuse in the equal-length text controls (O15).
+    fn new(
+        state: &'a WorkbookState,
+        sheets: &mut [Sheet<'a>],
+        samples: &mut HashMap<&'a str, Position>,
+    ) -> Self {
+        // Count hash buckets first. Collisions only admit extra candidates
+        // to the exact pass. Even a late or widely spaced eighth use counts.
         const MIN_USES: usize = 8;
+        let hash = RandomState::new();
+        let size = (state.values.len() + state.dense.text_count())
+            .min(1 << 22)
+            .next_power_of_two();
+        let mut counts = vec![0u8; size];
+        let index = |text: &str| hash.hash_one(text) as usize & (size - 1);
+        for (sheet, rows) in sheets.iter_mut().enumerate() {
+            rows.sparse.sort_unstable_by_key(|(pos, _)| **pos);
+            let mut bounds: Option<BlockBounds> = None;
+            for (pos @ (_, row, col), value, format) in rows.cells(state, sheet) {
+                let b = bounds.get_or_insert(BlockBounds {
+                    sheet,
+                    first_row: row,
+                    last_row: row,
+                    first_column: col,
+                    last_column: col,
+                });
+                b.last_row = row;
+                b.first_column = b.first_column.min(col);
+                b.last_column = b.last_column.max(col);
+                if let Some(code) = format {
+                    if !state.styles.contains_key(&pos) {
+                        samples.entry(code).or_insert(pos);
+                    }
+                }
+                if let Scalar::Text(text) = value {
+                    let n = &mut counts[index(text)];
+                    *n = n.saturating_add(1);
+                }
+            }
+            rows.bounds = bounds;
+        }
+
         let mut uses = HashMap::new();
         let mut ids = HashMap::new();
         let mut entries = Vec::new();
         let mut count = 0;
-        for (_, value) in cells {
-            let CellValue::Text(text) = value else {
-                continue;
-            };
-            if text.is_empty() {
-                continue;
-            }
-            let n = uses.entry(text.as_str()).or_insert(0usize);
-            *n += 1;
-            if *n == MIN_USES {
-                ids.insert(text.as_str(), entries.len());
-                entries.push(text.as_str());
-                count += MIN_USES;
-            } else if *n > MIN_USES {
-                count += 1;
+        for (sheet, rows) in sheets.iter().enumerate() {
+            for (_, value, _) in rows.cells(state, sheet) {
+                let Scalar::Text(text) = value else { continue };
+                if text.is_empty() || counts[index(text)] < MIN_USES as u8 {
+                    continue;
+                }
+                let n = uses.entry(text).or_insert(0usize);
+                *n += 1;
+                if *n == MIN_USES {
+                    ids.insert(text, entries.len());
+                    entries.push(text);
+                    count += MIN_USES;
+                } else if *n > MIN_USES {
+                    count += 1;
+                }
             }
         }
         Self {
@@ -73,15 +155,16 @@ impl<'a> Strings<'a> {
     }
 }
 
-fn write_rows(
+fn write_rows<'a>(
     out: &mut impl Write,
-    cells: &[Cell<'_>],
+    cells: impl Iterator<Item = (Position, Scalar<'a>, Option<&'a str>)>,
     styles: &CellStyleIds,
+    samples: &HashMap<&str, Position>,
     strings: &Strings<'_>,
     date_1904: bool,
 ) -> io::Result<()> {
     let mut previous = None;
-    for &(pos @ &(_, row, col), value) in cells {
+    for (pos @ (_, row, col), value, format) in cells {
         if previous != Some(row) {
             if previous.is_some() {
                 out.write_all(b"</row>")?;
@@ -90,25 +173,27 @@ fn write_rows(
             previous = Some(row);
         }
         write!(out, r#"<c r="{}""#, cell_reference(row, col))?;
-        if let Some(id) = styles.get(pos) {
+        if let Some(id) = styles
+            .get(&pos)
+            .or_else(|| styles.get(samples.get(format?)?))
+        {
             write!(out, r#" s="{id}""#)?;
         }
         match value {
-            CellValue::Blank => out.write_all(b"/>")?,
-            CellValue::Text(text) => {
-                if let Some(id) = strings.ids.get(text.as_str()) {
+            Scalar::Blank => out.write_all(b"/>")?,
+            Scalar::Text(text) => {
+                if let Some(id) = strings.ids.get(text) {
                     write!(out, r#" t="s"><v>{id}</v></c>"#)?;
                 } else {
                     write!(out, r#" t="inlineStr"><is>{}</is></c>"#, inline_text(text))?;
                 }
             }
-            CellValue::Boolean(b) => write!(out, r#" t="b"><v>{}</v></c>"#, u8::from(*b))?,
-            CellValue::Number(n) => write!(out, "><v>{n}</v></c>")?,
-            CellValue::Date(day) => write!(out, "><v>{}</v></c>", date_to_serial(day, date_1904))?,
-            CellValue::DateTime(dt) => {
+            Scalar::Boolean(b) => write!(out, r#" t="b"><v>{}</v></c>"#, u8::from(b))?,
+            Scalar::Number(n) => write!(out, "><v>{n}</v></c>")?,
+            Scalar::Date(day) => write!(out, "><v>{}</v></c>", date_to_serial(day, date_1904))?,
+            Scalar::DateTime(dt) => {
                 write!(out, "><v>{}</v></c>", datetime_to_serial(dt, date_1904))?
             }
-            _ => unreachable!("checked by supports"),
         }
     }
     if previous.is_some() {
@@ -121,34 +206,31 @@ fn write_rows(
 // relationships. Only the two corner markers enter its cell table. Replace
 // the complete sheetData and (when needed) SST while deflating each once.
 pub(super) fn write(state: &WorkbookState) -> Result<Vec<u8>, ApplicationError> {
-    let mut cells: Vec<_> = state
-        .values
-        .iter()
-        .filter(|(pos, v)| !matches!(v, CellValue::Blank) || state.styles.contains_key(*pos))
-        .collect();
-    cells.sort_unstable_by_key(|(pos, _)| **pos);
-    let strings = Strings::new(&cells);
+    let mut sheets: Vec<_> = state.worksheets.iter().map(|_| Sheet::default()).collect();
+    for (pos, v) in &state.values {
+        sheets[pos.0].sparse.push((pos, v));
+    }
+    for pos in state.styles.keys() {
+        if !state.values.contains_key(pos) && state.dense.get(*pos).is_none() {
+            sheets[pos.0].sparse.push((pos, &CellValue::Blank));
+        }
+    }
+    let mut samples = HashMap::new();
+    let strings = Strings::new(state, &mut sheets, &mut samples);
     let mut book = XlsxWorkbook::new();
-    let mut sheets = Vec::new();
-    let mut rest = cells.as_slice();
     for (sheet, name) in state.worksheets.iter().enumerate() {
-        let n = rest.partition_point(|(pos, _)| pos.0 == sheet);
-        let (rows, next) = rest.split_at(n);
-        sheets.push(rows);
-        rest = next;
         let worksheet = book.add_worksheet();
         let error = |e: XlsxError| DomainError::new(format!("{name}: {e}"));
         worksheet.set_name(name).map_err(error)?;
-        if let (Some((first, _)), Some((last, _))) = (rows.first(), rows.last()) {
-            let left = rows.iter().map(|(pos, _)| pos.2).min().unwrap();
-            let right = rows.iter().map(|(pos, _)| pos.2).max().unwrap();
+        if let Some(b) = sheets[sheet].bounds {
+            let (left, right) = (b.first_column, b.last_column);
             worksheet
-                .write_number(first.1 as u32, left as u16, 0.0)
+                .write_number(b.first_row as u32, left as u16, 0.0)
                 .map_err(error)?;
             if strings.entries.is_empty() {
-                worksheet.write_number(last.1 as u32, right as u16, 0.0)
+                worksheet.write_number(b.last_row as u32, right as u16, 0.0)
             } else {
-                worksheet.write_string(last.1 as u32, right as u16, "sst")
+                worksheet.write_string(b.last_row as u32, right as u16, "sst")
             }
             .map_err(error)?;
         }
@@ -157,16 +239,27 @@ pub(super) fn write(state: &WorkbookState) -> Result<Vec<u8>, ApplicationError> 
     book.save_to_writer(&mut buffer)
         .map_err(|e| ApplicationError::External(format!("classic ZIP: {e}")))?;
     let shell = buffer.into_bytes().map_err(ApplicationError::External)?;
-    assemble(shell, &sheets, state, &strings).map_err(ApplicationError::External)
+    assemble(shell, &sheets, state, &strings, &samples).map_err(ApplicationError::External)
 }
 
 fn assemble(
     shell: Vec<u8>,
-    sheets: &[&[Cell<'_>]],
+    sheets: &[Sheet<'_>],
     state: &WorkbookState,
     strings: &Strings<'_>,
+    samples: &HashMap<&str, Position>,
 ) -> Result<Vec<u8>, String> {
-    let (styles, style_xml, _) = patch_xlsx_styles(&shell, state, CellStyleIds::new(), None)?;
+    let implicit: Vec<_> = samples
+        .iter()
+        .map(|(&code, &pos)| {
+            (
+                pos,
+                style_with_number_format(default_style(), code.to_owned()),
+            )
+        })
+        .collect();
+    let (styles, style_xml, _) =
+        patch_xlsx_styles(&shell, state, CellStyleIds::new(), None, &implicit)?;
     let mut package = ZipArchive::new(Cursor::new(shell)).map_err(|e| e.to_string())?;
     let mut output = ZipWriter::new(ZipBuffer::default());
     for i in 0..package.len() {
@@ -185,7 +278,7 @@ fn assemble(
             .and_then(|s| s.strip_suffix(".xml"))
             .and_then(|s| s.parse::<usize>().ok())
             .and_then(|n| sheets.get(n - 1))
-            .filter(|rows| !rows.is_empty())
+            .filter(|rows| rows.bounds.is_some())
         {
             let xml = std::str::from_utf8(&contents).map_err(|e| e.to_string())?;
             let (before, data) = xml.split_once("<sheetData>").ok_or("missing sheetData")?;
@@ -195,7 +288,15 @@ fn assemble(
             classic_zip::start_part(&mut output, name)?;
             let mut out = BufWriter::new(&mut output);
             write!(out, "{before}<sheetData>").map_err(error)?;
-            write_rows(&mut out, rows, &styles, strings, state.date_1904).map_err(error)?;
+            write_rows(
+                &mut out,
+                rows.cells(state, rows.bounds.unwrap().sheet),
+                &styles,
+                samples,
+                strings,
+                state.date_1904,
+            )
+            .map_err(error)?;
             write!(out, "</sheetData>{after}").map_err(error)?;
             out.flush().map_err(error)?;
         } else {

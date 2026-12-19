@@ -11,6 +11,7 @@ use arrow_array::{
 };
 use arrow_cast::cast;
 use arrow_schema::{DataType, TimeUnit};
+use domain::dense::Dense;
 use domain::formulas::StoredFormulaLength;
 use domain::operations::{
     apply_inferred_format, apply_table_column_formats, style_with_number_format, BlockBounds,
@@ -1513,6 +1514,7 @@ impl Template {
             state: self.state.state.clone(),
             metadata: self.state.ooxml.clone(),
         };
+        opened.state.expand_dense(default_style);
         let replacements = TemplateService::render(
             &mut opened,
             &OoxmlCodec,
@@ -3301,6 +3303,7 @@ impl Worksheet {
             table.last_row,
             table.last_column,
         );
+        state.expand_dense(default_style);
         apply_table_column_formats(&mut state.state, &table, None, default_style);
         sort_table_rows(&mut state, &sort);
         Ok(self.attach_table(&mut state, table, totals))
@@ -3490,6 +3493,7 @@ impl Worksheet {
             last_row,
             last_column,
         );
+        state.expand_dense(default_style);
         if !insert_header {
             table.headers = (first_column..=last_column)
                 .map(|column| {
@@ -3701,10 +3705,7 @@ impl Worksheet {
         materialize_intersecting_write_blocks(&mut state, self.index, row, column, row, column);
         let value = state.ooxml.cell_value(&state, (self.index, row, column));
         let style = state
-            .styles
-            .get(&(self.index, row, column))
-            .cloned()
-            .or_else(|| state.source_styles.get(&(self.index, row, column)).cloned())
+            .direct_style((self.index, row, column), default_style)
             .unwrap_or_else(default_style);
         Ok(match value {
             Some(CellValue::Text(value)) => Cell {
@@ -3931,10 +3932,7 @@ impl Worksheet {
         materialize_intersecting_write_blocks(&mut state, self.index, row, column, row, column);
         let position = (self.index, row, column);
         prepare_write_range(&mut state, self.index, row, column, row, column, &context)?;
-        let existing_style = state
-            .styles
-            .get(&position)
-            .or_else(|| state.source_styles.get(&position));
+        let existing_style = state.direct_style(position, default_style);
         let format = match alias.as_str() {
             _ if matches!(value, CellValue::Blank) => None,
             "number" if style.is_some() || existing_style.is_none() => Some(defaults.number),
@@ -3952,7 +3950,7 @@ impl Worksheet {
             }
             state.styles.insert(position, style.apply_to(base));
         } else if let Some(format) = format {
-            let base = existing_style.cloned().unwrap_or_else(default_style);
+            let base = existing_style.unwrap_or_else(default_style);
             state
                 .styles
                 .insert(position, style_with_number_format(base, format));
@@ -4014,33 +4012,73 @@ impl Worksheet {
         let (address, context) = self.write_address("write_matrix", "address", address)?;
         let (row, column) = cell_position(&address, &context)?;
         let (timezone, stored_length) = self.state.borrow().batch_settings();
-        let buffer_rows = buffer_matrix(values, (row, column), &context)?;
-        let (mut rows, mut formula_caches) = if let Some(rows) = buffer_rows {
-            let formula_caches = empty_formula_caches(&rows);
-            (rows, formula_caches)
-        } else {
-            values
-                .try_iter()?
-                .map(|value| batch_cell_values(&value?, &timezone, &context, stored_length))
-                .collect::<PyResult<Vec<_>>>()?
-                .into_iter()
-                .unzip()
-        };
-        if rows.windows(2).any(|pair| pair[0].len() != pair[1].len()) {
+        let buffer = buffer_matrix(values, (row, column), &context)?;
+        let mut snapshot = Dense::default();
+        let mut compact = table.is_none() && self.state.borrow().ooxml.origin.is_none();
+        let (mut rows, mut formula_caches) = (Vec::new(), Vec::new());
+        let mut width = 0;
+        let mut height = 0;
+        let mut rectangular = true;
+        // The iterator may call back into Python or fail on its last item. Don't
+        // borrow or publish anything in the session while consuming it.
+        for item in buffer.as_ref().unwrap_or(values).try_iter()? {
+            let (cells, caches) = batch_cell_values(&item?, &timezone, &context, stored_length)?;
+            if height == 0 {
+                width = cells.len();
+            }
+            rectangular &= width == cells.len();
+            height += 1;
+            if !rectangular {
+                continue;
+            }
+            if compact {
+                if snapshot.push_row((self.index, row + height - 1, column), &cells) {
+                    continue;
+                }
+                // A late formula/link/error needs the general batch representation.
+                let prefix = std::mem::take(&mut snapshot);
+                for ((_, r, c), v) in prefix.cells() {
+                    if c == column {
+                        rows.push(Vec::with_capacity(width));
+                        formula_caches.push(vec![None; width]);
+                    }
+                    rows[r - row].push(v.to_cell());
+                }
+                compact = false;
+            }
+            rows.push(cells);
+            formula_caches.push(caches);
+        }
+        if !rectangular {
             return Err(PyValueError::new_err(format!(
                 "{context}: matrix must be rectangular"
             )));
         }
         let Some(spec) = table else {
-            write_batch(
-                self.index,
-                &self.state,
-                row,
-                column,
-                rows,
-                formula_caches,
-                &context,
-            )?;
+            if !snapshot.is_empty() {
+                let bounds = BlockBounds {
+                    sheet: self.index,
+                    first_row: row,
+                    first_column: column,
+                    last_row: row + height - 1,
+                    last_column: column + width - 1,
+                };
+                enqueue_write(
+                    &self.state,
+                    WriteBlock::Dense { bounds, snapshot },
+                    &context,
+                )?;
+            } else {
+                write_batch(
+                    self.index,
+                    &self.state,
+                    row,
+                    column,
+                    rows,
+                    formula_caches,
+                    &context,
+                )?;
+            }
             return Ok(None);
         };
         let spec = spec.clone();
@@ -4474,11 +4512,11 @@ fn datetime_from_utc(
     datetime_parts(&local, context)
 }
 
-fn buffer_matrix(
-    values: &Bound<'_, PyAny>,
+fn buffer_matrix<'py>(
+    values: &Bound<'py, PyAny>,
     (first_row, first_column): (usize, usize),
     context: &str,
-) -> PyResult<Option<Vec<Vec<CellValue>>>> {
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     let memoryview = PyModule::import(values.py(), "builtins")?.getattr("memoryview")?;
     let view = match memoryview.call1((values,)) {
         Ok(view) => view,
@@ -4504,7 +4542,7 @@ fn buffer_matrix(
     let (order, code) = native_buffer_format(&format).ok_or_else(invalid_buffer)?;
     let (height, width) = view.getattr("shape")?.extract::<(usize, usize)>()?;
     if height == 0 {
-        return Ok(Some(Vec::new()));
+        return Ok(Some(pyo3::types::PyList::empty(values.py()).into_any()));
     }
     domain::limits::validate_range(
         context,
@@ -4516,26 +4554,23 @@ fn buffer_matrix(
     .map_err(|error| PyValueError::new_err(error.to_string()))?;
     if width == 0 {
         // Empty rows still count towards worksheet bounds, even though there are no bytes.
-        return Ok(Some(vec![Vec::new(); height]));
+        return Ok(Some(
+            PyModule::import(values.py(), "itertools")?
+                .getattr("repeat")?
+                .call1((pyo3::types::PyTuple::empty(values.py()), height))?,
+        ));
     }
-    let rows = if matches!(order, "" | "@") {
-        view.call_method0("tolist")?
-    } else {
-        // memoryview.tolist() cannot decode an explicit byte order, even a native one.
-        let row = PyModule::import(values.py(), "struct")?
-            .getattr("Struct")?
-            .call1((format!("{order}{width}{code}"),))?;
-        if row.getattr("size")?.extract::<usize>()?
-            != width * view.getattr("itemsize")?.extract::<usize>()?
-        {
-            return Err(invalid_buffer());
-        }
-        row.call_method1("iter_unpack", (view,))?
-    };
-    rows.try_iter()?
-        .map(|row| batch_cell_values(&row?, "UTC", context, None).map(|(values, _)| values))
-        .collect::<PyResult<_>>()
-        .map(Some)
+    // iter_unpack owns the view and decodes one row at a time, including
+    // formats with explicit native byte order that memoryview.tolist rejects.
+    let row = PyModule::import(values.py(), "struct")?
+        .getattr("Struct")?
+        .call1((format!("{order}{width}{code}"),))?;
+    if row.getattr("size")?.extract::<usize>()?
+        != width * view.getattr("itemsize")?.extract::<usize>()?
+    {
+        return Err(invalid_buffer());
+    }
+    row.call_method1("iter_unpack", (view,)).map(Some)
 }
 
 fn has_temporal_dtype(value: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -4758,6 +4793,7 @@ fn insert_rows(
     let shift = |(index, source_row, column): domain::operations::Position| {
         (index, shift_row(index, source_row), column)
     };
+    state.expand_dense(default_style);
     let insertion = domain::operations::insert_rows(
         &mut state.state,
         sheet,
@@ -4984,12 +5020,28 @@ fn write_batch(
     formula_caches: FormulaCacheRows,
     context: &str,
 ) -> PyResult<()> {
-    let last_row = first_row + rows.len().saturating_sub(1);
-    let width = rows.first().map_or(0, Vec::len);
-    let last_column = first_column + width.saturating_sub(1);
+    enqueue_write(
+        state,
+        WriteBlock::Cells {
+            sheet,
+            first_row,
+            first_column,
+            rows,
+            formula_caches,
+        },
+        context,
+    )
+}
+
+fn enqueue_write(
+    state: &Rc<RefCell<WorkbookSession>>,
+    block: WriteBlock,
+    context: &str,
+) -> PyResult<()> {
+    let (sheet, first_row, first_column, last_row, last_column) = write_block_bounds(&block);
     let mut state = state.borrow_mut();
     state.ensure_writable()?;
-    if width == 0 {
+    if matches!(&block, WriteBlock::Cells {rows, ..} if rows.first().is_none_or(Vec::is_empty)) {
         return domain::limits::validate_range(
             context,
             first_row,
@@ -5016,13 +5068,7 @@ fn write_batch(
         last_column,
         context,
     )?;
-    state.operation_log.write_blocks.push(WriteBlock::Cells {
-        sheet,
-        first_row,
-        first_column,
-        rows,
-        formula_caches,
-    });
+    state.operation_log.write_blocks.push(block);
     state.requires_commit = true;
     Ok(())
 }
@@ -5093,6 +5139,7 @@ fn materialize_write_block(state: &mut WorkbookSession, block: WriteBlock) {
     let infers_format = |value: &CellValue| state.defaults.inferred_number_format(value).is_some();
     if !state.operation_log.style_blocks.is_empty()
         && match &block {
+            WriteBlock::Dense { .. } => true,
             WriteBlock::Cells { rows, .. } => rows.iter().flatten().any(infers_format),
             WriteBlock::Fill { value, .. } => infers_format(value),
         }
@@ -5106,6 +5153,13 @@ fn materialize_write_block(state: &mut WorkbookSession, block: WriteBlock) {
             last_column,
         );
     }
+    let block = match block {
+        WriteBlock::Dense { bounds, snapshot } => match state.commit_dense(bounds, snapshot) {
+            Ok(()) => return,
+            Err(snapshot) => WriteBlock::Dense { bounds, snapshot },
+        },
+        other => other,
+    };
     domain::operations::materialize_write_block(block, |position, value, cache| {
         apply_inferred_format(
             &mut state.state,
@@ -5191,10 +5245,7 @@ fn materialize_style_block(state: &mut WorkbookSession, block: StyleBlock) {
                 StyleBlockOperation::Set(style) => (**style).clone(),
                 StyleBlockOperation::Patch(patch) => patch.apply_to(
                     state
-                        .styles
-                        .get(&position)
-                        .cloned()
-                        .or_else(|| state.source_styles.get(&position).cloned())
+                        .direct_style(position, default_style)
                         .unwrap_or_else(default_style),
                 ),
             };
@@ -5954,10 +6005,7 @@ impl Cell {
         state.ensure_formula_groups()?;
         state.validate_formula_group_change(sheet, row, column, row, column, false)?;
         let current = state
-            .styles
-            .get(&self.position)
-            .cloned()
-            .or_else(|| state.source_styles.get(&self.position).cloned())
+            .direct_style(self.position, default_style)
             .unwrap_or_else(default_style);
         state.styles.insert(self.position, style.apply_to(current));
         Ok(())

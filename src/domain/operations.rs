@@ -119,6 +119,10 @@ pub struct FormulaGroupChange {
 
 #[derive(Clone)]
 pub enum WriteBlock {
+    Dense {
+        bounds: BlockBounds,
+        snapshot: crate::dense::Dense,
+    },
     Cells {
         sheet: usize,
         first_row: usize,
@@ -139,6 +143,13 @@ pub enum WriteBlock {
 
 pub fn write_block_bounds(block: &WriteBlock) -> (usize, usize, usize, usize, usize) {
     match block {
+        WriteBlock::Dense { bounds: b, .. } => (
+            b.sheet,
+            b.first_row,
+            b.first_column,
+            b.last_row,
+            b.last_column,
+        ),
         WriteBlock::Cells {
             sheet,
             first_row,
@@ -168,6 +179,11 @@ pub fn materialize_write_block(
     mut write: impl FnMut(Position, CellValue, FormulaCache),
 ) {
     match block {
+        WriteBlock::Dense { snapshot, .. } => {
+            for (pos, value) in snapshot.cells() {
+                write(pos, value.to_cell(), None);
+            }
+        }
         WriteBlock::Cells {
             sheet,
             first_row,
@@ -333,6 +349,7 @@ pub fn clear_range(
     }
     let groups = validated_formula_groups(state, &[range], true)?;
     let change = apply_validated_groups(state, &groups);
+    state.dense.clear(range);
     clear_cells(state, |position| range.contains(position), removed);
     Ok(change)
 }
@@ -398,6 +415,7 @@ pub fn clear_worksheet(
         MAX_COLUMNS - 1,
         true,
     )?;
+    state.dense.clear_sheet(sheet);
     let cleared_tables = state
         .tables
         .iter()
@@ -468,6 +486,9 @@ pub fn merge(
         .expect("anchor is in merge");
     let clears = |position| bounds.contains(position) && !anchor.contains(position);
     let change = clear_formula_groups(state, bounds, &interior)?;
+    for area in &interior {
+        state.dense.clear(*area);
+    }
     clear_cells(state, clears, removed);
     state.merges.push(merge);
     Ok((interior, change))
@@ -691,14 +712,11 @@ pub fn apply_inferred_format(
     let Some(code) = state.defaults.inferred_number_format(value) else {
         return;
     };
-    let existing = state
-        .styles
-        .get(&position)
-        .or_else(|| state.source_styles.get(&position));
+    let existing = state.direct_style(position, default_style);
     if matches!(value, CellValue::Number(_)) && existing.is_some() {
         return;
     }
-    if let (FormatOrigin::Template, Some(style)) = (origin, existing) {
+    if let (FormatOrigin::Template, Some(style)) = (origin, existing.as_ref()) {
         let (sheet, row, column) = position;
         // After clear(), a font-only patch has neither a Table format nor a
         // source XF. With an XF, XLSX cannot distinguish the two General codes.
@@ -713,7 +731,7 @@ pub fn apply_inferred_format(
             return;
         }
     }
-    let base = existing.cloned().unwrap_or_else(default_style);
+    let base = existing.unwrap_or_else(default_style);
     state
         .styles
         .insert(position, style_with_number_format(base, code.to_owned()));

@@ -46,6 +46,7 @@ impl WorkbookDefaults {
 
 #[derive(Clone)]
 pub struct WorkbookState {
+    pub dense: crate::dense::Dense,
     pub worksheets: Vec<String>,
     pub date_1904: bool,
     pub values: HashMap<(usize, usize, usize), CellValue>,
@@ -69,6 +70,7 @@ impl WorkbookState {
     pub fn empty(named_styles: HashMap<String, StyleData>, defaults: WorkbookDefaults) -> Self {
         Self {
             worksheets: Vec::new(),
+            dense: Default::default(),
             date_1904: false,
             values: HashMap::new(),
             styles: HashMap::new(),

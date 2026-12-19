@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from datetime import date, datetime, time
 from io import BytesIO
 from pathlib import Path
@@ -94,3 +95,182 @@ def test_unique_export_retries_after_invalid_value(tmp_path: Path) -> None:
     read = ruxcel.Workbook.open_read(path).worksheet("Data")
     assert read.cell("B4").value == "ok"
     assert read.cell("B1202").value == "001199"
+
+
+def test_block_edits_survive_commit_and_repeated_saves(tmp_path: Path) -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    other = book.add_worksheet("Other")
+    day = date(2025, 3, 5)
+    stamp = datetime.combine(date(2026, 5, 1), time(10, 15, 27))
+    rows: list[list[int | str | date | None]] = [
+        [i, day, stamp, "", None, f"row-{i}"] for i in range(1100)
+    ]
+    sheet.range("C3:C4").set_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    sheet.write_matrix("B3", rows)
+    rows[0][0] = -1
+    assert sheet.cell("B3").number == 0
+    font = sheet.cell("C3").style.font
+    assert font is not None and font.bold
+    assert sheet.cell("C3").date == day
+    book.commit()
+    assert sheet.cell("B3").number == 0
+    assert sheet.cell("B1102").number == 1099
+    other.write_matrix("D7", [[i, i + 1] for i in range(700)])
+    sheet.write("B3", number=17)
+    sheet.write_matrix("B258", [[7, day], [8, None], [9, day]])
+    sheet.range("C258:D260").patch_style(ruxcel.Style(font=ruxcel.Font(italic=True)))
+    sheet.range("B259:C260").clear()
+    sheet.write_matrix("B260", [[42, ""]])
+    sheet.write_column("G514", ["first", "last"])
+    sheet.fill_range("G515:G516", "fill")
+    sheet.cell("D259").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    assert sheet.cell("C260").style.number_format == "General"
+    assert sheet.cell("D259").datetime == stamp
+    data = book.to_bytes()
+    path = tmp_path / "blocks.xlsx"
+    book.save(path)
+    with pytest.raises(ValueError, match="commit"):
+        sheet.insert_rows(3)
+    book.commit()
+    book.save(path)
+    for payload in (data, path.read_bytes(), book.to_bytes()):
+        assert_package_relationships(payload)
+        reopened = ruxcel.Workbook.open_read_bytes(payload)
+        read = reopened.worksheet("Data")
+        assert read.cell("B3").number == 17
+        assert read.cell("C3").date == day
+        font = read.cell("C3").style.font
+        assert font is not None and font.bold
+        assert read.cell("B258").number == 7
+        assert read.cell("C258").date == day
+        font = read.cell("C258").style.font
+        assert font is not None and font.italic
+        assert read.cell("C259").type == ruxcel.CellType.EMPTY
+        font = read.cell("D259").style.font
+        assert font is not None and font.italic and font.bold
+        assert read.cell("D259").datetime == stamp
+        assert read.cell("B260").number == 42
+        assert read.cell("C260").type == ruxcel.CellType.TEXT
+        assert read.cell("E260").type == ruxcel.CellType.TEXT
+        assert read.cell("F260").type == ruxcel.CellType.EMPTY
+        assert read.cell("G514").value == "first"
+        assert read.cell("G515").value == "fill"
+        assert reopened.worksheet("Other").cell("D706").number == 699
+
+
+def test_block_iterator_failure_and_late_formula() -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    sheet.write("A1", text="before")
+    book.commit()
+
+    def source() -> Iterator[list[int]]:
+        for i in range(1200):
+            yield [i, True]
+        raise RuntimeError("late failure")
+
+    with pytest.raises(RuntimeError, match="late failure"):
+        sheet.write_matrix("A1", source())
+    with pytest.raises(ValueError, match="rectangular"):
+        sheet.write_matrix("A1", iter([[i, True] for i in range(1200)] + [[1]]))
+    assert sheet.cell("A1").value == "before"
+    assert sheet.cell("B1200").type == ruxcel.CellType.EMPTY
+    sheet.insert_rows(2)
+    sheet.write_matrix("A1", ([i, True] for i in range(1200)))
+    sheet.write_matrix(
+        "C1", iter([[i] for i in range(1200)] + [[ruxcel.Formula("=A3", cached_value=2)]])
+    )
+    sheet.write("B1", link="https://example.org")
+    book.commit()
+    sheet.insert_rows(2)
+    read = ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")
+    assert read.cell("A1201").number == 1199
+    assert read.cell("B1").type == ruxcel.CellType.LINK
+    assert read.cell("C1202").formula.expression == "=A4"
+    assert read.cell("C1202").formula.cached_value == 2
+
+
+def test_block_template_table_and_merge_are_independent() -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    rows: list[list[int | str]] = [[i, "{{ root.label }}"] for i in range(700)]
+    sheet.write_matrix("B2", [["Key", "Value"], *rows])
+    template = ruxcel.Template.compile(book)
+    sheet.write("C3", text="original")
+    book.commit()
+    sheet.add_table("B2:C702", ruxcel.TableSpec(name="Report", header_first_row=True))
+    one = template.render({"label": "first"})
+    two = template.render({"label": "second"})
+    one.worksheet("Data").merge("B3:C3")
+    for value, wb in (("original", book), ("", one), ("second", two)):
+        read = ruxcel.Workbook.open_read_bytes(wb.to_bytes()).worksheet("Data")
+        assert read.cell("C3").value == value
+        assert read.cell("B702").number == 699
+    assert one.worksheet("Data").cell("C702").value == "first"
+
+
+def test_late_shared_text_and_block_validation(tmp_path: Path) -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    sheet.write_matrix("C1", [[str(i)] for i in range(5000)] + [["late"]] * 20 + [["x" * 32768]])
+    path = tmp_path / "invalid.xlsx"
+    path.write_bytes(b"old")
+    with pytest.raises(ValueError, match="C5021"):
+        book.save(path)
+    assert path.read_bytes() == b"old"
+    sheet.cell("C5021").clear()
+    with ZipFile(BytesIO(book.to_bytes())) as archive:
+        strings = ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
+        assert strings.get("count") == "20"
+        assert strings.get("uniqueCount") == "1"
+        assert "late" in "".join(strings.itertext())
+
+
+def test_block_overwrites_clear_and_typed_styles() -> None:
+    book = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(number="0.00"))
+    sheet = book.add_worksheet("Data")
+    sheet.write("C2", formula=ruxcel.Formula("=3", cached_value=3))
+    sheet.write("B2", number=1, style=ruxcel.Style(number_format="0%"))
+    sheet.write_matrix("B2", [[i, date(2024, 1, 1)] for i in range(1200)])
+    assert sheet.cell("B2").style.number_format == "0%"
+    assert sheet.cell("B3").style.number_format == "0.00"
+    assert sheet.cell("C2").type == ruxcel.CellType.DATE
+    sheet.write("C2", blank=True)
+    sheet.write_matrix("B258", [[None, "override"] for _ in range(600)])
+    assert sheet.cell("C258").style.number_format == "yyyy-mm-dd"
+    sheet.cell("C259").clear()
+    sheet.cell("C259").set_style(ruxcel.Style(number_format="0.000"))
+    sheet.write("C260", text="updated")
+    book.commit()
+    assert sheet.cell("C260").style.number_format == "yyyy-mm-dd"
+    read = ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")
+    assert read.cell("C2").type == ruxcel.CellType.EMPTY
+    assert read.cell("C2").style.number_format == "yyyy-mm-dd"
+    assert read.cell("B258").type == ruxcel.CellType.EMPTY
+    assert read.cell("C258").value == "override"
+    assert read.cell("C259").style.number_format == "0.000"
+    assert read.cell("C260").value == "updated"
+    sheet.clear()
+    sheet.write_matrix("A1", [["new"]])
+    read = ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")
+    assert read.cell("A1").value == "new"
+    assert read.cell("C1201").type == ruxcel.CellType.EMPTY
+
+
+def test_block_native_buffer_and_failed_write_at_edge() -> None:
+    from array import array
+
+    source = array("i", range(4096))
+    view = memoryview(source).cast("B").cast("i", shape=(1024, 4))
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    sheet.write_matrix("XFA1047553", view)
+    source[4095] = 0
+    assert sheet.cell("XFD1048576").number == 4095
+    with pytest.raises(ValueError, match="bounds"):
+        sheet.write_matrix("XFA1047554", view)
+    book.commit()
+    with pytest.raises(ValueError, match="bounds"):
+        sheet.insert_rows(3)
+    assert sheet.cell("XFD1048576").number == 4095

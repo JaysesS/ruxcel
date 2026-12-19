@@ -136,7 +136,7 @@ pub fn patch_xlsx(
     let unbound_styles =
         source_style_count == 0 || source_style_ids.len() != metadata.source_style_ids.len();
     let (style_ids, styles_xml, dxfs) =
-        patch_xlsx_styles(origin, workbook, source_style_ids, Some(metadata))?;
+        patch_xlsx_styles(origin, workbook, source_style_ids, Some(metadata), &[])?;
     let (link_ids, mut link_relationships) =
         patch_xlsx_links(origin, &state, &sheet_parts, relationship_ns)?;
     let mut deleted_parts = cleared_table_parts(origin, &state, &metadata.source_sheet_parts)?;
@@ -1371,6 +1371,10 @@ pub(crate) fn patch_xlsx_styles(
     workbook: &WorkbookState,
     mut style_ids: CellStyleIds,
     metadata: Option<&OoxmlMetadata>,
+    samples: &[(
+        ruxcel_domain::operations::Position,
+        ruxcel_domain::styles::StyleData,
+    )],
 ) -> Result<(CellStyleIds, Option<String>, TableDxfIds), String> {
     let direct_styles = &workbook.styles;
     let mut dxfs = TableDxfIds::default();
@@ -1387,7 +1391,7 @@ pub(crate) fn patch_xlsx_styles(
                 .then_some((table, source))
         })
         .collect::<Vec<_>>();
-    if direct_styles.is_empty() && tables.is_empty() {
+    if direct_styles.is_empty() && samples.is_empty() && tables.is_empty() {
         return Ok((style_ids, None, dxfs));
     }
     // The writer always provides styles.xml. An opened Workbook may have no stylesheet.
@@ -1516,7 +1520,10 @@ pub(crate) fn patch_xlsx_styles(
         dxfs.0.insert(table.name.clone(), ids);
     }
     let mut styles = HashMap::new();
-    let mut positions = direct_styles.iter().collect::<Vec<_>>();
+    let mut positions = direct_styles
+        .iter()
+        .chain(samples.iter().map(|(pos, style)| (pos, style)))
+        .collect::<Vec<_>>();
     positions.sort_by_key(|(position, _)| **position);
     for (position, style) in positions {
         let source = style.source.as_ref();

@@ -1,0 +1,412 @@
+//! Row-major scalar snapshots. The slot is both a type tag and a block-local
+//! index. Text shares a UTF-8 arena, so even unique strings need no allocation
+//! per resident cell. Blocks are shared until an explicit clear changes a slot.
+use std::sync::Arc;
+
+use crate::operations::{style_with_number_format, BlockBounds, Position};
+use crate::styles::StyleData;
+use crate::values::{CellValue, DateTimeValue, DateValue};
+use crate::workbook::{WorkbookDefaults, WorkbookState};
+
+const MAX_ROWS: usize = 256;
+const MAX_CELLS: usize = u16::MAX as usize;
+const MAX_TEXT: usize = 256 * 1024;
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Cleared,
+    Blank,
+    Boolean(bool),
+    Number(u16),
+    Text(u16),
+    Date(u16),
+    DateTime(u16),
+}
+
+#[derive(Clone, Copy)]
+pub enum Scalar<'a> {
+    Blank,
+    Boolean(bool),
+    Number(f64),
+    Text(&'a str),
+    Date(&'a DateValue),
+    DateTime(&'a DateTimeValue),
+}
+
+impl<'a> Scalar<'a> {
+    pub fn from_cell(value: &'a CellValue) -> Option<Self> {
+        Some(match value {
+            CellValue::Blank => Self::Blank,
+            CellValue::Boolean(v) => Self::Boolean(*v),
+            CellValue::Number(v) if v.is_finite() => Self::Number(*v),
+            CellValue::Text(v) => Self::Text(v),
+            CellValue::Date(v) => Self::Date(v),
+            CellValue::DateTime(v) => Self::DateTime(v),
+            _ => return None,
+        })
+    }
+
+    pub fn to_cell(self) -> CellValue {
+        match self {
+            Self::Blank => CellValue::Blank,
+            Self::Boolean(v) => CellValue::Boolean(v),
+            Self::Number(v) => CellValue::Number(v),
+            Self::Text(v) => CellValue::Text(v.to_owned()),
+            Self::Date(v) => CellValue::Date(v.clone()),
+            Self::DateTime(v) => CellValue::DateTime(v.clone()),
+        }
+    }
+
+    pub fn format(self, defaults: &WorkbookDefaults) -> Option<&str> {
+        match self {
+            Self::Date(_) => Some(&defaults.date),
+            Self::DateTime(_) => Some(&defaults.datetime),
+            Self::Number(_) if defaults.number != "General" => Some(&defaults.number),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Block {
+    bounds: BlockBounds,
+    slots: Vec<Slot>,
+    numbers: Vec<f64>,
+    dates: Vec<DateValue>,
+    times: Vec<DateTimeValue>,
+    text: String,
+    offsets: Vec<u32>,
+}
+
+impl Block {
+    fn new((sheet, row, column): Position, width: usize) -> Self {
+        Self {
+            bounds: BlockBounds {
+                sheet,
+                first_row: row,
+                last_row: row,
+                first_column: column,
+                last_column: column + width - 1,
+            },
+            slots: Vec::new(),
+            numbers: Vec::new(),
+            dates: Vec::new(),
+            times: Vec::new(),
+            text: String::new(),
+            offsets: vec![0],
+        }
+    }
+
+    fn width(&self) -> usize {
+        self.bounds.last_column - self.bounds.first_column + 1
+    }
+
+    fn start(&self) -> Position {
+        let b = self.bounds;
+        (b.sheet, b.first_row, b.first_column)
+    }
+
+    fn end(&self) -> Position {
+        let b = self.bounds;
+        (b.sheet, b.last_row, b.last_column)
+    }
+
+    fn push(&mut self, value: Scalar<'_>) {
+        fn append<T>(pool: &mut Vec<T>, value: T) -> u16 {
+            let index = pool.len() as u16;
+            pool.push(value);
+            index
+        }
+        self.slots.push(match value {
+            Scalar::Blank => Slot::Blank,
+            Scalar::Boolean(v) => Slot::Boolean(v),
+            Scalar::Number(v) => Slot::Number(append(&mut self.numbers, v)),
+            Scalar::Date(v) => Slot::Date(append(&mut self.dates, v.clone())),
+            Scalar::DateTime(v) => Slot::DateTime(append(&mut self.times, v.clone())),
+            Scalar::Text(s) => {
+                let index = (self.offsets.len() - 1) as u16;
+                self.text.push_str(s);
+                self.offsets.push(self.text.len() as u32);
+                Slot::Text(index)
+            }
+        });
+    }
+
+    fn value(&self, slot: Slot) -> Option<Scalar<'_>> {
+        Some(match slot {
+            Slot::Cleared => return None,
+            Slot::Blank => Scalar::Blank,
+            Slot::Boolean(b) => Scalar::Boolean(b),
+            Slot::Number(i) => Scalar::Number(self.numbers[i as usize]),
+            Slot::Date(i) => Scalar::Date(&self.dates[i as usize]),
+            Slot::DateTime(i) => Scalar::DateTime(&self.times[i as usize]),
+            Slot::Text(i) => {
+                let i = i as usize;
+                Scalar::Text(&self.text[self.offsets[i] as usize..self.offsets[i + 1] as usize])
+            }
+        })
+    }
+
+    fn cells(&self) -> impl Iterator<Item = (Position, Scalar<'_>)> {
+        let (sheet, row, col) = self.start();
+        let width = self.width();
+        self.slots.iter().enumerate().filter_map(move |(i, slot)| {
+            Some((
+                (sheet, row + i / width, col + i % width),
+                self.value(*slot)?,
+            ))
+        })
+    }
+}
+
+/// A snapshot starts private to one matrix. Committed spans are ordered and
+/// disjoint even in the gaps between two rows, for binary search and streaming.
+#[derive(Clone, Default)]
+pub struct Dense {
+    blocks: Vec<Arc<Block>>,
+}
+
+impl Dense {
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    pub fn cells(&self) -> impl Iterator<Item = (Position, Scalar<'_>)> {
+        self.blocks.iter().flat_map(|b| b.cells())
+    }
+
+    pub fn sheet_cells(&self, sheet: usize) -> impl Iterator<Item = (Position, Scalar<'_>)> {
+        let start = self.blocks.partition_point(|b| b.bounds.sheet < sheet);
+        self.blocks[start..]
+            .iter()
+            .take_while(move |b| b.bounds.sheet == sheet)
+            .flat_map(|b| b.cells())
+    }
+
+    pub fn text_count(&self) -> usize {
+        self.blocks.iter().map(|b| b.offsets.len() - 1).sum()
+    }
+
+    pub fn get(&self, pos: Position) -> Option<Scalar<'_>> {
+        let i = self.blocks.partition_point(|b| b.end() < pos);
+        let block = self.blocks.get(i)?;
+        let b = block.bounds;
+        if !b.contains(pos) {
+            return None;
+        }
+        block.value(block.slots[(pos.1 - b.first_row) * block.width() + pos.2 - b.first_column])
+    }
+
+    pub fn clear(&mut self, range: BlockBounds) {
+        self.blocks.retain_mut(|block| {
+            let b = block.bounds;
+            if range.sheet != b.sheet
+                || range.last_row < b.first_row
+                || b.last_row < range.first_row
+                || range.last_column < b.first_column
+                || b.last_column < range.first_column
+            {
+                return true;
+            }
+            if range.contains(block.start()) && range.contains(block.end()) {
+                return false;
+            }
+            let block = Arc::make_mut(block);
+            let width = block.width();
+            for row in b.first_row.max(range.first_row)..=b.last_row.min(range.last_row) {
+                let offset = (row - b.first_row) * width;
+                let start = offset + range.first_column.max(b.first_column) - b.first_column;
+                let end = offset + range.last_column.min(b.last_column) - b.first_column;
+                block.slots[start..=end].fill(Slot::Cleared);
+            }
+            true
+        });
+    }
+
+    pub fn clear_sheet(&mut self, sheet: usize) {
+        self.blocks.retain(|b| b.bounds.sheet != sheet);
+    }
+
+    fn insert(&mut self, snapshot: Self) -> Result<(), Self> {
+        let Some(first) = snapshot.blocks.first() else {
+            return Err(snapshot);
+        };
+        let start = first.start();
+        let end = snapshot.blocks.last().unwrap().end();
+        let i = self.blocks.partition_point(|b| b.end() < start);
+        if self.blocks.get(i).is_some_and(|b| b.start() <= end) {
+            return Err(snapshot);
+        }
+        self.blocks.splice(i..i, snapshot.blocks);
+        Ok(())
+    }
+
+    /// Rows wider than the text budget are split horizontally. An oversized
+    /// individual string remains intact until normal write-time validation.
+    pub fn push_row(&mut self, (sheet, row, col): Position, values: &[CellValue]) -> bool {
+        if values.is_empty()
+            || values.len() > crate::limits::MAX_COLUMNS
+            || values.iter().any(|v| {
+                Scalar::from_cell(v).is_none()
+                    || matches!(v, CellValue::Text(s) if s.len() > u32::MAX as usize)
+            })
+        {
+            return false;
+        }
+        let mut start = 0;
+        while start < values.len() {
+            let mut end = start;
+            let mut bytes = 0;
+            for value in &values[start..] {
+                if let CellValue::Text(s) = value {
+                    if end != start && bytes + s.len() > MAX_TEXT {
+                        break;
+                    }
+                    bytes += s.len();
+                }
+                end += 1;
+            }
+            let width = end - start;
+            let extend = self.blocks.last().is_some_and(|b| {
+                b.bounds.last_row + 1 == row
+                    && b.bounds.first_column == col + start
+                    && b.width() == width
+                    && row - b.bounds.first_row < MAX_ROWS
+                    && b.slots.len() + width <= MAX_CELLS
+                    && b.text.len() + bytes <= MAX_TEXT
+                    && start == 0
+                    && end == values.len()
+            });
+            if !extend {
+                self.blocks
+                    .push(Arc::new(Block::new((sheet, row, col + start), width)));
+            }
+            let block = Arc::make_mut(self.blocks.last_mut().unwrap());
+            block.bounds.last_row = row;
+            for value in &values[start..end] {
+                block.push(Scalar::from_cell(value).unwrap());
+            }
+            start = end;
+        }
+        true
+    }
+}
+
+impl WorkbookState {
+    pub fn commit_dense(&mut self, bounds: BlockBounds, snapshot: Dense) -> Result<(), Dense> {
+        let cells = (bounds.last_row - bounds.first_row + 1)
+            * (bounds.last_column - bounds.first_column + 1);
+        if !self.tables.is_empty() || cells < 1024 {
+            return Err(snapshot);
+        }
+        self.dense.insert(snapshot)?;
+        // Older sparse writes lose their value and cache. Retain the style,
+        // with the same date/time alias priority as apply_inferred_format.
+        self.values.retain(|&pos, _| !bounds.contains(pos));
+        self.formula_caches.retain(|&pos, _| !bounds.contains(pos));
+        for (&pos, style) in &mut self.styles {
+            if bounds.contains(pos) {
+                let code = match self.dense.get(pos) {
+                    Some(Scalar::Date(_)) => &self.defaults.date,
+                    Some(Scalar::DateTime(_)) => &self.defaults.datetime,
+                    _ => continue,
+                };
+                *style = style_with_number_format(style.clone(), code.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn direct_style(&self, pos: Position, default: fn() -> StyleData) -> Option<StyleData> {
+        self.styles
+            .get(&pos)
+            .or_else(|| self.source_styles.get(&pos))
+            .cloned()
+            .or_else(|| {
+                let code = self.dense.get(pos)?.format(&self.defaults)?;
+                Some(style_with_number_format(default(), code.to_owned()))
+            })
+    }
+
+    /// Structural edits and the general XLSX writer require ordinary maps.
+    /// A sparse value shadows the slot but keeps its format until cleared.
+    pub fn expand_dense(&mut self, default: fn() -> StyleData) {
+        let dense = std::mem::take(&mut self.dense);
+        for (pos, value) in dense.cells() {
+            self.values.entry(pos).or_insert_with(|| value.to_cell());
+            if let Some(code) = value.format(&self.defaults) {
+                self.styles
+                    .entry(pos)
+                    .or_insert_with(|| style_with_number_format(default(), code.to_owned()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_keeps_scalar_slots_and_clear_is_local_to_the_copy() {
+        let mut builder = Dense::default();
+        for row in 2..302 {
+            let cells = [
+                CellValue::Text("same".into()),
+                CellValue::Number(row as f64),
+                CellValue::Blank,
+                CellValue::Date(DateValue {
+                    year: 2026,
+                    month: 8,
+                    day: 3,
+                }),
+            ];
+            assert!(builder.push_row((0, row, 3), &cells));
+        }
+        let bounds = BlockBounds {
+            sheet: 0,
+            first_row: 2,
+            first_column: 3,
+            last_row: 301,
+            last_column: 6,
+        };
+        let mut state = WorkbookState::empty(Default::default(), Default::default());
+        assert!(state.commit_dense(bounds, builder).is_ok());
+        assert!(state.values.is_empty() && state.styles.is_empty());
+        assert_eq!(state.dense.blocks.len(), 2);
+        let copy = state.clone();
+        assert!(Arc::ptr_eq(&copy.dense.blocks[0], &state.dense.blocks[0]));
+        state.dense.clear(BlockBounds {
+            first_row: 257,
+            last_row: 258,
+            first_column: 5,
+            ..bounds
+        });
+        for row in [257, 258] {
+            assert!(matches!(copy.dense.get((0, row, 5)), Some(Scalar::Blank)));
+            assert!(state.dense.get((0, row, 5)).is_none());
+            assert!(
+                matches!(state.dense.get((0, row, 4)), Some(Scalar::Number(v)) if v == row as f64)
+            );
+        }
+        assert_eq!(state.dense.cells().count(), 1196);
+    }
+
+    #[test]
+    fn wide_text_splits_at_cell_boundaries_and_retains_row_order() {
+        let mut data = Dense::default();
+        for row in 1..=2 {
+            let values: Vec<_> = (0..20)
+                .map(|i| CellValue::Text(format!("{i}{}", "界".repeat(9000))))
+                .collect();
+            assert!(data.push_row((2, row, 9), &values));
+        }
+        assert!(data.blocks.iter().all(|block| block.text.len() <= MAX_TEXT));
+        assert_eq!(data.cells().count(), 40);
+        for (i, (pos, value)) in data.cells().enumerate() {
+            assert_eq!(pos, (2, 1 + i / 20, 9 + i % 20));
+            assert!(matches!(value, Scalar::Text(s) if s.starts_with(&(i % 20).to_string())));
+            assert!(matches!(data.get(pos), Some(Scalar::Text(s)) if s.len() >= 27001));
+        }
+    }
+}

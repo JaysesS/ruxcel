@@ -1,3 +1,4 @@
+pub mod dense;
 pub mod error;
 pub mod formulas;
 pub mod limits;
