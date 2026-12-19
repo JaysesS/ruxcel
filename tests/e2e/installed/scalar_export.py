@@ -274,3 +274,70 @@ def test_block_native_buffer_and_failed_write_at_edge() -> None:
     with pytest.raises(ValueError, match="bounds"):
         sheet.insert_rows(3)
     assert sheet.cell("XFD1048576").number == 4095
+
+
+def test_dense_text_variation_and_clears_across_blocks(tmp_path: Path) -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    vocabulary = [f"東京 {i:04d} " for i in range(73)]
+    rows = [[vocabulary[(i * 13 + j) % len(vocabulary)] for j in range(13)] for i in range(800)]
+    rows[255][-1] = "🙂" * 32767
+    rows[256][0] = ""
+    rows[511][-1] = "東京 0000!"
+    rows[-1][-1] = "different"
+    sheet.write_matrix("A1", iter(rows))
+    rows[0][0] = "changed"
+    for _ in range(2):
+        assert sheet.cell("A1").value == vocabulary[0]
+        assert sheet.cell("G401").value == rows[400][6]
+        assert sheet.cell("M800").value == "different"
+        assert sheet.cell("M256").value == "🙂" * 32767
+        assert sheet.cell("A257").type == ruxcel.CellType.TEXT
+        book.commit()
+    sheet.range("B256:L257").clear()
+    sheet.range("A513:M768").clear()
+    sheet.write_matrix("B256", [["", None], ["replaced", vocabulary[1]]])
+    sheet.write_matrix("A513", [[str(i)] * 13 for i in range(256)])
+    path = tmp_path / "edited.xlsx"
+    book.save(path)
+    edited = ruxcel.Workbook.open_edit(path)
+    edited.worksheet("Data").write("M800", text="again")
+    for source, last in ((book, "different"), (edited, "again")):
+        read = ruxcel.Workbook.open_read_bytes(source.to_bytes()).worksheet("Data")
+        assert read.cell("A1").value == vocabulary[0]
+        assert read.cell("B256").type == ruxcel.CellType.TEXT
+        assert read.cell("C256").type == ruxcel.CellType.EMPTY
+        assert read.cell("L257").type == ruxcel.CellType.EMPTY
+        assert read.cell("M256").value == "🙂" * 32767
+        assert read.cell("M512").value == "東京 0000!"
+        assert read.cell("M513").value == "0"
+        assert read.cell("M768").value == "255"
+        assert read.cell("M800").value == last
+
+
+def test_dense_numbers_late_type_and_iterator_rollback() -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    rows: list[list[int | float | str | None]] = [[i, i + 0.125, -i, 0] for i in range(1100)]
+    rows[-1] = ["late", True, None, ""]
+    sheet.write_matrix("C3", rows)
+    book.commit()
+
+    def fail() -> Iterator[list[float]]:
+        for i in range(1099):
+            yield [i + 0.5] * 4
+        raise RuntimeError("last row")
+
+    with pytest.raises(RuntimeError, match="last row"):
+        sheet.write_matrix("C3", fail())
+    sheet.range("D258:E259").clear()
+    sheet.write("E259", number=999_999_999_999_999)
+    for read in (sheet, ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")):
+        assert read.cell("D3").number == 0.125
+        assert read.cell("D258").type == ruxcel.CellType.EMPTY
+        assert read.cell("E259").number == 999_999_999_999_999
+        assert read.cell("D553").number == 550.125
+        assert read.cell("C1102").value == "late"
+        assert read.cell("D1102").boolean is True
+        assert read.cell("E1102").type == ruxcel.CellType.EMPTY
+        assert read.cell("F1102").type == ruxcel.CellType.TEXT

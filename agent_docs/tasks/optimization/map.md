@@ -29,6 +29,7 @@
 - [16. Предварительное чтение гиперссылок I2](issues/16-scan-links.md) — resolved. [Итог O16](issues/16-scan-links.md#answer).
 - [17. Причины остаточного пика памяти](issues/17-dense-storage.md) — resolved. [Итог O17](issues/17-dense-storage.md#answer).
 - [18. Плотные блоки в редактируемой Workbook](issues/18-editable-blocks.md) — resolved. [Итог O18](issues/18-editable-blocks.md#answer) · [Замеры](../../../benchmarks/results/o18/report.md) · [Журнал](experiments.md#o18).
+- [19. Память плотных листов после O18](issues/19-dense-memory.md) — claimed. [Журнал](experiments.md#o19).
 
 - [01. Проверить объединение последовательных scalar write](issues/01-deferred-write-coalescing.md) — resolved, после I4.
 - [02. Проверить сокращение ZIP/XML-проходов многолистовой книги](issues/02-xlsx-io-scan-and-compression.md) — resolved, после I5.
