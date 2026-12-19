@@ -79,8 +79,8 @@ struct Block {
 }
 
 impl Block {
-    fn new((sheet, row, column): Position, width: usize) -> Self {
-        Self {
+    fn new((sheet, row, column): Position, width: usize, previous: Option<&Self>) -> Self {
+        let mut block = Self {
             bounds: BlockBounds {
                 sheet,
                 first_row: row,
@@ -93,8 +93,22 @@ impl Block {
             dates: Vec::new(),
             times: Vec::new(),
             text: String::new(),
-            offsets: vec![0],
+            offsets: Vec::new(),
+        };
+        // Full blocks of the same matrix usually have a similar type mix.
+        // Use occupied lengths, never propagate slack or a single oversized row.
+        if let Some(prev) =
+            previous.filter(|b| b.width() == width && b.slots.len() == width * MAX_ROWS)
+        {
+            block.slots.reserve_exact(prev.slots.len());
+            block.numbers.reserve_exact(prev.numbers.len());
+            block.dates.reserve_exact(prev.dates.len());
+            block.times.reserve_exact(prev.times.len());
+            block.text.reserve_exact(prev.text.len());
+            block.offsets.reserve_exact(prev.offsets.len());
         }
+        block.offsets.push(0);
+        block
     }
 
     fn width(&self) -> usize {
@@ -278,8 +292,12 @@ impl Dense {
                     && end == values.len()
             });
             if !extend {
-                self.blocks
-                    .push(Arc::new(Block::new((sheet, row, col + start), width)));
+                let block = Block::new(
+                    (sheet, row, col + start),
+                    width,
+                    self.blocks.last().map(Arc::as_ref),
+                );
+                self.blocks.push(Arc::new(block));
             }
             let block = Arc::make_mut(self.blocks.last_mut().unwrap());
             block.bounds.last_row = row;
