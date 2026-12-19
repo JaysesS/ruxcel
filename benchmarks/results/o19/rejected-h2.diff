@@ -1,0 +1,147 @@
+diff --git a/src/domain/dense.rs b/src/domain/dense.rs
+index ada2cc8..c0b7e96 100644
+--- a/src/domain/dense.rs
++++ b/src/domain/dense.rs
+@@ -1,3 +1,3 @@
+-//! Row-major scalar snapshots. The slot is both a type tag and a block-local
+-//! index. Text shares a UTF-8 arena, so even unique strings need no allocation
+-//! per resident cell. Blocks are shared until an explicit clear changes a slot.
++//! Row-major scalar snapshots. Homogeneous numbers and fixed-width UTF-8
++//! use direct addressing. Mixed blocks have a type and pool index per slot.
++//! Blocks are shared until an explicit clear changes a slot.
+@@ -69,0 +70,7 @@ impl<'a> Scalar<'a> {
++#[derive(Clone, Copy)]
++enum Layout {
++    Indexed,
++    Numbers,
++    FixedText(usize),
++}
++
+@@ -71,0 +79 @@ struct Block {
++    layout: Layout,
+@@ -83,0 +92 @@ impl Block {
++            layout: Layout::Indexed,
+@@ -100,3 +109 @@ impl Block {
+-        if let Some(prev) =
+-            previous.filter(|b| b.width() == width && b.slots.len() == width * MAX_ROWS)
+-        {
++        if let Some(prev) = previous.filter(|b| b.width() == width && b.len() == width * MAX_ROWS) {
+@@ -117,0 +125,11 @@ impl Block {
++    fn len(&self) -> usize {
++        (self.bounds.last_row + 1 - self.bounds.first_row) * self.width()
++    }
++
++    fn text_count(&self) -> usize {
++        match self.layout {
++            Layout::FixedText(_) => self.len(),
++            _ => self.offsets.len() - 1,
++        }
++    }
++
+@@ -128 +146,30 @@ impl Block {
+-    fn push(&mut self, value: Scalar<'_>) {
++    // A type/width change or partial clear needs explicit slots only
++    // for this block. Every prefix length fits in a block-local u16.
++    fn index_prefix(&mut self, len: usize) {
++        match self.layout {
++            Layout::Indexed => return,
++            Layout::Numbers => self.slots.extend((0..len).map(|i| Slot::Number(i as u16))),
++            Layout::FixedText(bytes) => {
++                self.slots.extend((0..len).map(|i| Slot::Text(i as u16)));
++                self.offsets.extend((1..=len).map(|i| (i * bytes) as u32));
++            }
++        }
++        self.layout = Layout::Indexed;
++    }
++
++    fn push(&mut self, index: usize, value: Scalar<'_>) {
++        if index == 0 {
++            self.layout = match value {
++                Scalar::Number(_) => Layout::Numbers,
++                Scalar::Text(s) => Layout::FixedText(s.len()),
++                _ => Layout::Indexed,
++            };
++        }
++        match (self.layout, value) {
++            (Layout::Numbers, Scalar::Number(n)) => return self.numbers.push(n),
++            (Layout::FixedText(bytes), Scalar::Text(s)) if s.len() == bytes => {
++                return self.text.push_str(s);
++            }
++            _ => self.index_prefix(index),
++        }
++
+@@ -149 +196,9 @@ impl Block {
+-    fn value(&self, slot: Slot) -> Option<Scalar<'_>> {
++    fn value(&self, index: usize) -> Option<Scalar<'_>> {
++        let slot = match self.layout {
++            Layout::Numbers => return Some(Scalar::Number(self.numbers[index])),
++            Layout::FixedText(bytes) => {
++                let start = index * bytes;
++                return Some(Scalar::Text(&self.text[start..start + bytes]));
++            }
++            Layout::Indexed => self.slots[index],
++        };
+@@ -167,6 +222,2 @@ impl Block {
+-        self.slots.iter().enumerate().filter_map(move |(i, slot)| {
+-            Some((
+-                (sheet, row + i / width, col + i % width),
+-                self.value(*slot)?,
+-            ))
+-        })
++        (0..self.len())
++            .filter_map(move |i| Some(((sheet, row + i / width, col + i % width), self.value(i)?)))
+@@ -201 +252 @@ impl Dense {
+-        self.blocks.iter().map(|b| b.offsets.len() - 1).sum()
++        self.blocks.iter().map(|b| b.text_count()).sum()
+@@ -211 +262 @@ impl Dense {
+-        block.value(block.slots[(pos.1 - b.first_row) * block.width() + pos.2 - b.first_column])
++        block.value((pos.1 - b.first_row) * block.width() + pos.2 - b.first_column)
+@@ -228,0 +280 @@ impl Dense {
++            block.index_prefix(block.len());
+@@ -289 +341 @@ impl Dense {
+-                    && b.slots.len() + width <= MAX_CELLS
++                    && b.len() + width <= MAX_CELLS
+@@ -304,2 +356,3 @@ impl Dense {
+-            for value in &values[start..end] {
+-                block.push(Scalar::from_cell(value).unwrap());
++            let offset = (row - block.bounds.first_row) * width;
++            for (i, value) in values[start..end].iter().enumerate() {
++                block.push(offset + i, Scalar::from_cell(value).unwrap());
+@@ -412,0 +466,37 @@ mod tests {
++    #[test]
++    fn direct_blocks_index_only_the_changed_copy() {
++        for value in [
++            CellValue::Text(String::new()),
++            CellValue::Text("界".into()),
++            CellValue::Number(-0.125),
++        ] {
++            let mut dense = Dense::default();
++            let row = vec![value; 8];
++            for r in 0..512 {
++                assert!(dense.push_row((0, r, 0), &row));
++            }
++            assert!(dense
++                .blocks
++                .iter()
++                .all(|b| b.slots.is_empty() && b.offsets.len() == 1));
++            let original = dense.clone();
++            dense.clear(BlockBounds {
++                sheet: 0,
++                first_row: 255,
++                last_row: 255,
++                first_column: 0,
++                last_column: 6,
++            });
++            assert!(dense.get((0, 255, 0)).is_none());
++            assert!(original.get((0, 255, 0)).is_some());
++            assert!(Arc::ptr_eq(&original.blocks[1], &dense.blocks[1]));
++            assert_eq!(dense.cells().count(), 4089);
++            assert_eq!(dense.text_count(), original.text_count());
++            match (&row[7], dense.get((0, 255, 7))) {
++                (CellValue::Text(a), Some(Scalar::Text(b))) => assert_eq!(a, b),
++                (CellValue::Number(a), Some(Scalar::Number(b))) => assert_eq!(*a, b),
++                _ => panic!("changed type"),
++            }
++        }
++    }
++
