@@ -120,15 +120,15 @@ class LoadLimits:
 
     def __init__(
         self,
-        *,
-        max_compressed_bytes: int = 100 * 1024 * 1024,
-        max_uncompressed_bytes: int = 1024 * 1024 * 1024,
+        max_compressed_bytes: int = 104_857_600,
+        max_uncompressed_bytes: int = 1_073_741_824,
         max_compression_ratio: int = 100,
         max_xml_depth: int = 128,
     ) -> None:
         """Limit XLSX size, total unpacked bytes, per-part compression ratio, and XML depth.
 
-        Each limit is inclusive. Byte counts and the ratio must fit an unsigned
+        All limits are inclusive and accept positional or keyword arguments.
+        Byte counts and the ratio must fit an unsigned
         64-bit integer. XML depth must fit an unsigned platform-sized integer.
 
         Raises:
@@ -290,7 +290,8 @@ class BatchScanner:
 
         Raises:
             StopIteration: The worksheet scan is complete.
-            ValueError: Reading the XLSX data fails.
+            OSError: A load limit is exceeded or the source cannot be read.
+            ValueError: A selected cell contains invalid data.
         """
     def close(self) -> None:
         """Release scan resources; subsequent iteration is exhausted."""
@@ -301,12 +302,20 @@ def scan_batches(
     *,
     sheet: str,
     config: BatchConfig,
+    load_limits: LoadLimits | None = None,
 ) -> BatchScanner:
     """Stream a worksheet from XLSX bytes or a path in bounded row batches.
 
     Args:
         sheet: Name of the worksheet to scan.
         config: Inclusive column bounds and batch size.
+        load_limits: Optional limits for trusted inputs. None uses LoadLimits().
+
+    The first iteration checks the package size and declared ZIP sizes and
+    ratios. Actual sizes, ratios and XML depth are checked as parts are read.
+    With metadata enabled, a hyperlink pass reads the whole selected sheet
+    before the first batch. A limit violation raises OSError on iteration,
+    ends the scan and leaves previously returned batches usable.
 
     Returns:
         A scanner that should be closed or used as a context manager.
@@ -501,6 +510,9 @@ class Style:
 class TableSpec:
     """Column, header, totals, formatting, and sort settings for a table.
 
+    Creating or shrinking a table requires at least one data row.
+    A blank row counts. Header and totals rows are excluded.
+
     New names must be unique across the workbook ignoring case. Use up to
     255 ASCII letters, digits or underscores, starting with a letter or
     underscore. A name cannot match an A1 address within the worksheet.
@@ -617,6 +629,10 @@ class ExcelTable:
 
         If an opened table has no header row, its first row contains data.
         Renaming columns updates their metadata without creating a header row.
+
+        While a source table has no data rows, you can reapply its current
+        specification, rename it or change its built-in style. Other changes
+        require expanding the table to include a data row.
 
         After writes on any sheet, call Workbook.commit() before applying
         a spec with nonempty sort_by, even if the sort keys are unchanged.
@@ -742,7 +758,7 @@ class Workbook:
 
         Raises:
             ValueError: Workbook data is invalid.
-            OSError: The XLSX package cannot be read or written.
+            OSError: Package I/O fails or the output requires ZIP64.
         """
     def save(self, path: _Path) -> None:
         """Save the current workbook to an XLSX path, replacing the target only on success.
@@ -750,7 +766,7 @@ class Workbook:
         Raises:
             TypeError: The path is not a string or a string-valued path-like object.
             ValueError: The path or workbook data is invalid.
-            OSError: XLSX processing, file writing, or replacement fails.
+            OSError: XLSX processing, file writing, or replacement fails, or the output requires ZIP64.
         """
     def commit(self) -> None:
         """Materialize pending writes before structural edits such as row insertion."""
@@ -853,6 +869,9 @@ class Worksheet:
         """
     def add_table(self, range: str, spec: TableSpec) -> ExcelTable:
         """Create a table over an A1 range using the supplied specification.
+
+        Include at least one data row. An entirely blank row counts.
+        With spec.headers the whole input range contains data.
 
         Call Workbook.commit() after writes on any sheet before inserting a header
         row with spec.headers or sorting existing rows with spec.sort_by.
@@ -992,6 +1011,9 @@ class Worksheet:
     ) -> ExcelTable:
         """Write a rectangular matrix, optionally creating an Excel table.
 
+        With a table, supply at least one data row in addition to the header.
+        A row of blank cells counts.
+
         Returns:
             The created table when a table specification is supplied; otherwise None.
 
@@ -1026,7 +1048,8 @@ class Worksheet:
         15 significant digits. For Decimal32 and Decimal64, any non-null
         value, including zero, raises ValueError. Without an Excel table,
         a column with no rows writes only a header. A column of nulls
-        writes a header and blank cells.
+        writes a header and blank cells. Requesting a table for a frame with
+        no rows raises ValueError before writing any headers.
 
         Returns:
             The created table when a table specification is supplied; otherwise None.

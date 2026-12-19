@@ -9,9 +9,13 @@
 
 ## Документация и локальные проверки
 
+- [29. Исключить локальные файлы из будущего коммита](issues/29-local-git-files.md) — resolved. [Проверены исключения и прототип](issues/29-local-git-files.md#answer).
+
 - [10: Написать пользовательскую документацию и исполнимые примеры](issues/10-write-user-docs-and-examples.md) — resolved. Подготовлены английские руководства и Concepts, пять примеров выполняются при сборке, проверены ссылки на API (`0f7a5c7`).
 - [25. Восстановить локальные статические проверки проекта](issues/25-local-static-checks.md) — resolved. Подтверждены dev-установка, make lint, проверки примеров и отдельных Rust crates (`110d26a`).
 - [26. Исправить типизацию проверок установленной книги](issues/26-installed-test-types.md) — resolved. Прямой mypy без ошибок, проверены 1948 сценариев и 253 блока pytest.raises (`2401198`).
+- [27. Исключить target из фонового анализа Pylance](issues/27-pylance-exclude-target.md) — resolved. Настройки проекта исключают каталог сборки.
+- [28. Подготовить промпт для исследования отставания Ruxcel](issues/28-performance-research-prompt.md) — resolved. [Задание и проверка данных](issues/28-performance-research-prompt.md#answer).
 
 ## Независимость Workbook IR
 

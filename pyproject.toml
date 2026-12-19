@@ -30,6 +30,8 @@ docs = [
 ]
 
 [tool.mypy]
+mypy_path = ["benchmarks", "tests/e2e/installed"]
+explicit_package_bases = true
 exclude = "^tests/"
 python_version = "3.12"
 strict = true
@@ -40,3 +42,10 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.maturin]
+exclude = [
+    "agent_docs/**", "benchmarks/**", "docs/**", "examples/**", "scripts/**",
+    "AGENTS.md", "HANDOFF.txt", "Makefile", "mkdocs.yml", ".vscode/**",
+    ".pre-commit-config.yaml", ".gitignore",
+]

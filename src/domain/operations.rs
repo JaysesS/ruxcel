@@ -163,7 +163,10 @@ pub fn write_block_bounds(block: &WriteBlock) -> (usize, usize, usize, usize, us
     }
 }
 
-pub fn materialize_write_block(block: WriteBlock) -> Vec<(Position, CellValue, FormulaCache)> {
+pub fn materialize_write_block(
+    block: WriteBlock,
+    mut write: impl FnMut(Position, CellValue, FormulaCache),
+) {
     match block {
         WriteBlock::Cells {
             sheet,
@@ -171,36 +174,32 @@ pub fn materialize_write_block(block: WriteBlock) -> Vec<(Position, CellValue, F
             first_column,
             rows,
             formula_caches,
-        } => rows
-            .into_iter()
-            .zip(formula_caches)
-            .enumerate()
-            .flat_map(|(row_offset, (values, caches))| {
-                values.into_iter().zip(caches).enumerate().map(
-                    move |(column_offset, (value, cache))| {
-                        (
-                            (sheet, first_row + row_offset, first_column + column_offset),
-                            value,
-                            cache,
-                        )
-                    },
-                )
-            })
-            .collect(),
+        } => {
+            for (row, (values, caches)) in rows.into_iter().zip(formula_caches).enumerate() {
+                for (column, (value, cache)) in values.into_iter().zip(caches).enumerate() {
+                    write(
+                        (sheet, first_row + row, first_column + column),
+                        value,
+                        cache,
+                    );
+                }
+            }
+        }
         WriteBlock::Fill {
             sheet,
             first_row,
             first_column,
             last_row,
             last_column,
-            ref value,
-            ref formula_cache,
-        } => (first_row..=last_row)
-            .flat_map(|row| {
-                (first_column..=last_column)
-                    .map(move |column| ((sheet, row, column), value.clone(), formula_cache.clone()))
-            })
-            .collect(),
+            value,
+            formula_cache,
+        } => {
+            for row in first_row..=last_row {
+                for column in first_column..=last_column {
+                    write((sheet, row, column), value.clone(), formula_cache.clone());
+                }
+            }
+        }
     }
 }
 
@@ -621,6 +620,34 @@ fn format_source_row(row: usize, format_from: &str) -> Option<usize> {
     }
 }
 
+/// Move cells after validating the insertion. In each column, rows spaced
+/// `count` apart form a chain ending at the first vacant destination.
+pub fn shift_cell_rows<T>(
+    cells: &mut HashMap<Position, T>,
+    sheet: usize,
+    row: usize,
+    count: usize,
+) {
+    // Find every start before changing the map. A predecessor above the
+    // insertion stays in place, so it cannot displace the current cell.
+    let mut starts = Vec::new();
+    for &(index, r, column) in cells.keys() {
+        if index != sheet || r < row {
+            continue;
+        }
+        if r < row + count || !cells.contains_key(&(sheet, r - count, column)) {
+            starts.push((r, column));
+        }
+    }
+    for (mut r, column) in starts {
+        let mut next = cells.remove(&(sheet, r, column));
+        while let Some(value) = next {
+            r += count;
+            next = cells.insert((sheet, r, column), value);
+        }
+    }
+}
+
 /// Shift existing cells and return the inherited row once, keyed by column.
 pub fn insert_style_rows<T: Clone>(
     styles: &mut HashMap<Position, T>,
@@ -631,17 +658,12 @@ pub fn insert_style_rows<T: Clone>(
 ) -> HashMap<usize, T> {
     let source_row = format_source_row(row, format_from);
     let mut inherited = HashMap::new();
-    for ((style_sheet, mut style_row, column), style) in std::mem::take(styles) {
-        if style_sheet == sheet {
-            if Some(style_row) == source_row {
-                inherited.insert(column, style.clone());
-            }
-            if style_row >= row {
-                style_row += count;
-            }
+    for (&(style_sheet, style_row, column), style) in styles.iter() {
+        if style_sheet == sheet && Some(style_row) == source_row {
+            inherited.insert(column, style.clone());
         }
-        styles.insert((style_sheet, style_row, column), style);
     }
+    shift_cell_rows(styles, sheet, row, count);
     inherited
 }
 
@@ -703,9 +725,8 @@ pub fn apply_table_column_formats(
     previous: Option<&TableData>,
     default_style: fn() -> StyleData,
 ) {
-    let body = |t: &TableData| t.first_body_row()..t.last_row + 1 - usize::from(t.totals.is_some());
-    let rows = body(table);
-    let previous_rows = previous.map(body).unwrap_or_default();
+    let rows = table.body_rows();
+    let previous_rows = previous.map(TableData::body_rows).unwrap_or_default();
     for (offset, header) in table.headers.iter().enumerate() {
         let column = table.first_column + offset;
         let format = table.column_formats.get(header);
@@ -764,12 +785,12 @@ pub fn updated_table_last_row(
     updated: &TableData,
     context: &str,
 ) -> Result<usize, DomainError> {
-    // The requested range still includes the old totals row, if present.
-    let last_row = updated
-        .last_row
-        .checked_sub(usize::from(current.totals.is_some()))
-        .filter(|&row| row >= updated.first_row)
-        .and_then(|row| row.checked_add(usize::from(updated.totals.is_some())))
+    // Work with an exclusive end so a source with only a totals row can start at A1.
+    let end = updated.last_row + 1 - usize::from(current.totals.is_some());
+    let last_row = end
+        .checked_add(usize::from(updated.totals.is_some()))
+        .filter(|_| end >= updated.first_body_row())
+        .and_then(|end| end.checked_sub(1))
         .ok_or_else(|| DomainError::new(format!("{context}: invalid range for totals row")))?;
     validate_range(
         context,
@@ -970,30 +991,27 @@ pub fn insert_rows(
             column,
         )
     };
-    let target_sheet = state.worksheets[sheet].clone();
-    let mut values = std::collections::HashMap::new();
+    // A reference on any sheet can change or invalidate the insertion.
+    // Stage only rewritten formulas, keyed by their original positions.
+    let mut rewrites = HashMap::new();
     let mut changed_sources = HashSet::new();
     for (&position, value) in &state.values {
-        let destination = shift_position(position);
-        let value = match value {
-            CellValue::Formula(formula) => {
-                let shifted = shift_rows(
-                    formula,
-                    &state.worksheets[position.0],
-                    &target_sheet,
-                    row,
-                    count,
-                    &state.worksheets,
-                    &state.tables,
-                )?;
-                if shifted != *formula {
-                    changed_sources.insert(position);
-                }
-                CellValue::Formula(shifted)
-            }
-            value => value.clone(),
+        let CellValue::Formula(formula) = value else {
+            continue;
         };
-        values.insert(destination, value);
+        let shifted = shift_rows(
+            formula,
+            &state.worksheets[position.0],
+            &state.worksheets[sheet],
+            row,
+            count,
+            &state.worksheets,
+            &state.tables,
+        )?;
+        if shifted != *formula {
+            changed_sources.insert(position);
+            rewrites.insert(position, CellValue::Formula(shifted));
+        }
     }
     // Moving a shared group or rewriting any member emits every member as a
     // standalone formula, even when its own expression did not change.
@@ -1014,8 +1032,8 @@ pub fn insert_rows(
     }
     let mut changed_formulas = HashSet::new();
     for &source in &changed_sources {
-        let destination = shift_position(source);
-        if let Some(CellValue::Formula(expression)) = values.get(&destination) {
+        let value = rewrites.get(&source).or_else(|| state.values.get(&source));
+        if let Some(CellValue::Formula(expression)) = value {
             validate_length_at(
                 expression,
                 &state.worksheets[source.0],
@@ -1024,13 +1042,16 @@ pub fn insert_rows(
                 stored_length,
             )
             .map_err(|error| DomainError::new(format!("insert_rows: {error}")))?;
-            changed_formulas.insert(destination);
+            changed_formulas.insert(shift_position(source));
         }
     }
-    let mut formula_caches = std::collections::HashMap::new();
-    for (&position, cache) in &state.formula_caches {
-        formula_caches.insert(shift_position(position), cache.clone());
+    // All checks have passed. Rewrite in the original coordinates before
+    // moving the affected cells and their caches together.
+    for (source, value) in rewrites {
+        state.values.insert(source, value);
     }
+    shift_cell_rows(&mut state.values, sheet, row, count);
+    shift_cell_rows(&mut state.formula_caches, sheet, row, count);
     let source_row = format_source_row(row, format_from);
     let mut row_heights = std::collections::HashMap::new();
     for (&(height_sheet, height_row), &height) in &state.row_heights {
@@ -1085,8 +1106,6 @@ pub fn insert_rows(
     if let Some((rows, columns)) = moved_pane {
         state.freeze_panes.insert(sheet, (rows + count, columns));
     }
-    state.values = values;
-    state.formula_caches = formula_caches;
     state.row_heights = row_heights;
     Ok(RowInsertion {
         moved_tables,
@@ -1330,16 +1349,24 @@ mod tests {
 
     #[test]
     fn materializes_fill_as_all_cells() {
-        let values = super::materialize_write_block(super::WriteBlock::Fill {
-            sheet: 0,
-            first_row: 1,
-            first_column: 2,
-            last_row: 2,
-            last_column: 3,
-            value: crate::values::CellValue::Number(7.0),
-            formula_cache: None,
-        });
-        assert_eq!(values.len(), 4);
+        let mut positions = Vec::new();
+        super::materialize_write_block(
+            super::WriteBlock::Fill {
+                sheet: 0,
+                first_row: 1,
+                first_column: 2,
+                last_row: 2,
+                last_column: 3,
+                value: crate::values::CellValue::Number(7.0),
+                formula_cache: None,
+            },
+            |position, value, cache| {
+                assert!(matches!(value, crate::values::CellValue::Number(7.0)));
+                assert!(cache.is_none());
+                positions.push(position);
+            },
+        );
+        assert_eq!(positions, [(0, 1, 2), (0, 1, 3), (0, 2, 2), (0, 2, 3)]);
     }
 
     #[test]
@@ -1442,6 +1469,33 @@ mod tests {
         };
         clear_range(&mut state, anchor, |_| {}).unwrap();
         assert!(!state.values.contains_key(&(0, 0, 0)));
+    }
+
+    #[test]
+    fn shifting_cells_keeps_dense_columns_and_separate_runs_across_gaps() {
+        let positions = [
+            (0, 0, 0),
+            (0, 1, 0),
+            (0, 2, 0),
+            (0, 3, 0),
+            (0, 4, 0),
+            (0, 7, 0),
+            (0, 9, 0),
+            (0, 1, 1),
+            (0, 3, 1),
+            (1, 1, 0),
+        ];
+        for (row, count) in [(0, 1), (1, 2), (3, 4)] {
+            let mut cells = positions.into_iter().map(|pos| (pos, pos)).collect();
+
+            super::shift_cell_rows(&mut cells, 0, row, count);
+
+            assert_eq!(cells.len(), positions.len());
+            for source @ (sheet, r, column) in positions {
+                let destination = if sheet == 0 && r >= row { r + count } else { r };
+                assert_eq!(cells[&(sheet, destination, column)], source);
+            }
+        }
     }
 
     #[test]

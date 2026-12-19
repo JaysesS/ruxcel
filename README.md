@@ -65,17 +65,17 @@ uv pip install --python .venv-install/bin/python dist/ruxcel-*.whl
 
 ### Платформенные wheel
 
-Нативный wheel нужно собирать на каждой целевой платформе: расширение Rust не
-переносимо между ОС и архитектурами. В имени
-`ruxcel-0.1.0-20260908-cp314-cp314-linux_x86_64.whl` компоненты означают:
+Для выпуска 0.1.0 предусмотрены девять сочетаний CPython 3.12, 3.13
+и 3.14 с тремя платформами. Для каждой версии Python нужен отдельный wheel.
 
-- `0.1.0` — версия пакета из `Cargo.toml`;
-- `20260908` — build tag (дата или номер пересборки), а не версия пакета;
-- `cp314-cp314` — CPython 3.14 и его ABI;
-- `linux_x86_64` — ОС и архитектура wheel.
+| Платформа | Архитектура | Тег платформы для публикации |
+| --- | --- | --- |
+| Linux | x86_64 | `manylinux_<версия>_x86_64` |
+| macOS | arm64 | `macosx_<версия>_arm64` |
+| Windows | x86_64 | `win_amd64` |
 
-Для Linux x86_64 с установленным `python3.14` соберите нативный wheel и
-добавьте build tag:
+Для локальной установки на Linux x86_64 с CPython 3.14 можно собрать
+нативный wheel и задать номер сборки.
 
 ```bash
 uv tool run --from 'maturin>=1.9.4,<2' maturin build --release \
@@ -84,27 +84,16 @@ uv tool run --from wheel wheel tags --remove --build 20260908 \
   dist/linux-x86_64/ruxcel-0.1.0-cp314-cp314-linux_x86_64.whl
 ```
 
-В результате будет создан
-`dist/linux-x86_64/ruxcel-0.1.0-20260908-cp314-cp314-linux_x86_64.whl`.
-Не переименовывайте wheel вручную: build tag должен быть записан и во
-внутренние метаданные `WHEEL`.
+В имени `ruxcel-0.1.0-20260908-cp314-cp314-linux_x86_64.whl`
+версия пакета — `0.1.0`, номер сборки — `20260908`. Теги `cp314-cp314`
+обозначают интерпретатор и ABI. Команда `wheel tags` записывает номер сборки
+также в метаданные `WHEEL`. Не переименовывайте архив вручную.
 
-Повторите сборку в нативном окружении каждого target-а. Тег платформы задаёт
-сборочная среда; не подменяйте его вручную.
-
-| Target | Где собирать | Пример platform tag |
-|--------|--------------|---------------------|
-| Linux x86_64 | Linux x86_64 с CPython 3.14 | `linux_x86_64` |
-| Linux aarch64 | Linux aarch64 с CPython 3.14 | `linux_aarch64` |
-| macOS x86_64 | macOS x86_64 с CPython 3.14 | `macosx_<min>_x86_64` |
-| macOS arm64 | macOS arm64 с CPython 3.14 | `macosx_<min>_arm64` |
-| Windows x86_64 | Windows x86_64 с CPython 3.14 | `win_amd64` |
-
-Для macOS и Windows используйте ту же команду `maturin build`, но без
-`--compatibility linux`, укажите локальный путь к CPython 3.14 и отдельный
-`--out`. Затем передайте созданный wheel в `wheel tags --build <дата>`.
-Linux-wheel с тегом `linux_*` предназначен для установки в совместимом
-локальном окружении; для публикации в PyPI нужен manylinux/musllinux tag.
+Собирайте wheel в окружении целевой платформы. Для Linux в наборе
+публикации используйте `--compatibility pypi --auditwheel check` и проверьте
+тег manylinux. Для Windows и macOS опустите `--compatibility linux`.
+Укажите путь к нужному интерпретатору в `--interpreter` и отдельный
+выходной каталог в `--out`.
 
 ### Тесты
 

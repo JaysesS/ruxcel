@@ -10,9 +10,9 @@
 ## Аудит 2026-12-17
 
 Случаи 27–38 проверены через установленный API. Результаты и команды приведены
-в Answer каждой задачи. В рамках исправлений для [приёмки кода](../excel-engine/issues/50-code-acceptance.md)
-осталось согласовать поведение Table без строк данных. Крупные ZIP
-рассматриваются отдельно в 57.
+в Answer каждой задачи. Перед [приёмкой кода](../excel-engine/issues/50-code-acceptance.md)
+проверены таблицы, исходные значения, переполнение ZIP и пропуск ячеек.
+Результаты для Windows 11 ещё предстоит сверить в [E46](../excel-engine/issues/46-desktop-excel-acceptance.md).
 
 - [27. После удаления Excel Table ссылка может указывать на соседнюю таблицу](issues/27-stable-excel-table-handles.md) — resolved. Ссылки проверены после удаления и переименования, отдельная проверка стиля в 1205c79 (`500ba41`).
 - [28. Чтение меняет результат пересекающихся fill и Style](issues/28-overlapping-block-read-order.md) — resolved. Порядок записей и наследование Style проверены до и после сохранения (`2d2ba16`).
@@ -26,6 +26,14 @@
 - [36. Потоковое чтение теряет пустой строковый cache Formula](issues/36-stream-empty-formula-cache.md) — resolved. Проверены пять состояний cache при обычном и потоковом чтении, shared Formula и оба режима metadata (`0d9790f`).
 - [37. Range.clear обходит и запоминает даже пустые координаты](issues/37-sparse-range-clear.md) — resolved. Разреженная очистка и границы Table проверены с группами Formula и Link, вставкой строк, объединением и переносом XML в Template (`ed8bd07`).
 - [38. Сохранить прямой Style при вставке строк в открытой книге](issues/38-insert-source-style.md) — resolved. После 44 и 50 проверены обе стороны наследования, сохранность высот и повторные вставки у границы листа (`ecb664a`).
+
+## Приёмка 2026-12-18
+
+- [108. Отказ при переполнении классического ZIP](issues/108-classic-zip-output.md) — resolved. [Проверены](issues/108-classic-zip-output.md#answer) каталог, прежний файл и повторное сохранение.
+- [109. Значения до start_row в потоке](issues/109-scan-values-before-start-row.md) — resolved. [Проверены](issues/109-scan-values-before-start-row.md#answer) пропуск индексов, shared anchors и глубина XML.
+- [110. Неполный datetime и остановка W1](issues/110-w1-validation.md) — resolved.
+- [111. Устаревшая формула после сортировки](issues/111-template-overwritten-sorted-formula.md) — resolved.
+- [112. Прерывание чтения между блоками DEFLATE](issues/112-deflate-interrupted-read.md) — resolved.
 
 ## Регрессии исходной сборки 9195508
 
@@ -46,7 +54,7 @@
 
 - [51. Проверять уникальность заголовков Excel Table до записи](issues/51-table-header-uniqueness.md) — resolved. Проверены ширина, непустые имена и уникальность заголовков с учётом регистра Unicode (`fb4b6ec`).
 - [52. Требовать commit перед сдвигом данных через add_table](issues/52-add-table-commit.md) — resolved. Вставка заголовка и сортировка требуют commit при отложенных записях, включая записи на других листах. Проверены отказы до и после сериализации (`d81bd82`).
-- [53. Согласовать сохранение Excel Table без строк данных](issues/53-table-without-body.md) — needs-info. Вопрос Q3 требует решения владельца.
+- [53. Согласовать сохранение Excel Table без строк данных](issues/53-table-without-body.md) — resolved. [Проверки](issues/53-table-without-body.md#answer). Создание и сужение требуют строки данных. Сохранены исходные пустые Table, итоги и Pivot.
 - [54. Проверять строку итогов до применения ExcelTable.apply_spec](issues/54-apply-spec-totals-bounds.md) — resolved. Проверены границы и занятость итогов, сохранность данных, ссылки на диапазоны, array и spill (`339fa03`).
 
 ## Текст и shared Formula в SpreadsheetML
@@ -56,7 +64,7 @@
 
 ## Границы больших диапазонов
 
-- [57. Проверить границы материализации диапазонов Style при commit и сохранении](issues/57-range-style-materialization.md) — needs-info. Проверены малые книги, для больших архивов ожидается решение Q4.
+- [57. Проверить границы материализации диапазонов Style при commit и сохранении](issues/57-range-style-materialization.md) — resolved. [L4 согласован](issues/57-range-style-materialization.md#comments). До подтверждения совместимости ZIP64 при доказанном превышении границ классического ZIP требуется атомарная `OSError`.
 
 ## Высота строк и числовые границы Worksheet
 
@@ -103,6 +111,8 @@
 
 ## Чтение XML листа
 
+- [107. Сохранить смысл исходных логических значений XLSX](issues/107-source-boolean-values.md) — resolved. [Проверки](issues/107-source-boolean-values.md#answer). Проверены флаги, Blank, кеш Formula и диагностика ошибок в Workbook и потоке.
+- [106. Сохранить текст исходной ячейки t="str" без формулы](issues/106-source-str-without-formula.md) — resolved. [Проверки](issues/106-source-str-without-formula.md#answer). Различаются пустой текст, отсутствующее значение и исходный текст с ведущими нулями.
 - [71. Читать CDATA в выражениях Formula и значениях ячеек](issues/71-worksheet-cdata-values.md) — resolved. Проверены выражения и значения в CDATA, повторные сохранения с merge, Table и Pivot (`d432e78`).
 - [72. Удалять связи Table независимо от записи XML-атрибутов](issues/72-deleted-table-relationships.md) — resolved. Сверены связи, content types, повторное открытие и добавление новой таблицы после удаления (`bf79394`).
 

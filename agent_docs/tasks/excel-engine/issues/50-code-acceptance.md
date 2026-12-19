@@ -1,8 +1,8 @@
 # 50. Завершить код библиотеки и автоматическую проверку перед замерами
 
 Type: task
-Status: ready-for-agent
-Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixes/31, bug-fixes/32, bug-fixes/33, bug-fixes/34, bug-fixes/35, bug-fixes/36, bug-fixes/37, bug-fixes/38, bug-fixes/39, bug-fixes/40, bug-fixes/41, bug-fixes/42, bug-fixes/43, bug-fixes/44, bug-fixes/45, bug-fixes/46, bug-fixes/47, bug-fixes/48, bug-fixes/49, bug-fixes/50, bug-fixes/51, bug-fixes/52, bug-fixes/53, bug-fixes/54, bug-fixes/55, bug-fixes/56, bug-fixes/58, bug-fixes/59, bug-fixes/60, bug-fixes/61, bug-fixes/62, bug-fixes/63, bug-fixes/64, bug-fixes/65, bug-fixes/66, bug-fixes/67, bug-fixes/68, bug-fixes/69, bug-fixes/70, bug-fixes/71, bug-fixes/72, bug-fixes/73, bug-fixes/74, bug-fixes/75, bug-fixes/76, bug-fixes/77, bug-fixes/78, bug-fixes/79, bug-fixes/80, bug-fixes/81, bug-fixes/82, bug-fixes/83, bug-fixes/84, bug-fixes/85, bug-fixes/86, bug-fixes/87, bug-fixes/88, bug-fixes/89, bug-fixes/90, bug-fixes/91, bug-fixes/92, bug-fixes/93, bug-fixes/94, bug-fixes/95, bug-fixes/96, bug-fixes/97, bug-fixes/98, bug-fixes/99, bug-fixes/100, bug-fixes/101, bug-fixes/102, bug-fixes/103, bug-fixes/104, bug-fixes/105
+Status: resolved
+Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixes/31, bug-fixes/32, bug-fixes/33, bug-fixes/34, bug-fixes/35, bug-fixes/36, bug-fixes/37, bug-fixes/38, bug-fixes/39, bug-fixes/40, bug-fixes/41, bug-fixes/42, bug-fixes/43, bug-fixes/44, bug-fixes/45, bug-fixes/46, bug-fixes/47, bug-fixes/48, bug-fixes/49, bug-fixes/50, bug-fixes/51, bug-fixes/52, bug-fixes/53, bug-fixes/54, bug-fixes/55, bug-fixes/56, bug-fixes/58, bug-fixes/59, bug-fixes/60, bug-fixes/61, bug-fixes/62, bug-fixes/63, bug-fixes/64, bug-fixes/65, bug-fixes/66, bug-fixes/67, bug-fixes/68, bug-fixes/69, bug-fixes/70, bug-fixes/71, bug-fixes/72, bug-fixes/73, bug-fixes/74, bug-fixes/75, bug-fixes/76, bug-fixes/77, bug-fixes/78, bug-fixes/79, bug-fixes/80, bug-fixes/81, bug-fixes/82, bug-fixes/83, bug-fixes/84, bug-fixes/85, bug-fixes/86, bug-fixes/87, bug-fixes/88, bug-fixes/89, bug-fixes/90, bug-fixes/91, bug-fixes/92, bug-fixes/93, bug-fixes/94, bug-fixes/95, bug-fixes/96, bug-fixes/97, bug-fixes/98, bug-fixes/99, bug-fixes/100, bug-fixes/101, bug-fixes/102, bug-fixes/103, bug-fixes/104, bug-fixes/105, bug-fixes/106, bug-fixes/107, bug-fixes/108, bug-fixes/109
 
 ## What to build
 
@@ -14,14 +14,32 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
 
 ## Acceptance criteria
 
-- [ ] Нет необработанных регрессий контракта, включая новые находки.
+- [x] Нет необработанных регрессий контракта, включая новые находки.
   Для неподтвердившихся подозрений записаны контроль и вывод. Изменения
   согласованы между runtime, stubs и docstrings.
+- [x] На итоговой ревизии после E49, B53, B106 и B107 подтвердить матрицу
+  и заново записать результаты затронутых автоматических проверок, включая
+  установку и typing. Сверить набор образцов для E46 с этой ревизией.
 - [x] Зафиксированы результаты `make lint`, `make test` для четырёх Rust
   crates и Python, проверки установки актуальных wheel/sdist и typing.
   Перечислены пропуски и их причины. Старое локальное расширение не заменяет сборку.
-- [ ] Проверены границы и диагностика 49 и bug-fixes/34. Отдельно проверить
+- [x] Проверены границы и диагностика 49 и bug-fixes/34. Отдельно проверить
   неверные адреса, имена, диапазоны, длину Formula и атомарность отказов.
+- [x] По [B106](../../bug-fixes/issues/106-source-str-without-formula.md)
+  сверить исходный текст без формулы в read, edit, render и scan, включая
+  тип, ведущие нули, пробелы, стиль даты и повторное открытие после правки.
+  Различить TEXT `""` и EMPTY, проверить обе формы закрытия тегов
+  и последнюю выдаваемую строку в выбранных колонках потока.
+- [x] По [B107](../../bug-fixes/issues/107-source-boolean-values.md)
+  проверить попарное совпадение `0` с `false` и `1` с `true` без формулы,
+  включая повторное открытие и явную перезапись прочитанного значения.
+  По [L6.4–L6.8](../spec.md#логические-значения) проверить регистр,
+  пробелы, Blank, тип и наличие кеша Formula, контекст ошибки при
+  открытии и границу отказа потока в выбранном диапазоне.
+- [x] Для обеих ветвей проверен [контракт L4](../spec.md#большие-части-xlsx-и-zip64).
+  На обычных книгах сохранён классический ZIP. До подтверждения ZIP64
+  превышение границ части или каталога даёт атомарную `OSError` с контекстом.
+  Проверить границы на синтетических размерах и отказ при завершении архива.
 - [x] Проверить `None` и `""` в scalar и matrix до и после сохранения,
   date/datetime в полночь, системы дат 1900/1904, serial 60, форматы,
   кеши Formula, Unicode и snapshot входа. Зафиксировать ожидаемый тип по
@@ -43,7 +61,135 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
 
 ## Comments
 
+2026-12-18 · [E48 закрыта](48-streaming-load-contract.md#answer).
+По L1 и L2 проверить [сценарий 18](../acceptance-matrix.md#batch-dataframe-arrow-buffer-и-streaming)
+после реализации E49. Существующая проверка позднего `ValueError` для
+неверного индекса общей строки не подтверждает поведение при превышении лимитов.
+
+2026-12-18 · [L3 согласован](../../bug-fixes/issues/53-table-without-body.md#comments).
+После B53 повторить сценарии 16 и 19 в [матрице](../acceptance-matrix.md#незакрытые-вопросы-и-воспроизведения).
+Проверить также сохранность гиперссылки из B93 при новом раннем отказе.
+
+2026-12-18 · [L3.1 согласован](../../benchmarks/grilling.md#l31).
+Для исходной Table без body сверить сохранность итогов и правила Pivot
+при переименовании. Реализация B53 разблокирована, E50 ждёт её проверок.
+
+2026-12-18 · По [L4](../../benchmarks/grilling.md#l4) учитывать итоговую
+упаковку обеих ветвей. [Исследование E52](52-zip64-compatibility.md) идёт
+отдельно. До подтверждения совместимости действует контролируемый отказ.
+Проверять его можно до ручного прогона Excel.
+
+2026-12-18 · [L6.1](../../benchmarks/grilling.md#l61) · Владелец выбрал B.
+В E1 из Q6 сохранить TEXT `0012`, чтобы не терять значимые нули.
+Реализация и регрессионные проверки переданы в [B106](../../bug-fixes/issues/106-source-str-without-formula.md).
+Её результат нужен для завершения E50.
+
+2026-12-18 · [L6.2](../../benchmarks/grilling.md#l62) · Владелец выбрал B.
+В B106 добавлены проверки пустого текста и отсутствия значения.
+Одинаковое `cell.value` не доказывает совпадения типа или длины потока.
+
+2026-12-18 · [L6.3](../../benchmarks/grilling.md#l63) · Владелец выбрал B.
+В F1 из Q6 ожидается BOOLEAN False во всех режимах. Исходное `false`
+не должно превращаться в True или записываться как `1` при переносе
+прочитанного значения. Исправление передано в B107.
+
+2026-12-18 · [L6.4–L6.8](../../benchmarks/grilling.md#l64) согласованы.
+В Q6 устранена неопределённость для регистра, пустых значений и кеша.
+Для защиты от искажения данных проверять также ошибку на других непустых
+значениях. Критерии B107 дополнены. Ожидаются результаты B106 и B107.
+
+2026-12-18 · Сверка этапа 5. E50 объединяет результаты на итоговой
+ревизии. После E49, B53, B106 и B107 обновить доказательства для
+затронутых сценариев. Отметки старых проверок относятся к указанным
+ревизиям. Финальная ручная приёмка и измерения остаются в E46 и E51.
+
 ## Answer
+
+### Рабочая сборка 4f8a69497911 от 2026-12-18
+
+Linux x86_64, CPython 3.14.0, Rust и Cargo 1.88.0, uv 0.8.14.
+База `e92abdc85af451db9f96e95cfae5ddd2f0f42ce1` с незакоммиченными
+изменениями. Идентификатор исходников — начало SHA-256 манифеста
+`4f8a69497911468c2396cfbff9dd4e5c6dd589d9cdeb221780fc34f9b79667f3`.
+Включены 37 файлов, в том числе новые файлы адаптеров. Для повторения
+из корня на том же дереве используются следующие команды.
+
+```bash
+git ls-files -co --exclude-standard -- Cargo.toml Cargo.lock pyproject.toml ruxcel.pyi py.typed src \
+  | LC_ALL=C sort | xargs sha256sum | sha256sum
+make lint
+make test
+for manifest in Cargo.toml src/domain/Cargo.toml src/application/Cargo.toml src/adapters/Cargo.toml; do
+  cargo fmt --manifest-path "$manifest" -- --check
+  cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
+done
+cargo tree --manifest-path src/application/Cargo.toml --locked --offline
+```
+
+В среде с установленным проверяемым wheel, всеми extras, pytest, mypy и
+группой docs дополнительно выполнить следующие проверки.
+
+```bash
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/*.py --tb=short -rs
+target/ruxcel-check/bin/python -m mypy --strict tests/e2e/installed/*.py tests/e2e/typecheck/valid.py tests/e2e/test_installed_workbook.py scripts/prepare_zip64_samples.py
+target/ruxcel-check/bin/python scripts/check_api_docstrings.py
+target/ruxcel-check/bin/python scripts/run_docs_examples.py
+NO_MKDOCS_2_WARNING=1 target/ruxcel-check/bin/python -m mkdocs build --strict -d target/e50/site
+```
+
+- 62 Rust-теста, по пакетам 6 + 29 + 4 + 23. Граф application → domain →
+  unicase не содержит зависимостей PyO3, ZIP и OOXML.
+- `make test` прошёл. В pytest 7 из 7 проверок за 359,83 с. Выполнены
+  сборка и чистая установка wheel и sdist с extras, проверка содержимого,
+  полный E2E и проверка типов в обеих установках. mypy и Pyright приняли
+  valid и нашли ровно 32 ожидаемые строки в invalid на каждой установке.
+  Отдельный запуск E2E на установленном release wheel дал 2 888 passed
+  за 25,46 с без пропусков. Из них 2 695 в workbook, 45 в stream_limits,
+  65 в source_values, 78 в table_body и 5 в zip_limits. Время выполнения
+  тестов не характеризует производительность библиотеки.
+- `make lint` и дополнительный `uv run pre-commit run --files` для новых
+  исходников, тестов, скрипта и формы прошли. Для последних неприменимы
+  проверки TOML и YAML, эти форматы проверены в основном прогоне.
+  Пройдены fmt и Clippy всех четырёх crates, строгий mypy для восьми
+  файлов, проверка публичных docstrings, пять примеров и строгая сборка
+  документации. На девяти HTML-страницах проверены 609 локальных ссылок,
+  включая якоря. Дополнительно выполнены новые примеры из Read и Concepts
+  с книгой Stock и пустой таблицей Arrow. Пропусков в E2E нет.
+- В [матрице](../acceptance-matrix.md) для каждого из 34 сценариев есть
+  проверка через установленный API. Для сортировки с пустыми строками
+  дополнительно проверен Rust-тест `keeps_blanks_last_with_descending_keys`.
+  Сверены входы read/edit/template, повторный save, ошибки имени и диапазона,
+  8 192 и 8 193 символа формулы, ввод Blank и TEXT, стили, отношения,
+  Pivot, условное форматирование, пересчёт, порядок операций и отказ
+  до частичной записи. Вычисление формул проверяется в Excel.
+- Сверка 68 доступных сигнатур без перегрузок показала шесть конструкторов
+  стилей, у которых runtime принимает `**kwargs`, а stub перечисляет имена.
+  Проверены все 27 имён с UNSET, отказы для неизвестного имени и позиционного
+  аргумента. Расхождений в допустимых вызовах на этих примерах нет.
+- При независимом ревью [E49](49-enforce-streaming-limits.md#answer)
+  обнаружена преждевременная потеря порции при завышенном размере
+  сжатых данных. Регрессия для двух размеров XML исправлена.
+  Дополнительно к B53 и B106–107 проверены [B108](../../bug-fixes/issues/108-classic-zip-output.md#answer)
+  и [B109](../../bug-fixes/issues/109-scan-values-before-start-row.md#answer).
+  Взаимная проверка Table, значений с кешами и обеих ветвей ZIP других
+  подтверждённых нарушений в этих примерах не выявила.
+- В [комплекте E46](46-desktop-excel-acceptance.md#answer) 23 XLSX.
+  Подтверждены CRC, отсутствие дублей, все 311 XML-частей, типы и связи,
+  повторное чтение с пути и из памяти, опорные значения и формулы в двух
+  режимах openpyxl 3.1.5. Это предварительная проверка перед Windows 11.
+
+Артефакты этой проверки хранятся локально в `target/e50/distributions/`.
+У wheel `ruxcel-0.1.0-cp314-cp314-linux_x86_64.whl` SHA-256
+`528c5ed7458221c9113611dd72ea6ce49b5e64ce64c45f6274fa706e341db75f`.
+В нём есть py.typed, лицензия и точная копия ruxcel.pyi. SHA-256
+`ruxcel-0.1.0.tar.gz` равен
+`c24c76dfc95e3c65e838e668ef269fbf0e36156e6ef444de5d55cbc912818823`.
+Побайтно проверены 37 файлов сборки и исходников и 11 модулей тестов.
+Это тестовый sdist рабочего дерева. В архиве ещё есть внутренние документы
+и benchmarks. По [P5.1](41-prepare-pypi-release.md#comments) выпускной
+архив предстоит собрать после E40 из чистой ревизии без этих каталогов.
+
+### История предварительных проверок
 
 Подготовительная часть на базе `cc07fcd`. [Матрица](../acceptance-matrix.md)
 связывает 34 сценария и восемь строк scope с исходными данными,
@@ -73,8 +219,8 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
   синтетических частей slicer и ActiveX. Неоднозначные значения исходных
   ячеек проверены отдельно и вынесены в Q6 ниже.
 - [x] Проверены диагностика Workbook и B34, адреса, имена, диапазоны,
-  размер Formula, атомарность, правки B73–B83. Лимиты потока ожидают
-  [E48](48-streaming-load-contract.md) и [E49](49-enforce-streaming-limits.md).
+  размер Formula, атомарность, правки B73–B83. Лимиты потока по
+  [E48](48-streaming-load-contract.md) предстоит проверить в [E49](49-enforce-streaming-limits.md).
 - [x] Подготовлены [входы и ожидаемые наблюдения E46](../acceptance-matrix.md#входы-для-desktop-excel).
   В локальном комплекте четыре отчёта, три книги с итогами и три пары
   до и после вставки. Проверены ZIP/XML и повторное открытие, включая
@@ -105,7 +251,7 @@ Blocked by: 49, bug-fixes/27, bug-fixes/28, bug-fixes/29, bug-fixes/30, bug-fixe
 - `target/ruxcel-check/bin/python scripts/check_api_docstrings.py` — complete.
   Установленный `ruxcel/__init__.pyi` совпадает с `ruxcel.pyi`.
 
-Остаются решения по лимитам потока (E48), Table без body (B53), границе ZIP
+На момент этой проверки оставались решения по лимитам потока (E48), Table без body (B53), границе ZIP
 (B57), позиционным аргументам LoadLimits (Q5) и исходным ячейкам (Q6).
 Общие `make lint`, `make test`, установка wheel и sdist и installed typing
 в этот этап не входили. В [E46](46-desktop-excel-acceptance.md) остаются
@@ -145,8 +291,8 @@ extension прошли 2 695 E2E без пропусков. Время `make tes
 
 Проверенные файлы и инструкции для [E46](46-desktop-excel-acceptance.md) и результаты
 [локальной установки E41](41-prepare-pypi-release.md) относятся к указанным в них ревизиям.
-При изменении кода повторить проверки. Остаются решения о потоковом
-чтении и об Excel Table без тела.
+На тот момент для завершения E50 требовались результаты E49, B53, B106
+и B107 с учётом решений по исходным ячейкам в Q6 ниже.
 
 ### Q6. Неоднозначные значения исходных ячеек
 
@@ -167,7 +313,7 @@ extension прошли 2 695 E2E без пропусков. Время `make tes
 Код товара теряет ведущие нули или флаг меняет смысл без ошибки.
 Должен ли Ruxcel отклонять такие ячейки или читать их совместимо
 во всех четырёх режимах? Вариант можно выбрать отдельно для каждой
-формы. Контракт для этих двух представлений пока не согласован.
+формы. Текущий статус каждого решения приведён ниже.
 
 #### Вариант A
 
@@ -212,4 +358,8 @@ False. Отдельно ограничить набор принимаемых �
 
 #### Статус
 
-Ожидает решения владельца.
+2026-12-18 · Для `t="str"` без формулы приняты
+[L6.1 и L6.2](../spec.md#текст-без-формулы). Для `t="b"` с формулой
+и без неё приняты [L6.3–L6.8](../spec.md#логические-значения).
+Исправления B106 и B107 прошли [автоматическую приёмку](#answer).
+Два образца включены в [E46](46-desktop-excel-acceptance.md#answer).

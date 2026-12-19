@@ -12,7 +12,7 @@ pub struct StyleData {
     pub number_format_origin: NumberFormatOrigin,
     pub font: FontData,
     pub fill: FillData,
-    pub border: BorderData,
+    pub border: std::sync::Arc<BorderData>,
     pub alignment: AlignmentData,
     pub source: Option<SourceStyle>,
 }
@@ -81,20 +81,27 @@ pub struct FillData {
     pub source_color: Option<SourceColor>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BorderSideData {
     pub style: Option<String>,
     pub color: Option<String>,
     pub source_color: Option<SourceColor>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BorderData {
     pub left: BorderSideData,
     pub right: BorderSideData,
     pub top: BorderSideData,
     pub bottom: BorderSideData,
     pub diagonal: BorderSideData,
+}
+
+// All unmodified borders can share their five sides, including inferred date styles.
+pub fn default_border() -> std::sync::Arc<BorderData> {
+    use std::sync::{Arc, LazyLock};
+    static EMPTY: LazyLock<Arc<BorderData>> = LazyLock::new(Arc::default);
+    Arc::clone(&EMPTY)
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -121,11 +121,34 @@ impl TableData {
         self.first_row + usize::from(self.has_header_row)
     }
 
-    pub fn body_format_at(&self, row: usize, column: usize) -> Option<&str> {
-        if row < self.first_body_row()
-            || row > self.last_row
-            || (row == self.last_row && self.totals.is_some())
+    pub fn body_rows(&self) -> std::ops::Range<usize> {
+        self.first_body_row()..self.last_row + 1 - usize::from(self.totals.is_some())
+    }
+
+    pub fn same_schema(&self, other: &Self) -> bool {
+        self.first_row == other.first_row
+            && self.first_column == other.first_column
+            && self.last_row == other.last_row
+            && self.last_column == other.last_column
+            && self.has_header_row == other.has_header_row
+            && self.headers == other.headers
+            && self.column_formats == other.column_formats
+    }
+
+    pub fn validate_body(&self, previous: Option<&Self>) -> Result<(), DomainError> {
+        // A source table may already be empty. Only its name and style can change.
+        if !self.body_rows().is_empty()
+            || previous.is_some_and(|old| {
+                self.same_schema(old) && self.totals == old.totals && self.sort_by.is_empty()
+            })
         {
+            return Ok(());
+        }
+        Err(DomainError::new("table requires at least one data row"))
+    }
+
+    pub fn body_format_at(&self, row: usize, column: usize) -> Option<&str> {
+        if !self.body_rows().contains(&row) {
             return None;
         }
         let header = self.headers.get(column.checked_sub(self.first_column)?)?;

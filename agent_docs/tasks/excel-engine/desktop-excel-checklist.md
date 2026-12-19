@@ -6,29 +6,48 @@
 наблюдения Ruxcel и ожидаемые результаты. Ручной прогон выполняется после
 [E50](issues/50-code-acceptance.md) на Windows 11 с актуальным desktop Excel.
 
+## Начало проверки на Windows 11
+
+Распакуйте архив и откройте `results.txt`. Сборка указана в `BUILD.txt`.
+В комплекте 23 книги. Используйте копии. В каждом случае фиксируйте отказ,
+предупреждение или восстановление, значения и видимые изменения. Для полного
+пересчёта нажмите Ctrl+Alt+F9. Для обновления сводной используйте «Данные →
+Обновить всё». Сохраните форму, выходные книги Excel и журналы восстановления.
+
+Для заключительной проверки нужен [исходник со сводной из Excel](#контроль-с-исходной-сводной-таблицей-excel).
+Передайте `excel-source.xlsx` вместе с результатами первого прохода. Агент
+подготовит три варианта `native-*.xlsx`. Команды Bash ниже предназначены
+для подготовки комплекта в репозитории. В Windows их выполнять не нужно.
+
 ## Подготовка комплекта
 
-Запустить из корня репозитория в Bash на Linux с установленной проверяемой
-сборкой Ruxcel, pytest и NumPy. При каждом запуске нужны новые каталоги,
-поскольку pytest очищает `--basetemp`. Записать ревизию, из которой собран
-именно этот wheel. Ссылки на документацию в копии ведут к файлам репозитория.
+В Bash на Linux из корня проекта с установленным проверяемым wheel, NumPy
+и pytest. Для каждой сборки использовать новые каталоги. Записать базовый
+коммит и хеш именно тех исходников, из которых собран проверяемый пакет.
 
 ```bash
-tests="$(mktemp -d target/e46-tests-XXXXXXXX)" &&
-target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/workbook.py \
-  -k 'test_desktop_ or test_excel_acceptance_' --basetemp="$tests" &&
-pack="$(mktemp -d target/desktop-excel-XXXXXXXX)" &&
-find "$tests" -type f -name '*.xlsx' -exec cp -t "$pack" -- {} + &&
-cp agent_docs/tasks/excel-engine/desktop-excel-checklist.md "$pack/" &&
-(cd "$pack" && sha256sum *.xlsx > SHA256SUMS && sha256sum -c SHA256SUMS) &&
+set -eu
+tests="$(mktemp -d target/e46-tests-XXXXXXXX)"
+pack="$(mktemp -d target/desktop-excel-XXXXXXXX)"
+target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/*.py \
+  -k 'test_desktop_ or test_excel_acceptance_' --basetemp="$tests"
+find "$tests" -type f -name '*.xlsx' -exec cp -t "$pack" -- {} +
+target/ruxcel-check/bin/python scripts/prepare_zip64_samples.py "$pack"
+cp agent_docs/tasks/excel-engine/desktop-excel-checklist.md "$pack/"
+cp agent_docs/tasks/excel-engine/desktop-excel-results.txt "$pack/results.txt"
+git ls-files -co --exclude-standard -- Cargo.toml Cargo.lock pyproject.toml ruxcel.pyi py.typed src \
+  | LC_ALL=C sort | xargs sha256sum > "$pack/sources.sha256"
+printf 'Ruxcel 0.1.0, Git base %s, source manifest SHA-256 %s\n' \
+  "$(git rev-parse HEAD)" "$(sha256sum "$pack/sources.sha256" | cut -d' ' -f1)" > "$pack/BUILD.txt"
+(cd "$pack" && sha256sum *.xlsx > SHA256SUMS && sha256sum -c SHA256SUMS)
 printf 'Комплект %s\n' "$pack"
 ```
 
-Ожидаются 10 тестов и 13 XLSX. Тесты сверяют публичный API, сохранение
-в файл и bytes, повторное открытие, XML формул и разметки, MIME и связи
-частей пакета. Сохранить исходные файлы и `SHA256SUMS`, работать с копиями.
-Книги с Pivot собраны из синтетического OOXML. Открытие в Excel, численные
-результаты пересчёта и refresh требуют отдельной проверки.
+Ожидаются 12 тестов и 17 XLSX. [Генератор E52](../../../scripts/prepare_zip64_samples.py)
+добавляет шесть файлов. Проверяются публичный API, сохранение, повторное
+открытие, XML формул и разметки, MIME и связи частей пакета. Входные Pivot
+собраны из синтетического OOXML. Открытие без восстановления, пересчёт
+и refresh в Excel требуют отдельной проверки.
 
 ## Протокол ручного прогона
 
@@ -211,6 +230,49 @@ PY
 | Итог 4 | 30 | 400 | 5 | 2 | 3 | 12 | 13 | 17 | 19 |
 | Только 20 | 20 | 300 | 8 | 1 | 3 | 12 | 7 | 9 | 9 |
 
+## Исходные таблицы без строк данных
+
+Откройте обе книги. Сразу запишите, не изменил ли Excel размер таблиц,
+не добавил ли строки и не восстановил ли части пакета. Сравните с копиями
+после пересчёта, сохранения и повторного открытия.
+
+| Файл | Report A1:A1 | Report C1 | Fields A1:B2 | Стиль обеих таблиц | Источник SalesPivot |
+|---|---|---|---|---|---|
+| `empty-source.xlsx` | Sales | before | Metrics | TableStyleMedium2 | Sales |
+| `empty-edited.xlsx` | Orders | after | Results | TableStyleDark2 | Orders |
+
+На Report в A1 стоит Amount. В Fields заголовки Amount и Blank, строка 2
+является строкой итогов. A2 содержит `=6*7` и даёт 42, B2 пуста, A4 содержит
+`keep`. На Summary в A1:A2 находится SalesPivot с полем Total, исходным
+значением 0 и пустым кешем. Запишите результат обновления при открытии
+и вручную. В копии расширьте таблицу Report до A1:A2, введите в A2 число 7,
+обновите сводную и проверьте сумму 7. Запишите любые отличия двух книг.
+
+## Текст и логические значения
+
+На Report в `source-values.xlsx` и `edited-values.xlsx` проверьте A2
+с ведущими нулями `0012` и A3 с текстом `=A1+B1`. Обе ячейки текстовые.
+B2 и B3 содержат FALSE и TRUE. C2 и C3 содержат `=NOT(B2)` и `=NOT(B3)`.
+После пересчёта ожидаются TRUE и FALSE. D2 равно 1 в исходной книге и 2
+после правки. В копии установите B2 в TRUE, проверьте C2 = FALSE.
+После повторного открытия проверьте текст, значения и формулы.
+
+## Малые образцы ZIP64
+
+Для каждой строки открыть все три файла. Проверить отсутствие восстановления,
+жирный шрифт и два десятичных знака у Data!A1, формулу `=A1*2` в B1,
+ошибку `#N/A` (`#Н/Д`) в C1 и текст в D1. Заменить A1 в копии, пересчитать
+и проверить B1. Записать результат каждого файла отдельно в `results.txt`.
+
+| Контроль | ZIP64 части | ZIP64 части и каталога | D1 | A1 | B1 |
+|---|---|---|---|---|---|
+| `zip32-new.xlsx` | `zip64-part-new.xlsx` | `zip64-directory-new.xlsx` | new | 10 → 11 | 20 → 22 |
+| `zip32-edited.xlsx` | `zip64-part-edited.xlsx` | `zip64-directory-edited.xlsx` | edited | 21 → 22 | 42 → 44 |
+
+Варианты ZIP64 получены принудительной перепаковкой финальных частей.
+Эти образцы проверяют структуру архива на Windows 11. Поддержку больших
+размеров и совместимость с Excel для Mac по ним установить нельзя.
+
 ## Вставка целой строки
 
 В `before-insert-N.xlsx` на листе `Sales Data` находятся 10, 20 и 30
@@ -235,7 +297,7 @@ Details в D3:D5 и End в B7. Закреплены первые пять стр
 | `before-insert-1.xlsx` перед 4 внутри C3:C5 | — | — | — | — | — | — |
 | `before-insert-7.xlsx` перед 7 | — | — | — | — | — | — |
 
-**Наблюдения Ruxcel на 9a2b1df.** Открыть каждую книгу `after-*.xlsx`
+**Результаты Ruxcel для сравнения.** Открыть каждую книгу `after-*.xlsx`
 и сравнить с её эталоном. Проверить видимость End в B8 после вставки
 и повторного открытия обеих копий. До вставки `dimension` листа равен
 `B1:D7`, после вставки перед строкой 1 — `B2:D8`, перед 4 и 7 — `B1:D8`.

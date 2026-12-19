@@ -6,7 +6,7 @@ use ruxcel_domain::formulas::{
 use ruxcel_domain::operations::{BlockBounds, Position};
 use ruxcel_domain::template::{
     find_blocks, repeat_entries, repeat_row_entries, repeat_set, shifted_row, target_rows,
-    TemplateBlock,
+    TemplateBlock, UntouchedCells,
 };
 use ruxcel_domain::values::{CellValue, FormulaCache};
 use ruxcel_domain::workbook::WorkbookState;
@@ -37,10 +37,14 @@ pub trait TemplateContext {
 }
 
 pub trait TemplateMetadata {
+    type Untouched;
+
     fn has_origin(&self) -> bool;
     fn has_unmapped_value_in_row(&self, sheet: usize, row: usize) -> bool;
     fn formula_patches(&self) -> Vec<((usize, usize, usize), String)>;
     fn prepare_template(&mut self, state: &WorkbookState, first_rows: &HashMap<usize, usize>);
+    fn take_untouched(&mut self, first_rows: &HashMap<usize, usize>) -> Self::Untouched;
+    fn restore_untouched(&mut self, untouched: Self::Untouched);
     fn repeat_block(&mut self, block: &TemplateBlock, count: usize) -> Result<(), String>;
     fn exceeds_bounds(&self, block: &TemplateBlock, count: usize) -> Result<bool, String>;
     fn insert_patch(&mut self, position: (usize, usize, usize), value: CellValue);
@@ -72,7 +76,7 @@ impl TemplateService {
         if !blocks.is_empty() && workbook.metadata.has_origin() {
             // The group range can reach a marker even when that row has no formula cells.
             codec
-                .hydrate_formula_groups(workbook)
+                .hydrate_formula_groups(&mut workbook.state, &mut workbook.metadata)
                 .map_err(|error| context.error(format!("Template.render: {error}")))?;
         }
         blocks.sort_by_key(|block| (block.sheet, std::cmp::Reverse(block.first_row)));
@@ -143,17 +147,34 @@ impl TemplateService {
             }
             *value = rendered;
         }
-        let mut repeats = Vec::with_capacity(blocks.len());
-        for block in &blocks {
-            let count = Self::render_block(
-                workbook,
-                context,
-                block,
-                &mut repeat_styles,
-                &mut replacements,
-            )?;
-            repeats.push((block, count));
-        }
+        // Only the suffix starting at the first marker can move on each sheet.
+        // Both formula checks and the final OOXML pass need the complete workbook.
+        let state = &mut workbook.state;
+        let values = UntouchedCells::take(&mut state.values, &first_rows);
+        let styles = UntouchedCells::take(&mut state.styles, &first_rows);
+        let source_styles = UntouchedCells::take(&mut state.source_styles, &first_rows);
+        let caches = UntouchedCells::take(&mut state.formula_caches, &first_rows);
+        let metadata = workbook.metadata.take_untouched(&first_rows);
+        let repeats = blocks
+            .iter()
+            .map(|block| {
+                Self::render_block(
+                    workbook,
+                    context,
+                    block,
+                    &mut repeat_styles,
+                    &mut replacements,
+                )
+                .map(|count| (block, count))
+            })
+            .collect::<Result<Vec<_>, _>>();
+        let state = &mut workbook.state;
+        values.restore(&mut state.values);
+        styles.restore(&mut state.styles);
+        source_styles.restore(&mut state.source_styles);
+        caches.restore(&mut state.formula_caches);
+        workbook.metadata.restore_untouched(metadata);
+        let repeats = repeats?;
         // A typed replacement or a formula placeholder can introduce a new reference.
         for block in &blocks {
             Self::validate_formulas(workbook, context, block)?;

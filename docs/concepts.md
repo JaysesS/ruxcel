@@ -55,12 +55,41 @@ non-null value, including zero, raises `ValueError`. When writing without
 an Excel table, a column with no rows produces just a header. A column of
 nulls produces a header and blank cells.
 
+Requesting a table for a frame with no rows raises `ValueError` before any
+headers are written. To keep the headers, omit `table` when the frame is
+empty. For example, with `ruxcel[arrow]` installed, use the row count to
+choose whether to create a table.
+
+```python
+import pyarrow as pa
+import ruxcel
+
+workbook = ruxcel.Workbook.new()
+sheet = workbook.add_worksheet("Report")
+frame = pa.table({"Value": pa.array([], type=pa.int64())})
+spec = ruxcel.TableSpec(header_first_row=True) if frame.num_rows else None
+sheet.write_dataframe("A1", frame, table=spec)
+assert sheet.cell("A1").value == "Value"
+```
+
 ## Styles and tables
 
 `cell.style` describes formatting applied directly to the cell. It excludes
 visual effects from table styles and conditional formatting. Use
 `patch_style` to change selected fields or `set_style` to replace the whole
 direct style. See the [Create guide](guides/create.md).
+
+Creating or shrinking a table requires at least one data row. A row of
+blank cells counts. The header and totals rows are excluded. For example,
+`header_first_row=True` requires at least two rows in the input range.
+With explicit `headers`, `add_table` inserts a header above the supplied data.
+Ruxcel raises `ValueError` before changing the workbook if no data rows remain.
+
+An existing XLSX can contain a table with no data rows. You can save the
+workbook, reapply the same specification, rename the table or change its
+built-in style. These operations preserve existing totals without adding
+formulas. To change the columns or totals, move the table or request a sort,
+include at least one data row in the resulting range.
 
 Inside an Excel table, edit values in the body. If a range you clear touches
 the table, it must stay within the body. Use
@@ -79,6 +108,11 @@ Changes to the table style or totals must keep the same range and columns.
 Writes are visible immediately. Call `save(path)` to write the current
 workbook to disk or `to_bytes()` to get an XLSX in memory. Both include
 pending writes.
+
+Ruxcel writes classic ZIP packages. If a part or the central directory
+requires ZIP64, both methods raise `OSError`. The existing file and workbook
+contents remain intact. You can reduce the output and save again. The
+compressed size of the whole XLSX alone cannot predict whether it fits.
 
 [Workbook.commit](api.md#ruxcel.Workbook.commit) applies pending changes in
 memory without creating a file. After writing to any sheet, call it before

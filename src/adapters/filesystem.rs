@@ -1,9 +1,9 @@
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ruxcel_application::workbook_service::WorkbookStorage;
+use ruxcel_application::workbook_service::{BatchInput, WorkbookStorage};
 
 pub struct FileSystemStorage;
 
@@ -27,6 +27,24 @@ impl WorkbookStorage for FileSystemStorage {
         read_limited(file, max_bytes)
     }
 
+    fn open_batch(&self, path: &Path, max_bytes: u64) -> Result<BatchInput, String> {
+        let file = File::open(path).map_err(|error| error.to_string())?;
+        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return read_limited(file, max_bytes).map(BatchInput::Bytes);
+        }
+        let length = metadata.len();
+        let source = BatchFile {
+            file,
+            length,
+            position: 0,
+        };
+        Ok(BatchInput::Stream {
+            reader: Box::new(BufReader::new(source)),
+            length,
+        })
+    }
+
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
         let (temporary_path, mut file) = create_temporary_file(path)?;
         let write_result = file.write_all(bytes);
@@ -39,6 +57,40 @@ impl WorkbookStorage for FileSystemStorage {
             let _ = std::fs::remove_file(&temporary_path);
             error.to_string()
         })
+    }
+}
+
+// Keep the initial EOF even if more bytes are appended during a scan.
+struct BatchFile {
+    file: File,
+    length: u64,
+    position: u64,
+}
+
+impl Read for BatchFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let len = self
+            .length
+            .saturating_sub(self.position)
+            .min(buf.len() as u64);
+        let read = self.file.read(&mut buf[..len as usize])?;
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for BatchFile {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let position = match position {
+            SeekFrom::End(delta) => SeekFrom::Start(
+                self.length
+                    .checked_add_signed(delta)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?,
+            ),
+            other => other,
+        };
+        self.position = self.file.seek(position)?;
+        Ok(self.position)
     }
 }
 
@@ -81,14 +133,42 @@ fn create_temporary_file(path: &Path) -> Result<(PathBuf, File), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Seek, SeekFrom, Write};
     use std::path::PathBuf;
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    use super::{create_temporary_file, read_limited, FileSystemStorage};
+    use super::{
+        create_temporary_file, read_limited, BatchInput, FileSystemStorage, WorkbookStorage,
+    };
 
     fn temporary_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("ruxcel-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn batch_source_uses_initial_length_even_after_append() {
+        let path = temporary_path("batch-source.xlsx");
+        std::fs::write(&path, b"abcd").unwrap();
+        let BatchInput::Stream { mut reader, length } =
+            FileSystemStorage.open_batch(&path, 4).unwrap()
+        else {
+            panic!("regular input must remain seekable");
+        };
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"efgh")
+            .unwrap();
+
+        assert_eq!(length, 4);
+        assert_eq!(reader.seek(SeekFrom::End(-2)).unwrap(), 2);
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"cd");
+        drop(reader);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

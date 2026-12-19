@@ -80,6 +80,41 @@ bytes, поддерживать табличные данные, стили и �
 заменяет цель только после успешной записи; `to_bytes()` временный файл не
 использует.
 
+### Большие части XLSX и ZIP64
+
+По [L4 от 2026-12-18](../benchmarks/grilling.md#l4) сохранять классический
+ZIP, пока все части и каталог в нём представимы. Правило охватывает
+`save()` и `to_bytes()` новой и открытой книги, включая результат
+`Template.render()`. Учитывать сжатый и несжатый размер каждой части,
+смещения, размер каталога и число записей, включая повторную упаковку.
+Общего порога по размеру готового XLSX недостаточно.
+
+При доказанном выходе за эти границы автоматически применять ZIP64 только
+после подтверждения совместимости итоговых файлов обеих ветвей записи
+с desktop Excel без восстановления и потери данных. До подтверждения
+или при несовместимости вернуть `OSError` с указанием операции и причины.
+Сохранить прежнее содержимое целевого файла и логическое состояние Workbook,
+допустить повторное сохранение. При ошибке `to_bytes()` не выдаёт частичный
+результат.
+
+Публичного переключателя формата нет. Площадь Range и оценка будущего
+XML сами по себе не ограничивают Style и `commit()`. Выбор формата
+не меняет `LoadLimits` при последующем чтении и не гарантирует наличия
+памяти для большой книги. [Техническая проверка E52](issues/52-zip64-compatibility.md)
+завершена на малых образцах. Действует [отказ B108](../bug-fixes/issues/108-classic-zip-output.md).
+[Включение ZIP64](issues/53-conditional-zip64-output.md) зависит от результатов приёмки в Excel.
+
+**Цель исследования больших файлов от 2026-12-18.** Владелец считает
+приоритетом поддержку XLSX от 4 ГБ без искусственного потолка Ruxcel.
+Для корректных книг при достаточном месте на диске и настроенных
+`LoadLimits` доверенного источника целевой предел — доступная RAM.
+В [I8](../benchmarks/issues/11-large-xlsx-4gb.md) однократно проверить
+экстремальные размеры локально, отдельно от стабильных бенчмарков.
+В [O13](../optimization/issues/13-large-xlsx-read-memory.md)
+и [O14](../optimization/issues/14-large-xlsx-write-memory.md) максимально
+сократить лишние затраты памяти и времени. До подтверждения результатов
+действуют согласованные правила открытия и выбора формата по L4.
+
 ### Workbook и ячейки
 
 ```python
@@ -371,11 +406,43 @@ Table создаётся через `write_dataframe(..., table=...)`,
 пустой mapping даёт ValueError. Изменение Table выполняется только через
 `apply_spec`; отдельного `convert_to_range` нет.
 
-Формат Table без строк данных пока требует решения владельца
-([Q3](../bug-fixes/issues/53-table-without-body.md#q3-excel-table-без-строк-данных)).
-Нужно согласовать создание и сужение диапазона до одного заголовка,
-в том числе с totals. Это не меняет согласованное правило записи
-заголовков пустого DataFrame с колонками без Table.
+При создании Excel Table и сужении её диапазона требуется хотя бы одна
+строка body ([L3 от 2026-12-18](../bug-fixes/issues/53-table-without-body.md#comments)).
+Количество строк определяется по итоговому диапазону за вычетом фактических
+строк заголовка и итогов. Строка из одних Blank считается строкой данных.
+В исходной Table с `headerRowCount="0"` первая строка не вычитается как заголовок.
+
+В новой и открытой Workbook вызовы `write_matrix` и `write_dataframe` с Table,
+`add_table` и сужение через `apply_spec` до нуля строк body дают `ValueError`
+до изменения книги. Сохраняются ячейки, стили, Table, соседние данные
+и отложенные операции. Библиотека не добавляет строку данных автоматически.
+Это исключает поздний отказ при сохранении и самоссылку в формуле итогов
+над пустым диапазоном.
+
+| Операция | Результат при соблюдении остальных условий |
+| --- | --- |
+| `add_table("A1:A1", TableSpec(header_first_row=True))` над заголовком | `ValueError`, в том числе при запросе totals |
+| `add_table("A1:A1", TableSpec(headers=["Value"]))` над данными | Заголовок в A1, исходная строка данных в A2 |
+| `write_matrix("A1", [["Value"], [None]], table=TableSpec(header_first_row=True))` | Table A1:A2 с одной строкой body |
+| Сужение Table с заголовком A1 и данными A2 до A1:A1 | `ValueError`, исходные диапазон и значение A2 сохранены |
+
+**Исходная Table без body.** По [L3.1 от 2026-12-18](../benchmarks/grilling.md#l31)
+такую Table можно открыть и сохранить, в том числе после правок других
+ячеек. Если после `apply_spec` body остаётся пустым, допускаются только
+повторное применение неизменённого `TableSpec`, смена имени Table и её
+встроенного стиля. Эти операции сохраняют структуру и существующие итоги
+без автоматической генерации формул над пустым диапазоном.
+
+Изменение диапазона, заголовков, `column_formats`, итогов или запрос сортировки
+при нуле строк в результате дают `ValueError` до изменения книги. При сочетании
+разрешённой и запрещённой правки отклоняется весь вызов. Например, для Table
+с заголовком A1:B1 можно изменить имя. Добавление итогов под заголовком
+отклоняется, так как строка итогов не образует body.
+
+При расширении A1:B1 до A1:B2 без итогов появляется строка body, и действуют
+обычные правила `apply_spec`. Удаление через `delete()` остаётся отдельной
+операцией. Ограничения [Pivot source](../../adr/0003-pivot-dependency-rules.md)
+сохраняются независимо от числа строк.
 
 `column_formats` — mapping имени header в непустую Excel format string.
 `totals` принимает только `sum`, `average`, `count`, `min` и `max`; labels и
@@ -441,8 +508,8 @@ blank всегда идёт в конце независимо от направ
 без собственного оформления остаётся `General`. См. [64](../bug-fixes/issues/64-preserve-table-column-formats.md).
 
 Если Table служит Pivot source, запись значений в её body разрешена. `apply_spec()`
-допускает только изменения, которые не меняют schema: style и totals без
-изменения колонок и range. Переименование разрешено и обновляет зависимые Pivot caches.
+допускает правки стиля и, при наличии body, итогов без изменения колонок
+и range. Переименование разрешено и обновляет зависимые Pivot caches.
 Изменение range, headers или column formats, добавление/удаление столбцов и
 удаление такой Table завершаются `ValueError` до изменения.
 
@@ -527,12 +594,136 @@ placeholder разрешён только вне Excel string literal; scalar п
 Для проверки пересечений Formula учитывается весь диапазон группы,
 включая пустые позиции ([B97](../bug-fixes/issues/97-template-formula-groups.md)).
 
+### Текст без формулы
+
+По [L6.1 от 2026-12-18](../benchmarks/grilling.md#l61) непустое значение
+`<v>` в исходной ячейке `t="str"` без `<f>` читается как `CellType.TEXT`.
+Сохранять ведущие нули, пробелы и точное текстовое содержимое после
+декодирования XML и кодов Excel. Стиль даты, числовой вид, логическое
+написание и начальный `=` не меняют тип. Это сохраняет артикулы вида
+`0012` в Workbook и в потоке.
+
+По [L6.2 от 2026-12-18](../benchmarks/grilling.md#l62) у той же ячейки
+отличать явно записанный пустой текст от отсутствующего значения.
+Это сохраняет различие между `text=""` и Blank независимо от записи XML.
+
+| Содержимое ячейки `t="str"` без `<f>` | `cell.type` | `cell.value` |
+| --- | --- | --- |
+| `<v/>` или `<v></v>` | `CellType.TEXT` | `""` |
+| Нет `<v>` в `<c …/>` или `<c …></c>` | `CellType.EMPTY` | `""` |
+| `<v> </v>` | `CellType.TEXT` | `" "` |
+
+В выбранных колонках `scan_batches` пустой текст учитывается при определении
+последней выдаваемой строки. Blank сам по себе не продлевает выдачу.
+Промежуточные пустые строки до следующего значения сохраняются.
+
+Оба правила действуют для path и bytes, чтения, редактирования, рендера
+исходного шаблона и обоих режимов metadata в `scan_batches`.
+Для неизменённой ячейки сохранять тип и содержимое при `save()`,
+`to_bytes()` и повторном открытии. Правила Formula, подстановок Template
+и представления гиперссылок сохраняются. Реализация — [B106](../bug-fixes/issues/106-source-str-without-formula.md).
+
+### Логические значения
+
+По [L6.3 от 2026-12-18](../benchmarks/grilling.md#l63) для `t="b"` без
+`<f>` следующие значения `<v>` эквивалентны попарно. Это исключает
+превращение явного `false` в True при чтении и последующем сохранении.
+
+| Содержимое `<v>` | `cell.type` | `cell.boolean` | `cell.value` |
+| --- | --- | --- | --- |
+| `0`, `false` | `CellType.BOOLEAN` | `False` | `"FALSE"` |
+| `1`, `true` | `CellType.BOOLEAN` | `True` | `"TRUE"` |
+
+По [L6.4](../benchmarks/grilling.md#l64) и [L6.5](../benchmarks/grilling.md#l65)
+от 2026-12-18 после объединения текста XML и CDATA убрать по краям
+пробелы, табуляцию, CR и LF. Распознавать четыре формы без учёта регистра
+ASCII. Внутренние пробелы не удалять. Без формулы отсутствие `<v>`,
+`<v/>`, `<v></v>` и одни XML-пробелы означают Blank (`CellType.EMPTY`).
+Стиль сохраняется. Такая ячейка сама по себе не продлевает выдачу потока.
+Это исключает ложное значение True из-за оформления исходного XML.
+
+При наличии `<f>` сохранять `CellType.FORMULA` и выражение. К кешу
+`t="b"` применять те же правила регистра и пробелов. По
+[L6.6](../benchmarks/grilling.md#l66) и [L6.7](../benchmarks/grilling.md#l67)
+от 2026-12-18 сохраняются типы обоих API и различие между пустым
+результатом и отсутствием кеша.
+
+| Значение после обработки | `has_cached_value` | `Formula.cached_value` | `BatchCell.cached_value` |
+| --- | --- | --- | --- |
+| `0`, `false` | `True` | `False` | `"0"` |
+| `1`, `true` | `True` | `True` | `"1"` |
+| Пустое `<v>` | `True` | `""` | `""` |
+| Нет `<v>` | `False` | `None` | `TypeError` при обращении |
+
+По [L6.8 от 2026-12-18](../benchmarks/grilling.md#l68) любое другое
+непустое значение, включая кеш, отклонять с указанием операции, листа и
+адреса ячейки. Это исключает незаметное превращение `2`, `00` или `yes`
+в True. При открытии Workbook для чтения, правки или шаблона выдавать
+`OSError`. В `scan_batches` проверять значение в выбранных строках и
+колонках. На `next()` для затронутой порции выдавать `ValueError` без
+частичного результата. Итератор исчерпан, ранее полученные порции доступны.
+Проверки [LoadLimits](#проверка-лимитов-потока) действуют и для пропускаемого XML.
+
+Правила одинаковы для path и bytes, read, edit, render и обоих режимов
+metadata в `scan_batches`. Сохранять логический смысл при повторном
+открытии. Для новых и явно перезаписанных логических значений продолжать
+записывать `0` и `1`. Текст `false` в текстовой ячейке остаётся текстом.
+Реализация — [B107](../bug-fixes/issues/107-source-boolean-values.md).
+
+### Конструктор LoadLimits
+
+По [L5 от 2026-12-18](../benchmarks/grilling.md#l5) все четыре параметра
+необязательны. Поддерживаются позиционные, именованные и смешанные вызовы.
+Порядок параметров и значения по умолчанию совпадают в runtime,
+`inspect.signature`, stub и API Reference.
+
+| Позиция | Параметр | По умолчанию |
+| ---: | --- | ---: |
+| 1 | `max_compressed_bytes` | 104 857 600 |
+| 2 | `max_uncompressed_bytes` | 1 073 741 824 |
+| 3 | `max_compression_ratio` | 100 |
+| 4 | `max_xml_depth` | 128 |
+
+Пропущенные параметры сохраняют стандартные значения. Повторная передача
+одного параметра по позиции и имени вызывает `TypeError`. Фиксированный
+порядок сохраняет работающие вызовы. Во всех примерах документации передавать
+лимиты по именам, поскольку типизатор не различает два размера в байтах.
+Аргумент `load_limits` самого `scan_batches` остаётся именованным по L1.
+
 ### Streaming row batches
+
+Владелец согласовал сигнатуру в [L1](issues/48-streaming-load-contract.md#comments)
+2026-12-18. Реализация проверена в [задаче 49](issues/49-enforce-streaming-limits.md#answer).
+
+```python
+def scan_batches(
+    source: bytes | str | PathLike[str],
+    *,
+    sheet: str,
+    config: BatchConfig,
+    load_limits: LoadLimits | None = None,
+) -> BatchScanner: ...
+```
+
+Для пути и bytes сохраняются вызовы с позиционным или именованным `source`.
+`sheet` и `config` обязательны. Все параметры после `*` передаются только по
+имени. При пропуске `load_limits`, передаче `None` или `LoadLimits()`
+действуют одинаковые ограничения. Допускаются XLSX размером до 100 МиБ,
+суммарный объём распакованных частей до 1 ГиБ, коэффициент сжатия каждой
+части до 100:1 и глубина XML до 128 включительно. Передача в `load_limits`
+значения другого типа вызывает `TypeError`. Отключить проверки нельзя.
+
+Для доверенного источника можно изменить отдельные пределы, сохранив
+остальные по умолчанию. Прежняя форма вызова остаётся допустимой, но для
+книги сверх стандартного предела потребуется явная настройка. Передача
+`LoadLimits` напрямую позволяет переиспользовать ограничения Workbook без
+настроек предупреждений `OpenOptions`. `BatchConfig` по-прежнему задаёт
+параметры выдачи строк.
 
 ```python
 import ruxcel as xl
 
-config = BatchConfig(
+config = xl.BatchConfig(
     start_row=2,
     start_column="A",
     end_column="F",
@@ -542,10 +733,18 @@ config = BatchConfig(
 
 with xl.scan_batches("report.xlsx", sheet="Data", config=config) as batches:
     for batch in batches:
-        assert isinstance(batch, RowBatch)
+        assert isinstance(batch, xl.RowBatch)
         for row in batch.rows:
             for cell in row:
                 process(cell.value, cell.type)
+
+# Для доверенной книги с высокой степенью сжатия
+limits = xl.LoadLimits(max_compression_ratio=200)
+with xl.scan_batches(
+    "trusted.xlsx", sheet="Data", config=config, load_limits=limits,
+) as batches:
+    for batch in batches:
+        process_rows(batch.rows)
 ```
 
 `start_row` 1-based; `end_column` обязателен; `batch_size` положителен. Каждый
@@ -577,8 +776,37 @@ batch не отзываются. Поток не строит Workbook IR и mat
 Внешние подключения распознаются по внутренней связи книги с частью
 `connections`. При этом Ruxcel не обращается к источнику данных
 ([85](../bug-fixes/issues/85-external-connections-warning.md)).
-Сигнатура и момент проверки для `scan_batches` остаются предметом
-[решения 48](issues/48-streaming-load-contract.md).
+
+#### Проверка лимитов потока
+
+В [L2](issues/48-streaming-load-contract.md#answer) от 2026-12-18 выбрана
+поэтапная проверка. Она позволяет получить строки без обязательной распаковки
+остальных листов и сохраняет возможность закончить чтение досрочно.
+Для path и bytes при стандартных и явно заданных лимитах действует один порядок.
+
+1. До выдачи первой порции проверить размер XLSX, сумму заявленных распакованных
+   размеров всех частей ZIP и заявленный коэффициент сжатия каждой части.
+   При чтении пути ограничивать объём входа до загрузки файла целиком.
+2. При распаковке контролировать фактический объём и коэффициент сжатия
+   читаемых частей. В сумме размеров пакета каждая часть учитывается один раз,
+   даже при повторном проходе. Проверять глубину всего читаемого XML, включая
+   корневой и пустые элементы, пропускаемые поддеревья и колонки правее
+   `end_column`. Это относится и к предварительному чтению shared strings,
+   styles и гиперссылок. Равенство любому пределу допустимо.
+3. Превышение даёт `OSError` с именем `scan_batches` и указанием ограничения.
+   До первой порции ошибка видна на первом `next()`, позднее — на вызове
+   `next()` для затронутой порции. Эта порция не выдаётся даже частично.
+   Итератор исчерпан, ранее полученные `RowBatch` остаются доступны.
+
+Успешное чтение потока не подтверждает глубину непрочитанного XML.
+Например, пусть `start_row=1`, `batch_size=1000`, а глубина XML превышает
+предел в строке 2001 листа `Data`. Остальные ограничения соблюдены.
+
+| Чтение | Наблюдаемый результат |
+| --- | --- |
+| `Data`, `metadata=False`, последовательное чтение строк | Две порции со строками 1–2000 доступны, третий `next()` даёт `OSError` |
+| `Data`, `metadata=True`, поиск гиперссылок по всему листу | Превышение обнаружено при предварительном проходе, первый `next()` даёт `OSError` |
+| Другой лист, XML листа `Data` не читается | Глубина XML листа `Data` не проверяется. Его заявленные размеры и коэффициент сжатия всё равно проверяются |
 
 ### DataFrame adapters
 
@@ -602,8 +830,10 @@ Polars проходят через Arrow; индекс DataFrame и Polars row i
 MultiIndex, nested Arrow types, object/string/datetime64 buffers, non-contiguous
 или big-endian NumPy/memoryview buffers завершаются `ValueError`. Поддерживается
 только двумерный C-contiguous native-endian buffer с primitive bool, signed /
-unsigned integer, float32 или float64 dtype. Empty DataFrame с колонками пишет
-headers; DataFrame без колонок завершается `ValueError`. Duplicate headers
+unsigned integer, float32 или float64 dtype. Пустой DataFrame с колонками
+без Table записывает заголовки. При запросе [Excel Table](#excel-table)
+он даёт `ValueError` до записи заголовков, в том числе при наличии totals.
+DataFrame без колонок вызывает `ValueError`. Duplicate headers
 допустимы вне Table, но запрещены для Table.
 
 Для `memoryview` поддерживаются явный нативный порядок байтов и целые
@@ -625,17 +855,26 @@ Timestamp из DataFrame обозначает момент времени. Ес�
 Согласованные выше contracts и Implementation Decisions остаются целевым
 scope. Исторические FN закрывали решения, а не доказывали реализацию.
 Актуальный порядок приёмки описан в [сводке](../release-readiness.md)
-и [карте](map.md). Сигнатура и момент проверки лимитов потока вынесены
-в [48](issues/48-streaming-load-contract.md). Вопрос о позиционных аргументах
-конструктора `LoadLimits` разобран в [49, Q5](issues/49-enforce-streaming-limits.md#q5-позиционные-аргументы-loadlimits).
-До ответа действует текущий API. Для совместимости с типизаторами используйте
-именованные аргументы конструктора.
+и [карте](map.md). [Контракт потока](#streaming-row-batches) согласован
+в [48](issues/48-streaming-load-contract.md#answer). Реализация и проверки
+описаны в [49](issues/49-enforce-streaming-limits.md#answer). Для
+[конструктора LoadLimits](#конструктор-loadlimits) согласован вариант A
+в [49, Q5](issues/49-enforce-streaming-limits.md#q5-позиционные-аргументы-loadlimits).
+Stub проверен с mypy и Pyright.
 
 Недостающие публичные сигнатуры согласованы в
 [47 — публичный API](issues/47-public-api-decisions.md). Release gate и
 матрица сред согласованы в [44](issues/44-production-release-gate.md) и
 [45](issues/45-release-support-matrix.md); copyright MIT указан в
 [tech-debt/04](../tech-debt/issues/04-add-mit-license.md#comments).
+
+По [P5 и P5.1](../benchmarks/grilling.md#p5) с
+[уточнением владельца от 2026-12-19](issues/46-desktop-excel-acceptance.md#answer)
+внутренние измерения E51 следуют за E50 и E34. Сверка в Excel отложена.
+После E40 выпуск и сравнения
+независимы. В [E41](issues/41-prepare-pypi-release.md#comments) собирать
+sdist из чистого Git-снимка с исходниками, файлами сборки, README, лицензией,
+типизацией и тестами. Исключить `agent_docs/` и `benchmarks/`.
 
 ## Implementation Decisions
 
@@ -658,13 +897,13 @@ scope. Исторические FN закрывали решения, а не д
   `write_dataframe` не принимают отдельную настройку сортировки.
 - pandas, Polars и pyarrow — optional extras: `ruxcel[pandas]`, `ruxcel[polars]` и `ruxcel[arrow]`. Соответствующий вызов без установленного extra завершается ImportError с точной подсказкой установки. pandas и Polars преобразуются через Arrow; Arrow-данные пересекают границу Python/Rust через Arrow C Data Interface. Неподдерживаемые вложенные Arrow-типы завершаются понятной ошибкой, а не неявной строковой сериализацией.
 - `write_matrix` также принимает NumPy array и `memoryview` без дополнительного extra, если это двумерный C-contiguous native-endian buffer с primitive dtype: bool, signed/unsigned integer, float32 или float64. Object, string, datetime64, non-contiguous и big-endian buffers завершаются ValueError. Вход всё равно фиксируется snapshot при вызове.
-- pandas index и Polars row index не записываются; MultiIndex завершается ValueError. Categorical/dictionary разворачиваются в соответствующий scalar, timestamp нормализуется как datetime, nested Arrow types завершаются ValueError. Decimal следует общему лимиту в 15 значащих цифр. Duplicate headers допустимы без Table, но Table с ними завершается ValueError. Пустой DataFrame с колонками записывает headers; DataFrame без колонок завершается ValueError.
+- pandas index и Polars row index не записываются; MultiIndex завершается ValueError. Categorical/dictionary разворачиваются в соответствующий scalar, timestamp нормализуется как datetime, nested Arrow types завершаются ValueError. Decimal следует общему лимиту в 15 значащих цифр. Duplicate headers допустимы без Table, но Table с ними завершается ValueError. Пустой DataFrame с колонками записывает headers только без Table. При запросе Table или отсутствии колонок действует [правило отказа](#dataframe-adapters).
 - Везде, где принимается scalar, `None`, pandas `NA` и `NaT` записываются как blank с сохранением style; `clear()` дополнительно удаляет style, а пустая строка остаётся text. `blank=True` — явная запись blank в `write`. Bool записывается отдельно от number; NaN, infinity и числа (`int`, `float`, `Decimal`) с более чем 15 значащими цифрами завершаются ValueError. Excel serial date 60 читается как raw number со своим number format для точного round-trip.
 - Чтение ячейки ленивое: `cell.value` всегда возвращает исходное строковое содержимое без загрузки метаданных (`""` для blank; expression для formula; URL назначения для link). `cell.type` возвращает `EMPTY`, `TEXT`, `NUMBER`, `BOOLEAN`, `DATE`, `DATETIME`, `FORMULA`, `LINK` или `ERROR`; для date/datetime оно по требованию читает только number format этой ячейки. После проверки type доступны типизированные свойства: `number`, `boolean`, `date`, `datetime`, `formula`, `link` и `error`; неподходящее свойство завершается TypeError. В частности, `cell.link` при `cell.type is not CellType.LINK` завершается TypeError. `date` и `datetime` возвращают соответственно `datetime.date` и `datetime.datetime`.
 - `cell.formula` лениво читает metadata formula group и возвращает expression, `cached_value` и `has_cached_value`; cache может быть устаревшим. Обычная и shared formula публично не различаются; shared group при правке materialize в независимые formulas. Legacy array formula читается с её полным group range: операции, затрагивающие не весь range, завершаются ValueError, а `Range.clear()` полного range разрешён. Dynamic/spill formula изменяется или очищается только через anchor; запись в spill cell завершается ValueError. Создание array group через публичный API не входит в v1. Индекс formula groups строится только при обращении к `cell.formula` либо при операции, которую нужно проверить на пересечение с группой.
 - Streaming reader принимает `path` или `bytes` и является context manager: файл по path закрывает библиотека, а bytes остаются во владении вызывающего кода. До чтения задаётся `BatchConfig` с 1-based `start_row`, `start_column`, обязательным `end_column`, положительным `batch_size` и `metadata`. V1 выдаёт только batches строк. `RowBatch` содержит `start_row` и `rows: tuple[tuple[BatchCell, ...], ...]`: до `batch_size` последовательных строк и все `BatchCell` между start/end column, включая blank cells и blank rows; последний batch может быть короче. Поток выдаёт строки от start_row до последней строки с ячейкой в выбранных колонках: blank gaps сохраняются, trailing blank rows не выдаются. `end_column` ограничивает выдачу и materialization, но XML ячеек правее всё равно последовательно пропускается. Batch содержит неизменяемые `BatchCell`, реализующие read-интерфейс `Cell`; `BatchCell.type` — тот же `CellType`, а мутации завершаются TypeError. `BatchCell.formula` содержит только expression, `cached_value` и `has_cached_value`, без formula-group metadata. `metadata=False` по умолчанию: hyperlinks не предзагружаются и читаются как TEXT. При `metadata=True` перед первым batch читаются hyperlinks выбранного листа: link получает тип LINK, `value` возвращает URL, а `link` — Link. Ошибка повреждённого или оборванного XLSX, обнаруженная поздно, возникает на следующей итерации; уже выданные batches не отзываются.
 - `TableSpec` — изменяемый снимок всех параметров Excel Table: `headers: list[str] | None`, `header_first_row: bool`, name, style, range, sort key, totals и column formats. `headers` и `header_first_row=True` взаимоисключающие; длина headers равна ширине данных. Tables создаются вместе с данными через `write_dataframe(..., table=TableSpec(...))` или `write_matrix(..., table=TableSpec(...))`, либо над существующим диапазоном через `add_table(range, TableSpec(...))`. При явных headers `add_table` считает range телом данных, создаёт header row и сдвигает body вниз; `header_first_row=True` считает первой строкой range готовые headers. `TableSpec.sort_by` — единственная настройка сортировки: Ruxcel стабильно сортирует строки тела до создания Table. Ключ допускает только однородные TEXT, NUMBER, DATE, DATETIME или BOOLEAN; blank всегда в конце, Formula/Error/Link и смешанные типы ключа завершаются ValueError. Уже прочитанная Table доступна через `table(name)`, поиск — через `tables()`, а `top_left` возвращает левую верхнюю ячейку. `ExcelTable.spec` возвращает отсоединённый TableSpec; `ExcelTable.apply_spec(spec)` — единственный метод изменения и атомарно валидирует всю конфигурацию. `totals=None` убирает totals row, а пустой mapping totals завершается ValueError. `delete()` удаляет Table, её данные и форматирование. Изменение range не перемещает ячейки; пересечение с другой Table, merge или занятой totals row завершается ValueError. Переименование Table, являющейся Pivot source, обновляет имя источника у зависимых Pivot caches; удаление такой Table завершается ValueError. Прочитанный sortState сохраняется; это не общий API сортировки.
-- `Range.clear()`, пересекающий Table, может очищать только body и не изменяет её range; пересечение header row, totals row или границы Table завершается `ValueError`. Для удаления Table предусмотрен только `ExcelTable.delete()`. Если Table — Pivot source, запись значений в её body разрешена, а `apply_spec` разрешает только не меняющие schema style и totals при неизменных range и columns. Переименование разрешено и обновляет зависимые Pivot caches; изменение range, headers или column formats, добавление/удаление столбцов и удаление Table завершаются `ValueError` до изменения.
+- `Range.clear()`, пересекающий Table, может очищать только body и не изменяет её range; пересечение header row, totals row или границы Table завершается `ValueError`. Для удаления Table предусмотрен только `ExcelTable.delete()`. Для исходной Table без body и для Pivot source действуют ограничения [контракта Excel Table](#excel-table). Переименование источника обновляет зависимые Pivot caches. Изменение его range, headers или column formats, добавление/удаление столбцов и удаление Table завершаются `ValueError` до изменения.
 - Pivot tables не создаются через публичный API. Существующие Pivot tables сохраняются при записи открытого Workbook и помечаются для refresh при следующем открытии Excel.
 - Патчер изменяет только поддерживаемые OOXML-части исходного XLSX-пакета. Он сохраняет Pivot tables и sortState; перенос остальных неподдерживаемых артефактов не является гарантией API. Существующие style, relationship и package IDs не перенумеровываются; новые IDs и parts только добавляются. При добавлении или удалении поддерживаемого объекта патчер согласованно обновляет relationships и `[Content_Types].xml`; dangling relationship недопустима. Любая несогласованность исходного пакета завершается ошибкой до записи результата.
 - У каждого поля Workbook IR ровно один reader-источник. При открытии книги значения ячеек поставляет calamine. Для листа без shared Formula выражения читает calamine. При наличии shared Formula все выражения этого листа читает адаптер OOXML. Он раскрывает относительные ссылки по фактическим участникам группы, сохраняя функции, строковые литералы и имена. Иначе при чтении выражения calamine может изменить имя функции или вызвать panic при разборе длинного имени с числовым суффиксом. См. [проверки shared Formula](../bug-fixes/issues/56-shared-formula-relative-references.md). Тип и наличие cache Formula, sheet identity, styles включая styled blanks, layout, Tables, sortState, Pivot metadata и ленивый индекс групп Formula определяются по OOXML. Записи объединяются только по `(SheetId, row, column)`, где SheetId определяется resolved package part URI, а не порядком sheet или dense range index.
@@ -675,7 +914,7 @@ scope. Исторические FN закрывали решения, а не д
 - Link template values принимают URL и необязательный display text. Запись обычного значения или clear в ячейку Link удаляет её relationship; при сортировке Link перемещается вместе с ячейкой.
 - `Template.render` при повторе строк копирует values, styles, row heights, borders и number formats. Сгенерированный или изменённый Workbook запрашивает пересчёт formulas при следующем открытии Excel. Библиотека не пересчитывает cached value и не гарантирует его актуальность. Это правило распространяется на `render({})` без подстановок. При простом открытии и сохранении без правок настройки расчёта сохраняются. Явная запись прежнего значения или снятие закрепления могут запросить пересчёт ([77](../bug-fixes/issues/77-edited-formula-recalculation.md)).
 - Новые Workbook используют date system 1900. Прочитанные Workbook сохраняют date system 1900 или 1904. Reader распознаёт DATE и DATETIME только по известным Excel date/time number formats. Serial 60, time-only, duration (`[h]:mm`) и значения вне диапазона Python остаются NUMBER; дробные секунды округляются до микросекунд. Фиктивная дата 1900-02-29 никогда не представляется как Python date. Naive datetime трактуется как UTC и перед записью нормализуется в timezone Workbook; aware datetime нормализуется так же.
-- Публичные ошибки используют стандартные TypeError, ValueError и OSError; предупреждение сообщает о неподдерживаемых артефактах. Ошибка неверного публичного входа содержит operation и, когда применимо, sheet и address или range; она не допускает Rust panic. Проверки адресов, ranges, имён листов и Tables, размера formula и границ Worksheet выполняются до изменения Workbook. `OpenOptions` объединяет настройки открытия, включая warning и `LoadLimits`. Defaults limits: 100 MiB сжатого XLSX, 1 GiB распакованных parts, compression ratio 100:1 и XML depth 128. Пользователь может увеличить limits для доверенных файлов, но не отключить проверки полностью; превышение limit завершается OSError до materialization.
+- Публичные ошибки используют стандартные TypeError, ValueError и OSError; предупреждение сообщает о неподдерживаемых артефактах. Ошибка неверного публичного входа содержит operation и, когда применимо, sheet и address или range; она не допускает Rust panic. Проверки адресов, ranges, имён листов и Tables, размера formula и границ Worksheet выполняются до изменения Workbook. `OpenOptions` объединяет настройки открытия Workbook, включая warning и `LoadLimits`. Defaults limits: 100 MiB сжатого XLSX, 1 GiB распакованных parts, compression ratio 100:1 и XML depth 128. Пользователь может увеличить limits для доверенных файлов, но не отключить проверки полностью. При открытии Workbook превышение даёт `OSError` до materialization. Для `scan_batches` действует [поэтапная проверка](#проверка-лимитов-потока).
 - Compatibility verification покрывает контролируемые template и regression files: values, formulas, styles, merges, dimensions, Tables, sortState и сохранение Pivot tables.
 
 ## Матрица scope и приёмки
@@ -742,7 +981,8 @@ scope. Исторические FN закрывали решения, а не д
 - Streaming-тесты проверяют, что `scan_batches` — закрываемый read-only iterator без создания Workbook IR: он читает только прямоугольные `RowBatch(start_row, rows)`, применяет 1-based start/end column к выдаче, сохраняет blank cells и gaps между релевантными строками, но не выдаёт trailing blank rows и не materializes values правее end column. Он выдаёт Formula как expression с optional cached value без formula-group metadata и закрывает ресурс при досрочном выходе. Отдельно проверяются оба режима metadata: TEXT без prefetch и LINK с URL при `metadata=True`, а также ячейки только правее end column в дальней строке. Тесты чтения ячеек проверяют ленивую загрузку number format и formula-group metadata. Для control fixtures фиксируются пиковая память и latency первой строки.
 - Для WriteBlock и materialization фиксируются baseline пиковых памяти и времени на контролируемых fixtures. До появления воспроизводимых измерений числовой лимит не вводится; изменения не должны ухудшать зафиксированный baseline без документированного обоснования.
 - До измерений завершаются работы по коду и проверка установленного API,
-  затем ручная приёмка и сверка вставки строк. Внутренние baseline входят
+  затем автоматическая сверка вставки строк. Ручная приёмка выделена в E46.
+  Внутренние baseline входят
   в общую приёмку 40. После неё возможны парные сравнения и оптимизации.
   Если проверка выявляет нарушение контракта, сначала исправить и заново
   проверить затронутую часть, затем измерить актуальную ревизию.

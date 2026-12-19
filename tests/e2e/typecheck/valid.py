@@ -141,6 +141,18 @@ assert_type(worksheet.write_dataframe("A1", polars.DataFrame({"value": [1]})), N
 
 config = ruxcel.BatchConfig(2, "B", end_column="C")
 assert_type(ruxcel.BatchConfig(start_column=None, end_column="C", batch_size=10), ruxcel.BatchConfig)
+assert_type(ruxcel.LoadLimits(), ruxcel.LoadLimits)
+assert_type(ruxcel.LoadLimits(65_536), ruxcel.LoadLimits)
+assert_type(ruxcel.LoadLimits(65_536, 262_144, 10, 16), ruxcel.LoadLimits)
+assert_type(ruxcel.LoadLimits(65_536, max_xml_depth=16), ruxcel.LoadLimits)
+assert_type(
+    ruxcel.scan_batches(source=b"", sheet="Report", config=config, load_limits=None),
+    ruxcel.BatchScanner,
+)
+assert_type(
+    ruxcel.scan_batches(Path("report.xlsx"), sheet="Report", config=config, load_limits=limits),
+    ruxcel.BatchScanner,
+)
 scanner = ruxcel.scan_batches(b"", sheet="Report", config=config)
 assert_type(scanner, ruxcel.BatchScanner)
 scanner.close()

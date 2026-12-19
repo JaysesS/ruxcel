@@ -292,7 +292,8 @@ mod tests {
                 top: side.clone(),
                 bottom: side.clone(),
                 diagonal: side,
-            },
+            }
+            .into(),
             alignment: AlignmentData {
                 horizontal: None,
                 vertical: None,

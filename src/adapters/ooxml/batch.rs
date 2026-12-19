@@ -8,6 +8,7 @@ use std::time::Duration;
 use zip::ZipArchive;
 
 use quick_xml::events::{BytesStart, Event};
+use ruxcel_application::workbook_service::ReadSeek;
 use ruxcel_domain::limits::cell_position;
 use ruxcel_domain::values::{DateTimeValue, DateValue, LinkData};
 
@@ -32,23 +33,130 @@ pub struct BatchRowsData {
     pub rows: Vec<Vec<BatchCellData>>,
 }
 
-pub fn scan_batch_rows<R: Read + std::io::Seek>(
-    source: R,
+struct BatchArchive<'a> {
+    source: ZipSource<'a>,
+    zip: ZipArchive<&'a mut dyn ReadSeek>,
+    budget: ZipBudget,
+    max_depth: usize,
+}
+
+fn batch_zip_error(error: zip::result::ZipError) -> BatchScanError {
+    match error {
+        zip::result::ZipError::Io(error) if error.raw_os_error().is_some() => {
+            BatchScanError::Io(error.to_string())
+        }
+        other => BatchScanError::Value(other.to_string()),
+    }
+}
+
+impl<'a> BatchArchive<'a> {
+    fn new(
+        reader: &'a mut dyn ReadSeek,
+        source: ZipSource<'a>,
+        limits: WorkbookLoadLimits,
+    ) -> Result<Self, BatchScanError> {
+        let mut zip = ZipArchive::new(reader).map_err(batch_zip_error)?;
+        let budget = ZipBudget::check(
+            &mut zip,
+            limits.max_uncompressed_bytes,
+            limits.max_compression_ratio,
+        )
+        .map_err(BatchScanError::Io)?;
+        Ok(Self {
+            source,
+            zip,
+            budget,
+            max_depth: limits.max_xml_depth,
+        })
+    }
+
+    fn part(&mut self, name: &str) -> Result<Box<dyn Read + '_>, BatchScanError> {
+        let index = self
+            .zip
+            .index_for_name(name)
+            .ok_or_else(|| zip::result::ZipError::FileNotFound.to_string())?;
+        // Check the method and encryption through zip before requesting raw DEFLATE.
+        // Stored parts still use zip's checksum reader.
+        let file = if matches!(self.source, ZipSource::Stream(_))
+            && self
+                .zip
+                .by_index(index)
+                .map_err(batch_zip_error)?
+                .compression()
+                == zip::CompressionMethod::Deflated
+        {
+            self.zip.by_index_raw(index)
+        } else {
+            self.zip.by_index(index)
+        }
+        .map_err(batch_zip_error)?;
+        self.budget
+            .reader(file, self.source)
+            .map_err(BatchScanError::Io)
+    }
+
+    fn xml(&mut self, name: &str) -> Result<String, BatchScanError> {
+        let xml = self.text(name)?;
+        validate_xml_depth(xml.as_bytes(), self.max_depth, None).map_err(BatchScanError::Io)?;
+        Ok(xml)
+    }
+
+    fn text(&mut self, name: &str) -> Result<String, BatchScanError> {
+        let mut xml = String::new();
+        self.part(name)?
+            .read_to_string(&mut xml)
+            .map_err(|error| BatchScanError::Io(error.to_string()))?;
+        Ok(xml)
+    }
+
+    fn sheets(&mut self) -> Result<WorkbookSheets, BatchScanError> {
+        let workbook = self.xml("xl/workbook.xml")?;
+        let relationships = self.xml("xl/_rels/workbook.xml.rels")?;
+        let types = self.xml("[Content_Types].xml")?;
+        Ok(parse_workbook_sheets(
+            self.zip.file_names(),
+            &workbook,
+            &relationships,
+            &types,
+        )?)
+    }
+}
+
+pub(super) fn scan_batch_rows(
+    mut input: BatchInput,
     sheet: &str,
-    (start_row, start_column, end_column, batch_size, metadata): (usize, usize, usize, usize, bool),
+    config: BatchScanConfig,
     closed: &AtomicBool,
-    sender: &SyncSender<Result<BatchRowsData, String>>,
-) -> Result<(), String> {
-    let mut archive = ZipArchive::new(source).map_err(|error| error.to_string())?;
-    let workbook = zip_text(&mut archive, "xl/workbook.xml")?;
-    let sheets = workbook_sheets(&mut archive, &workbook)?;
+    sender: &SyncSender<Result<BatchRowsData, BatchScanError>>,
+) -> Result<(), BatchScanError> {
+    let BatchScanConfig {
+        start_row,
+        start_column,
+        end_column,
+        batch_size,
+        metadata,
+        limits,
+    } = config;
+    let mut cursor;
+    let mut archive = match &mut input {
+        BatchInput::Bytes(bytes) => {
+            cursor = Cursor::new(bytes.as_slice());
+            BatchArchive::new(&mut cursor, ZipSource::Bytes(bytes), limits)?
+        }
+        BatchInput::Stream { reader, length } => {
+            BatchArchive::new(reader.as_mut(), ZipSource::Stream(*length), limits)?
+        }
+    };
+    let sheets = archive.sheets()?;
     let date_1904 = sheets.date_1904;
     let sheet_part = sheets.part(sheet)?;
     let worksheets = sheets.names;
-    let shared_strings =
-        read_shared_strings(&mut archive, sheets.shared_strings_part.as_deref())?.values;
+    let shared_strings = match sheets.shared_strings_part {
+        Some(part) => batch_shared_strings(&archive.text(&part)?, limits.max_xml_depth)?,
+        None => Vec::new(),
+    };
     let date_styles = match sheets.styles_part {
-        Some(part) => read_date_styles(&mut archive, &part)?,
+        Some(part) => read_date_styles(validate_styles_root(archive.xml(&part)?, &part)?)?,
         None => Vec::new(),
     };
     let links = if metadata {
@@ -62,9 +170,8 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
     } else {
         BatchLinks::default()
     };
-    let sheet_file = archive
-        .by_name(&sheet_part)
-        .map_err(|error| error.to_string())?;
+    let mut depth = XmlDepth::new(limits.max_xml_depth);
+    let sheet_file = archive.part(&sheet_part)?;
     let mut reader = NsReader::from_reader(BufReader::new(sheet_file));
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
@@ -118,15 +225,13 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
         if closed.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let event = reader
-            .read_event_into(&mut buffer)
-            .map_err(|error| error.to_string())?;
+        let event = depth.next(&mut reader, &mut buffer)?;
         // Consume skipped subtrees through NsReader to restore sibling namespaces.
         if skipped_depth > 0 {
             match event {
                 Event::Start(_) => skipped_depth += 1,
                 Event::End(_) => skipped_depth -= 1,
-                Event::Eof => return Err("incomplete XML element".to_owned()),
+                Event::Eof => return Err("incomplete XML element".to_owned().into()),
                 _ => {}
             }
             buffer.clear();
@@ -136,10 +241,15 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
             root_seen = worksheet_root(&reader, &event, &sheet_part)?;
         }
         if let Event::Start(tag) | Event::Empty(tag) = &event {
+            // A shared formula anchor outside the selection can supply expressions
+            // inside it. Other values still pass through the XML depth check.
+            let skip_value = current_cell.as_ref().is_some_and(|cell| !cell.selected)
+                && !(tag.local_name().as_ref() == b"f"
+                    && xml_event_attribute(tag, b"t").as_deref() == Some("shared"));
             let shared = current_cell
                 .as_mut()
                 .filter(|cell| cell.kind.as_deref() == Some("s"));
-            if path.skip_element(&reader, tag, shared.is_some()) {
+            if skip_value || path.skip_element(&reader, tag, shared.is_some()) {
                 skipped_depth = usize::from(matches!(event, Event::Start(_)));
                 buffer.clear();
                 continue;
@@ -149,28 +259,31 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 && path.matched == 4
                 && tag.local_name().as_ref() == b"is"
             {
-                if let Some(cell) = current_cell
-                    .as_mut()
-                    .filter(|cell| (start_column..=end_column).contains(&cell.column))
-                {
-                    cell.value = Some(read_inline_string(&mut reader, &mut scratch)?.value);
+                if let Some(cell) = &mut current_cell {
+                    cell.value =
+                        Some(read_inline_string(&mut reader, &mut scratch, &mut depth)?.value);
                 } else {
                     skipped_depth = 1;
                 }
                 buffer.clear();
                 continue;
             }
-            if let Some(cell) = shared.filter(|cell| {
+            if let Some(cell) = shared.filter(|_| {
                 matches!(event, Event::Start(_))
                     && path.depth == 4
                     && tag.local_name().as_ref() == b"v"
-                    && (start_column..=end_column).contains(&cell.column)
             }) {
-                let (_, text) = read_shared_index(&mut reader, &mut scratch, cell.value.is_some())
-                    .map_err(|error| {
-                        let address = cell_reference(cell.row, cell.column);
-                        format!("scan_batches: {sheet}!{address}: {error}")
-                    })?;
+                let (_, text) =
+                    read_shared_index(&mut reader, &mut scratch, &mut depth, cell.value.is_some())
+                        .map_err(|error| match error {
+                            BatchScanError::Value(message) => {
+                                let address = cell_reference(cell.row, cell.column);
+                                BatchScanError::Value(format!(
+                                    "scan_batches: {sheet}!{address}: {message}"
+                                ))
+                            }
+                            other => other,
+                        })?;
                 cell.value = Some(text);
                 buffer.clear();
                 continue;
@@ -191,11 +304,13 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 b"c" => {
                     let reference = xml_event_attribute(&event, b"r")
                         .ok_or_else(|| "scan_batches: cell without reference".to_owned())?;
-                    let (_row, column) =
+                    let (row, column) =
                         cell_position(&reference).map_err(|error| error.to_string())?;
                     current_cell = Some(XmlCell {
-                        row: _row,
+                        row,
                         column,
+                        selected: row_number >= start_row
+                            && (start_column..=end_column).contains(&column),
                         kind: xml_event_attribute(&event, b"t"),
                         style: xml_event_attribute(&event, b"s")
                             .and_then(|value| value.trim().parse().ok()),
@@ -231,6 +346,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
             }
             Event::Empty(event)
                 if event.local_name().as_ref() == b"c"
+                    && row_number >= start_row
                     && xml_event_attribute(&event, b"t").as_deref() == Some("s") =>
             {
                 let reference = xml_event_attribute(&event, b"r")
@@ -239,7 +355,8 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 if (start_column..=end_column).contains(&column) {
                     return Err(format!(
                         "scan_batches: {sheet}!{reference}: missing shared string index"
-                    ));
+                    )
+                    .into());
                 }
             }
             Event::Empty(event) if event.local_name().as_ref() == b"f" => {
@@ -256,7 +373,6 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                 b"f" | b"v" => text_target = None,
                 b"c" => {
                     if let Some(mut cell) = current_cell.take() {
-                        let selected = (start_column..=end_column).contains(&cell.column);
                         if let Some(formula) = cell.formula.as_mut().filter(|f| f.kind == "shared")
                         {
                             let position = (cell.row, cell.column);
@@ -268,13 +384,13 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
                             };
                             let group = shared_formula(&mut shared_formulas, position, formula)
                                 .map_err(failure)?;
-                            if selected {
+                            if cell.selected {
                                 formula.expression = group
                                     .expression_at(position, &worksheets)
                                     .map_err(failure)?;
                             }
                         }
-                        if selected {
+                        if cell.selected {
                             let value = xml_batch_cell(
                                 cell,
                                 sheet,
@@ -325,6 +441,7 @@ pub fn scan_batch_rows<R: Read + std::io::Seek>(
 struct XmlCell {
     row: usize,
     column: usize,
+    selected: bool,
     kind: Option<String>,
     style: Option<usize>,
     value: Option<String>,
@@ -349,7 +466,7 @@ fn flush_batch(
     next_row: usize,
     batch_size: usize,
     closed: &AtomicBool,
-    sender: &SyncSender<Result<BatchRowsData, String>>,
+    sender: &SyncSender<Result<BatchRowsData, BatchScanError>>,
 ) -> Result<(), String> {
     if rows.len() == batch_size {
         let batch = BatchRowsData {
@@ -365,9 +482,9 @@ fn flush_batch(
 }
 
 pub fn send_batch(
-    sender: &SyncSender<Result<BatchRowsData, String>>,
+    sender: &SyncSender<Result<BatchRowsData, BatchScanError>>,
     closed: &AtomicBool,
-    value: Result<BatchRowsData, String>,
+    value: Result<BatchRowsData, BatchScanError>,
 ) -> bool {
     let mut value = Some(value);
     loop {
@@ -424,12 +541,13 @@ fn xml_batch_cell(
     date_1904: bool,
 ) -> Result<(usize, BatchCellData), String> {
     let kind = cell.kind.as_deref().unwrap_or_default();
+    let failure = |error: &str| {
+        let address = cell_reference(cell.row, cell.column);
+        format!("scan_batches: {sheet}!{address}: {error}")
+    };
     if kind == "s" {
         let value = cell.value.as_deref().unwrap_or_default();
-        let index = shared_string_index(value, shared_strings.len()).map_err(|error| {
-            let address = cell_reference(cell.row, cell.column);
-            format!("scan_batches: {sheet}!{address}: {error}")
-        })?;
+        let index = shared_string_index(value, shared_strings.len()).map_err(failure)?;
         if cell.formula.is_none() {
             return Ok((
                 cell.column,
@@ -442,7 +560,33 @@ fn xml_batch_cell(
         }
     }
     let value = match kind {
+        "str" if cell.formula.is_none() && cell.value.is_none() => {
+            return Ok((cell.column, blank_batch_cell()));
+        }
         "str" => cell.value.as_deref().map(decode_xstring),
+        "b" => {
+            let boolean =
+                xml_boolean(cell.value.as_deref().unwrap_or_default()).map_err(failure)?;
+            if cell.formula.is_none() {
+                let result = match boolean {
+                    Some(flag) => BatchCellData {
+                        value: if flag { "TRUE" } else { "FALSE" }.to_owned(),
+                        boolean,
+                        kind: "BOOLEAN",
+                        ..blank_batch_cell()
+                    },
+                    None => blank_batch_cell(),
+                };
+                return Ok((cell.column, result));
+            }
+            cell.value.map(|mut value| {
+                value.clear();
+                if let Some(flag) = boolean {
+                    value.push(if flag { '1' } else { '0' });
+                }
+                value
+            })
+        }
         "inlineStr" if cell.formula.is_some() => cell.value.as_deref().map(decode_xstring),
         _ => cell.value,
     };
@@ -469,18 +613,6 @@ fn xml_batch_cell(
     }
     let value = value.unwrap_or_default();
     let result = match kind {
-        "b" => BatchCellData {
-            value: if value == "0" { "FALSE" } else { "TRUE" }.to_owned(),
-            number: None,
-            boolean: Some(value != "0"),
-            date: None,
-            datetime: None,
-            formula: None,
-            cached_value: None,
-            link: None,
-            error: None,
-            kind: "BOOLEAN",
-        },
         "e" => BatchCellData {
             error: excel_error_from_code(&value),
             value,
@@ -582,27 +714,28 @@ impl BatchLinks {
     }
 }
 
-fn read_links_part<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+fn read_links_part(
+    archive: &mut BatchArchive<'_>,
     sheet_part: &str,
     first_row: usize,
     first_column: usize,
     last_column: usize,
-) -> Result<BatchLinks, String> {
-    let part = RelationshipParts::new(archive).for_owner(sheet_part)?;
-    let targets = hyperlink_targets(&zip_text(archive, &part).unwrap_or_default())?;
-    let sheet = archive
-        .by_name(sheet_part)
-        .map_err(|error| error.to_string())?;
+) -> Result<BatchLinks, BatchScanError> {
+    let part = RelationshipParts::new(&archive.zip).for_owner(sheet_part)?;
+    let targets = if archive.zip.index_for_name(&part).is_some() {
+        hyperlink_targets(&archive.xml(&part)?)?
+    } else {
+        HashMap::new()
+    };
+    let mut depth = XmlDepth::new(archive.max_depth);
+    let sheet = archive.part(sheet_part)?;
     let mut reader = NsReader::from_reader(BufReader::new(sheet));
     let mut buffer = Vec::new();
     let mut skipped = Vec::new();
     let mut links = BatchLinks::default();
     loop {
         buffer.clear();
-        let event = reader
-            .read_event_into(&mut buffer)
-            .map_err(|error| error.to_string())?;
+        let event = depth.next(&mut reader, &mut buffer)?;
         match event {
             Event::Start(tag) | Event::Empty(tag)
                 if matches_namespace(&reader, &tag, SPREADSHEET_NAMESPACES)
@@ -633,22 +766,26 @@ fn read_links_part<R: Read + std::io::Seek>(
                     links.ranges.push((area, target));
                 }
             }
-            Event::Start(tag) => {
-                reader
-                    .read_to_end_into(tag.name(), &mut skipped)
-                    .map_err(|error| error.to_string())?;
-            }
+            Event::Start(_) => depth.skip(&mut reader, &mut skipped)?,
             Event::Eof => return Ok(links),
             _ => {}
         }
     }
 }
 
-fn read_date_styles<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-    part: &str,
-) -> Result<Vec<DateFormats>, String> {
-    let xml = read_styles_part(archive, part)?;
+fn batch_shared_strings(xml: &str, max_depth: usize) -> Result<Vec<String>, BatchScanError> {
+    match parse_shared_strings(xml, max_depth) {
+        Ok(table) => Ok(table.values),
+        Err(error) => {
+            // A value error can precede a later XML or depth error. Keep the
+            // original diagnostic priority without scanning valid tables twice.
+            validate_xml_depth(xml.as_bytes(), max_depth, None).map_err(BatchScanError::Io)?;
+            Err(error.into())
+        }
+    }
+}
+
+fn read_date_styles(xml: String) -> Result<Vec<DateFormats>, String> {
     let formats = read_number_formats(&xml)?;
     let mut reader = NsReader::from_str(&xml);
     reader.config_mut().expand_empty_elements = true;
@@ -668,6 +805,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batch_source_preserves_os_errors_when_opening_the_zip() {
+        struct BrokenFile;
+        impl Read for BrokenFile {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from_raw_os_error(5))
+            }
+        }
+        impl std::io::Seek for BrokenFile {
+            fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+                Err(std::io::Error::from_raw_os_error(5))
+            }
+        }
+
+        let mut file = BrokenFile;
+        let result = BatchArchive::new(
+            &mut file,
+            ZipSource::Stream(4096),
+            WorkbookLoadLimits {
+                max_compressed_bytes: 4096,
+                max_uncompressed_bytes: 4096,
+                max_compression_ratio: 100,
+                max_xml_depth: 10,
+            },
+        );
+        assert!(matches!(result, Err(BatchScanError::Io(_))));
+    }
+
+    #[test]
+    fn shared_strings_count_ignored_elements_and_preserve_error_priority() {
+        let xml = "<sst><si><t>text</t><ext><x/></ext></si></sst>";
+        let invalid = xml.replace("text", "&unknown;");
+
+        assert_eq!(batch_shared_strings(xml, 4).unwrap(), ["text"]);
+        for input in [xml, invalid.as_str()] {
+            assert_eq!(
+                batch_shared_strings(input, 3),
+                Err(BatchScanError::Io("XML exceeds nesting depth limit".into()))
+            );
+        }
+        assert!(matches!(
+            batch_shared_strings(&invalid, 4),
+            Err(BatchScanError::Value(error)) if error.starts_with("sharedStrings:")
+        ));
+    }
+
+    #[test]
     fn batch_hyperlink_metadata_keeps_one_entry_per_range() {
         let part = "xl/worksheets/sheet1.xml";
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -680,7 +863,19 @@ mod tests {
                 <m:hyperlink ref="E2:G4" location="Report!A2"/>
             </m:hyperlinks>
             </m:worksheet>"#).unwrap();
-        let mut archive = ZipArchive::new(writer.finish().unwrap()).unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+        let mut cursor = Cursor::new(&bytes);
+        let mut archive = BatchArchive::new(
+            &mut cursor,
+            ZipSource::Bytes(&bytes),
+            WorkbookLoadLimits {
+                max_compressed_bytes: 4096,
+                max_uncompressed_bytes: 4096,
+                max_compression_ratio: 100,
+                max_xml_depth: 10,
+            },
+        )
+        .unwrap();
 
         let links = read_links_part(&mut archive, part, 1, 1, 3).unwrap();
 

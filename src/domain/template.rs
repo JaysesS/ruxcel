@@ -1,6 +1,6 @@
 use crate::formulas::cell_reference;
 use crate::limits::MAX_ROWS;
-use crate::operations::BlockBounds;
+use crate::operations::{BlockBounds, Position};
 use crate::values::CellValue;
 use crate::workbook::WorkbookState;
 
@@ -228,6 +228,37 @@ pub fn pivot_output_after_repeats(
 
 use std::collections::{HashMap, HashSet};
 
+pub fn affected_by_repeat(first_rows: &HashMap<usize, usize>, (sheet, row, _): Position) -> bool {
+    first_rows.get(&sheet).is_some_and(|&first| row >= first)
+}
+
+/// Keep the original allocation for sheets and prefixes outside all repeating rows.
+pub struct UntouchedCells<T>(HashMap<Position, T>);
+
+impl<T> UntouchedCells<T> {
+    pub fn take(entries: &mut HashMap<Position, T>, first_rows: &HashMap<usize, usize>) -> Self {
+        let affected = |&position: &Position| affected_by_repeat(first_rows, position);
+        if first_rows.is_empty() || entries.keys().all(affected) {
+            return Self(HashMap::new());
+        }
+
+        let keys: Vec<_> = entries.keys().copied().filter(affected).collect();
+        let active = keys
+            .into_iter()
+            .filter_map(|key| entries.remove_entry(&key))
+            .collect();
+        Self(std::mem::replace(entries, active))
+    }
+
+    pub fn restore(self, entries: &mut HashMap<Position, T>) {
+        if !self.0.is_empty() {
+            // Repetition can never move a cell above the first marker.
+            let active = std::mem::replace(entries, self.0);
+            entries.extend(active);
+        }
+    }
+}
+
 pub fn repeat_entries<T: Clone>(
     entries: HashMap<(usize, usize, usize), T>,
     block: &TemplateBlock,
@@ -272,8 +303,39 @@ pub fn repeat_row_entries<T: Copy>(
 
 #[cfg(test)]
 mod tests {
-    use super::{pivot_output_after_repeats, TemplateBlock};
+    use super::{pivot_output_after_repeats, TemplateBlock, UntouchedCells};
     use crate::operations::BlockBounds;
+    use std::collections::HashMap;
+
+    #[test]
+    fn repeat_only_processes_rows_starting_at_each_sheets_first_marker() {
+        let mut cells = HashMap::from([
+            ((0, 0, 0), "title"),
+            ((0, 1, 0), "marker"),
+            ((1, 4, 0), "other"),
+            ((2, 1, 0), "prefix"),
+            ((2, 4, 0), "body"),
+        ]);
+        let first_rows = HashMap::from([(0, 1), (2, 3)]);
+        let untouched = UntouchedCells::take(&mut cells, &first_rows);
+        assert_eq!(
+            cells,
+            HashMap::from([((0, 1, 0), "marker"), ((2, 4, 0), "body")])
+        );
+
+        cells.clear();
+        cells.insert((2, 3, 0), "rendered");
+        untouched.restore(&mut cells);
+        assert_eq!(
+            cells,
+            HashMap::from([
+                ((0, 0, 0), "title"),
+                ((1, 4, 0), "other"),
+                ((2, 1, 0), "prefix"),
+                ((2, 3, 0), "rendered"),
+            ])
+        );
+    }
 
     #[test]
     fn balanced_blocks_move_only_the_pivot_output_between_them() {

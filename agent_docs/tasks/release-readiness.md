@@ -1,29 +1,94 @@
-# Ruxcel 0.1.0 — что осталось до измерений и выпуска
+# Ruxcel 0.1.0 — результаты проверок и готовность к выпуску
 
-Локальная проверка 2026-12-18 на ревизии библиотеки `cfb7bf1`. [Вопросы для сессии](benchmarks/grilling.md) ·
+19 декабря 2026 года · рабочая сборка `73d0f95c9654` поверх `e92abdc` · [Итог сессии](grilling-report.md) · [Решения](benchmarks/grilling.md) ·
 [Разбивка на задачи](benchmarks/grilling.md#разбивка-на-задачи) ·
 [Каталог бенчмарков](../../benchmarks/README.md) · [Правила оптимизации](optimization/spec.md).
 
-**Измерения отложены.** Сначала согласовать правила для [потокового чтения](excel-engine/issues/48-streaming-load-contract.md),
-[Excel Table без тела](bug-fixes/issues/53-table-without-body.md) и выполнить недостающие проверки библиотеки.
-Вопрос о [крупных ZIP](bug-fixes/issues/57-range-style-materialization.md) вынесен отдельно. Он не препятствует проверкам малых книг.
+**Автоматическая приёмка пройдена. Выпуск пока не готов.**
+Закрыты E49, E52, B53, B106–B109 и [E50](excel-engine/issues/50-code-acceptance.md#answer).
+19 декабря владелец отложил ручную приёмку и разрешил продолжать без
+ожидания Windows. Это изменение порядка работ, совместимость с Excel
+остаётся непроверенной.
+
+[Единый отчёт](ruxcel-0.1.0-report.md) · [Итоговое сравнение W1](../../benchmarks/results/w1-final.md) · [Изменения метрик](../../benchmarks/results/w1-changes.md).
+
+## Точка продолжения
+
+1. Пройдены [E34](excel-engine/issues/34-insert-rows-with-formula-updates.md#answer),
+   [E51](excel-engine/issues/51-release-baselines.md#answer) и
+   [E40](excel-engine/issues/40-public-limits-and-compatibility-verification.md#answer).
+   Завершён [малый контроль W1](benchmarks/issues/04-runner-and-validation.md#answer).
+   Завершены [пилоты openpyxl](benchmarks/issues/05-openpyxl-write.md#answer),
+   [пилоты XlsxWriter](benchmarks/issues/06-xlsxwriter-write.md#answer),
+   [I4](benchmarks/issues/09-scalar-baseline.md#answer) и начальные замеры I6–I7.
+   Завершена [исходная сводка W1](benchmarks/issues/08-write-report.md#answer).
+   Пройдены [I5](benchmarks/issues/10-multisheet-baseline.md#answer)
+   и [O09](optimization/issues/09-review-measured-paths.md#answer).
+   Завершены [изолированные испытания](optimization/experiments.md).
+   Собран совместный вариант `73d0f95c9654`, [E41](excel-engine/issues/41-prepare-pypi-release.md#answer)
+   проверена для Linux. Пройдены совместные [I1–I7, O09, O13, O14](../../benchmarks/results/internal-changes.md).
+   Итоговый W1 прошёл обе пары, 32 прогрева и 160 измерений. Для выпуска
+   требуются чистая ревизия, недостающие платформы и действия владельца по E41–E42.
+   Исходная сборка та же, что в E50. Большие проверки повторять только для затронутых путей.
+2. Приёмка E46 отложена владельцем. Существующие [промпт](excel-engine/windows-excel-prompt.md)
+   и комплект `target/Ruxcel-0.1.0-Windows-E46-4f8a69497911.zip`
+   относятся к исходной сборке. Перед приёмкой итоговой версии нужно
+   обновить образцы, хеши и идентификатор кандидата.
+   [В E46](excel-engine/issues/46-desktop-excel-acceptance.md#answer) записаны
+   хеши, границы автоматической проверки и состав двух проходов.
+3. По получении первого архива проверить эталонные вставки и собрать
+   три `native-*.xlsx` из [исходника Excel](excel-engine/desktop-excel-checklist.md#контроль-с-исходной-сводной-таблицей-excel).
+   Передать их для второго прохода. По расхождениям открыть bug-fixes,
+   повторить затронутые тесты и замеры после исправлений. Включение ZIP64
+   остаётся [условным](excel-engine/issues/53-conditional-zip64-output.md).
+
+[Серия I1–I3](../../benchmarks/results/e51-4f8a6949-v1/summary.md) прошла полностью, 40 прогревов и 200 измерений. В [первой сводке W1](../../benchmarks/results/w1-baseline.md) есть все 16 строк,
+32 прогрева и 160 корректных измерений. Каждая пара измеряла Ruxcel заново.
+У openpyxl и Ruxcel время зависит от профиля и размера. На этих восьми
+входах медиана времени XlsxWriter меньше медианы Ruxcel. Показатели
+относятся к исходной сборке. Изменения, проверка их эффекта и рекомендации
+по режиму чтения приведены в [трекере оптимизаций](optimization/map.md).
+
+В [совместной сборке](../../benchmarks/results/w1-final.md) медиана
+времени записи Ruxcel меньше на всех восьми входах с openpyxl и на
+шести с XlsxWriter. На смешанных данных XlsxWriter быстрее. Пик Ruxcel
+остаётся выше у обеих пар. В I5 при согласованном росте XLSX на 1,6–2,5%
+время сохранения уменьшилось на 18,4–40,7%. В I2 у numbers с metadata
+и порцией 1 задержка до первой строки выросла. Ограничения перечислены
+в [отчёте](ruxcel-0.1.0-report.md).
 
 ## Состояние трекера
 
-Срез по отслеживаемым в Git задачам. Источники статуса и зависимостей —
+Срез по пяти основным картам с учётом [T28](tech-debt/issues/28-performance-research-prompt.md#answer). У всех 217 задач
+есть ссылки в картах. Циклов, отсутствующих зависимостей и закрытых задач
+с открытыми зависимостями не обнаружено. Включена [T24](tech-debt/issues/24-docs-site-design.md).
+Её [отдельный трекер сайта](tech-debt/docs-site/map.md) ведёт собственную
+нумерацию и в эту таблицу не входит.
+Источники статуса и зависимостей —
 `Status` и `Blocked by` в issue. Статус ready-for-agent допускает зависимости.
 Количество закрытых задач не показывает процент готовности.
 
-| Фича | resolved | ready-for-agent | ready-for-human | needs-info | Всего |
+| Фича | resolved | claimed | ready-for-agent | ready-for-human | Всего |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Benchmarks](benchmarks/map.md) | 0 | 7 | 0 | 3 | 10 |
-| [Bug fixes](bug-fixes/map.md) | 103 | 0 | 0 | 2 | 105 |
-| [Excel Engine](excel-engine/map.md) | 42 | 6 | 2 | 1 | 51 |
-| [Optimization](optimization/map.md) | 2 | 8 | 0 | 2 | 12 |
-| [Tech debt](tech-debt/map.md) | 25 | 0 | 0 | 0 | 25 |
-| **Всего** | 172 | 21 | 2 | 8 | 203 |
+| [Benchmarks](benchmarks/map.md) | 9 | 0 | 0 | 1 | 10 |
+| [Bug fixes](bug-fixes/map.md) | 112 | 0 | 0 | 0 | 112 |
+| [Excel Engine](excel-engine/map.md) | 49 | 0 | 1 | 3 | 53 |
+| [Optimization](optimization/map.md) | 14 | 0 | 0 | 0 | 14 |
+| [Tech debt](tech-debt/map.md) | 28 | 0 | 0 | 0 | 28 |
+| **Всего** | 212 | 0 | 1 | 4 | 217 |
 
 ## Что проверено на установленном пакете
+
+**Совместная сборка 73d0f95c9654.** Включены выбранный владельцем
+[перенос Deflate](optimization/issues/02-xlsx-io-scan-and-compression.md#answer)
+и исправления [B111](bug-fixes/issues/111-template-overwritten-sorted-formula.md#answer)
+и [B112](bug-fixes/issues/112-deflate-interrupted-read.md#answer).
+Проверены 83 теста Rust, 63 проверки runner и упаковки, 2 913 E2E
+на каждом из двух установленных пакетов CPython 3.14, 43 файла mypy,
+Pyright, `make lint`, пять примеров и строгая сборка документации.
+Шесть чистых установок и набор SHA-256 приведены в [E41](excel-engine/issues/41-prepare-pypi-release.md#кандидат-73d0f95c9654-от-19-декабря-2026-года).
+
+### Состояние до оптимизаций
 
 Подробные сценарии, fixtures и пробелы в проверках перечислены в [матрице автоматической приёмки](excel-engine/acceptance-matrix.md).
 Для каждого исправления исходный пример и состав целевых проверок приведены в Answer.
@@ -38,24 +103,37 @@
 | Публичные ошибки | Типы исключений, контекст, сохранность прежнего файла, границы целых параметров, точность чисел и предупреждения при открытии | [34](bug-fixes/issues/34-save-exceptions.md), [59](bug-fixes/issues/59-worksheet-integer-input-errors.md), [69](bug-fixes/issues/69-scalar-numeric-errors.md), [76](bug-fixes/issues/76-worksheet-address-error-context.md), [78](bug-fixes/issues/78-workbook-open-warnings.md), [85](bug-fixes/issues/85-external-connections-warning.md), [101](bug-fixes/issues/101-native-memoryview-formats.md), [102](bug-fixes/issues/102-python-mapping-inputs.md), [103](bug-fixes/issues/103-formula-cache-types.md) |
 | Открытие и поток | Границы LoadLimits обычных книг и завершение итерации после close | [73](bug-fixes/issues/73-workbook-open-load-limits.md), [74](bug-fixes/issues/74-closed-batch-scanner.md) |
 
-Для шести методов открытия Workbook проверены путь и байты, равенство пределу и отказ при превышении.
-В потоке `scan_batches` пока нет четырёх ограничений, а при передаче пути исходные байты читаются целиком.
-[Проверки E49](excel-engine/issues/49-enforce-streaming-limits.md) охватывают текущий контракт.
-Вопросы [L1](benchmarks/grilling.md#l1) и [L2](benchmarks/grilling.md#l2) касаются выбора параметров и момента отказа.
-Для `LoadLimits` лучше использовать именованные аргументы, пока не согласован
-[вопрос Q5 о позиционных вызовах](excel-engine/issues/49-enforce-streaming-limits.md#q5-позиционные-аргументы-loadlimits).
+### Реализация согласованных контрактов
 
-[Файлы для desktop Excel](excel-engine/issues/46-desktop-excel-acceptance.md)
-позволяют повторить построение отчёта, правки, подстановку в шаблон и вставки строк.
-Для ручной проверки есть [чек-лист](excel-engine/desktop-excel-checklist.md).
-[Локальные результаты E41](excel-engine/issues/41-prepare-pypi-release.md) относятся
-к конкретной сборке и платформе.
-
-Две формы записи значений из сторонних файлов требуют отдельного
-[обсуждения L6](benchmarks/grilling.md#l6). В ячейке с `t="str"` без
-формулы ведущие нули могут исчезать при обычном чтении. Буквальное
-значение `false` в ячейке с `t="b"` читается как True, числовое `0`
-читается как False.
+- **L1, L2, L5.** [E49](excel-engine/issues/49-enforce-streaming-limits.md#answer)
+  добавляет именованный `load_limits` в `scan_batches`. Проверены path и bytes,
+  шесть входов Workbook, оба режима metadata, ранние и поздние ошибки.
+  Сервис ограничивает чтение пути. [Общий код адаптеров](../../src/adapters/ooxml/load.rs)
+  проверяет размеры и коэффициенты ZIP, фактическую распаковку и глубину XML.
+  При позднем отказе полные выданные порции доступны, частичная не выдаётся.
+  В сборке E50 поток не строит Workbook IR, но держит исходный архив в памяти.
+  В совместной сборке [O12](optimization/map.md) читает путь через открытый дескриптор.
+  Стандартные лимиты прежние. Конструктор `LoadLimits` принимает позиционные,
+  именованные и смешанные аргументы в runtime и stub.
+- **L3 и L3.1.** В [B53](bug-fixes/issues/53-table-without-body.md#answer)
+  проверка числа строк данных перенесена в модель Table. Создание или
+  сужение до нуля строк атомарно отклоняется. Строка Blank допустима.
+  Для исходных пустых таблиц проверены разрешённые изменения, сохранность
+  итогов, соседних ячеек и связей Pivot.
+- **L4.** В [E52](excel-engine/issues/52-zip64-compatibility.md#answer)
+  выявлено неявное включение ZIP64 при переполнении каталога. В
+  [B108](bug-fixes/issues/108-classic-zip-output.md#answer) добавлен
+  [контроль записи](../../src/adapters/classic_zip.rs) для writer, повторной
+  упаковки и patcher. При превышении границы классического ZIP операция
+  возвращает `OSError`. Прежний файл и логическое состояние книги сохранены.
+  Совместимость с Excel и работа на многогигабайтных файлах не подтверждены.
+- **L6.1–L6.8.** [B106](bug-fixes/issues/106-source-str-without-formula.md#answer)
+  сохраняет исходный TEXT, включая ведущие нули и пустую строку. Отсутствие
+  значения даёт Blank. [B107](bug-fixes/issues/107-source-boolean-values.md#answer)
+  согласует логические значения и кеши формул в read, edit, render и scan.
+  В [B109](bug-fixes/issues/109-scan-values-before-start-row.md#answer)
+  исправлен разбор индексов общих строк перед началом выборки. Учитываются
+  якоря shared formulas, глубина XML проверяется и в пропущенных элементах.
 
 Локальная сборка [документации и примеров](tech-debt/issues/10-write-user-docs-and-examples.md) проверяет пользовательские сценарии.
 [Статические проверки](tech-debt/issues/25-local-static-checks.md) охватывают отдельные Rust crates.
@@ -64,12 +142,12 @@
 ### Источники аудита
 
 Требования и сценарии перечислены в [спецификации Excel Engine](excel-engine/spec.md#матрица-scope-и-приёмки).
-Сверять их с [публичным API](../../ruxcel.pyi) и [проверками установленного пакета](../../tests/e2e/installed/workbook.py).
+Сверять их с [публичным API](../../ruxcel.pyi) и [проверками установленного пакета](../../tests/e2e/installed/).
 Сведения о первоначальных позициях в коде сохранены в истории этого документа на `9195508`.
 
 Проверка обычного открытия выполняется в [сервисе Workbook](../../src/application/workbook_service.rs)
 и [адаптере OOXML](../../src/adapters/ooxml.rs) через `validate_load_limits`. Отдельный
-[потоковый reader](../../src/adapters/ooxml/batch.rs) рассматривается в [49](excel-engine/issues/49-enforce-streaming-limits.md).
+[потоковый reader](../../src/adapters/ooxml/batch.rs) проверен в [49](excel-engine/issues/49-enforce-streaming-limits.md#answer).
 Для [гипотезы о повторных проходах](optimization/issues/02-xlsx-io-scan-and-compression.md)
 относящиеся к листу функции адаптера — `read_links`, `read_layout` и `read_merges`.
 Сохранение открытого пакета выполняет [патчер](../../src/adapters/patcher.rs).
@@ -79,30 +157,63 @@
 
 | Этап | Результат и условие перехода |
 | --- | --- |
-| 1. Код v1 | Определить поведение Table без строк данных [53](bug-fixes/issues/53-table-without-body.md), согласовать 48, выполнить 49. Приёмка кода [50](excel-engine/issues/50-code-acceptance.md) связывает весь обещанный scope с актуальными проверками |
-| 2. Совместимость | Выполнить [46](excel-engine/issues/46-desktop-excel-acceptance.md) на Windows 11 и заполнить [checklist](excel-engine/desktop-excel-checklist.md). Завершить [34](excel-engine/issues/34-insert-rows-with-formula-updates.md) по эталонной вставке. При расхождении вернуться к коду |
-| 3. Внутренние измерения | Только на проверенной ревизии выполнить [51](excel-engine/issues/51-release-baselines.md) для обязательных I1–I2 и дополнительного I3. Приложить результаты к [40](excel-engine/issues/40-public-limits-and-compatibility-verification.md). Задача 51 не зависит от закрытия 40 |
-| 4. Сравнения | После 40 и решений [01](benchmarks/issues/01-write-benchmark-method.md) и [03](benchmarks/issues/03-pair-protocol.md) выполнить [04–08](benchmarks/map.md). После 40 и 01 отдельно измерить I4 в 09. Для I5 в 10 дополнительно требуется решение 02 |
-| 5. Оптимизации | Разобрать измеренные части по [протоколу](optimization/spec.md). Подтвердить пользу на полном сценарии либо оставить код без изменений. После правок обновить результаты затронутых проверок и сравнений |
+| 1. Код v1 | Пройдено. После E49, E52, B53 и B106–B109 выполнена [E50](excel-engine/issues/50-code-acceptance.md#answer) |
+| 2. Вставки | [34](excel-engine/issues/34-insert-rows-with-formula-updates.md#answer) пройдена, 436 проверок. Эталоны Windows 11 остаются в [46](excel-engine/issues/46-desktop-excel-acceptance.md) |
+| 3. Внутренние измерения | [51](excel-engine/issues/51-release-baselines.md#answer) и [40](excel-engine/issues/40-public-limits-and-compatibility-verification.md#answer) пройдены. Проверено 2 892 E2E без пропусков. |
+| 4. Сравнения | [04–06 и 08–10](benchmarks/map.md) пройдены. Включены оба размера W1, отдельно сохранены пилоты, проверки и внутренние замеры |
+| 5. Оптимизации | [O09](optimization/issues/09-review-measured-paths.md#answer) пройдена. [Журнал](optimization/experiments.md) содержит результаты изолированных проверок. Совместная проверка и итоговые замеры завершены |
 
-Строгий порядок с desktop Excel перед внутренними измерениями — рекомендуемый
-план до обсуждения [P5](benchmarks/grilling.md#p5). Это исключает замеры
-до завершения возможных исправлений вставки. Внутренние baseline в 40
+После решения от 2026-12-19 порядок из [P5 от 2026-12-18](benchmarks/grilling.md#p5)
+изменён только в части ожидания E46. Внутренние baseline в 40
 предусмотрены [решением владельца 44](excel-engine/issues/44-production-release-gate.md#comments).
 Сравнения и необязательные улучшения сами по себе не блокируют выпуск.
+
+**Приоритет владельца от 2026-12-18 — XLSX от 4 ГБ.** После E40 проверены
+оптимизации [чтения](optimization/issues/13-large-xlsx-read-memory.md)
+и [сохранения](optimization/issues/14-large-xlsx-write-memory.md) на меньших книгах.
+В самом конце только по отдельному запросу владельца возможна разовая
+локальная [проверка I8](benchmarks/issues/11-large-xlsx-4gb.md)
+с [отдельным бюджетом](benchmarks/grilling.md#m12). До запроса не создавать
+экстремальные входы и не запускать I8. Это не условие выпуска.
+[Выбор режима](../../docs/guides/read.md) описан в измеренных границах.
+Поддержка объёмов 4 и 8 ГБ не подтверждена.
 
 ### Независимая ветка выпуска после 40
 
 1. [41](excel-engine/issues/41-prepare-pypi-release.md) — проверить wheel для
    CPython 3.12–3.14 на Linux x86_64, macOS arm64 и Windows x86_64 по
    [45](excel-engine/issues/45-release-support-matrix.md#comments), sdist,
-   чистую установку, MIT, typing и README. TestPyPI выполняет владелец.
+   чистую установку, MIT, typing и README. По [P5.1](benchmarks/grilling.md#p51)
+   собрать sdist из чистого Git-снимка без `agent_docs/` и `benchmarks/`,
+   сверить состав, включая тесты, и установку. TestPyPI выполняет владелец.
 2. [42](excel-engine/issues/42-publish-first-release-to-pypi.md) — публикация
    `ruxcel` 0.1.0 владельцем и независимая проверка установки. Известная
    воспроизводимая регрессия блокирует production. При изменении кода
    кандидата результаты старой ревизии не переносить автоматически.
 
 ## Границы аудита
+
+### Исходная проверка до оптимизаций
+
+[Проверка E50](excel-engine/issues/50-code-acceptance.md#answer)
+относится к незакоммиченным исходникам с манифестом `4f8a69497911` на
+Linux x86_64 с CPython 3.14.0. Сверены 34 сценария. Пройдены `make lint`,
+проверки новых файлов, fmt и Clippy с запретом предупреждений во всех четырёх
+crates, строгий mypy, публичные docstrings, пять примеров и MkDocs в строгом
+режиме. `make test` дал 62 Rust-теста и 7 внешних проверок pytest. Они
+включают установку wheel и sdist с extras, E2E, mypy и Pyright в каждой
+среде. Отдельно прошли 2 888 E2E без пропусков. У 23 книг для E46
+проверены CRC, 311 XML-частей, связи, открытие через path и bytes, значения
+и формулы в двух режимах openpyxl 3.1.5. В документации проверены
+2 170 относительных ссылок из Markdown и 609 ссылок с девяти страниц
+локальной сборки. Битых ссылок не обнаружено.
+
+У исходной сборки в тестовый sdist попадали внутренние документы и
+benchmarks. В [предварительной сборке E41](excel-engine/issues/41-prepare-pypi-release.md#answer)
+состав исправлен и проверен на трёх версиях CPython для Linux.
+Остаётся проверка чистой ревизии по P5.1. Публикаций не было.
+
+### История предыдущей проверки
 
 Проверка кода `cfb7bf1` на Linux x86_64. На CPython 3.14.0
 прошли `make lint` и `make test`. В четырёх Rust crates выполнено 60 тестов
@@ -124,8 +235,9 @@ extension прошли 2 695 E2E без пропусков. Время `make tes
 В E41 проверены пять чистых установок без extras на Linux
 с Python 3.12.3 и 3.14.0.
 Сборку для выпуска нужно получать из чистого снимка Git.
-В локальный тестовый sdist из рабочего дерева вошли также
-неотслеживаемые файлы дизайна.
+При прошлой локальной проверке в тестовый sdist из рабочего дерева вошли
+также неотслеживаемые тогда файлы дизайна. После `e92abdc` они входят
+в Git. В E41 проверить явное исключение `agent_docs/` и `benchmarks/`.
 
 Проверки XML и локальной установки не подтверждают поведение desktop Excel,
 пересчёт формул, refresh Pivot и всю матрицу платформ. Бенчмарки и публикации

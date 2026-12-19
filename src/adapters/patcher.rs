@@ -3,9 +3,8 @@ use quick_xml::name::{PrefixDeclaration, ResolveResult};
 use quick_xml::{NsReader, Reader};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read};
 use std::ops::{Deref, Range};
-use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use ruxcel_domain::limits::{cell_position, cell_range_or_cell, MAX_COLUMNS, MAX_ROWS};
@@ -15,6 +14,7 @@ use ruxcel_domain::styles::{
 use ruxcel_domain::values::{CachedValue, CellValue, LinkData};
 use ruxcel_domain::workbook::{FormulaGroup, FormulaGroupKind, TableData, WorkbookState};
 
+use crate::classic_zip::{self, ZipBuffer};
 use crate::ooxml::*;
 
 type LinkRelationshipIds = HashMap<(usize, usize, usize), String>;
@@ -246,23 +246,34 @@ pub fn patch_xlsx(
             mime: RELS_MIME,
         });
     }
+    let removed = deleted_parts
+        .iter()
+        .filter(|part| origin_names.contains_key(*part))
+        .count();
+    classic_zip::check_entry_count(archive.len() - removed + new_parts.len())?;
     let mut removed_links = HashMap::new();
-    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut output = ZipWriter::new(ZipBuffer::default());
+    // Independent cursor on the same immutable bytes and parsed ZIP directory.
+    let mut source = archive.clone();
     let originals = order.into_iter().map(|index| {
         let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
         let mut contents = Vec::new();
         file.read_to_end(&mut contents)
             .map_err(|error| error.to_string())?;
-        Ok::<_, String>((file.name().to_owned(), contents))
+        let candidate = (file.compression() == zip::CompressionMethod::Deflated
+            && file.is_file()
+            && file.size() == contents.len() as u64)
+            .then_some(index);
+        Ok::<_, String>((file.name().to_owned(), contents, candidate))
     });
     let new_sheets = added.iter().map(|sheet| {
         let xml = format!(
             r#"<worksheet xmlns="{main_ns}" xmlns:r="{relationship_ns}"><sheetData/></worksheet>"#
         );
-        Ok((sheet.part.clone(), xml.into_bytes()))
+        Ok((sheet.part.clone(), xml.into_bytes(), None))
     });
     for entry in originals.chain(new_sheets) {
-        let (name, mut contents) = entry?;
+        let (name, mut contents, candidate) = entry?;
         if !new_parts.is_empty() && name.ends_with(".rels") {
             check_relationship_targets(&name, &contents, |part| {
                 check_part_reference(&new_parts, &name, part)
@@ -335,6 +346,7 @@ pub fn patch_xlsx(
             for (row, column, cell) in repeated_cells {
                 patch_row(&mut xml, row + 1, RowEdit::SourceCell(column, &cell))?;
             }
+            let appended = append_patch_rows(&mut xml, worksheet, workbook, metadata, &style_ids);
             for (&(_, row, column), value) in state
                 .ooxml
                 .patches
@@ -352,14 +364,16 @@ pub fn patch_xlsx(
                         continue;
                     }
                 }
-                patch_cell(
-                    &mut xml,
-                    &cell_reference(row, column),
-                    value,
-                    style_ids.get(&(worksheet, row, column)).copied(),
-                    state.date_1904,
-                    state.formula_caches.get(&(worksheet, row, column)),
-                )?;
+                if !appended {
+                    patch_cell(
+                        &mut xml,
+                        &cell_reference(row, column),
+                        value,
+                        style_ids.get(&(worksheet, row, column)).copied(),
+                        state.date_1904,
+                        state.formula_caches.get(&(worksheet, row, column)),
+                    )?;
+                }
                 if let CellValue::Link(target) = value {
                     let link = if target.internal {
                         format!("location=\"{}\"", xml_escape_attribute(&target.url))
@@ -580,25 +594,22 @@ pub fn patch_xlsx(
                 Ok(())
             })?;
         }
-        output
-            .start_file(name, SimpleFileOptions::default())
-            .map_err(|error| error.to_string())?;
-        if had_bom && !contents.starts_with(UTF8_BOM) {
-            output
-                .write_all(UTF8_BOM)
-                .map_err(|error| error.to_string())?;
+        let prefix = if had_bom && !contents.starts_with(UTF8_BOM) {
+            UTF8_BOM
+        } else {
+            &[]
+        };
+        // Compare only after all direct and indirect edits, including BOM restoration.
+        let chunks: [&[u8]; 2] = [prefix, &contents];
+        if let Some(index) = candidate {
+            if classic_zip::copy_unchanged_deflate(&mut output, &mut source, index, &chunks)? {
+                continue;
+            }
         }
-        output
-            .write_all(&contents)
-            .map_err(|error| error.to_string())?;
+        classic_zip::write_part(&mut output, &name, &chunks)?;
     }
     if let (Some(path), Some(xml)) = (new_styles_part, styles_xml) {
-        output
-            .start_file(path, SimpleFileOptions::default())
-            .map_err(|error| error.to_string())?;
-        output
-            .write_all(xml.as_bytes())
-            .map_err(|error| error.to_string())?;
+        classic_zip::write_part(&mut output, &path, &[xml.as_bytes()])?;
     }
     for (relationship, sheet) in new_relationships {
         let mut relationships = link_relationships
@@ -609,28 +620,13 @@ pub fn patch_xlsx(
             relationship_ns,
             table_parts.iter().filter(|part| part.table.sheet == sheet),
         )?;
-        output
-            .start_file(relationship, SimpleFileOptions::default())
-            .map_err(|error| error.to_string())?;
-        output
-            .write_all(relationships.as_bytes())
-            .map_err(|error| error.to_string())?;
+        classic_zip::write_part(&mut output, relationship, &[relationships.as_bytes()])?;
     }
     for part in &table_parts {
-        output
-            .start_file(&part.part, SimpleFileOptions::default())
-            .map_err(|error| error.to_string())?;
-        output
-            .write_all(
-                table_xml_in_namespace(&part.table, part.id, main_ns, dxfs.columns(&part.table))
-                    .as_bytes(),
-            )
-            .map_err(|error| error.to_string())?;
+        let xml = table_xml_in_namespace(&part.table, part.id, main_ns, dxfs.columns(&part.table));
+        classic_zip::write_part(&mut output, &part.part, &[xml.as_bytes()])?;
     }
-    output
-        .finish()
-        .map(|cursor| cursor.into_inner())
-        .map_err(|error| error.to_string())
+    classic_zip::finish(output)
 }
 
 struct NewWorksheet<'a> {
@@ -1426,7 +1422,7 @@ pub(crate) fn patch_xlsx_styles(
     let mut borders = StylePartIds::new(
         "borders",
         source_xfs.map(|x| &x.borders),
-        style_border_xml(&default_border()),
+        style_border_xml(&BorderData::default()),
     );
     if metadata.is_none() {
         // Only the writer guarantees a plain fill and border at index zero.
@@ -1962,6 +1958,131 @@ fn anchor_implicit_blanks(
     Ok(())
 }
 
+// Use the same namespace and row numbering as patch_row. A cell can name
+// a different row from its parent, so check both before ruling out a replacement.
+// On ambiguity leave the XML and diagnostics to the individual patcher.
+fn append_position(xml: &str, first_row: usize) -> Option<(usize, String, Option<String>)> {
+    let mut reader = NsReader::from_str(xml);
+    let namespace = worksheet_namespace(&mut reader, "worksheet").ok()?;
+    let mut previous = 0;
+    let mut row_namespace = None;
+    let mut offset = None;
+    let mut expansion = None;
+    loop {
+        let (start, event) = next_worksheet_tag(&mut reader, namespace).ok()?;
+        let tag = match &event {
+            Event::Start(tag) | Event::Empty(tag) => tag,
+            Event::End(tag) if tag.local_name().as_ref() == b"sheetData" => {
+                offset = Some(start);
+                continue;
+            }
+            Event::Eof => return Some((offset?, row_namespace?, expansion)),
+            _ => continue,
+        };
+        match tag.local_name().as_ref() {
+            b"sheetData" => {
+                if row_namespace.is_some() {
+                    return None;
+                }
+                row_namespace = Some(namespace_attribute(&reader, tag).ok()?);
+                if matches!(event, Event::Empty(_)) {
+                    offset = Some(reader.buffer_position() as usize);
+                    expansion = Some(expand_empty(tag, ""));
+                }
+            }
+            b"row" if worksheet_row_number(tag, &mut previous)? > first_row => return None,
+            b"c" => {
+                let reference = event_attribute(tag, b"r")?;
+                if cell_position(&reference).ok()?.0 >= first_row {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn append_patch_rows(
+    xml: &mut String,
+    worksheet: usize,
+    workbook: &WorkbookState,
+    metadata: &OoxmlMetadata,
+    style_ids: &CellStyleIds,
+) -> bool {
+    if metadata.patches.len() < 2
+        || metadata.repeated_sheets.contains(&worksheet)
+        || workbook
+            .formula_groups
+            .iter()
+            .any(|group| group.sheet == worksheet)
+    {
+        return false;
+    }
+    let patches = metadata
+        .patches
+        .iter()
+        .filter_map(|(&(sheet, row, column), value)| {
+            (sheet == worksheet).then_some((row, column, value))
+        });
+    let (first, last) = patches
+        .clone()
+        .fold((MAX_ROWS, 0), |(first, last), (row, ..)| {
+            (first.min(row), last.max(row))
+        });
+    if first >= last || last >= MAX_ROWS {
+        return false;
+    }
+    let Some((mut offset, namespace, expansion)) = append_position(xml, first) else {
+        return false;
+    };
+    let mut cells = patches
+        .filter(|&(row, column, value)| {
+            !matches!(value, CellValue::Blank) || style_ids.contains_key(&(worksheet, row, column))
+        })
+        .collect::<Vec<_>>();
+    if cells.is_empty() {
+        return true;
+    }
+    if cells.iter().any(|&(_, column, _)| column >= MAX_COLUMNS) {
+        return false;
+    }
+    cells.sort_unstable_by_key(|&(row, column, _)| (row, column));
+    if let Some(expanded) = expansion {
+        xml.replace_range(offset - 2..offset, &expanded);
+        offset -= 1;
+    }
+    // Keep only the suffix aside while growing the original worksheet buffer.
+    let suffix = xml.split_off(offset);
+    for entries in cells.chunk_by(|a, b| a.0 == b.0) {
+        let number = entries[0].0 + 1;
+        xml.push_str(&format!(r#"<row r="{number}"{namespace}>"#));
+        for &(row, column, value) in entries {
+            let position = (worksheet, row, column);
+            let attributes = cell_attributes(
+                &cell_reference(row, column),
+                style_ids.get(&position).copied(),
+            );
+            xml.push_str(&cell_xml(
+                &attributes,
+                value,
+                workbook.date_1904,
+                workbook.formula_caches.get(&position),
+            ));
+        }
+        xml.push_str("</row>");
+    }
+    xml.push_str(&suffix);
+    true
+}
+
+fn cell_attributes(reference: &str, style_id: Option<usize>) -> String {
+    let mut attributes = format!("r=\"{reference}\"");
+    if let Some(style) = style_id {
+        attributes.push_str(&format!(" s=\"{style}\""));
+    }
+    attributes
+}
+
 fn patch_cell(
     xml: &mut String,
     reference: &str,
@@ -1971,10 +2092,7 @@ fn patch_cell(
     formula_cache: Option<&CachedValue>,
 ) -> Result<(), String> {
     let existing = find_cell(xml, reference)?;
-    let mut attributes = format!("r=\"{reference}\"");
-    if let Some(style) = style_id {
-        attributes.push_str(&format!(" s=\"{style}\""));
-    }
+    let mut attributes = cell_attributes(reference, style_id);
     if let Some(cell) = &existing {
         attributes.push_str(&cell.namespace);
         // Keep extension attributes and their local xmlns:prefix declarations.
@@ -1988,7 +2106,23 @@ fn patch_cell(
             }
         }
     }
-    let replacement = match value {
+    let replacement = cell_xml(&attributes, value, date_1904, formula_cache);
+    if let Some(cell) = existing {
+        xml.replace_range(cell.range, &replacement);
+    } else if !matches!(value, CellValue::Blank) || style_id.is_some() {
+        let (row, column) = cell_position(reference).map_err(|error| error.to_string())?;
+        patch_row(xml, row + 1, RowEdit::Cell(column, &replacement))?;
+    }
+    Ok(())
+}
+
+fn cell_xml(
+    attributes: &str,
+    value: &CellValue,
+    date_1904: bool,
+    formula_cache: Option<&CachedValue>,
+) -> String {
+    match value {
         CellValue::Text(value) => format!(
             "<c {attributes} t=\"inlineStr\"><is>{}</is></c>",
             inline_text(value)
@@ -2020,14 +2154,7 @@ fn patch_cell(
         CellValue::Error(value) => {
             format!("<c {attributes} t=\"e\"><v>{value}</v></c>")
         }
-    };
-    if let Some(cell) = existing {
-        xml.replace_range(cell.range, &replacement);
-    } else if !matches!(value, CellValue::Blank) || style_id.is_some() {
-        let (row, column) = cell_position(reference).map_err(|error| error.to_string())?;
-        patch_row(xml, row + 1, RowEdit::Cell(column, &replacement))?;
     }
-    Ok(())
 }
 
 struct XmlCell<'a> {
@@ -2796,4 +2923,146 @@ fn remove_cell(xml: &mut String, reference: &str) -> Result<(), String> {
 
 fn relationship_target(xml: &str, id: &str) -> Option<String> {
     crate::ooxml::relationship_target(xml, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appending_sparse_rows_matches_individual_patches() {
+        let mut workbook = WorkbookState::empty(Default::default(), Default::default());
+        workbook
+            .formula_caches
+            .insert((0, 5, 2), CachedValue::Number(12.0));
+        let mut metadata = OoxmlMetadata::default();
+        metadata.patches.extend([
+            ((0, 5, 2), CellValue::Formula("=C3*2".into())),
+            ((0, 2, 2), CellValue::Number(6.0)),
+            ((0, 2, 0), CellValue::Text(" a & b ".into())),
+            ((0, 6, 0), CellValue::Blank),
+            ((0, 8, 3), CellValue::Blank),
+            ((1, 0, 0), CellValue::Boolean(false)),
+        ]);
+        let styles = CellStyleIds::from([((0, 2, 2), 5), ((0, 8, 3), 9)]);
+        for data in [
+            "<sheetData/>",
+            "<sheetData></sheetData>",
+            r#"<sheetData><row r="2" hidden="1"><c r="B2" s="1"/></row></sheetData>"#,
+        ] {
+            let mut xml = format!("<worksheet>{data}<extLst/></worksheet>");
+            let mut expected = xml.clone();
+            for (&(sheet, row, column), value) in &metadata.patches {
+                if sheet == 0 {
+                    let pos = (sheet, row, column);
+                    patch_cell(
+                        &mut expected,
+                        &cell_reference(row, column),
+                        value,
+                        styles.get(&pos).copied(),
+                        workbook.date_1904,
+                        workbook.formula_caches.get(&pos),
+                    )
+                    .unwrap();
+                }
+            }
+
+            assert!(append_patch_rows(
+                &mut xml, 0, &workbook, &metadata, &styles
+            ));
+            assert_eq!(xml, expected);
+        }
+    }
+
+    #[test]
+    fn appended_links_styles_and_layout_survive_the_full_patch() {
+        use crate::filesystem::FileSystemStorage;
+        use ruxcel_application::workbook_service::WorkbookService;
+
+        let mut source = rust_xlsxwriter::Workbook::new();
+        source.add_worksheet().write_number(0, 0, 7.0).unwrap();
+        let original = source.save_to_buffer().unwrap();
+        let service = WorkbookService::new(OoxmlCodec, FileSystemStorage);
+        let mut opened = service.open_bytes(&original).unwrap();
+        let target = "https://example.com/report";
+        opened.metadata.patches.extend([
+            (
+                (0, 2, 1),
+                CellValue::Link(LinkData::from_url(target.into(), Some("Report".into()))),
+            ),
+            ((0, 5, 2), CellValue::Blank),
+            ((0, 6, 3), CellValue::Blank),
+        ]);
+        opened.state.values.extend(opened.metadata.patches.clone());
+        let mut style = default_style();
+        style.font.bold = true;
+        opened.state.styles.insert((0, 5, 2), style);
+        opened.state.row_heights.insert((0, 5), 27.0);
+
+        let saved = patch_xlsx(&original, &opened.state, &opened.metadata).unwrap();
+        let state = service.open_bytes(&saved).unwrap().state;
+
+        assert!(matches!(&state.values[&(0, 2, 1)], CellValue::Link(link)
+            if link.url == target && link.display_text.as_deref() == Some("Report")));
+        assert!(state.source_styles[&(0, 5, 2)].font.bold);
+        assert_eq!(state.row_heights[&(0, 5)], 27.0);
+        let mut archive = ZipArchive::new(Cursor::new(saved)).unwrap();
+        let xml = zip_text(&mut archive, "xl/worksheets/sheet1.xml").unwrap();
+        assert!(xml.contains(r#"<dimension ref="A1:C6""#));
+        assert!(!xml.contains("D7"));
+    }
+
+    #[test]
+    fn appended_rows_inherit_the_sheet_data_namespace() {
+        let workbook = WorkbookState::empty(Default::default(), Default::default());
+        let mut metadata = OoxmlMetadata::default();
+        metadata.patches.insert((0, 1, 2), CellValue::Number(2.0));
+        metadata.patches.insert((0, 1, 0), CellValue::Number(1.0));
+        metadata.patches.insert((0, 4, 0), CellValue::Boolean(true));
+        for namespace in [MAIN_NS, STRICT_MAIN_NS] {
+            let mut xml = format!(
+                r#"<m:worksheet xmlns:m="{namespace}" xmlns="urn:other"><m:sheetData custom="keep"/></m:worksheet>"#
+            );
+
+            assert!(append_patch_rows(
+                &mut xml,
+                0,
+                &workbook,
+                &metadata,
+                &CellStyleIds::new()
+            ));
+
+            assert!(xml.contains(r#"<m:sheetData custom="keep">"#));
+            assert!(xml.ends_with("</m:sheetData></m:worksheet>"));
+            let mut cells = Vec::new();
+            visit_worksheet_cells(&xml, "sheet", |pos, _, _| cells.push(pos)).unwrap();
+            assert_eq!(cells, [(1, 0), (1, 2), (4, 0)]);
+        }
+    }
+
+    #[test]
+    fn existing_or_ambiguous_rows_stay_on_the_individual_patch_path() {
+        let workbook = WorkbookState::empty(Default::default(), Default::default());
+        let mut metadata = OoxmlMetadata::default();
+        metadata.patches.insert((0, 1, 0), CellValue::Blank);
+        metadata.patches.insert((0, 4, 0), CellValue::Boolean(true));
+        for data in [
+            r#"<sheetData><row r="2" hidden="1"/></sheetData>"#,
+            r#"<sheetData><row r="1"><c r="A2"/></row></sheetData>"#,
+            "<sheetData/><sheetData/>",
+            "<sheetViews/>",
+        ] {
+            let source = format!("<worksheet>{data}</worksheet>");
+            let mut xml = source.clone();
+
+            assert!(!append_patch_rows(
+                &mut xml,
+                0,
+                &workbook,
+                &metadata,
+                &CellStyleIds::new()
+            ));
+            assert_eq!(xml, source);
+        }
+    }
 }

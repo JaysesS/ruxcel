@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::NsReader;
-use ruxcel_domain::limits::{cell_range, column_index};
+use ruxcel_domain::limits::{cell_range_or_cell, column_index};
 
 use super::{
     cell_range_reference, decode_xstring, event_attribute, next_spreadsheet_tag, skip_xml_element,
@@ -184,7 +184,7 @@ impl<'a> TableXml<'a> {
         let Some((top, left, bottom, right)) = self
             .root
             .attr(b"ref")
-            .and_then(|value| cell_range(&value).ok())
+            .and_then(|value| cell_range_or_cell(&value).ok())
         else {
             return Ok(());
         };
@@ -266,7 +266,7 @@ impl<'a> TableXml<'a> {
         let reference = table_filter_reference(table);
         if let Some(filter) = &self.filter {
             edits.push(filter.reference_edit(&reference)?);
-        } else if table.has_header_row {
+        } else if table.has_header_row && !table.body_rows().is_empty() {
             let end = self.root.span.end;
             edits.push((
                 end..end,

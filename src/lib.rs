@@ -17,7 +17,8 @@ use domain::operations::{
     FormatOrigin, WriteBlock,
 };
 use domain::styles::{
-    AlignmentData, BorderData, BorderSideData, FillData, FontData, NumberFormatOrigin, StyleData,
+    default_border, AlignmentData, BorderData, BorderSideData, FillData, FontData,
+    NumberFormatOrigin, StyleData,
 };
 use domain::table_sort::{prepare_table_sort, TableSort};
 use domain::values::{
@@ -43,7 +44,7 @@ use ruxcel_adapters::ooxml::{self, DeletedTable, OoxmlBatchReader, OoxmlCodec, O
 use ruxcel_application::table_sort_service::TableSortService;
 use ruxcel_application::template_service::{TemplateContext, TemplateService};
 use ruxcel_application::workbook_service::{
-    ApplicationError, BatchScan, BatchScanConfig, BatchScanSource, OpenedWorkbook,
+    ApplicationError, BatchScan, BatchScanConfig, BatchScanError, BatchScanSource, OpenedWorkbook,
     WorkbookLoadLimits, WorkbookService,
 };
 use ruxcel_domain as domain;
@@ -123,6 +124,14 @@ impl std::ops::DerefMut for WorkbookSession {
 }
 
 impl WorkbookSession {
+    fn make_read_only(&mut self) {
+        self.state.read_only = true;
+        // The source is still needed for lazy groups, but never for saving.
+        if !self.ooxml.formula_groups_pending {
+            self.ooxml.origin = None;
+        }
+    }
+
     fn new(state: WorkbookState) -> Self {
         Self {
             state,
@@ -237,6 +246,9 @@ impl std::ops::Deref for WorkbookDefaults {
 }
 
 /// Column, header, totals, formatting, and sort settings for a table.
+///
+/// Creating or shrinking a table requires at least one data row.
+/// A blank row counts. Header and totals rows are excluded.
 ///
 /// New names must be unique across the workbook ignoring case. Use up to
 /// 255 ASCII letters, digits or underscores, starting with a letter or
@@ -631,7 +643,7 @@ impl Workbook {
         py: Python<'_>,
     ) -> PyResult<ReadWorkbook> {
         let mut state = open_session(py, WorkbookSource::Bytes(bytes), "open_read", options)?;
-        state.read_only = true;
+        state.make_read_only();
         Ok(ReadWorkbook {
             state: Rc::new(RefCell::new(state)),
         })
@@ -646,7 +658,7 @@ impl Workbook {
         py: Python<'_>,
     ) -> PyResult<ReadWorkbook> {
         let mut state = open_session(py, WorkbookSource::Path(&path), "open_read", options)?;
-        state.read_only = true;
+        state.make_read_only();
         Ok(ReadWorkbook {
             state: Rc::new(RefCell::new(state)),
         })
@@ -739,7 +751,7 @@ impl Workbook {
     ///
     /// Raises:
     ///     ValueError: Workbook data is invalid.
-    ///     OSError: The XLSX package cannot be read or written.
+    ///     OSError: Package I/O fails or the output requires ZIP64.
     fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         materialize_write_blocks(&mut self.state.borrow_mut());
         let bytes = self
@@ -753,7 +765,7 @@ impl Workbook {
     /// Raises:
     ///     TypeError: The path is not a string or a string-valued path-like object.
     ///     ValueError: The path or workbook data is invalid.
-    ///     OSError: XLSX processing, file writing, or replacement fails.
+    ///     OSError: XLSX processing, file writing, or replacement fails, or the output requires ZIP64.
     fn save(&self, #[pyo3(from_py_with = save_path_from_python)] path: PathBuf) -> PyResult<()> {
         materialize_write_blocks(&mut self.state.borrow_mut());
         self.save_to_path(&path).map_err(|error| {
@@ -1206,15 +1218,15 @@ impl ExcelTable {
         .cell(AddressArgument::Text(address))
     }
 
+    /// Apply changes atomically. Resizing requires at least one data row.
+    ///
+    /// While a source table has no data rows, you can reapply its current
+    /// specification, rename it or change its built-in style. Other changes
+    /// require expanding the table to include a data row.
     fn apply_spec(&self, spec: PyRef<'_, TableSpec>) -> PyResult<()> {
         self.state.borrow().ensure_writable()?;
         let mut state = self.state.borrow_mut();
         let (index, current) = self.resolve(&state, "apply_spec")?;
-        if !spec.sort_by.is_empty() && state.requires_commit {
-            return Err(PyValueError::new_err(
-                "ExcelTable.apply_spec: call workbook.commit() before sorting",
-            ));
-        }
         let current = current.clone();
         let mut updated = current.clone();
         let context = format!(
@@ -1248,13 +1260,24 @@ impl ExcelTable {
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         updated.column_formats = spec.column_formats.clone();
         updated.sort_by = spec.sort_by.clone();
-        if updated.totals.as_ref().is_some_and(|totals| {
-            totals.is_empty()
-                || totals.keys().any(|name| !updated.headers.contains(name))
-                || totals.values().any(|total| {
-                    !matches!(total.as_str(), "sum" | "average" | "count" | "min" | "max")
-                })
-        }) {
+        updated
+            .validate_body(Some(&current))
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        if !updated.sort_by.is_empty() && state.requires_commit {
+            return Err(PyValueError::new_err(format!(
+                "{context}: call workbook.commit() before sorting"
+            )));
+        }
+        let has_body = !updated.body_rows().is_empty();
+        if has_body
+            && updated.totals.as_ref().is_some_and(|totals| {
+                totals.is_empty()
+                    || totals.keys().any(|name| !updated.headers.contains(name))
+                    || totals.values().any(|total| {
+                        !matches!(total.as_str(), "sum" | "average" | "count" | "min" | "max")
+                    })
+            })
+        {
             return Err(PyValueError::new_err(
                 "ExcelTable.apply_spec: totals must name existing columns and use a supported function",
             ));
@@ -1268,10 +1291,11 @@ impl ExcelTable {
                 "ExcelTable.apply_spec: column_formats must name columns with non-empty formats",
             ));
         }
-        if updated
-            .style
-            .as_deref()
-            .is_some_and(|style| !is_builtin_table_style(style))
+        if (has_body || updated.style != current.style)
+            && updated
+                .style
+                .as_deref()
+                .is_some_and(|style| !is_builtin_table_style(style))
         {
             return Err(PyValueError::new_err(format!(
                 "ExcelTable.apply_spec: {}!{}: style must be a built-in Excel Table style",
@@ -1280,14 +1304,7 @@ impl ExcelTable {
             )));
         }
         let pivot_source = state.pivot_sources.contains(&current.name);
-        if pivot_source
-            && (current.headers != updated.headers
-                || current.first_row != updated.first_row
-                || current.first_column != updated.first_column
-                || current.last_row != updated.last_row
-                || current.last_column != updated.last_column
-                || current.column_formats != updated.column_formats)
-        {
+        if pivot_source && !updated.same_schema(&current) {
             return Err(PyValueError::new_err(
                 "ExcelTable.apply_spec: cannot change a Pivot source schema",
             ));
@@ -1336,7 +1353,7 @@ impl ExcelTable {
             state.worksheets[updated.sheet],
             cell_range_reference(&updated)
         );
-        let totals = if updated.totals.is_some() {
+        let totals = if has_body && updated.totals.is_some() {
             state.prepare_table_totals(&updated, updated.last_row, Some(&current), &target)?
         } else {
             if updated.has_header_row
@@ -2076,7 +2093,10 @@ impl BatchScanner {
                     rows: batch.rows,
                 })
             }
-            Ok(Err(error)) => Err(PyValueError::new_err(error)),
+            Ok(Err(BatchScanError::Value(error))) => Err(PyValueError::new_err(error)),
+            Ok(Err(BatchScanError::Io(error))) => {
+                Err(PyOSError::new_err(format!("scan_batches: {error}")))
+            }
             Err(_) => Err(pyo3::exceptions::PyStopIteration::new_err("")),
         }
     }
@@ -2085,12 +2105,16 @@ impl BatchScanner {
     }
 }
 
+/// Stream rows from XLSX bytes or a path. None uses the default LoadLimits.
+/// A limit violation raises OSError during iteration and exhausts the scanner.
+/// Previously returned batches remain usable.
 #[pyfunction]
-#[pyo3(signature = (source, *, sheet, config))]
+#[pyo3(signature = (source, *, sheet, config, load_limits=None))]
 fn scan_batches(
     source: &Bound<'_, PyAny>,
     sheet: String,
     config: &BatchConfig,
+    load_limits: Option<PyRef<'_, LoadLimits>>,
 ) -> PyResult<BatchScanner> {
     let source = if let Ok(bytes) = source.extract::<Vec<u8>>() {
         BatchScanSource::Bytes(bytes)
@@ -2103,6 +2127,7 @@ fn scan_batches(
         end_column: config.end_column,
         batch_size: config.batch_size,
         metadata: config.metadata,
+        limits: application_load_limits(load_limits.as_deref().unwrap_or(&LoadLimits::default())),
     };
     Ok(BatchScanner {
         scan: WorkbookService::new((), FileSystemStorage).start_batch_scan(
@@ -2629,7 +2654,9 @@ impl Style {
                 style.border = default_border();
                 true
             }
-            BorderStylePatch::Set(patch) => apply_border_patch(&mut style.border, patch),
+            BorderStylePatch::Set(patch) => {
+                apply_border_patch(std::sync::Arc::make_mut(&mut style.border), patch)
+            }
         };
         let alignment_changed = match &self.alignment {
             AlignmentStylePatch::Unset => false,
@@ -2698,24 +2725,6 @@ fn default_fill() -> FillData {
         pattern: None,
         color: None,
         source_color: None,
-    }
-}
-
-fn default_border_side() -> BorderSideData {
-    BorderSideData {
-        style: None,
-        color: None,
-        source_color: None,
-    }
-}
-
-fn default_border() -> BorderData {
-    BorderData {
-        left: default_border_side(),
-        right: default_border_side(),
-        top: default_border_side(),
-        bottom: default_border_side(),
-        diagonal: default_border_side(),
     }
 }
 
@@ -2895,7 +2904,7 @@ fn border_side_getter(patch: &BorderSideStylePatch) -> Option<BorderSide> {
     match patch {
         BorderSideStylePatch::Unset => None,
         BorderSideStylePatch::Reset => Some(BorderSide {
-            patch: full_border_side_patch(&default_border_side()),
+            patch: full_border_side_patch(&BorderSideData::default()),
         }),
         BorderSideStylePatch::Set(patch) => Some(BorderSide {
             patch: patch.clone(),
@@ -2986,7 +2995,7 @@ fn apply_border_patch(border: &mut BorderData, patch: &BorderPatch) -> bool {
         match part {
             BorderSideStylePatch::Unset => {}
             BorderSideStylePatch::Reset => {
-                *side = default_border_side();
+                *side = BorderSideData::default();
                 changed = true;
             }
             BorderSideStylePatch::Set(patch) => {
@@ -3039,21 +3048,17 @@ fn apply_alignment_patch(alignment: &mut AlignmentData, patch: &AlignmentPatch) 
 
 impl Workbook {
     fn to_xlsx_bytes(&self) -> Result<Vec<u8>, ApplicationError> {
-        let state = self.state.borrow();
-        let opened = OpenedWorkbook {
-            state: state.state.clone(),
-            metadata: state.ooxml.clone(),
-        };
-        WorkbookService::new(OoxmlCodec, FileSystemStorage).to_bytes(&opened)
+        let session = self.state.borrow();
+        WorkbookService::new(OoxmlCodec, FileSystemStorage).to_bytes(&session.state, &session.ooxml)
     }
 
     fn save_to_path(&self, path: &Path) -> Result<(), ApplicationError> {
-        let state = self.state.borrow();
-        let opened = OpenedWorkbook {
-            state: state.state.clone(),
-            metadata: state.ooxml.clone(),
-        };
-        WorkbookService::new(OoxmlCodec, FileSystemStorage).save_path(path, &opened)
+        let session = self.state.borrow();
+        WorkbookService::new(OoxmlCodec, FileSystemStorage).save_path(
+            path,
+            &session.state,
+            &session.ooxml,
+        )
     }
 }
 
@@ -3165,16 +3170,9 @@ impl WorkbookSession {
     }
 
     fn hydrate_formula_groups(&mut self) -> Result<(), String> {
-        let mut workbook = OpenedWorkbook {
-            state: self.state.clone(),
-            metadata: self.ooxml.clone(),
-        };
         WorkbookService::new(OoxmlCodec, FileSystemStorage)
-            .hydrate_formula_groups(&mut workbook)
-            .map_err(|error| error.to_string())?;
-        self.state = workbook.state;
-        self.ooxml = workbook.metadata;
-        Ok(())
+            .hydrate_formula_groups(&mut self.state, &mut self.ooxml)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -3264,26 +3262,25 @@ impl Worksheet {
                 "{context}: table requires headers or header_first_row=True"
             )));
         };
-        let (table, totals) = prepare_table(
-            &mut self.state.borrow_mut(),
-            TableData {
-                id: TableId::default(),
-                sheet: self.index,
-                first_row: row,
-                first_column: column,
-                last_row: row + rows.len() - 1 + usize::from(spec.totals.is_some()),
-                last_column: column + width - 1,
-                has_header_row: true,
-                headers,
-                name: spec.name.unwrap_or_default(),
-                style: spec.style,
-                totals: spec.totals,
-                column_formats: spec.column_formats,
-                sort_by: spec.sort_by,
-            },
-            0,
-            context,
-        )?;
+        let table = TableData {
+            id: TableId::default(),
+            sheet: self.index,
+            first_row: row,
+            first_column: column,
+            last_row: row + rows.len() - 1 + usize::from(spec.totals.is_some()),
+            last_column: column + width - 1,
+            has_header_row: true,
+            headers,
+            name: spec.name.unwrap_or_default(),
+            style: spec.style,
+            totals: spec.totals,
+            column_formats: spec.column_formats,
+            sort_by: spec.sort_by,
+        };
+        table
+            .validate_body(None)
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        let (table, totals) = prepare_table(&mut self.state.borrow_mut(), table, 0, context)?;
         let sort = prepare_table_sort(&table, |r, c| Some(rows[r - row][c - column].clone()))
             .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         write_batch(
@@ -3437,6 +3434,9 @@ impl Worksheet {
 
     /// Create a table over an A1 range using the supplied specification.
     ///
+    /// Include at least one data row. An entirely blank row counts.
+    /// With spec.headers the whole input range contains data.
+    ///
     /// Call Workbook.commit() after writes on any sheet before inserting a header
     /// row with spec.headers or sorting existing rows with spec.sort_by.
     ///
@@ -3452,7 +3452,32 @@ impl Worksheet {
         let (first_row, first_column, last_row, last_column) = cell_range(&range, &context)?;
         let mut state = self.state.borrow_mut();
         let spec = spec.clone();
-        if state.requires_commit && (spec.headers.is_some() || !spec.sort_by.is_empty()) {
+        if spec.headers.is_none() && !spec.header_first_row {
+            return Err(PyValueError::new_err(format!(
+                "{context}: specify headers or header_first_row=True"
+            )));
+        }
+        let insert_header = spec.headers.is_some();
+        let header_shift = usize::from(insert_header);
+        let mut table = TableData {
+            id: TableId::default(),
+            sheet: self.index,
+            first_row,
+            first_column,
+            last_row: last_row + header_shift + usize::from(spec.totals.is_some()),
+            last_column,
+            has_header_row: true,
+            headers: spec.headers.unwrap_or_default(),
+            name: spec.name.unwrap_or_default(),
+            style: spec.style,
+            totals: spec.totals,
+            column_formats: spec.column_formats,
+            sort_by: spec.sort_by,
+        };
+        table
+            .validate_body(None)
+            .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
+        if state.requires_commit && (insert_header || !table.sort_by.is_empty()) {
             return Err(PyValueError::new_err(format!(
                 "{context}: call workbook.commit() before inserting a header row or sorting"
             )));
@@ -3465,42 +3490,14 @@ impl Worksheet {
             last_row,
             last_column,
         );
-        let (first_row, last_row, headers) = if let Some(headers) = &spec.headers {
-            (first_row, last_row + 1, headers.clone())
-        } else if spec.header_first_row {
-            let headers = (first_column..=last_column)
+        if !insert_header {
+            table.headers = (first_column..=last_column)
                 .map(|column| {
                     table_header(state.values.get(&(self.index, first_row, column)), &context)
                 })
                 .collect::<PyResult<Vec<_>>>()?;
-            (first_row, last_row, headers)
-        } else {
-            return Err(PyValueError::new_err(format!(
-                "{context}: specify headers or header_first_row=True"
-            )));
-        };
-        let last_row = last_row + usize::from(spec.totals.is_some());
-        let header_shift = usize::from(spec.headers.is_some());
-        let (table, totals) = prepare_table(
-            &mut state,
-            TableData {
-                id: TableId::default(),
-                sheet: self.index,
-                first_row,
-                first_column,
-                last_row,
-                last_column,
-                has_header_row: true,
-                headers,
-                name: spec.name.clone().unwrap_or_default(),
-                style: spec.style.clone(),
-                totals: spec.totals.clone(),
-                column_formats: spec.column_formats.clone(),
-                sort_by: spec.sort_by.clone(),
-            },
-            header_shift,
-            &context,
-        )?;
+        }
+        let (table, totals) = prepare_table(&mut state, table, header_shift, &context)?;
         let sort = prepare_table_sort(&table, |row, col| {
             state
                 .ooxml
@@ -3508,7 +3505,7 @@ impl Worksheet {
         })
         .map_err(|error| PyValueError::new_err(format!("{context}: {error}")))?;
         state.prepare_table_changes(&sort, header_shift, &[], &context)?;
-        if let Some(headers) = &spec.headers {
+        if insert_header {
             materialize_intersecting_write_blocks(
                 &mut state,
                 self.index,
@@ -3521,7 +3518,7 @@ impl Worksheet {
                 let reason = error.strip_prefix("insert_rows: ").unwrap_or(&error);
                 PyValueError::new_err(format!("{context}: {reason}"))
             })?;
-            for (column, header) in headers.iter().enumerate() {
+            for (column, header) in table.headers.iter().enumerate() {
                 let position = (self.index, first_row, first_column + column);
                 let value = CellValue::Text(header.clone());
                 write_cell_value(&mut state, position, value);
@@ -4005,6 +4002,8 @@ impl Worksheet {
         )
     }
 
+    /// Write a rectangular matrix. With a table, supply at least one data
+    /// row in addition to the header. A row of blank cells counts.
     #[pyo3(signature = (address, values, table=None))]
     fn write_matrix(
         &self,
@@ -4059,6 +4058,9 @@ impl Worksheet {
             .map(Some)
     }
 
+    /// Write an Arrow, pandas, or Polars frame. A frame with columns and no
+    /// rows writes headers only. Requesting a table for such a frame raises
+    /// ValueError before writing any headers.
     #[pyo3(signature = (address, values, table=None))]
     fn write_dataframe(
         &self,
@@ -4607,6 +4609,27 @@ fn batch_cell_value_from_python(
     context: &str,
     stored_length: Option<StoredFormulaLength>,
 ) -> PyResult<(CellValue, FormulaCache)> {
+    // Builtin scalars cannot be formula, link, ExcelError or pandas sentinels.
+    // Subclasses still go through the full conversion and validation below.
+    if value.is_exact_instance_of::<PyString>() {
+        if let Ok(text) = value.extract::<String>() {
+            return Ok((CellValue::Text(text), None));
+        }
+    } else if value.is_exact_instance_of::<PyInt>() {
+        if let Ok(number) = value.extract::<i64>() {
+            // Every integer up to 15 digits can be represented exactly as f64.
+            if number.unsigned_abs() < 1_000_000_000_000_000 {
+                return Ok((CellValue::Number(number as f64), None));
+            }
+        }
+        return Ok((CellValue::Number(number_from_python(value, context)?), None));
+    } else if value.is_exact_instance_of::<PyFloat>() {
+        return Ok((CellValue::Number(number_from_python(value, context)?), None));
+    } else if value.is_instance_of::<PyBool>() {
+        return Ok((CellValue::Boolean(value.extract()?), None));
+    } else if value.is_none() {
+        return Ok((CellValue::Blank, None));
+    }
     if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
         return Ok((
             checked_formula(value.expression.clone(), context, stored_length)?,
@@ -4735,12 +4758,6 @@ fn insert_rows(
     let shift = |(index, source_row, column): domain::operations::Position| {
         (index, shift_row(index, source_row), column)
     };
-    let mut patches = state
-        .ooxml
-        .patches
-        .iter()
-        .map(|(&position, value)| (shift(position), value.clone()))
-        .collect::<HashMap<_, _>>();
     let insertion = domain::operations::insert_rows(
         &mut state.state,
         sheet,
@@ -4750,6 +4767,8 @@ fn insert_rows(
         state.ooxml.stored_formula_length(),
     )
     .map_err(|error| error.to_string())?;
+    domain::operations::shift_cell_rows(&mut state.ooxml.patches, sheet, row, count);
+    domain::operations::shift_cell_rows(&mut state.ooxml.unmapped_cells, sheet, row, count);
     let mut inherited_ids = domain::operations::insert_style_rows(
         &mut state.ooxml.source_style_ids,
         sheet,
@@ -4757,11 +4776,13 @@ fn insert_rows(
         count,
         format_from,
     );
-    for position in insertion.changed_formulas {
-        let Some(value) = state.values.get(&position).cloned() else {
-            continue;
-        };
-        patches.insert(position, value);
+    if state.ooxml.origin.is_some() {
+        for position in insertion.changed_formulas {
+            let Some(value) = state.values.get(&position).cloned() else {
+                continue;
+            };
+            state.ooxml.patches.insert(position, value);
+        }
     }
     for style in &mut state.operation_log.style_blocks {
         style.bounds.insert_rows(sheet, row, count, format_from);
@@ -4801,13 +4822,6 @@ fn insert_rows(
     for key in insertion.moved_tables {
         state.ooxml.tables.entry(key).or_default().dirty = true;
     }
-    state.ooxml.patches = patches;
-    state.ooxml.unmapped_cells = state
-        .ooxml
-        .unmapped_cells
-        .iter()
-        .map(|(&position, &source)| (shift(position), source))
-        .collect();
     state.ooxml.row_attribute_sources = state
         .ooxml
         .row_attribute_sources
@@ -5074,13 +5088,14 @@ fn write_block_bounds(block: &WriteBlock) -> (usize, usize, usize, usize, usize)
 
 fn materialize_write_block(state: &mut WorkbookSession, block: WriteBlock) {
     let (sheet, first_row, first_column, last_row, last_column) = write_block_bounds(&block);
-    let cells = domain::operations::materialize_write_block(block);
     // A later style mutation would have materialized the write already. Resolve
     // earlier styles across the whole block, even when reading just one cell.
+    let infers_format = |value: &CellValue| state.defaults.inferred_number_format(value).is_some();
     if !state.operation_log.style_blocks.is_empty()
-        && cells
-            .iter()
-            .any(|(_, value, _)| state.defaults.inferred_number_format(value).is_some())
+        && match &block {
+            WriteBlock::Cells { rows, .. } => rows.iter().flatten().any(infers_format),
+            WriteBlock::Fill { value, .. } => infers_format(value),
+        }
     {
         materialize_intersecting_style_blocks(
             state,
@@ -5091,7 +5106,7 @@ fn materialize_write_block(state: &mut WorkbookSession, block: WriteBlock) {
             last_column,
         );
     }
-    for (position, value, cache) in cells {
+    domain::operations::materialize_write_block(block, |position, value, cache| {
         apply_inferred_format(
             &mut state.state,
             position,
@@ -5103,7 +5118,7 @@ fn materialize_write_block(state: &mut WorkbookSession, block: WriteBlock) {
         if let Some(cache) = cache {
             state.formula_caches.insert(position, cache);
         }
-    }
+    });
 }
 
 fn materialize_style_blocks(state: &mut WorkbookSession) {
@@ -5258,7 +5273,12 @@ fn write_cell_value(
     value: CellValue,
 ) {
     state.formula_caches.remove(&position);
-    state.values.insert(position, value.clone());
+    // Only opened workbooks patch source XML. Fresh books serialize values
+    // directly and sorting can move them away from the original coordinates.
+    if state.ooxml.origin.is_some() {
+        state.ooxml.patches.insert(position, value.clone());
+    }
+    state.values.insert(position, value);
     state.ooxml.clear_grouped_links(BlockBounds {
         sheet: position.0,
         first_row: position.1,
@@ -5266,7 +5286,6 @@ fn write_cell_value(
         last_row: position.1,
         last_column: position.2,
     });
-    state.ooxml.patches.insert(position, value);
     state.ooxml.clears.remove(&position);
 }
 
@@ -6128,6 +6147,32 @@ mod tests {
     }
 
     #[test]
+    fn hydrated_session_keeps_existing_cell_storage() {
+        let mut state = state_with_worksheets(vec!["Report".to_owned()]);
+        let position = (0, 0, 0);
+        state
+            .values
+            .insert(position, CellValue::Text("keep".into()));
+        let cell = std::ptr::from_ref(&state.values[&position]);
+
+        state.hydrate_formula_groups().unwrap();
+
+        assert_eq!(std::ptr::from_ref(&state.values[&position]), cell);
+    }
+
+    #[test]
+    fn new_workbook_uses_one_value_after_overwriting_a_shifted_formula() {
+        let mut state = state_with_worksheets(vec!["Data".into()]);
+        super::write_cell_value(&mut state, (0, 0, 0), CellValue::Formula("=A2".into()));
+        assert!(state.ooxml.patches.is_empty());
+        super::insert_rows(&mut state, 0, 0, 1, "below").unwrap();
+        assert!(state.ooxml.patches.is_empty());
+        super::write_cell_value(&mut state, (0, 1, 0), CellValue::Text("new".into()));
+        assert!(state.ooxml.patches.is_empty());
+        assert!(matches!(&state.values[&(0,1,0)], CellValue::Text(text) if text == "new"));
+    }
+
+    #[test]
     fn inserting_rows_defers_inherited_styles_until_read() {
         let mut state = state_with_worksheets(vec!["Report".to_owned()]);
         for column in 0..2 {
@@ -6157,6 +6202,71 @@ mod tests {
             assert!(state.styles[&(0, row, 1)].font.bold);
             assert_eq!(state.ooxml.source_style_ids[&(0, row, 0)], 5);
         }
+    }
+
+    #[test]
+    fn inserting_rows_moves_cached_formulas_and_patches_dependent_sheets() {
+        let mut state = state_with_worksheets(vec!["Data".into(), "Other".into()]);
+        state.ooxml.origin = Some(Default::default());
+        for (position, expression, cache) in [
+            ((0, 1, 1), "=A2", "first"),
+            ((0, 3, 1), "=A4", "second"),
+            ((1, 1, 1), "=Data!A2", "other"),
+        ] {
+            super::write_cell_value(&mut state, position, CellValue::Formula(expression.into()));
+            state
+                .formula_caches
+                .insert(position, super::CachedValue::Text(cache.into()));
+        }
+
+        super::insert_rows(&mut state, 0, 1, 2, "above").unwrap();
+
+        assert_eq!(state.values.len(), 3);
+        assert_eq!(state.ooxml.patches.len(), 3);
+        assert_eq!(state.formula_caches.len(), 3);
+        for (position, expression, cache) in [
+            ((0, 3, 1), "=A4", "first"),
+            ((0, 5, 1), "=A6", "second"),
+            ((1, 1, 1), "=Data!A4", "other"),
+        ] {
+            for cells in [&state.values, &state.ooxml.patches] {
+                assert!(
+                    matches!(&cells[&position], CellValue::Formula(value) if value == expression)
+                );
+            }
+            assert!(
+                matches!(&state.formula_caches[&position], super::CachedValue::Text(value) if value == cache)
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_formula_growth_leaves_cells_and_patches_in_original_positions() {
+        let mut state = state_with_worksheets(vec!["Data".into(), "Other".into()]);
+        state.ooxml.origin = Some(Default::default());
+        let position = (0, 8, 1);
+        let formula = format!("=A9{}", "+1".repeat(4095));
+        super::write_cell_value(&mut state, position, CellValue::Formula(formula.clone()));
+        super::write_cell_value(&mut state, (1, 0, 0), CellValue::Formula("=Data!A9".into()));
+        state
+            .formula_caches
+            .insert(position, super::CachedValue::Boolean(true));
+        state.styles.insert(position, super::default_style());
+
+        let error = super::insert_rows(&mut state, 0, 8, 1, "below").unwrap_err();
+
+        assert!(error.contains("Data!B9: formula exceeds 8192"));
+        for cells in [&state.values, &state.ooxml.patches] {
+            assert!(matches!(&cells[&position], CellValue::Formula(value) if value == &formula));
+            assert!(matches!(&cells[&(1, 0, 0)], CellValue::Formula(value) if value == "=Data!A9"));
+        }
+        assert!(matches!(
+            state.formula_caches[&position],
+            super::CachedValue::Boolean(true)
+        ));
+        assert!(state.styles.contains_key(&position));
+        assert!(state.ooxml.row_insertions.is_empty());
+        assert!(state.operation_log.style_blocks.is_empty());
     }
 
     #[test]

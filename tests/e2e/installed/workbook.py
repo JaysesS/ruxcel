@@ -1190,6 +1190,30 @@ def test_nonfinite_numbers_or_excess_precision_leave_cells_unchanged(
             assert current.cell(address).type is ruxcel.CellType.EMPTY
 
 
+def test_matrix_builtin_integer_boundary_preserves_atomicity_and_types() -> None:
+    # Arrange
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    last = 10**15 - 1
+    sheet.write_matrix("A1", [[-last, last, 10**15, True, "#N/A", "", None]])
+
+    # Act
+    with pytest.raises(ValueError, match="write_matrix: Data!A1: .*15 significant digits"):
+        sheet.write_matrix("A1", [["changed", -(10**15 + 1)]])
+    restored = ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")
+
+    # Assert
+    for current in sheet, restored:
+        assert current.cell("A1").number == -last
+        assert current.cell("B1").number == last
+        assert current.cell("C1").number == 10**15
+        assert current.cell("D1").boolean is True
+        assert current.cell("E1").value == "#N/A"
+        assert current.cell("F1").type is ruxcel.CellType.TEXT
+        assert current.cell("F1").value == ""
+        assert current.cell("G1").type is ruxcel.CellType.EMPTY
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 def test_numeric_scalars_preserve_representable_small_decimals_and_zero(opened: bool) -> None:
     # Arrange
@@ -6220,6 +6244,43 @@ def test_insert_rows_rejects_unsafe_formula_without_changes(formula: str) -> Non
     assert reopened.worksheet("Report").cell("A1").formula.expression == formula
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("row", [2, 3])
+def test_insert_rows_inside_table_preserves_data_and_dependent_formula(
+    opened: bool, row: int
+) -> None:
+    # Arrange
+    workbook = ruxcel.Workbook.new()
+    workbook.add_worksheet("Data").write_matrix(
+        "A1",
+        [["Amount"], [10], [20]],
+        table=ruxcel.TableSpec(name="Sales", header_first_row=True),
+    )
+    workbook.add_worksheet("Summary").write("A1", formula="=SUM(Data!$A$2:A3)")
+    workbook.commit()
+    if opened:
+        workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
+    sheet = workbook.worksheet("Data")
+    handle = sheet.table("Sales")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="insert_rows.*Excel Table"):
+        sheet.insert_rows(row, count=2)
+
+    assert handle.spec.range == "A1:A3"
+    saved = workbook.to_bytes()
+    assert_package_relationships(saved)
+    for book in workbook, ruxcel.Workbook.open_read_bytes(saved):
+        data = book.worksheet("Data")
+        assert data.table("Sales").spec.range == "A1:A3"
+        assert data.cell("A2").number == 10
+        assert data.cell("A3").number == 20
+        assert book.worksheet("Summary").cell("A1").formula.expression == "=SUM(Data!$A$2:A3)"
+    with ZipFile(BytesIO(saved)) as archive:
+        table = ElementTree.fromstring(archive.read("xl/tables/table1.xml"))
+        assert table.get("ref") == "A1:A3"
+
+
 def test_insert_rows_reports_invalid_position() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
@@ -10879,13 +10940,18 @@ def test_table_sort_without_body_preserves_grouped_link() -> None:
     sheet = workbook.worksheet("Report")
     spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
 
+    # Act / Assert
+    with pytest.raises(ValueError, match="add_table: Report!B1:C1: .*data row"):
+        sheet.add_table("B1:C1", spec)
+
     # Act
-    sheet.add_table("B1:C1", spec)
     saved = workbook.to_bytes()
 
     # Assert
     _assert_table_links(saved, {"A1:B3": url})
     for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
+        assert current.tables() == []
+        assert current.cell("A1").link.display_text == "Report"
         assert current.cell("B1").link.display_text == "Label"
         assert current.cell("A2").link.url == url
         assert current.cell("B3").link.display_text == "below"
@@ -13312,6 +13378,48 @@ def test_template_rejects_moving_a_style_past_the_last_row() -> None:
     assert report.cell("B1048576").style.number_format == "0.000"
 
 
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize("insert", [False, True], ids=["direct", "insert_rows"])
+def test_template_ignores_overwritten_formula_after_table_sort(opened: bool, insert: bool) -> None:
+    # Arrange
+    book = ruxcel.Workbook.new()
+    book.add_worksheet("Data").write_column("A2", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
+    book.add_worksheet("Other").write_matrix(
+        "A1", [["Rank", "Note"], [2, ruxcel.Formula("=Data!A3", 7)], [1, "keep"]]
+    )
+    book.commit()
+    if opened:
+        book = ruxcel.Workbook.open_edit_bytes(book.to_bytes())
+    data = book.worksheet("Data")
+    other = book.worksheet("Other")
+    if insert:
+        data.insert_rows(2)
+        book.commit()
+    first = 3 if insert else 2
+    spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
+    other.add_table("A1:B3", spec)
+    context = {"items": [{"name": "Ada"}]}
+    assert other.cell("B2").value == "keep"
+    moved = other.cell("B3").formula
+    assert moved.expression == f"=Data!A{first + 1}"
+    assert moved.cached_value == 7
+    with pytest.raises(ValueError, match=rf"Data!{first}:{first + 2}.*formula"):
+        ruxcel.Template.compile(book).render(context)
+
+    # Act
+    other.write("B3", text="replaced")
+    rendered = ruxcel.Template.compile(book).render(context)
+    restored = ruxcel.Workbook.open_read_bytes(rendered.to_bytes())
+
+    # Assert
+    assert data.cell(f"A{first}").value == "{{#items}}"
+    for current in rendered, restored:
+        assert current.worksheet("Data").cell(f"A{first}").value == "Ada"
+        sorted_sheet = current.worksheet("Other")
+        assert sorted_sheet.cell("B2").value == "keep"
+        assert sorted_sheet.cell("B3").value == "replaced"
+
+
 def test_template_renders_scalar_placeholders() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -14465,6 +14573,71 @@ def test_template_repeats_rows() -> None:
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
+@pytest.mark.parametrize(("item_count", "fee_count"), [(0, 4), (1, 0), (4, 1)])
+def test_template_resizes_two_blocks_without_changing_other_sheets(
+    opened: bool, item_count: int, fee_count: int
+) -> None:
+    # Arrange
+    source = ruxcel.Workbook.new()
+    report = source.add_worksheet("Report")
+    report.write_row("A1", [7, "{{ root.title }}"])
+    report.write_column("A2", ["{{#items}}", "{{ item.name }}", "{{/items}}", "Between"])
+    report.write("B3", text="{{ item.day }}")
+    report.write("C3", link="https://example.com")
+    report.write("D3", blank=True, style=ruxcel.Style(number_format="0.000"))
+    report.range("A3:B3").set_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
+    report.write_column("A6", ["{{#fees}}", "{{ item.amount }}", "{{/fees}}", "End"])
+    report.range("A7:A7").set_style(ruxcel.Style(number_format="0.00"))
+    other = source.add_worksheet("Other")
+    other.write("A1", number=42, style=ruxcel.Style(number_format="0.00"))
+    other.write("B1", formula=ruxcel.Formula("=Report!A1", 7))
+    other.write("C1", blank=True, style=ruxcel.Style(number_format="0.000"))
+    template = _report_template(source, opened)
+    items = [{"name": f"Item {i}", "day": date(2026, 1, i + 1)} for i in range(item_count)]
+    fees = [{"amount": i + 1} for i in range(fee_count)]
+
+    # Act
+    with pytest.raises(ValueError, match="Report!A3: missing path"):
+        template.render({"title": "Bad", "items": [{"day": None}], "fees": fees})
+    with pytest.raises(ValueError, match=r"Report!2:4.*formula"):
+        template.render({"title": ruxcel.Formula("=Report!A3"), "items": items, "fees": fees})
+    rendered = template.render({"title": "First", "items": items, "fees": fees})
+    output = rendered.to_bytes()
+    second = template.render({"title": "Again", "items": [], "fees": []}).worksheet("Report")
+
+    # Assert
+    for book in rendered, ruxcel.Workbook.open_read_bytes(output):
+        sheet = book.worksheet("Report")
+        assert sheet.cell("A1").number == 7
+        assert sheet.cell("B1").value == "First"
+        for row, item in enumerate(items, start=2):
+            assert sheet.cell(f"A{row}").value == item["name"]
+            assert sheet.cell(f"B{row}").date == item["day"]
+            font = sheet.cell(f"B{row}").style.font
+            assert font is not None and font.bold
+            assert sheet.cell(f"C{row}").link.url == "https://example.com"
+            assert sheet.cell(f"D{row}").style.number_format == "0.000"
+        assert sheet.cell(f"A{item_count + 2}").value == "Between"
+        for row, fee in enumerate(fees, start=item_count + 3):
+            assert sheet.cell(f"A{row}").number == fee["amount"]
+            assert sheet.cell(f"A{row}").style.number_format == "0.00"
+        last = item_count + fee_count + 3
+        assert sheet.cell(f"A{last}").value == "End"
+        assert sheet.cell(f"A{last + 1}").value == ""
+        sibling = book.worksheet("Other")
+        assert sibling.cell("A1").number == 42
+        assert sibling.cell("A1").style.number_format == "0.00"
+        assert sibling.cell("B1").formula.expression == "=Report!A1"
+        assert sibling.cell("B1").formula.cached_value == 7
+        assert sibling.cell("C1").style.number_format == "0.000"
+    assert_package_relationships(output)
+    assert report.cell("A2").value == "{{#items}}"
+    assert report.cell("A6").value == "{{#fees}}"
+    assert report.cell("A9").value == "End"
+    assert [second.cell(cell).value for cell in ("B1", "A2", "A3")] == ["Again", "Between", "End"]
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize("header", ["{{root.name}}", "Item {{root.name}}"])
 def test_template_rejects_table_header_substitution(opened: bool, header: str) -> None:
     # Arrange
@@ -14979,6 +15152,49 @@ def _template_with_formula_groups() -> bytes:
         .replace("<f>C2+1</f>", '<f t="shared" si="7"/>')
         .replace('ref="E1"', 'ref="E1:E2"'),
     )
+
+
+def test_opened_workbooks_keep_lazy_formulas_after_path_replacement(tmp_path: Path) -> None:
+    # Arrange
+    path = tmp_path / "source.xlsx"
+    path.write_bytes(_template_with_formula_groups())
+    read = ruxcel.Workbook.open_read(path).worksheet("S")
+    edit = ruxcel.Workbook.open_edit(path)
+    template = ruxcel.Workbook.open_template(path)
+    replacement = tmp_path / "replacement.xlsx"
+    replacement.write_bytes(b"not an XLSX")
+
+    # Act
+    replacement.replace(path)
+    first = read.cell("D2").formula
+    edit.worksheet("S").write("B2", text="edited")
+    left = template.render({"title": "Left", "items": [{"a": "one"}]})
+    right = template.render({"title": "Right", "items": [{"a": "two"}]})
+    left.worksheet("S").write("B2", text="left only")
+
+    # Assert
+    assert first.expression == "=C2+1"
+    assert first.cached_value == 2
+    assert read.cell("A1").formula.cached_value == 3
+    assert read.cell("C1").number == 3
+    assert read.cell("F1").link.url == "https://example.com"
+    with pytest.raises(TypeError, match="read-only workbook"):
+        read.write("C1", number=4)
+    with pytest.raises(ValueError, match="array formula"):
+        edit.worksheet("S").write("A2", number=9)
+    for book, title, note in (
+        (edit, "{{ root.title }}", "edited"),
+        (left, "Left", "left only"),
+        (right, "Right", ""),
+    ):
+        output = book.to_bytes()
+        xml = ElementTree.fromstring(_checked_sheet_xml(output))
+        assert xml.find(".//{*}c[@r='D2']/{*}f[@t='shared'][@si='7']") is not None
+        sheet = ruxcel.Workbook.open_read_bytes(output).worksheet("S")
+        assert sheet.cell("B1").value == title
+        assert sheet.cell("B2").value == note
+        assert sheet.cell("D2").formula.expression == "=C2+1"
+    assert path.read_bytes() == b"not an XLSX"
 
 
 def _open_grouped_template(
@@ -18646,10 +18862,11 @@ def _desktop_pivot(data: bytes) -> bytes:
 
 def _assert_desktop_bindings(
     archive: ZipFile,
-    sheets: tuple[str, str],
+    sheets: tuple[str, ...],
     *,
     tables: int,
     pivot: bool = False,
+    table_sheets: tuple[int, ...] | None = None,
 ) -> None:
     workbook, _ = _assert_recalculation(archive)
     namespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -18686,14 +18903,18 @@ def _assert_desktop_bindings(
     rels = "xl/_rels/workbook.xml.rels"
     link(rels, "styles", "styles.xml")
     link(rels, "sharedStrings", "sharedStrings.xml")
+    if table_sheets is None:
+        table_sheets = tuple(range(1, tables + 1))
+    assert len(table_sheets) == tables
     for idx, name in enumerate(sheets, 1):
         (tab,) = workbook.findall(f"{{*}}sheets/{{*}}sheet[@name='{name}']")
         assert tab.get(key) == link(rels, "worksheet", f"worksheets/sheet{idx}.xml")
-        if idx <= tables:
+        if idx in table_sheets:
+            table_id = table_sheets.index(idx) + 1
             sheet = ElementTree.fromstring(archive.read(f"xl/worksheets/sheet{idx}.xml"))
             (table,) = sheet.findall("{*}tableParts/{*}tablePart")
             assert table.get(key) == link(
-                f"xl/worksheets/_rels/sheet{idx}.xml.rels", "table", f"../tables/table{idx}.xml"
+                f"xl/worksheets/_rels/sheet{idx}.xml.rels", "table", f"../tables/table{table_id}.xml"
             )
     if pivot:
         (entry,) = workbook.findall("{*}pivotCaches/{*}pivotCache[@cacheId='1']")

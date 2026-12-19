@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod batch;
 mod dxf;
+mod load;
+mod scalar;
 mod tables;
 mod text;
 use batch::scan_batch_rows;
@@ -13,12 +15,13 @@ pub(crate) use tables::{table_column_sources, TableXml};
 pub(crate) use text::inline_text;
 use text::{decode_xstring, encode_xstring, invalid_xml_character};
 
+use crate::classic_zip::{self, ZipBuffer};
 use crate::patcher::{
     patch_xlsx, patch_xlsx_styles, relationship_xml_for_check, tag_with_attributes,
 };
 
 use calamine::{DataRef, Reader, Xlsx};
-use flate2::{Decompress, FlushDecompress, Status};
+use load::{XmlDepth, ZipBudget, ZipSource};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader as XmlReader};
@@ -27,8 +30,8 @@ use rust_xlsxwriter::{
     XlsxError,
 };
 use ruxcel_application::workbook_service::{
-    ApplicationError, BatchReader, BatchScanConfig, OpenedWorkbook, WorkbookCodec,
-    WorkbookLoadLimits,
+    ApplicationError, BatchInput, BatchReader, BatchScanConfig, BatchScanError, OpenedWorkbook,
+    WorkbookCodec, WorkbookLoadLimits,
 };
 use ruxcel_domain::error::DomainError;
 pub use ruxcel_domain::formulas::cell_reference;
@@ -36,44 +39,56 @@ use ruxcel_domain::formulas::{translate_relative, StoredFormulaLength};
 use ruxcel_domain::limits::{cell_position, cell_range, cell_range_or_cell};
 use ruxcel_domain::operations::{BlockBounds, Position, TableCell};
 use ruxcel_domain::styles::{
-    AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, NumberFormatOrigin,
-    SourceColor, SourceStyle, StyleData,
+    default_border, AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData,
+    NumberFormatOrigin, SourceColor, SourceStyle, StyleData,
 };
 use ruxcel_domain::table_sort::TableSort;
 use ruxcel_domain::template::{
-    pivot_output_after_repeats, repeat_row_entries, shifted_row, TemplateBlock,
+    affected_by_repeat, pivot_output_after_repeats, repeat_row_entries, shifted_row, TemplateBlock,
+    UntouchedCells,
 };
 use ruxcel_domain::values::{CachedValue, CellValue, DateTimeValue, DateValue, LinkData};
 use ruxcel_domain::workbook::{
     FormulaGroup, FormulaGroupKind, TableData, WorkbookDefaults, WorkbookState,
 };
 use std::io::{BufReader, Cursor, Read, Write};
+use std::sync::Arc;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::{ZipArchive, ZipWriter};
 
 pub struct OoxmlCodec;
 
 impl WorkbookCodec for OoxmlCodec {
     type Metadata = OoxmlMetadata;
 
-    fn read(&self, bytes: &[u8]) -> Result<OpenedWorkbook<Self::Metadata>, String> {
-        read_workbook(bytes)
+    fn read(&self, bytes: Cow<'_, [u8]>) -> Result<OpenedWorkbook<Self::Metadata>, String> {
+        let mut workbook = read_workbook(&bytes)?;
+        // Keep the original ZIP for lazy groups and for patching independently rendered copies.
+        workbook.metadata.origin = Some(Arc::new(bytes.into_owned()));
+        Ok(workbook)
     }
 
     fn write(
         &self,
-        workbook: &OpenedWorkbook<Self::Metadata>,
+        state: &WorkbookState,
+        metadata: &Self::Metadata,
     ) -> Result<Vec<u8>, ApplicationError> {
-        validate_cell_values(workbook)?;
-        if let Some(origin) = &workbook.metadata.origin {
-            return patch_xlsx(origin, &workbook.state, &workbook.metadata)
-                .map_err(ApplicationError::External);
+        validate_cell_values(state, metadata)?;
+        if let Some(origin) = &metadata.origin {
+            return patch_xlsx(origin, state, metadata).map_err(ApplicationError::External);
         }
-        let bytes = build_xlsx(&workbook.state)?
-            .save_to_buffer()
-            .map_err(|error| ApplicationError::External(error.to_string()))?;
-        let errors = workbook
-            .state
+        if scalar::supports(state) {
+            return scalar::write(state);
+        }
+        let mut output = ZipBuffer::default();
+        build_xlsx(state)?
+            .save_to_writer(&mut output)
+            .map_err(|error| ApplicationError::External(format!("classic ZIP: {error}")))?;
+        let bytes = output.into_bytes().map_err(ApplicationError::External)?;
+        if writer_output_is_final(state) {
+            return Ok(bytes);
+        }
+        let errors = state
             .values
             .iter()
             .filter_map(|(&(sheet, row, column), value)| match value {
@@ -83,8 +98,8 @@ impl WorkbookCodec for OoxmlCodec {
             .collect::<Vec<_>>();
         finalize_worksheets(
             write_error_cells(bytes, &errors).map_err(ApplicationError::External)?,
-            &workbook.state.merges,
-            Some(&workbook.state),
+            &state.merges,
+            Some(state),
         )
         .map_err(ApplicationError::External)
     }
@@ -104,17 +119,23 @@ impl WorkbookCodec for OoxmlCodec {
 
     fn hydrate_formula_groups(
         &self,
-        workbook: &mut OpenedWorkbook<Self::Metadata>,
+        state: &mut WorkbookState,
+        metadata: &mut Self::Metadata,
     ) -> Result<(), String> {
-        let Some(bytes) = workbook.metadata.formula_group_source.clone() else {
+        if !metadata.formula_groups_pending {
             return Ok(());
-        };
-        workbook.state.formula_groups = read_formula_groups(
-            &bytes,
-            &workbook.metadata.source_sheet_parts,
-            &workbook.state.worksheets,
-        )?;
-        workbook.metadata.formula_group_source = None;
+        }
+        let bytes = metadata
+            .origin
+            .as_ref()
+            .ok_or("missing source for formula groups")?;
+        // Update the session only after parsing every group successfully.
+        state.formula_groups =
+            read_formula_groups(bytes, &metadata.source_sheet_parts, &state.worksheets)?;
+        metadata.formula_groups_pending = false;
+        if state.read_only {
+            metadata.origin = None;
+        }
         Ok(())
     }
 }
@@ -163,8 +184,8 @@ pub struct OoxmlMetadata {
     // Original hyperlink anchor -> surviving rectangles in current worksheet coordinates.
     pub grouped_links: HashMap<Position, GroupedLink>,
     pub pivots: Vec<PivotData>,
-    pub formula_group_source: Option<Vec<u8>>,
-    pub origin: Option<Vec<u8>>,
+    pub formula_groups_pending: bool,
+    pub origin: Option<Arc<Vec<u8>>>,
     pub row_insertions: Vec<(usize, usize, usize)>,
     pub clears: HashSet<(usize, usize, usize)>,
     pub clear_sheets: HashSet<usize>,
@@ -650,6 +671,33 @@ pub fn patch_table_xml(xml: &mut String, table: &TableData) -> Result<(), String
     Ok(())
 }
 
+// Layout supported both by the scalar serializer and the plain writer.
+// Keep this allowlist in sync with write_error_cells and finalize_worksheets.
+fn simple_layout(state: &WorkbookState) -> bool {
+    state.source_styles.is_empty()
+        && state.merges.is_empty()
+        && state.tables.is_empty()
+        && state.row_heights.is_empty()
+        && state.column_widths.is_empty()
+        && state.freeze_panes.is_empty()
+        && !state.worksheets.is_empty()
+        && state
+            .worksheets
+            .iter()
+            .all(|name| !name.contains(['\t', '\r']))
+}
+
+fn writer_output_is_final(state: &WorkbookState) -> bool {
+    state.styles.is_empty()
+        && simple_layout(state)
+        && state.values.values().all(|value| match value {
+            CellValue::Number(number) => number.is_finite(),
+            CellValue::Boolean(_) | CellValue::Blank => true,
+            CellValue::Text(text) => !needs_inline_text(text),
+            _ => false,
+        })
+}
+
 pub fn write_merges(
     bytes: Vec<u8>,
     merges: &[ruxcel_domain::workbook::Merge],
@@ -670,8 +718,13 @@ fn finalize_worksheets(
     // Different URLs can produce the same writer target (e.g. %2F and %252F).
     // Match the source by cell and relationship ID.
     let mut link_sources = HashMap::<String, (String, HashMap<String, &str>)>::new();
+    // write_merges can receive arbitrary bytes. Error cells need a prior repack.
+    let mut primary_writer = state.is_some();
     if let Some(state) = state {
         for (&(sheet, row, column), value) in &state.values {
+            if matches!(value, CellValue::Error(_)) {
+                primary_writer = false;
+            }
             let CellValue::Link(link) = value else {
                 continue;
             };
@@ -685,8 +738,11 @@ fn finalize_worksheets(
         }
     }
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut output = ZipWriter::new(ZipBuffer::default());
     for index in 0..archive.len() {
+        if primary_writer && copy_writer_strings(&mut archive, index, &mut output)? {
+            continue;
+        }
         let (name, mut contents) = {
             let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
             let name = file.name().to_owned();
@@ -741,17 +797,94 @@ fn finalize_worksheets(
                 return Err(format!("{name}: empty hyperlink target"));
             }
         }
-        output
-            .start_file(name, SimpleFileOptions::default())
-            .map_err(|error| error.to_string())?;
-        output
-            .write_all(&contents)
-            .map_err(|error| error.to_string())?;
+        classic_zip::write_part(&mut output, &name, &[&contents])?;
     }
+    classic_zip::finish(output)
+}
+
+// Finalization only edits sheets, relationships, workbook, styles and tables.
+// The primary writer has already closed a classic ZIP on immutable bytes.
+fn copy_writer_strings<W: Write + std::io::Seek>(
+    archive: &mut ZipArchive<Cursor<Vec<u8>>>,
+    index: usize,
+    output: &mut ZipWriter<W>,
+) -> Result<bool, String> {
+    if archive.name_for_index(index) != Some(SHARED_STRINGS_PART) {
+        return Ok(false);
+    }
+    // The writer emits consecutive entries in directory order, without descriptors.
+    let directory = archive.central_directory_start();
+    let end = if index + 1 == archive.len() {
+        directory
+    } else {
+        archive
+            .by_index_raw(index + 1)
+            .map_err(|error| error.to_string())?
+            .header_start()
+    };
+    let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+    if file.compression() != zip::CompressionMethod::Deflated {
+        return Ok(false);
+    }
+    if end > directory
+        || file.size().max(file.compressed_size()) > zip::ZIP64_BYTES_THR
+        || file.data_start().checked_add(file.compressed_size()) != Some(end)
+    {
+        return Err(format!("{SHARED_STRINGS_PART}: invalid classic ZIP sizes"));
+    }
+    // Raw copying skips CRC verification. Drain the decoder to EOF first.
+    let size = std::io::copy(&mut file, &mut std::io::sink())
+        .map_err(|error| format!("{SHARED_STRINGS_PART}: {error}"))?;
+    if size != file.size() {
+        return Err(format!(
+            "{SHARED_STRINGS_PART}: incorrect uncompressed size"
+        ));
+    }
+    drop(file);
+    let raw = archive
+        .by_index_raw(index)
+        .map_err(|error| error.to_string())?;
     output
-        .finish()
-        .map(|cursor| cursor.into_inner())
-        .map_err(|error| error.to_string())
+        .raw_copy_file_touch(raw, zip::DateTime::default_for_write(), Some(0o644))
+        .map_err(|error| format!("classic ZIP: {error}"))?;
+    Ok(true)
+}
+
+#[test]
+fn writer_strings_retain_deflate_bytes_and_check_crc_and_size() {
+    let mut workbook = XlsxWorkbook::new();
+    workbook
+        .add_worksheet()
+        .write_string(0, 0, "A & B ".repeat(2048))
+        .unwrap();
+    let bytes = workbook.save_to_buffer().unwrap();
+    let mut source = ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+    let index = source.index_for_name(SHARED_STRINGS_PART).unwrap();
+    let mut original = Vec::new();
+    let mut part = source.by_index_raw(index).unwrap();
+    let header = part.central_header_start() as usize;
+    part.read_to_end(&mut original).unwrap();
+    drop(part);
+
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    assert!(copy_writer_strings(&mut source, index, &mut output).unwrap());
+    let mut result = ZipArchive::new(output.finish().unwrap()).unwrap();
+    let mut copied = Vec::new();
+    result
+        .by_index_raw(0)
+        .unwrap()
+        .read_to_end(&mut copied)
+        .unwrap();
+    assert_eq!(copied, original);
+
+    // Central directory CRC, compressed and uncompressed sizes.
+    for field in [16, 20, 24] {
+        let mut damaged = bytes.clone();
+        damaged[header + field] ^= 1;
+        let mut source = ZipArchive::new(Cursor::new(damaged)).unwrap();
+        let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+        assert!(copy_writer_strings(&mut source, index, &mut output).is_err());
+    }
 }
 
 // The new workbook writer quotes LF, but XML readers also normalize literal
@@ -1195,10 +1328,13 @@ pub fn read_links(
 ) -> Result<Vec<(BlockBounds, String)>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let parts = RelationshipParts::new(&archive);
-    Ok(read_sheet_links(&mut archive, &parts, sheet_part, sheet)?
-        .into_iter()
-        .map(|(bounds, link)| (bounds, link.url))
-        .collect())
+    let xml = zip_text(&mut archive, sheet_part)?;
+    Ok(
+        read_sheet_links(&mut archive, &parts, sheet_part, sheet, &xml)?
+            .into_iter()
+            .map(|(bounds, link)| (bounds, link.url))
+            .collect(),
+    )
 }
 
 fn read_sheet_links(
@@ -1206,12 +1342,12 @@ fn read_sheet_links(
     parts: &RelationshipParts,
     sheet_part: &str,
     sheet: usize,
+    xml: &str,
 ) -> Result<Vec<(BlockBounds, LinkData)>, String> {
-    let xml = zip_text(archive, sheet_part)?;
     let relationships = zip_text(archive, &parts.for_owner(sheet_part)?).unwrap_or_default();
     let targets = hyperlink_targets(&relationships)?;
     let mut links = Vec::new();
-    let mut reader = NsReader::from_str(&xml);
+    let mut reader = NsReader::from_str(xml);
     while let Some((tag, id)) = next_worksheet_hyperlink(&mut reader)? {
         let Some(target) = hyperlink_target(&tag, id.as_deref(), &targets, sheet_part)? else {
             continue;
@@ -1899,28 +2035,49 @@ fn formula_expression(mut expression: String) -> String {
     expression
 }
 
-fn read_formula_caches(
+fn xml_boolean(text: &str) -> Result<Option<bool>, &'static str> {
+    let text = text.trim_matches([' ', '\t', '\r', '\n']);
+    if text.is_empty() {
+        Ok(None)
+    } else if text == "0" || text.eq_ignore_ascii_case("false") {
+        Ok(Some(false))
+    } else if text == "1" || text.eq_ignore_ascii_case("true") {
+        Ok(Some(true))
+    } else {
+        Err("invalid boolean value")
+    }
+}
+
+// Calamine infers numbers for t="str" and treats every t="b" except 0 as true.
+// Recover these values from the same XML pass that reads formula caches.
+#[derive(Default)]
+struct FormulaPresence {
+    any: bool,
+    shared: bool,
+}
+
+fn read_source_values(
     xml: &str,
     sheet: usize,
-    caches: &mut HashMap<(usize, usize, usize), CachedValue>,
-    mut record_cell: impl FnMut(Position),
-) -> Result<bool, String> {
-    let mut has_shared = false;
+    name: &str,
+    values: &mut HashMap<Position, CellValue>,
+    caches: &mut HashMap<Position, CachedValue>,
+    mut record_unmapped: impl FnMut(Position),
+) -> Result<FormulaPresence, String> {
+    let mut formulas = FormulaPresence::default();
     let mut reader = XmlReader::from_str(xml);
     reader.config_mut().trim_text(false);
-    let mut buffer = Vec::new();
     let mut cell = None;
     let mut formula = false;
+    let mut read_value = false;
     let mut has_value = false;
     let mut in_value = false;
     let mut text = String::new();
     let mut path = SheetDataPath::default();
     loop {
-        let event = reader
-            .read_event_into(&mut buffer)
-            .map_err(|error| error.to_string())?;
+        // The entire XML is already in memory. Borrow even large events outside sheetData.
+        let event = reader.read_event().map_err(|error| error.to_string())?;
         if !path.includes(&event) {
-            buffer.clear();
             continue;
         }
         match event {
@@ -1928,15 +2085,19 @@ fn read_formula_caches(
                 if let Some((row, column)) =
                     event_attribute(&event, b"r").and_then(|value| cell_position(&value).ok())
                 {
-                    record_cell((sheet, row, column));
+                    let position = (sheet, row, column);
+                    if !values.contains_key(&position) {
+                        record_unmapped(position);
+                    }
                 }
             }
             Event::Start(event) if xml_name(event.name().as_ref(), b"c") => {
                 let reference = event_attribute(&event, b"r")
                     .ok_or_else(|| "formula cache: cell has no reference".to_owned())?;
                 let position = cell_position(&reference).map_err(|error| error.to_string())?;
-                record_cell((sheet, position.0, position.1));
-                cell = Some((position, event_attribute(&event, b"t")));
+                let kind = event_attribute(&event, b"t");
+                read_value = matches!(kind.as_deref(), Some("b" | "str"));
+                cell = Some((position, kind));
                 formula = false;
                 has_value = false;
                 in_value = false;
@@ -1944,13 +2105,15 @@ fn read_formula_caches(
             }
             Event::Start(event) | Event::Empty(event) if xml_name(event.name().as_ref(), b"f") => {
                 formula = true;
-                has_shared |= event_attribute(&event, b"t").as_deref() == Some("shared");
+                read_value = true;
+                formulas.any = true;
+                formulas.shared |= event_attribute(&event, b"t").as_deref() == Some("shared");
             }
-            Event::Start(event) if formula && xml_name(event.name().as_ref(), b"v") => {
+            Event::Start(event) if read_value && xml_name(event.name().as_ref(), b"v") => {
                 has_value = true;
                 in_value = true;
             }
-            Event::Empty(event) if formula && xml_name(event.name().as_ref(), b"v") => {
+            Event::Empty(event) if read_value && xml_name(event.name().as_ref(), b"v") => {
                 has_value = true;
             }
             Event::Text(event) if in_value => {
@@ -1961,11 +2124,21 @@ fn read_formula_caches(
             }
             Event::End(event) if xml_name(event.name().as_ref(), b"v") => in_value = false,
             Event::End(event) if xml_name(event.name().as_ref(), b"c") => {
+                let ((row, column), kind) = cell
+                    .take()
+                    .ok_or_else(|| format!("{name}: cell end without start"))?;
+                let position = (sheet, row, column);
+                let boolean = || {
+                    xml_boolean(&text)
+                        .map_err(|error| format!("{name}!{}: {error}", cell_reference(row, column)))
+                };
                 if formula && has_value {
-                    let ((row, column), kind) = cell.as_ref().expect("cell is set");
                     let value = match kind.as_deref() {
                         Some("str") | Some("inlineStr") => CachedValue::Text(decode_xstring(&text)),
-                        Some("b") => CachedValue::Boolean(text != "0"),
+                        Some("b") => match boolean()? {
+                            Some(flag) => CachedValue::Boolean(flag),
+                            None => CachedValue::Text(String::new()),
+                        },
                         Some("e") => CachedValue::Error(
                             excel_error_from_code(&text)
                                 .ok_or_else(|| "formula cache: invalid error".to_owned())?,
@@ -1976,16 +2149,28 @@ fn read_formula_caches(
                                 .map_err(|_| "formula cache: invalid number".to_owned())?,
                         ),
                     };
-                    caches.insert((sheet, *row, *column), value);
+                    caches.insert(position, value);
+                } else if !formula && read_value {
+                    let value = match kind.as_deref() {
+                        Some("str") if has_value => Some(CellValue::Text(decode_xstring(&text))),
+                        Some("b") => boolean()?.map(CellValue::Boolean),
+                        _ => None,
+                    };
+                    if let Some(value) = value {
+                        values.insert(position, value);
+                    } else {
+                        values.remove(&position);
+                    }
                 }
-                cell = None;
+                if !values.contains_key(&position) {
+                    record_unmapped(position);
+                }
             }
             Event::Eof => break,
             _ => {}
         }
-        buffer.clear();
     }
-    Ok(has_shared)
+    Ok(formulas)
 }
 
 fn excel_error_from_code(code: &str) -> Option<&'static str> {
@@ -2088,52 +2273,6 @@ fn xml_name(name: &[u8], expected: &[u8]) -> bool {
     name.rsplit(|byte| *byte == b':').next() == Some(expected)
 }
 
-// ZIP readers can read ahead past the final DEFLATE block. Count only the input
-// consumed by the inflater and check the CRC of the bytes it actually produced.
-fn validate_deflate(
-    compressed: &[u8],
-    expected_crc: u32,
-    remaining: u64,
-    max_ratio: u64,
-) -> Result<u64, String> {
-    let mut inflater = Decompress::new(false);
-    let mut crc = crc32fast::Hasher::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let input = inflater.total_in();
-        let output = inflater.total_out();
-        let status = inflater
-            .decompress(
-                &compressed[input as usize..],
-                &mut buffer,
-                FlushDecompress::None,
-            )
-            .map_err(|error| format!("invalid XLSX: {error}"))?;
-        let produced = (inflater.total_out() - output) as usize;
-        if inflater.total_out() > remaining {
-            return Err("XLSX exceeds uncompressed size limit".to_owned());
-        }
-        let compressed_size = if status == Status::StreamEnd {
-            inflater.total_in()
-        } else {
-            compressed.len() as u64
-        };
-        if inflater.total_out() > compressed_size.saturating_mul(max_ratio) {
-            return Err("XLSX exceeds compression ratio limit".to_owned());
-        }
-        crc.update(&buffer[..produced]);
-        if status == Status::StreamEnd {
-            if inflater.total_in() != compressed.len() as u64 || crc.finalize() != expected_crc {
-                return Err("invalid XLSX: incorrect DEFLATE size or CRC".to_owned());
-            }
-            return Ok(inflater.total_out());
-        }
-        if produced == 0 && inflater.total_in() == input {
-            return Err("invalid XLSX: incomplete DEFLATE stream".to_owned());
-        }
-    }
-}
-
 pub fn validate_load_limits(
     bytes: &[u8],
     max_compressed_bytes: u64,
@@ -2146,39 +2285,13 @@ pub fn validate_load_limits(
     }
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|error| format!("invalid XLSX: {error}"))?;
-    let mut remaining = max_uncompressed_bytes;
+    let budget = ZipBudget::check(&mut archive, max_uncompressed_bytes, max_compression_ratio)?;
     for index in 0..archive.len() {
         let file = archive
             .by_index(index)
             .map_err(|error| format!("invalid XLSX: {error}"))?;
-        let part_limit = file.compressed_size().saturating_mul(max_compression_ratio);
-        if file.size() > part_limit {
-            return Err("XLSX exceeds compression ratio limit".to_owned());
-        }
-        let size = file.size();
-        let actual = if file.compression() == CompressionMethod::Deflated {
-            let start =
-                usize::try_from(file.data_start()).map_err(|_| "invalid XLSX: data offset")?;
-            let len =
-                usize::try_from(file.compressed_size()).map_err(|_| "invalid XLSX: part size")?;
-            let compressed = bytes
-                .get(start..)
-                .and_then(|data| data.get(..len))
-                .ok_or("invalid XLSX: truncated ZIP entry")?;
-            validate_deflate(compressed, file.crc32(), remaining, max_compression_ratio)?
-        } else {
-            std::io::copy(
-                &mut file.take(remaining.saturating_add(1)),
-                &mut std::io::sink(),
-            )
-            .map_err(|error| format!("invalid XLSX: {error}"))?
-        };
-        remaining = remaining
-            .checked_sub(actual)
-            .ok_or("XLSX exceeds uncompressed size limit")?;
-        if actual != size {
-            return Err("invalid XLSX: incorrect uncompressed size".to_owned());
-        }
+        let mut reader = budget.reader(file, ZipSource::Bytes(bytes))?;
+        std::io::copy(&mut reader, &mut std::io::sink()).map_err(|error| error.to_string())?;
     }
     // Validate the parts used to resolve content types and relationships first.
     let mut other_parts = Vec::new();
@@ -2539,12 +2652,23 @@ fn workbook_sheets<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     xml: &str,
 ) -> Result<WorkbookSheets, String> {
+    let relationships = zip_text(archive, "xl/_rels/workbook.xml.rels")?;
+    let content_types = zip_text(archive, "[Content_Types].xml")?;
+    parse_workbook_sheets(archive.file_names(), xml, &relationships, &content_types)
+}
+
+fn parse_workbook_sheets<'a>(
+    file_names: impl Iterator<Item = &'a str>,
+    xml: &str,
+    relationships: &str,
+    content_types: &str,
+) -> Result<WorkbookSheets, String> {
     let mut reader = NsReader::from_str(xml);
     let mut sheets = WorkbookSheets::default();
     // Calamine locates ZIP entries case-insensitively. A second spelling
     // would let it read a different part from the one we validated.
     let mut parts = HashSet::new();
-    for part in archive.file_names() {
+    for part in file_names {
         if !parts.insert(part.to_ascii_lowercase()) {
             return Err(format!("duplicate package part: {part}"));
         }
@@ -2553,10 +2677,7 @@ fn workbook_sheets<R: Read + std::io::Seek>(
             sheets.needs_aliases |= part != SHARED_STRINGS_PART;
         }
     }
-    let targets = workbook_targets(
-        &zip_text(archive, "xl/_rels/workbook.xml.rels")?,
-        &mut sheets,
-    )?;
+    let targets = workbook_targets(relationships, &mut sheets)?;
     let mut names = HashSet::new();
     let mut parents = Vec::new();
     loop {
@@ -2639,11 +2760,7 @@ fn workbook_sheets<R: Read + std::io::Seek>(
             }
         }
     }
-    validate_styles_content_type(
-        &zip_text(archive, "[Content_Types].xml")?,
-        sheets.styles_part.as_deref(),
-        &parts,
-    )?;
+    validate_styles_content_type(content_types, sheets.styles_part.as_deref(), &parts)?;
     // Calamine always reads xl/styles.xml, even when it is an unrelated part.
     sheets.needs_aliases |= match &sheets.styles_part {
         Some(path) => path != STYLES_PART,
@@ -2872,6 +2989,10 @@ pub(crate) fn read_styles_part<R: Read + std::io::Seek>(
 ) -> Result<String, String> {
     let xml =
         zip_text(archive, part).map_err(|error| format!("invalid styles part {part}: {error}"))?;
+    validate_styles_root(xml, part)
+}
+
+fn validate_styles_root(xml: String, part: &str) -> Result<String, String> {
     let mut reader = NsReader::from_str(&xml);
     match next_spreadsheet_tag(&mut reader, |name| name == b"styleSheet")?.1 {
         Event::Start(_) | Event::Empty(_) => Ok(xml),
@@ -2909,24 +3030,6 @@ pub(crate) fn default_fill() -> FillData {
         pattern: None,
         color: None,
         source_color: None,
-    }
-}
-
-fn default_border_side() -> BorderSideData {
-    BorderSideData {
-        style: None,
-        color: None,
-        source_color: None,
-    }
-}
-
-pub(crate) fn default_border() -> BorderData {
-    BorderData {
-        left: default_border_side(),
-        right: default_border_side(),
-        top: default_border_side(),
-        bottom: default_border_side(),
-        diagonal: default_border_side(),
     }
 }
 
@@ -3174,8 +3277,9 @@ fn read_style_definitions(
                 source.fills.count = fills.len();
             }
             b"borders" => {
-                borders =
-                    read_style_records(&mut reader, b"border", |item| read_border(item, &colors))?;
+                borders = read_style_records(&mut reader, b"border", |item| {
+                    Arc::new(read_border(item, &colors))
+                })?;
                 source.borders.count = borders.len();
             }
             b"cellStyleXfs" => {
@@ -3303,7 +3407,7 @@ fn read_fill(element: &StyleElement<'_>, colors: &StyleColors<'_>) -> FillData {
 fn read_border(element: &StyleElement<'_>, colors: &StyleColors<'_>) -> BorderData {
     let side = |name| {
         let Some(side) = element.child(name) else {
-            return default_border_side();
+            return BorderSideData::default();
         };
         let (color, source_color) = read_color(side.child(b"color"), colors);
         BorderSideData {
@@ -3493,7 +3597,7 @@ fn read_tables(
                 _ => continue,
             };
             let (first_row, first_column, last_row, last_column) =
-                cell_range(&range).map_err(|error| error.to_string())?;
+                cell_range_or_cell(&range).map_err(|error| error.to_string())?;
             let has_header_row = tags
                 .root
                 .attr(b"headerRowCount")
@@ -3706,6 +3810,42 @@ mod tests {
     }
 
     #[test]
+    fn normalized_cell_text_keeps_worksheet_links_layout_and_merges() {
+        let mut workbook = super::XlsxWorkbook::new();
+        workbook.add_worksheet().set_name("Data").unwrap();
+        let bytes = workbook.save_to_buffer().unwrap();
+        let mut source = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..source.len() {
+            let file = source.by_index(index).unwrap();
+            if file.name() == "xl/worksheets/sheet1.xml" {
+                archive
+                    .start_file(file.name(), SimpleFileOptions::default())
+                    .unwrap();
+                archive.write_all(br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                    <sheetData><row r="1" ht="24" customHeight="1">
+                        <c r="A1" t="inlineStr"><is><t><![CDATA[A&B]]></t></is></c>
+                    </row></sheetData>
+                    <mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>
+                    <hyperlinks><hyperlink ref="A1" location="Data!A2"/></hyperlinks>
+                </worksheet>"#).unwrap();
+            } else {
+                archive.raw_copy_file(file).unwrap();
+            }
+        }
+        let bytes = archive.finish().unwrap().into_inner();
+
+        let state = super::read_workbook(&bytes).unwrap().state;
+
+        assert_eq!(state.row_heights[&(0, 0)], 24.0);
+        assert_eq!(state.merges[0].last_column, 1);
+        assert!(
+            matches!(&state.values[&(0, 0, 0)], super::CellValue::Link(link)
+            if link.url == "Data!A2" && link.display_text.as_deref() == Some("A&B"))
+        );
+    }
+
+    #[test]
     fn reads_shared_formula_groups_without_python() {
         let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
         archive
@@ -3735,10 +3875,35 @@ mod tests {
     }
 
     #[test]
+    fn reads_source_text_and_caches_after_a_large_whitespace_event() {
+        use super::{CachedValue, CellValue};
+
+        let xml = format!(
+            r#"<worksheet>{}<sheetData><row r="1">
+                <c r="A1" t="str"><v> 001&amp;<![CDATA[<a>]]> </v></c>
+                <c r="B1" t="str"><f>A1</f><v> 001&amp;&lt;a&gt; </v></c>
+            </row></sheetData></worksheet>"#,
+            " ".repeat(65_536)
+        );
+        let mut values = Default::default();
+        let mut caches = Default::default();
+
+        super::read_source_values(&xml, 0, "Report", &mut values, &mut caches, |_| {}).unwrap();
+
+        assert!(matches!(values.get(&(0, 0, 0)), Some(CellValue::Text(s)) if s == " 001&<a> "));
+        assert!(matches!(caches.get(&(0, 0, 1)), Some(CachedValue::Text(s)) if s == " 001&<a> "));
+    }
+
+    #[test]
     fn reads_formula_caches_without_python() {
         let xml = r#"<worksheet><sheetData><row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="b"><f>TRUE</f><v>1</v></c></row></sheetData></worksheet>"#;
         let mut caches = Default::default();
-        assert!(!super::read_formula_caches(xml, 0, &mut caches, |_| {}).unwrap());
+        let mut values = Default::default();
+        assert!(
+            !super::read_source_values(xml, 0, "Report", &mut values, &mut caches, |_| {})
+                .unwrap()
+                .shared
+        );
         assert!(
             matches!(caches.get(&(0, 0, 0)), Some(ruxcel_domain::values::CachedValue::Number(value)) if *value == 2.0)
         );
@@ -4318,7 +4483,7 @@ pub fn write_error_cells(
     }
 
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut output = ZipWriter::new(ZipBuffer::default());
     for index in 0..archive.len() {
         let (name, mut contents) = {
             let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
@@ -4340,17 +4505,9 @@ pub fn write_error_cells(
             }
             contents = xml.into_bytes();
         }
-        output
-            .start_file(name, SimpleFileOptions::default())
-            .map_err(|error| error.to_string())?;
-        output
-            .write_all(&contents)
-            .map_err(|error| error.to_string())?;
+        classic_zip::write_part(&mut output, &name, &[&contents])?;
     }
-    output
-        .finish()
-        .map(|cursor| cursor.into_inner())
-        .map_err(|error| error.to_string())
+    classic_zip::finish(output)
 }
 
 fn replace_error_cell(xml: &mut String, reference: &str, error: &str) -> Result<(), String> {
@@ -4441,17 +4598,21 @@ fn read_shared_strings<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     part: Option<&str>,
 ) -> Result<SharedStrings, String> {
-    let mut table = SharedStrings::default();
     let Some(part) = part else {
-        return Ok(table);
+        return Ok(SharedStrings::default());
     };
-    let xml = zip_text(archive, part)?;
-    let mut reader = NsReader::from_str(&xml);
+    // Ordinary open has already checked XML depth for the entire package.
+    parse_shared_strings(&zip_text(archive, part)?, usize::MAX)
+}
+
+fn parse_shared_strings(xml: &str, max_depth: usize) -> Result<SharedStrings, String> {
+    let mut table = SharedStrings::default();
+    let mut reader = NsReader::from_str(xml);
     reader.config_mut().expand_empty_elements = true;
     let mut value = String::new();
     let mut run = String::new();
-    let mut depth = 0;
-    let mut ignored_depth = 0;
+    let mut depth = 0usize;
+    let mut ignored_depth = 0usize;
     let mut root_seen = false;
     let mut in_text = false;
     loop {
@@ -4460,6 +4621,11 @@ fn read_shared_strings<R: Read + std::io::Seek>(
             // their XML text because edits preserve the original part.
             Event::End(_) if ignored_depth != 0 => ignored_depth -= 1,
             Event::Start(tag) => {
+                // Empty elements expand to Start/End. Count every level before
+                // filtering out phonetic hints, extensions or unknown namespaces.
+                if depth + ignored_depth >= max_depth {
+                    return Err("XML exceeds nesting depth limit".to_owned());
+                }
                 for attribute in tag.attributes() {
                     attribute
                         .map_err(|error| format!("sharedStrings: {error}"))?
@@ -4542,26 +4708,23 @@ fn shared_string_index(value: &str, count: usize) -> Result<usize, &'static str>
 fn read_shared_index<R: std::io::BufRead>(
     reader: &mut NsReader<R>,
     buffer: &mut Vec<u8>,
+    depth: &mut XmlDepth,
     has_index: bool,
-) -> Result<(usize, String), String> {
+) -> Result<(usize, String), BatchScanError> {
     if has_index {
-        return Err("duplicate shared string index".to_owned());
+        return Err("duplicate shared string index".to_owned().into());
     }
     let mut text = String::new();
     loop {
         let start = reader.buffer_position() as usize;
-        buffer.clear();
-        match reader
-            .read_event_into(buffer)
-            .map_err(|error| error.to_string())?
-        {
+        match depth.next(reader, buffer)? {
             Event::Text(event) => {
                 text.push_str(&event.unescape().map_err(|error| error.to_string())?)
             }
             Event::CData(event) => text.push_str(&String::from_utf8_lossy(event.as_ref())),
             Event::Comment(_) | Event::PI(_) => {}
             Event::End(_) => return Ok((start, text)),
-            _ => return Err("invalid shared string index".to_owned()),
+            _ => return Err("invalid shared string index".to_owned().into()),
         }
     }
 }
@@ -4577,17 +4740,14 @@ struct InlineString {
 fn read_inline_string<R: std::io::BufRead>(
     reader: &mut NsReader<R>,
     buffer: &mut Vec<u8>,
-) -> Result<InlineString, String> {
+    depth: &mut XmlDepth,
+) -> Result<InlineString, BatchScanError> {
     let mut inline = InlineString::default();
     let mut run = String::new();
     let mut in_text = false;
     let mut in_run = false;
     loop {
-        buffer.clear();
-        match reader
-            .read_event_into(buffer)
-            .map_err(|error| error.to_string())?
-        {
+        match depth.next(reader, buffer)? {
             Event::Start(tag) => {
                 let spreadsheet = matches_namespace(reader, &tag, SPREADSHEET_NAMESPACES);
                 match tag.local_name().as_ref() {
@@ -4597,10 +4757,7 @@ fn read_inline_string<R: std::io::BufRead>(
                     }
                     b"t" if spreadsheet && !in_text => in_text = true,
                     _ => {
-                        let name = tag.into_owned();
-                        reader
-                            .read_to_end_into(name.name(), buffer)
-                            .map_err(|error| error.to_string())?;
+                        depth.skip(reader, buffer)?;
                     }
                 }
             }
@@ -4621,7 +4778,7 @@ fn read_inline_string<R: std::io::BufRead>(
                 b"is" => return Ok(inline),
                 _ => {}
             },
-            Event::Eof => return Err("incomplete inline string".to_owned()),
+            Event::Eof => return Err("incomplete inline string".to_owned().into()),
             _ => {}
         }
     }
@@ -4634,6 +4791,11 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let mut reader = NsReader::from_str(xml);
     reader.config_mut().expand_empty_elements = true;
+    // This pass runs only after full package validation.
+    let mut depth = XmlDepth::new(usize::MAX);
+    let message = |error| match error {
+        BatchScanError::Io(message) | BatchScanError::Value(message) => message,
+    };
     let mut output = String::new();
     let mut copied = 0;
     let mut path = SheetDataPath::default();
@@ -4651,7 +4813,8 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
                 continue;
             }
             if path.depth == 4 && path.matched == 4 && tag.local_name().as_ref() == b"is" {
-                let inline = read_inline_string(&mut reader, &mut buffer)?;
+                let inline =
+                    read_inline_string(&mut reader, &mut buffer, &mut depth).map_err(message)?;
                 if inline.needs_normalization {
                     output.push_str(&xml[copied..start]);
                     output.push_str("<is>");
@@ -4668,8 +4831,9 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
                         let address = event_attribute(cell, b"r").unwrap_or_default();
                         format!("{sheet}!{address}: {error}")
                     };
-                    let (end, text) = read_shared_index(&mut reader, &mut buffer, has_index)
-                        .map_err(|error| failure(&error))?;
+                    let (end, text) =
+                        read_shared_index(&mut reader, &mut buffer, &mut depth, has_index)
+                            .map_err(|error| failure(&message(error)))?;
                     shared_string_index(&text, count).map_err(failure)?;
                     if xml[start..end] != text {
                         output.push_str(&xml[copied..start]);
@@ -4900,6 +5064,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
     let mut merges = Vec::new();
 
     let mut formula_caches = HashMap::new();
+    let mut formula_groups_pending = false;
     let mut grouped_links = HashMap::new();
     let relationship_parts = RelationshipParts::new(&archive);
     for (worksheet, name) in worksheets.iter().enumerate() {
@@ -4930,18 +5095,25 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             Err(error) => return Err(error.to_string()),
         };
 
-        let xml = match normalized_sheets.remove(&worksheet) {
-            Some(xml) => xml,
-            None => zip_text(&mut archive, &parts[worksheet])?,
+        let part = &parts[worksheet];
+        let (mut xml, normalized) = match normalized_sheets.remove(&worksheet) {
+            Some(xml) => (xml, true),
+            None => (zip_text(&mut archive, part)?, false),
         };
-        let has_shared = read_formula_caches(&xml, worksheet, &mut formula_caches, |position| {
-            if !values.contains_key(&position) {
+        let formulas = read_source_values(
+            &xml,
+            worksheet,
+            name,
+            &mut values,
+            &mut formula_caches,
+            |position| {
                 unmapped_cells
                     .entry(position)
                     .or_insert_with(|| blank(position));
-            }
-        })?;
-        if has_shared {
+            },
+        )?;
+        formula_groups_pending |= formulas.any;
+        if formulas.shared {
             // calamine expands shared references before we can validate their bounds.
             // Read all expressions on this sheet together, leaving group metadata lazy.
             read_sheet_formulas(
@@ -4966,12 +5138,15 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             }
         }
 
-        for (bounds, target) in read_sheet_links(
-            &mut archive,
-            &relationship_parts,
-            &parts[worksheet],
-            worksheet,
-        )? {
+        // Metadata always comes from the original part. Release Calamine's
+        // temporary XML before inflating the original if normalization was needed.
+        if normalized {
+            drop(xml);
+            xml = zip_text(&mut archive, part)?;
+        }
+        for (bounds, target) in
+            read_sheet_links(&mut archive, &relationship_parts, part, worksheet, &xml)?
+        {
             let position = (worksheet, bounds.first_row, bounds.first_column);
             // A link can cover a formula or a value only present in the source XML.
             // Keep the underlying content separate, even for a single-cell link.
@@ -4995,10 +5170,9 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
                 values.insert(position, link_cell(target, values.get(&position)));
             }
         }
-        let (columns, rows, panes) =
-            parse_layout_rows(&layout_xml(bytes, &parts[worksheet])?, |row| {
-                row_attribute_sources.insert((worksheet, row), row);
-            });
+        let (columns, rows, panes) = parse_layout_rows(&xml, |row| {
+            row_attribute_sources.insert((worksheet, row), row);
+        });
         column_widths.extend(
             columns
                 .into_iter()
@@ -5011,7 +5185,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         if let Some(panes) = panes {
             freeze_panes.insert(worksheet, panes);
         }
-        merges.extend(read_merges(bytes, worksheet, &parts[worksheet])?);
+        merges.extend(parse_merges(&xml, worksheet)?);
     }
 
     // Formulas and hyperlinks were resolved after the XML cell scan.
@@ -5066,8 +5240,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
             grouped_links,
             row_attribute_sources,
             pivots,
-            formula_group_source: Some(bytes.to_vec()),
-            origin: Some(bytes.to_vec()),
+            formula_groups_pending,
             tables: table_metadata,
             ..OoxmlMetadata::default()
         },
@@ -5181,8 +5354,11 @@ fn civil_from_days(days: i64) -> (i32, u8, u8) {
 
 #[cfg(test)]
 mod codec_tests {
-    use rust_xlsxwriter::Workbook;
-    use ruxcel_application::workbook_service::WorkbookCodec;
+    use std::borrow::Cow;
+    use std::sync::Arc;
+
+    use rust_xlsxwriter::{Formula, Workbook};
+    use ruxcel_application::workbook_service::{OpenedWorkbook, WorkbookCodec};
     use ruxcel_domain::values::CellValue;
 
     use super::OoxmlCodec;
@@ -5200,8 +5376,9 @@ mod codec_tests {
             .unwrap();
         let bytes = workbook.save_to_buffer().unwrap();
 
-        let opened = OoxmlCodec.read(&bytes).unwrap();
+        let opened = OoxmlCodec.read(Cow::Borrowed(&bytes)).unwrap();
 
+        assert!(!opened.metadata.formula_groups_pending);
         assert_eq!(opened.state.worksheets, ["Report"]);
         assert!(matches!(
             opened.state.values.get(&(0, 0, 0)),
@@ -5211,6 +5388,50 @@ mod codec_tests {
             opened.state.values.get(&(0, 0, 1)),
             Some(CellValue::Number(value)) if *value == 7.0
         ));
+    }
+
+    #[test]
+    fn read_only_releases_the_shared_source_after_successful_hydration() {
+        let mut workbook = Workbook::new();
+        workbook
+            .add_worksheet()
+            .write_formula(0, 0, Formula::new("=1+1"))
+            .unwrap();
+        let bytes = workbook.save_to_buffer().unwrap();
+        let pointer = bytes.as_ptr();
+        let mut opened = OoxmlCodec.read(Cow::Owned(bytes)).unwrap();
+        let mut read = OpenedWorkbook {
+            state: opened.state.clone(),
+            metadata: opened.metadata.clone(),
+        };
+        read.state.read_only = true;
+
+        let origin = opened.metadata.origin.as_ref().unwrap();
+        assert_eq!(origin.as_slice().as_ptr(), pointer);
+        assert!(Arc::ptr_eq(origin, read.metadata.origin.as_ref().unwrap()));
+        let part = std::mem::take(&mut read.metadata.source_sheet_parts[0]);
+        assert!(OoxmlCodec
+            .hydrate_formula_groups(&mut read.state, &mut read.metadata)
+            .is_err());
+        assert!(Arc::ptr_eq(origin, read.metadata.origin.as_ref().unwrap()));
+        assert!(read.metadata.formula_groups_pending);
+        read.metadata.source_sheet_parts[0] = part;
+        OoxmlCodec
+            .hydrate_formula_groups(&mut read.state, &mut read.metadata)
+            .unwrap();
+        assert!(read.metadata.origin.is_none());
+        assert!(!read.metadata.formula_groups_pending);
+        OoxmlCodec
+            .hydrate_formula_groups(&mut read.state, &mut read.metadata)
+            .unwrap();
+
+        assert!(opened.metadata.formula_groups_pending);
+        OoxmlCodec
+            .hydrate_formula_groups(&mut opened.state, &mut opened.metadata)
+            .unwrap();
+        let retained = opened.metadata.origin.as_ref().unwrap();
+        assert_eq!(retained.as_slice().as_ptr(), pointer);
+        assert!(!opened.metadata.formula_groups_pending);
     }
 }
 
@@ -5229,16 +5450,19 @@ pub fn validate_external_link(link: &LinkData) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn validate_cell_values(workbook: &OpenedWorkbook<OoxmlMetadata>) -> Result<(), DomainError> {
+fn validate_cell_values(
+    state: &WorkbookState,
+    metadata: &OoxmlMetadata,
+) -> Result<(), DomainError> {
     // Leave unmodified values in the source package untouched.
-    let values = if workbook.metadata.origin.is_some() {
-        &workbook.metadata.patches
+    let values = if metadata.origin.is_some() {
+        &metadata.patches
     } else {
-        &workbook.state.values
+        &state.values
     };
     for (&(sheet, row, column), value) in values {
         let error = |message: &str| {
-            let name = &workbook.state.worksheets[sheet];
+            let name = &state.worksheets[sheet];
             let address = cell_reference(row, column);
             DomainError::new(format!("{name}!{address}: {message}"))
         };
@@ -5459,6 +5683,80 @@ pub(crate) fn datetime_to_serial(datetime: &DateTimeValue, date_1904: bool) -> f
 }
 
 #[test]
+fn plain_writer_output_matches_every_repacked_part() {
+    let mut state = WorkbookState::empty(Default::default(), WorkbookDefaults::default());
+    state.worksheets = vec!["Data".into(), "More".into()];
+    state.values.extend([
+        ((0, 0, 0), CellValue::Number(-12.5)),
+        ((0, 0, 1), CellValue::Boolean(true)),
+        ((0, 1, 0), CellValue::Blank),
+        ((0, 1, 1), CellValue::Text("report & data".into())),
+        ((1, 0, 0), CellValue::Text("report & data".into())),
+        ((1, 1, 0), CellValue::Text(" sheet 2 ".into())),
+    ]);
+    assert!(writer_output_is_final(&state));
+    let mut output = ZipBuffer::default();
+    build_xlsx(&state)
+        .unwrap()
+        .save_to_writer(&mut output)
+        .unwrap();
+    let original = output.into_bytes().unwrap();
+    let repacked = finalize_worksheets(original.clone(), &state.merges, Some(&state)).unwrap();
+
+    assert_eq!(original.len(), repacked.len());
+    let mut before = ZipArchive::new(Cursor::new(original)).unwrap();
+    let mut after = ZipArchive::new(Cursor::new(repacked)).unwrap();
+    assert_eq!(before.len(), after.len());
+    for index in 0..before.len() {
+        let mut left = before.by_index(index).unwrap();
+        let mut right = after.by_index(index).unwrap();
+        assert_eq!(left.name(), right.name());
+        assert_eq!(left.compression(), zip::CompressionMethod::Deflated);
+        assert_eq!(left.compression(), right.compression());
+        assert_eq!(left.compressed_size(), right.compressed_size());
+        assert_eq!(left.size(), right.size());
+        assert_eq!(left.crc32(), right.crc32());
+        assert!(left.extra_data().is_none_or(|extra| extra.is_empty()));
+        let mut original = Vec::new();
+        let mut repacked = Vec::new();
+        left.read_to_end(&mut original).unwrap();
+        right.read_to_end(&mut repacked).unwrap();
+        assert_eq!(original, repacked, "{}", left.name());
+    }
+}
+
+#[test]
+fn special_cells_and_sheet_metadata_require_finalization() {
+    let mut state = WorkbookState::empty(Default::default(), WorkbookDefaults::default());
+    state.worksheets.push("Data".into());
+    let cell = (0, 0, 0);
+    for value in [
+        CellValue::Text(String::new()),
+        CellValue::Text("\u{ffff}".into()),
+        CellValue::Formula("=1+1".into()),
+        CellValue::Error("#N/A"),
+        CellValue::Link(LinkData::from_url("#A1".into(), None)),
+        CellValue::Date(DateValue {
+            year: 2020,
+            month: 1,
+            day: 2,
+        }),
+    ] {
+        state.values.insert(cell, value);
+        assert!(!writer_output_is_final(&state));
+    }
+    state.values.insert(cell, CellValue::Number(12.5));
+    state.styles.insert(cell, default_style());
+    assert!(!writer_output_is_final(&state));
+    state.styles.clear();
+    state.row_heights.insert((0, 0), 15.0);
+    assert!(!writer_output_is_final(&state));
+    state.row_heights.clear();
+    state.worksheets[0].push('\t');
+    assert!(!writer_output_is_final(&state));
+}
+
+#[test]
 fn writes_new_domain_workbook_without_python() {
     let mut workbook = XlsxWorkbook::new();
     workbook
@@ -5468,14 +5766,14 @@ fn writes_new_domain_workbook_without_python() {
         .write_string(0, 0, "Hello")
         .unwrap();
     let bytes = workbook.save_to_buffer().unwrap();
-    let opened = OoxmlCodec.read(&bytes).unwrap();
+    let opened = OoxmlCodec.read(Cow::Owned(bytes)).unwrap();
     let fresh = ruxcel_application::workbook_service::OpenedWorkbook {
         state: opened.state,
         metadata: OoxmlMetadata::default(),
     };
 
-    let bytes = OoxmlCodec.write(&fresh).unwrap();
-    let reopened = OoxmlCodec.read(&bytes).unwrap();
+    let bytes = OoxmlCodec.write(&fresh.state, &fresh.metadata).unwrap();
+    let reopened = OoxmlCodec.read(Cow::Owned(bytes)).unwrap();
 
     assert_eq!(reopened.state.worksheets, ["Report"]);
     assert!(
@@ -5493,13 +5791,16 @@ fn patches_opened_workbook_without_python() {
         .write_string(0, 0, "Before")
         .unwrap();
     let bytes = workbook.save_to_buffer().unwrap();
-    let mut opened = OoxmlCodec.read(&bytes).unwrap();
+    let mut opened = OoxmlCodec.read(Cow::Owned(bytes)).unwrap();
+    OoxmlCodec
+        .hydrate_formula_groups(&mut opened.state, &mut opened.metadata)
+        .unwrap();
     let value = CellValue::Text("After".to_owned());
     opened.state.values.insert((0, 0, 0), value.clone());
     opened.metadata.patches.insert((0, 0, 0), value);
 
-    let bytes = OoxmlCodec.write(&opened).unwrap();
-    let reopened = OoxmlCodec.read(&bytes).unwrap();
+    let bytes = OoxmlCodec.write(&opened.state, &opened.metadata).unwrap();
+    let reopened = OoxmlCodec.read(Cow::Owned(bytes)).unwrap();
 
     assert!(matches!(
         reopened.state.values.get(&(0, 0, 0)),
@@ -5721,33 +6022,25 @@ impl BatchReader for OoxmlBatchReader {
 
     fn scan(
         &self,
-        bytes: Vec<u8>,
+        input: BatchInput,
         sheet: &str,
         config: BatchScanConfig,
         closed: &std::sync::atomic::AtomicBool,
-        sender: &std::sync::mpsc::SyncSender<Result<Self::Batch, String>>,
-    ) -> Result<(), String> {
-        scan_batch_rows(
-            Cursor::new(bytes),
-            sheet,
-            (
-                config.start_row,
-                config.start_column,
-                config.end_column,
-                config.batch_size,
-                config.metadata,
-            ),
-            closed,
-            sender,
-        )
+        sender: &std::sync::mpsc::SyncSender<Result<Self::Batch, BatchScanError>>,
+    ) -> Result<(), BatchScanError> {
+        scan_batch_rows(input, sheet, config, closed, sender)
     }
 }
 
-fn affected_by_repeat(first_rows: &HashMap<usize, usize>, (sheet, row, _): Position) -> bool {
-    first_rows.get(&sheet).is_some_and(|&first| row >= first)
+pub struct UntouchedTemplateMetadata {
+    patches: UntouchedCells<CellValue>,
+    source_style_ids: UntouchedCells<usize>,
+    unmapped_cells: UntouchedCells<UnmappedCell>,
 }
 
 impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
+    type Untouched = UntouchedTemplateMetadata;
+
     fn has_origin(&self) -> bool {
         self.origin.is_some()
     }
@@ -5796,6 +6089,23 @@ impl ruxcel_application::template_service::TemplateMetadata for OoxmlMetadata {
             self.unmapped_cells.remove(position);
             false
         });
+    }
+
+    fn take_untouched(&mut self, first_rows: &HashMap<usize, usize>) -> Self::Untouched {
+        // Grouped links are keyed by their original anchor, not by their current areas.
+        UntouchedTemplateMetadata {
+            patches: UntouchedCells::take(&mut self.patches, first_rows),
+            source_style_ids: UntouchedCells::take(&mut self.source_style_ids, first_rows),
+            unmapped_cells: UntouchedCells::take(&mut self.unmapped_cells, first_rows),
+        }
+    }
+
+    fn restore_untouched(&mut self, untouched: Self::Untouched) {
+        untouched.patches.restore(&mut self.patches);
+        untouched
+            .source_style_ids
+            .restore(&mut self.source_style_ids);
+        untouched.unmapped_cells.restore(&mut self.unmapped_cells);
     }
 
     fn repeat_block(&mut self, block: &TemplateBlock, count: usize) -> Result<(), String> {

@@ -5,3 +5,5 @@ dist/
 target/
 site/
 _docs_stubs/
+.vscode/
+/HANDOFF.txt

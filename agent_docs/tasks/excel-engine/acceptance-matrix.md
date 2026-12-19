@@ -1,11 +1,36 @@
 # Автоматическая приёмка Excel Engine
 
-Подготовительная проверка [E50](issues/50-code-acceptance.md) на
-установленном Ruxcel 0.1.0 из `cc07fcd`, CPython 3.14.0.
-[Установленный API](../../../tests/e2e/installed/workbook.py) прошёл
-2 254 проверки без пропусков. В том числе прошли 10 проверок комплекта
-из 13 XLSX для [E46](issues/46-desktop-excel-acceptance.md).
-**Приёмка открыта.** Остаются вопросы владельцу и проверка в desktop Excel.
+**Совместная сборка 73d0f95c9654 от 19 декабря 2026 года.**
+На установленном Linux wheel CPython 3.14.0 и на отдельной установке
+из sdist пройдены все 34 сценария в составе 2 913 E2E на каждой установке.
+Добавлены проверки сохранения сжатых частей, дописывания строк,
+владения архивом и потокового чтения из исходного файла. Проверены
+[перезаписанная формула](../bug-fixes/issues/111-template-overwritten-sorted-formula.md#answer)
+и [повтор после прерванного чтения](../bug-fixes/issues/112-deflate-interrupted-read.md#answer).
+Итоги по другим версиям Python и ограничения указаны в [E41](issues/41-prepare-pypi-release.md#answer).
+Проверка в настольном Excel отложена.
+
+**Автоматическая приёмка [E50](issues/50-code-acceptance.md#answer) пройдена.**
+2026-12-18, рабочая сборка `4f8a69497911` поверх `e92abdc`, Linux x86_64,
+CPython 3.14.0. Сверены все 34 сценария. Пройдены полные проверки обеих
+чистых установок из wheel и sdist, отдельно 2 888 E2E без пропусков.
+Проверены [решения L1–L6.8](#незакрытые-вопросы-и-воспроизведения).
+[Комплект E46](issues/46-desktop-excel-acceptance.md#answer) из 23 книг
+ожидает проверки в Microsoft Excel на Windows 11. Поведение Excel,
+пересчёт и обновление сводных таблиц автоматически не подтверждены.
+
+19 декабря на том же wheel прошли 436 проверок
+[E34](issues/34-insert-rows-with-formula-updates.md#answer). Включены четыре
+новых случая `insert_rows_inside_table_preserves_data_and_dependent_formula`.
+Отказ внутри Table сохраняет диапазон, данные и зависимую формулу в памяти
+и при повторном открытии. Проверка Pivot output охватывает повторную вставку.
+
+[E40](issues/40-public-limits-and-compatibility-verification.md#answer)
+свела результаты 19 декабря. На том же wheel прошли 2 892 E2E без пропусков.
+В [E51](issues/51-release-baselines.md#answer) проверены 40 комбинаций I1–I3,
+включая типы и snapshot WriteBlock, ранний выход и полный проход с metadata
+и без, пропуски, ссылку T1, ZIP/XML и переоткрытие bytes. Результаты всех 240
+процессов и условия проверки доступны в [сводке](../../../benchmarks/results/e51-4f8a6949-v1/summary.md).
 
 Для воспроизведения команд этой матрицы и [Answer](issues/50-code-acceptance.md#answer)
 нужна среда `target/ruxcel-check` с установленным пакетом из проверяемой
@@ -22,10 +47,10 @@
 
 ## Повторная проверка после интеграции
 
-На `cfb7bf1` проверены все 34 сценария ниже. Через установленный пакет прошли
+Ниже приведена история предыдущих сборок. На `cfb7bf1` проверены все 34 сценария ниже. Через установленный пакет прошли
 2 695 проверок без пропусков. Пройдены и оба запуска с чистой установкой
 из wheel и sdist с extras. [Результаты общей проверки](issues/50-code-acceptance.md#общая-проверка-после-интеграции)
-оставляют открытыми вопросы владельцу и ручную приёмку.
+на той ревизии оставляли открытыми вопросы владельцу и ручную приёмку.
 
 На `be98c36` прошли 2 268 проверок, включая 14 проверок [B88](../bug-fixes/issues/88-implicit-blank-style.md).
 Повторены запись в пустую ячейку с атрибутами, проверка границ листа,
@@ -101,7 +126,7 @@ pandas может сама построить `float64` с числовым NaN 
 | 15 | Изменение списка, matrix, pandas, memoryview после вызова, пересечения fill | `worksheet_batch_writes_snapshot_values`, `matrix_and_dataframe_snapshot_before_read_or_commit`, `worksheet_writes_two_dimensional_memoryview`, `overlapping_fills_preserve_last_write_and_style`, `fill_preserves_formula_cache`, `batch_dates_respect_style_order` | Пройдено. Остаются исходные данные, последняя запись и относящийся к ней cache. Проверен порядок изменения стиля и записи дат | E28–30, B28, B75, B86 |
 | 16 | pandas, Polars, Arrow Table и RecordBatch, словарь, Decimal, null, пустые колонки | `worksheet_writes_arrow_pandas_and_polars_dataframes`, `arrow_record_batch_maps_dictionary_decimal_and_missing_values`, `empty_dataframe_writes_only_headers_and_requires_columns`, `worksheet_reports_missing_dataframe_extra` | Пройдено. Чай, 42.5, False, blank и headers сохранены. Отсутствие pyarrow моделируется. Даты и время см. в строках 8–9 | E31, B53, B84, B86 |
 | 17 | Matrix и DataFrame с парами Ada/2, Lin/1, `sort_by` по имени rank и индексу 2 | `table_sort_key_selects_rank`, `desktop_sales_report` | Пройдено. Во всех четырёх случаях в книге и после открытия получены Lin/1, Ada/2 с заголовками name, rank. В отчёте сортировка Amount по убыванию даёт 20, 10 | E31, E47 |
-| 18 | Path и bytes, пропуски, ограничение колонок, Link, поздняя ошибка, close | `scan_batches_preserves_gaps_and_link_metadata`, `scan_batches_closed_iterator`, `scan_batches_open_iterator_reports_late_error` | Пройдено для текущего API. Ошибка в A2 приходит на второй итерации. Закрытый поток не выдаёт новые строки, прежние доступны. LoadLimits потока отсутствуют | E32, E48–49, B74 |
+| 18 | Path и bytes, пропуски, ограничение колонок, Link, поздняя ошибка, close | `scan_batches_preserves_gaps_and_link_metadata`, `scan_batches_closed_iterator`, `scan_batches_open_iterator_reports_late_error` | Пройдено для текущего API. Ошибка в A2 приходит на второй итерации. Закрытый поток не выдаёт новые строки, прежние доступны. Границы LoadLimits и преждевременный выход проверены отдельно ниже | E32, E48–49, B74 |
 
 ## Table, Pivot и sortState
 
@@ -109,7 +134,7 @@ pandas может сама построить `float64` с числовым NaN 
 
 | № | Сценарий и fixture | Проверка | Результат и граница | Задачи |
 |---|---|---|---|---|
-| 19 | Sales, явные headers и header_first_row, apply_spec, totals, удаление | `excel_table_round_trip`, `excel_table_writes_all_totals_functions`, `table_column_format_is_independent_of_direct_style`, `excel_table_name_reuse_keeps_old_handles_invalid`, `excel_acceptance_totals` | Пройдено при наличии body. Проверены стиль, формат колонок, пять функций итогов и недействительные старые ссылки. Итоги входят в dimension. Нет решения для пустого body | E35–36, E46, B27, B39, B47, B53, B64, B87 |
+| 19 | Sales, явные headers и header_first_row, apply_spec, totals, удаление | `excel_table_round_trip`, `excel_table_writes_all_totals_functions`, `table_column_format_is_independent_of_direct_style`, `excel_table_name_reuse_keeps_old_handles_invalid`, `excel_acceptance_totals` | Пройдено при наличии body. Проверены стиль, формат колонок, пять функций итогов и недействительные старые ссылки. Итоги входят в dimension. Границы пустого body проверены ниже | E35–36, E46, B27, B39, B47, B53, B64, B87 |
 | 20 | Два равных ключа, Formula, Style и Link в строках, blank в конце | `excel_table_apply_spec_sorts_body_atomically`, `opened_table_sort_moves_direct_styles_with_formula_and_link`, domain `keeps_blanks_last_with_descending_keys` | Пройдено. Порядок равных ключей сохранён, вместе со строкой переезжают ссылка и формула | E36, B35, B52 |
 | 21 | Прочитанный sortState у Sales и при редактировании totals | `desktop_sales_report`, `table_totals_patch_prefixed_xml_preserves_sort_state` | Пройдено. В XML сохранены диапазон и направление. Применение фильтров вне v1 | E37, B47 |
 | 22 | Sales → Summary, переименование, удаление вывода и общий cache | `desktop_sales_report`, `open_edit_marks_pivot_cache_for_refresh`, `clear_pivot_keeps_shared_cache_until_last_output` | Пройдено. Проверены связи, источник, записи и refreshOnLoad. Обновление в Excel ожидает E46 | E37, B45, B82–83 |
@@ -151,21 +176,19 @@ pandas может сама построить `float64` с числовым NaN 
 
 ### Незакрытые вопросы и воспроизведения
 
-- [E48, Q1–Q2](issues/48-streaming-load-contract.md) ожидает решения
-  о сигнатуре и моменте отказа в `scan_batches`. Поток пока не применяет
-  LoadLimits. В [E49](issues/49-enforce-streaming-limits.md#answer)
-  строка из 32 767 букв `a` в A1 превышает стандартный ratio 100.
-  Workbook отклоняет книгу. По отдельному контролю E49 поток выдаёт A1.
-  [Q5](issues/49-enforce-streaming-limits.md#q5-позиционные-аргументы-loadlimits)
-  касается позиционных аргументов LoadLimits, которые runtime принимает,
-  а stub отклоняет.
-- [B53, Q3](../bug-fixes/issues/53-table-without-body.md) ожидает решения
-  для Table без body. Тест пустого DataFrame без Table его не определяет.
-  Выход за границы классического ZIP остаётся вопросом
-  [B57, Q4](../bug-fixes/issues/57-range-style-materialization.md).
-  На больших данных эта граница не проверялась.
-- [Q6](issues/50-code-acceptance.md#q6-неоднозначные-значения-исходных-ячеек)
-  касается двух форм исходного XML из контрольных наблюдений ниже.
+Сценарии на рабочей сборке `4f8a69497911` от 2026-12-18. Исходные
+воспроизведения до исправлений сохранены в Answer задач. Не проверены
+реакция desktop Excel на изменения и ZIP64 и фактические большие объёмы.
+Результаты этой таблицы относятся к проверкам через API и независимый XML.
+
+| Сценарий | Вход и проверка | Результат |
+|---|---|---|
+| 4, 18 · [L1 и L5](issues/49-enforce-streaming-limits.md#answer) | [stream_limits.py](../../../tests/e2e/installed/stream_limits.py), `limits_signature`, `scan_inclusive_limits`, `trusted_source_ratio`, [typing](../../../tests/e2e/test_installed_typing.py) | Пройдено. Позиционный и именованный source, старый вызов, None и LoadLimits() дают одинаковые пределы. 32 767 букв отклонены при 100 и прочитаны с доверенным ratio. Конструктор принимает позиционные и смешанные вызовы. Дублированный параметр отвергается |
+| 18 · [L2](spec.md#проверка-лимитов-потока) | Два листа, обе metadata, path и bytes. `scan_depth_failure_keeps_complete_batches`, `scan_checks_metadata_xml_depth`, `hyperlink_relationship_depth_requires_metadata`, `unread_sheet_declared_limits`, `scan_counts_inflated_bytes`, `actual_ratio_failure_preserves_previous_batch` | Пройдено. Равенство допустимо, повторный проход не удваивает сумму. Проверены занижение распакованного размера и завышение сжатого, пропуск XML, глубина за end_column. Поздний OSError сохраняет готовую порцию, при предварительном поиске ссылок отказ наступает сразу. XML непрочитанного листа не проверяется |
+| 16, 19–22 · [L3 и L3.1](../bug-fixes/issues/53-table-without-body.md#answer) | [table_body.py](../../../tests/e2e/installed/table_body.py), `table_creation_requires_data_row`, `empty_frame_needs_data_only_for_table`, `table_cannot_shrink_to_zero_data_rows`, `empty_source_table_preserves_totals`, `empty_pivot_source_rename_updates_both_caches`, B93 | Пройдено. Атомарный ValueError для нуля строк в обеих ветвях, сохранность очереди, заголовков, соседей и групповой ссылки. Строка Blank допустима. Проверены headerRowCount=0, удаление, расширение и разрешённые правки пустой таблицы с сохранением формул и их отсутствия |
+| 3, 5, 23 · [L4](issues/52-zip64-compatibility.md#answer) | [zip_limits.py](../../../tests/e2e/installed/zip_limits.py), `small_workbooks_use_classic_zip`, `zip_directory_overflow_preserves_workbook_and_target`, [границы полей ZIP](../../../src/adapters/classic_zip.rs) | Пройдено. Writer, patcher и render сохраняют классический ZIP. При 65 536 записях отказ без частичных bytes и изменения прежнего файла. После удаления лишней связи 65 535 записей сохраняются. [Шесть образцов](issues/52-zip64-compatibility.md#образцы-для-e46) ожидают Excel |
+| 6, 18, 23 · [L6.1–L6.2](../bug-fixes/issues/106-source-str-without-formula.md#answer) | [source_values.py](../../../tests/e2e/installed/source_values.py), `source_text_round_trip`, `source_last_row`, `source_style_patch_preserves_empty_text_blanks_and_caches` | Пройдено. TEXT 0012, пробелы, начальный знак равенства и стиль даты сохранены. Пустое v даёт TEXT и продлевает выдачу, отсутствие v даёт EMPTY в обеих формах XML |
+| 6, 18, 23 · [L6.3–L6.8](../bug-fixes/issues/107-source-boolean-values.md#answer) | `source_boolean_round_trip`, `invalid_boolean_rejects_open_and_selected_batch`, `skipped_boolean_still_checks_xml_depth`, [пропуск индексов](../bug-fixes/issues/109-scan-values-before-start-row.md#answer) | Пройдено. 0 и false, 1 и true совпадают, включая XML-пробелы, регистр, CDATA и cache. Проверены Blank, явный пустой и отсутствующий кеши, повторная запись 0/1. Для 2, yes, 00 и внутреннего пробела проверены адресный OSError при открытии и ValueError в выбранной порции. Пропущенные значения не мешают shared formulas |
 
 ### Повторная проверка B84–B86
 
@@ -236,10 +259,10 @@ pandas может сама построить `float64` с числовым NaN 
   read, edit, повторное открытие и исходный поток.
 - В строке с `t="s"` для `0012`, `t="b"` для 0 и 1, `t="str"` с `f`
   для строкового cache `0012` результаты read, edit, render и scan совпали.
-  После замены XML на `t="str"` с `v=0012` без `f` первые три пути дают
+  До B106 и B107 после замены XML на `t="str"` с `v=0012` без `f` первые три пути дают
   NUMBER 12, поток — TEXT `0012`. При `t="b"` с буквальным `v=false`
-  все четыре дают True. Для этих двух входных форм нет отдельного
-  согласованного правила. Их результаты не закреплены как ожидаемые.
+  все четыре дали True. После этого наблюдения в [Q6](issues/50-code-acceptance.md#q6-неоднозначные-значения-исходных-ячеек)
+  согласованы TEXT `0012` и BOOLEAN False. Оба результата подтверждены на новой сборке.
 - При согласованной замене имени ZIP, Target и Override на `sharedStrings.XML`
   прочитано `0012`. При `sharedStrings.dat` получен отказ для Report!A1
   с `shared string index out of range`, OSError при открытии и ValueError
@@ -260,7 +283,17 @@ pandas может сама построить `float64` с числовым NaN 
 
 ## Входы для desktop Excel
 
-По [команде подготовки комплекта](desktop-excel-checklist.md#подготовка-комплекта)
+На проверяемом wheel по [команде подготовки](desktop-excel-checklist.md#подготовка-комплекта)
+прошли 12 тестов. К 13 книгам отчётов, итогов и вставок добавлены две
+[книги с пустыми таблицами](desktop-excel-checklist.md#исходные-таблицы-без-строк-данных),
+два [примера исходных значений](desktop-excel-checklist.md#текст-и-логические-значения)
+и шесть [контролей ZIP](desktop-excel-checklist.md#малые-образцы-zip64).
+В 23 файлах проверены 311 XML-частей, CRC, отсутствие дублей, content types,
+цели связей и чтение из path и bytes. В обоих режимах openpyxl 3.1.5
+проверены опорные значения и формулы. Файлы, хеши и [форма результатов](desktop-excel-results.txt)
+переданы в [E46](issues/46-desktop-excel-acceptance.md#answer).
+
+История до повторной приёмки. По [команде подготовки комплекта](desktop-excel-checklist.md#подготовка-комплекта)
 на `cc07fcd` прошли 10 тестов и получены 13 XLSX в
 `target/desktop-excel-CS2NK7nq/` вместе с чек-листом и `SHA256SUMS`.
 Это локальный каталог вне Git. При повторном запуске
@@ -330,4 +363,4 @@ End перемещается из B7 в B8 и входит в `dimension`. В Su
 вставить перед строкой 4. На этой сборке `insert_rows(4)` возвращает
 ValueError о пересечении merge. Парная книга для N=4 намеренно не содержит
 merge и позволяет проверить hyperlink и freeze panes независимо. Источник
-нормативного поведения здесь — desktop Excel, итог фиксирует [E34](issues/34-insert-rows-with-formula-updates.md).
+нормативного поведения здесь — desktop Excel, итог фиксирует [E46](issues/46-desktop-excel-acceptance.md).
