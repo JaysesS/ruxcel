@@ -3,7 +3,8 @@
 [Спецификация](spec.md) · [каталог всех кейсов](../../../benchmarks/README.md) ·
 [сессия решений](grilling.md) · [приёмка кода](../release-readiness.md)
 
-[Итог W1 на 1d26dbd](../../../benchmarks/results/p19-w1.md) · [Анализ режимов](../performance-research.md#влияние-режима-на-mixed).
+[W1 на cc292dd](../../../benchmarks/results/w1-o18.md) · [Сравнение версий](../../../benchmarks/results/o18/report.md#полная-w1-после-o18) ·
+[W1 на 1d26dbd](../../../benchmarks/results/p19-w1.md) · [Анализ режимов](../performance-research.md#влияние-режима-на-mixed).
 
 ## Согласовано
 
@@ -15,6 +16,8 @@
   [P1–P6 приняты](issues/03-pair-protocol.md#answer). Контроль W1 доступен после завершения E40.
 
 ## Реализация после приёмки
+
+- [13. Полная W1 после внедрения редактируемых блоков](issues/13-w1-editable-blocks.md) — resolved. [Итог обеих пар](issues/13-w1-editable-blocks.md#answer).
 
 - [12. Исследование режимов и повтор W1](issues/12-w1-research.md) — resolved. [Итог обеих пар](issues/12-w1-research.md#answer).
 
