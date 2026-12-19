@@ -1,10 +1,18 @@
 # Ruxcel 0.1.0 — результаты проверок и готовность к выпуску
 
-19 декабря 2026 года · рабочая сборка `73d0f95c9654` поверх `e92abdc` · [Итог сессии](grilling-report.md) · [Решения](benchmarks/grilling.md) ·
+19 декабря 2026 года · рабочая сборка `1d9d61c0e708` в `1d26dbd` · [Итог сессии](grilling-report.md) · [Решения](benchmarks/grilling.md) ·
 [Разбивка на задачи](benchmarks/grilling.md#разбивка-на-задачи) ·
 [Каталог бенчмарков](../../benchmarks/README.md) · [Правила оптимизации](optimization/spec.md).
 
-**Автоматическая приёмка пройдена. Выпуск пока не готов.**
+**Выпуск пока не готов.** Для 1d26dbd отдельно проверены
+[Linux-сборка и установленные пакеты](performance-research.md#что-проверено-на-итоговой-сборке).
+По 2 915 E2E для wheel и sdist, 83 Rust-теста, проверки типов,
+шесть установок на CPython 3.12–3.14 и [новая W1](../../benchmarks/results/p19-w1.md).
+Время и размер ниже во всех 16 сравнениях, пик выше в 14. [O17](optimization/issues/17-dense-storage.md)
+остаётся экспериментом вне пакета. Для выпуска сохраняются проверки
+чистой ревизии, остальных платформ и действия владельца.
+
+**История автоматической приёмки до 1d26dbd.**
 Закрыты E49, E52, B53, B106–B109 и [E50](excel-engine/issues/50-code-acceptance.md#answer).
 19 декабря владелец отложил ручную приёмку и разрешил продолжать без
 ожидания Windows. Это изменение порядка работ, совместимость с Excel
@@ -14,7 +22,8 @@
 
 ## Точка продолжения
 
-1. Пройдены [E34](excel-engine/issues/34-insert-rows-with-formula-updates.md#answer),
+1. Для 1d26dbd см. [состояние исследований и ограничения](performance-research.md).
+   На предыдущих сборках пройдены [E34](excel-engine/issues/34-insert-rows-with-formula-updates.md#answer),
    [E51](excel-engine/issues/51-release-baselines.md#answer) и
    [E40](excel-engine/issues/40-public-limits-and-compatibility-verification.md#answer).
    Завершён [малый контроль W1](benchmarks/issues/04-runner-and-validation.md#answer).
@@ -49,7 +58,7 @@
 относятся к исходной сборке. Изменения, проверка их эффекта и рекомендации
 по режиму чтения приведены в [трекере оптимизаций](optimization/map.md).
 
-В [совместной сборке](../../benchmarks/results/w1-final.md) медиана
+В предыдущей [совместной сборке 73d0f95c9654](../../benchmarks/results/w1-final.md) медиана
 времени записи Ruxcel меньше на всех восьми входах с openpyxl и на
 шести с XlsxWriter. На смешанных данных XlsxWriter быстрее. Пик Ruxcel
 остаётся выше у обеих пар. В I5 при согласованном росте XLSX на 1,6–2,5%
@@ -59,7 +68,7 @@
 
 ## Состояние трекера
 
-Срез по пяти основным картам с учётом [T28](tech-debt/issues/28-performance-research-prompt.md#answer). У всех 217 задач
+Срез по пяти основным картам с учётом [T29](tech-debt/issues/29-local-git-files.md#answer) и [O17](optimization/issues/17-dense-storage.md#answer). У всех 222 задач
 есть ссылки в картах. Циклов, отсутствующих зависимостей и закрытых задач
 с открытыми зависимостями не обнаружено. Включена [T24](tech-debt/issues/24-docs-site-design.md).
 Её [отдельный трекер сайта](tech-debt/docs-site/map.md) ведёт собственную
@@ -70,12 +79,12 @@
 
 | Фича | resolved | claimed | ready-for-agent | ready-for-human | Всего |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Benchmarks](benchmarks/map.md) | 9 | 0 | 0 | 1 | 10 |
+| [Benchmarks](benchmarks/map.md) | 10 | 0 | 0 | 1 | 11 |
 | [Bug fixes](bug-fixes/map.md) | 112 | 0 | 0 | 0 | 112 |
 | [Excel Engine](excel-engine/map.md) | 49 | 0 | 1 | 3 | 53 |
-| [Optimization](optimization/map.md) | 14 | 0 | 0 | 0 | 14 |
-| [Tech debt](tech-debt/map.md) | 28 | 0 | 0 | 0 | 28 |
-| **Всего** | 212 | 0 | 1 | 4 | 217 |
+| [Optimization](optimization/map.md) | 17 | 0 | 0 | 0 | 17 |
+| [Tech debt](tech-debt/map.md) | 29 | 0 | 0 | 0 | 29 |
+| **Всего** | 217 | 0 | 1 | 4 | 222 |
 
 ## Что проверено на установленном пакете
 

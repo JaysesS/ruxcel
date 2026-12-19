@@ -4,7 +4,9 @@
 [спецификация Excel Engine](../excel-engine/spec.md) и
 [глоссарий Ruxcel](../../CONTEXT.md).
 
-[Сравнение сборок](../../../benchmarks/results/w1-changes.md) · [Внутренние измерения](../../../benchmarks/results/internal-changes.md) · [Итоговый отчёт](../ruxcel-0.1.0-report.md).
+[Исследование O15–O17](../performance-research.md) · [Новая серия W1](../../../benchmarks/results/p19-w1.md) · [Журнал и продолжение](experiments.md#точка-продолжения).
+
+[Предыдущее сравнение сборок](../../../benchmarks/results/w1-changes.md) · [Внутренние измерения](../../../benchmarks/results/internal-changes.md) · [Итоговый отчёт](../ruxcel-0.1.0-report.md).
 
 ## Правила и полнота
 
@@ -13,7 +15,7 @@
 - [09. Связать каждую комбинацию W1 с затратами Ruxcel](issues/09-review-measured-paths.md) — resolved, после первичного W1.
 
 Опыты проводились после E40 с отдельным baseline для каждого сценария.
-Для I6 и I7 результаты 04–05 исторические. [Актуальные замеры](../../../benchmarks/results/i67-73d0f95c-final/summary.md)
+Для I6 и I7 результаты 04–05 исторические. [Предыдущие замеры](../../../benchmarks/results/i67-73d0f95c-final/summary.md)
 относятся к рабочей сборке 73d0f95c9654.
 
 [Первая серия E51](../excel-engine/issues/51-release-baselines.md#answer)
@@ -23,8 +25,9 @@
 
 ## Проверки по сценариям
 
-- [15. Память writer, размер строк и время mixed](issues/15-writer-memory-strings.md) — claimed.
-- [16. Предварительное чтение гиперссылок I2](issues/16-scan-links.md) — claimed.
+- [15. Память writer, размер строк и время mixed](issues/15-writer-memory-strings.md) — resolved. [Отбор O15](issues/15-writer-memory-strings.md#answer).
+- [16. Предварительное чтение гиперссылок I2](issues/16-scan-links.md) — resolved. [Итог O16](issues/16-scan-links.md#answer).
+- [17. Причины остаточного пика памяти](issues/17-dense-storage.md) — resolved. [Итог O17](issues/17-dense-storage.md#answer).
 
 - [01. Проверить объединение последовательных scalar write](issues/01-deferred-write-coalescing.md) — resolved, после I4.
 - [02. Проверить сокращение ZIP/XML-проходов многолистовой книги](issues/02-xlsx-io-scan-and-compression.md) — resolved, после I5.

@@ -1,0 +1,8 @@
+{"type":"values","requested":200000,"capacity":229376,"entry":80,"allocated_bytes":21233680}
+{"type":"values","requested":1000000,"capacity":1835008,"entry":80,"allocated_bytes":169869328}
+{"type":"values","requested":1835008,"capacity":1835008,"entry":80,"allocated_bytes":169869328}
+{"type":"values","requested":1835009,"capacity":3670016,"entry":80,"allocated_bytes":339738640}
+{"type":"values","requested":2000000,"capacity":3670016,"entry":80,"allocated_bytes":339738640}
+{"type":"styles","requested":40000,"capacity":57344,"entry":352,"allocated_bytes":23134224}
+{"type":"styles","requested":200000,"capacity":229376,"entry":352,"allocated_bytes":92536848}
+{"type":"styles","requested":400000,"capacity":458752,"entry":352,"allocated_bytes":185073680}

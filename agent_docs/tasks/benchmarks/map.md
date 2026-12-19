@@ -3,6 +3,8 @@
 [Спецификация](spec.md) · [каталог всех кейсов](../../../benchmarks/README.md) ·
 [сессия решений](grilling.md) · [приёмка кода](../release-readiness.md)
 
+[Итог W1 на 1d26dbd](../../../benchmarks/results/p19-w1.md) · [Анализ режимов](../performance-research.md#влияние-режима-на-mixed).
+
 ## Согласовано
 
 - [01. Методика массовой записи](issues/01-write-benchmark-method.md) — resolved.
@@ -14,7 +16,7 @@
 
 ## Реализация после приёмки
 
-- [12. Исследование режимов и повтор W1](issues/12-w1-research.md) — claimed.
+- [12. Исследование режимов и повтор W1](issues/12-w1-research.md) — resolved. [Итог обеих пар](issues/12-w1-research.md#answer).
 
 - [04. Сравнить Ruxcel и openpyxl на малом контроле W1](issues/04-runner-and-validation.md) — resolved.
   [16 проверенных XLSX](issues/04-runner-and-validation.md#answer), 48 тестов, замеры кеша и перенос I6 и I7.
