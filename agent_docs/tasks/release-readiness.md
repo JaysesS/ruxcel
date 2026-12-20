@@ -3,17 +3,17 @@
 **Владелец утвердил `0.1.0` для первого публичного релиза.** Пакет в PyPI —
 `ruxcel==0.1.0`, тег Git — `v0.1.0`. Версия библиотеки уже совпадает с целевой.
 
-**Выпуск пока заблокирован.** [Локальная проверка](preflight-0.1.0.md)
-охватывает только Linux. Для выпуска нужен полный комплект из одного принятого коммита.
+**Кандидат на выпуск** — `0798f2c3ded341d4613065142dd4f95499afae43`.
+В [TestPyPI](https://test.pypi.org/project/ruxcel/0.1.0/) проверены все десять
+файлов. Для основного PyPI использовать тот же комплект.
 Порядок и команды приведены в [чек-листе владельца](owner-checklist.md).
 
-1. Завершить [проверку в Excel](excel-engine/issues/46-desktop-excel-acceptance.md).
+1. Владелец [подтвердил проверку в Excel](excel-engine/issues/46-desktop-excel-acceptance.md#answer).
    [Проверка README](readme/issues/07-portable-readme.md#answer) пройдена. До подтверждения
    обеих ветвей записи при переполнении обычного ZIP сохраняется атомарный отказ.
-2. Сверить версию 0.1.0 в Cargo.toml и Cargo.lock. Проверить CI на итоговой
-   ревизии. Вручную запустить [Release](../../.github/workflows/release.yml).
-   [Подготовка пакета](excel-engine/issues/41-prepare-pypi-release.md) включает
-   девять wheel, один sdist и отдельную проверку в TestPyPI.
+2. При закрытии [E41](excel-engine/issues/41-prepare-pypi-release.md) сверить
+   версию и ревизию с [результатом Release](https://github.com/JaysesS/ruxcel/actions/runs/50677036808).
+   SHA-256 девяти wheel и sdist в TestPyPI совпали с `release.sha256`.
 3. Подтвердить [выпуск в PyPI](excel-engine/issues/42-publish-first-release-to-pypi.md).
    Любое известное воспроизводимое нарушение публичного контракта блокирует
    публикацию. Владелец проверяет установку и создаёт тег и GitHub Release.

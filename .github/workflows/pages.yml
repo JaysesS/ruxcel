@@ -1,0 +1,124 @@
+name: Pages
+
+on:
+  push:
+    branches: [main, develop]
+  schedule:
+    - cron: '21 4 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: versioned-documentation
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      archive_sha: ${{ steps.build.outputs.archive_sha }}
+      latest: ${{ steps.build.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.8.14'
+      - name: Build verified releases and development documentation
+        id: build
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/heads/develop && ! -f .github/docs-releases.json ]]; then
+            echo "::notice::Waiting for the release registry to reach main."
+            exit 0
+          fi
+
+          archive_sha=$(git rev-parse --verify refs/remotes/origin/docs-archive)
+          dev_sha=$(git rev-parse --verify refs/remotes/origin/develop)
+          mkdir retained
+          git archive "$archive_sha" | tar -x -C retained
+
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup default 1.88.0
+          uv sync --locked --group docs --no-install-project
+          uv run --no-sync python -m scripts.stage_docs retained/archive target/pages \
+            "$dev_sha" .github/docs-releases.json
+
+          if [[ -f target/pages/index.html ]]; then
+            latest=$(jq -er '.latest' target/pages/latest/versions.json)
+            echo "latest=$latest" >> "$GITHUB_OUTPUT"
+            echo "archive_sha=$archive_sha" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v6
+        if: steps.build.outputs.latest != ''
+        with:
+          name: verified-archive
+          path: retained/archive/
+          if-no-files-found: error
+      - uses: actions/upload-pages-artifact@v4
+        if: steps.build.outputs.latest != ''
+        with:
+          path: target/pages
+
+  retain:
+    needs: prepare
+    if: needs.prepare.outputs.latest != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: docs-archive
+      - uses: actions/download-artifact@v7
+        with:
+          name: verified-archive
+          path: archive
+      - name: Save verified releases if the archive has not changed
+        env:
+          ARCHIVE_SHA: ${{ needs.prepare.outputs.archive_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$ARCHIVE_SHA"
+          git add -- archive
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+              commit -m 'docs: retain verified release sites'
+            git push origin HEAD:refs/heads/docs-archive
+          fi
+
+  deploy:
+    needs: [prepare, retain]
+    if: needs.prepare.outputs.latest != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: pages
+      - name: Verify published documentation
+        env:
+          BASE: ${{ steps.pages.outputs.page_url }}
+          LATEST: ${{ needs.prepare.outputs.latest }}
+        run: |
+          set -euo pipefail
+          for route in '' latest/ "$LATEST/" dev/ latest/api/ latest/versions.json \
+            latest/assets/docs.js dev/search/search_index.json; do
+            curl --fail --retry 4 --retry-all-errors --silent --show-error \
+              "${BASE%/}/$route" -o /dev/null
+          done
