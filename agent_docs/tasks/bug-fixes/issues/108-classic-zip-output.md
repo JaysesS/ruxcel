@@ -55,7 +55,7 @@ XLSX цел, временных файлов нет. Гиперссылка и �
 После очистки ссылки повторный `save` даёт классический ZIP с 65 535
 записями. XML и повторное открытие подтверждают C3 = 42. Проверены обе
 ветви записи с ExcelError, напрямую и после render, path и bytes.
-Обновлены [описание](../../../../docs/concepts.md#save-changes),
+Обновлены [описание](../../../../docs/guides/create.md#save-changes),
 docstrings и stub. Границы, ограничения и образцы приведены в
 [E52](../../excel-engine/issues/52-zip64-compatibility.md#answer).
 

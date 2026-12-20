@@ -1,7 +1,7 @@
 # Технический долг Ruxcel — карта задач
 
 Нормативный контекст: [spec](spec.md), [глоссарий](../../CONTEXT.md),
-[сводка первого релиза](../release-readiness.md). Сверка 2026-12-17.
+[сводка первого релиза](../release-readiness.md). Сверка 2026-12-20.
 
 Статус и Blocked by в issue — источник истины. needs-info означает
 зависимость от записанного ответа; ready-for-agent допускает технические
@@ -13,7 +13,9 @@
 
 ## Документация и локальные проверки
 
-- [32. Интеграция проверок и отчёт](issues/32-release-verification.md) — claimed.
+[Актуальная приёмка](../preflight-0.0.1.md) · [Сайт и задачи D](docs-site/map.md) · [README](../readme/map.md)
+
+- [32. Интеграция проверок и отчёт](issues/32-release-verification.md) — resolved. [Проверка](issues/32-release-verification.md#answer).
 
 - [30. Усилить проверки Rust и Python](issues/30-strict-lint.md) — resolved. [Результаты проверок](issues/30-strict-lint.md#answer).
 
