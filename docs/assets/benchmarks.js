@@ -64,7 +64,7 @@ function benchmarks() {
       </div>
       <div id="scaling-chart"></div>
     </section>
-    <div id="timing-ranges" aria-live="polite"></div>`;
+    <div id="benchmark-status" role="status"></div>`;
   $('#pair').onchange=e=>{
     bench.pair=e.target.selectedIndex;
     libraries[1]=peers[bench.pair];
@@ -100,11 +100,7 @@ function updateOverview() {
     card.querySelector('.scale span:nth-child(2)').textContent=limit/2;
     card.querySelector('.scale span:last-child').textContent=limit+' '+measures[m].unit;
   });
-  const current=point(bench.size);
-  $('#timing-ranges').innerHTML=current.reason ? `<p>${current.reason}</p>` :
-    `<h3>Timing ranges · ${rowCounts[bench.size]}k rows</h3>
-    <div><strong>${dataProfiles[bench.profile]}</strong>${current.series.map((s,i)=>
-      `<span>${libraries[i]} · ${s.mode} <code>${s.lo.toFixed(3)}–${s.hi.toFixed(3)} s</code></span>`).join('')}</div>`;
+  $('#benchmark-status').textContent=point(bench.size).reason;
 }
 
 const rowPosition=i=>(rowCounts[i]-rowCounts[0])/(rowCounts.at(-1)-rowCounts[0])*100;

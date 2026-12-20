@@ -4,18 +4,16 @@
 
 Create, read and edit XLSX workbooks in Python with a Rust engine.
 
-![Python 3.12+ · MIT · PyPI pending](https://raw.githubusercontent.com/JaysesS/ruxcel/main/agent_docs/tasks/readme/variants/assets/status.svg)
+[![Python 3.12+ · MIT · Ruxcel on PyPI](https://raw.githubusercontent.com/JaysesS/ruxcel/main/agent_docs/tasks/readme/variants/assets/status.svg)](https://pypi.org/project/ruxcel/)
 
 [Quickstart](#quickstart) · [Guides](#guides) · [API Reference](#api-reference)
 
 ## Quickstart
 
-To install from source, clone the [Ruxcel repository](https://github.com/JaysesS/ruxcel).
-You'll need Python 3.12+ and Rust (tested with Rust 1.88).
-Activate a virtual environment and run this from the repository root.
+Activate a virtual environment with Python 3.12+ and install Ruxcel from [PyPI](https://pypi.org/project/ruxcel/).
 
 ```sh
-python -m pip install .
+python -m pip install ruxcel
 ```
 
 ### Write your first bug report
@@ -45,32 +43,33 @@ book.save("bugs.xlsx")
 | CSS gremlin | 18 | 36 |
 | Haunted CI | 32 | 96 |
 
-Open the **Bugs** sheet. Cell **B2** contains 24 reports of an off-by-one error. Fixing them took 48 coffees.
+Open the **Bugs** sheet. Cell **B2** contains 24 reports of an off-by-one error. Fixing them took 48 coffees. Follow the [interactive Create guide](https://jaysess.github.io/ruxcel/latest/guides/create/) to see how the script fills each cell.
 
 ## Guides
 
-- [**Read a workbook.**](https://github.com/JaysesS/ruxcel/blob/main/docs/guides/read.md) Open a report with `Workbook.open_read()` to inspect cells without editing the file.
-- [**Edit a copy.**](https://github.com/JaysesS/ruxcel/blob/main/docs/guides/edit.md) Use `Workbook.open_edit()` and save to a new path. Editing is best-effort. Review warnings for unsupported Excel features.
-- [**Render a template.**](https://github.com/JaysesS/ruxcel/blob/main/docs/guides/templates.md) Compile a workbook once with `Template.compile()` and render a fresh report for each team.
+- [**Read a workbook.**](https://jaysess.github.io/ruxcel/latest/guides/read/) Open a report with `Workbook.open_read()` to inspect cells without editing the file.
+- [**Edit a copy.**](https://jaysess.github.io/ruxcel/latest/guides/edit/) Use `Workbook.open_edit()` and save to a new path. Editing is best-effort. Review warnings for unsupported Excel features.
+- [**Render a template.**](https://jaysess.github.io/ruxcel/latest/guides/templates/) Compile a workbook once with `Template.compile()` and render a fresh report for each team.
 
-Ruxcel prioritizes fast XLSX creation. It keeps workbook data in memory so you can return to earlier rows, edit them and save again, even after writing in batches. Large sheets can use more memory than streaming writers. See [Benchmarks](https://github.com/JaysesS/ruxcel/blob/main/benchmarks/README.md) for the measurement protocol and results.
+Ruxcel prioritizes fast XLSX creation. It keeps workbook data in memory so you can return to earlier rows, edit them and save again, even after writing in batches. Large sheets can use more memory than streaming writers. See [Benchmarks](https://jaysess.github.io/ruxcel/latest/benchmarks/) for export times, peak memory and file sizes.
 
 ### Data integrations
 
-Pass a table to `sheet.write_dataframe("A1", frame)`. Choose the extra for your data source when installing from the checkout.
+Install the extra for your data source, then pass a table to `sheet.write_dataframe("A1", frame)`.
 
 | Source | Install |
 | --- | --- |
-| pandas DataFrame | `python -m pip install ".[pandas]"` |
-| Arrow Table or RecordBatch | `python -m pip install ".[arrow]"` |
-| Polars DataFrame | `python -m pip install ".[polars]"` |
+| pandas DataFrame | `python -m pip install "ruxcel[pandas]"` |
+| Arrow Table or RecordBatch | `python -m pip install "ruxcel[arrow]"` |
+| Polars DataFrame | `python -m pip install "ruxcel[polars]"` |
 
 ## API Reference
 
-Explore the [Python signatures](https://github.com/JaysesS/ruxcel/blob/main/ruxcel.pyi) and [runnable examples](https://github.com/JaysesS/ruxcel/tree/main/examples). Hosted docs pending.
+Browse the [API reference](https://jaysess.github.io/ruxcel/latest/api/) or explore the [Python signatures](https://github.com/JaysesS/ruxcel/blob/main/ruxcel.pyi) and [runnable examples](https://github.com/JaysesS/ruxcel/tree/main/examples).
 
 ## Contributing
 
+To build from source, clone the [Ruxcel repository](https://github.com/JaysesS/ruxcel) and install Rust (tested with Rust 1.88).
 From the repository root, use [uv](https://docs.astral.sh/uv/) to set up a development environment.
 
 ```sh

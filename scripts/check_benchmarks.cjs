@@ -9,6 +9,8 @@ module.exports = async function checkBenchmarks(page, width) {
   }
   const points = JSON.parse(await values.textContent());
   assert.equal(points.length, 16);
+  assert.equal(await page.getByRole("heading",{name:/Timing ranges/}).count(),0);
+  const measurements = await page.locator(".w1-data tbody").textContent();
   const number = text => Number(text.split(" ")[0].replaceAll(",", ""));
   const plot = page.locator(".plot");
   const profiles = ["numbers", "repeated", "unique", "mixed"];
@@ -24,14 +26,14 @@ module.exports = async function checkBenchmarks(page, width) {
         assert.equal(await plot.getAttribute("aria-valuenow"), String(rows));
         assert.equal(await page.locator(".point.selected").count(), point.series.length);
         if (point.reason) {
-          assert.equal(await page.locator("#timing-ranges").innerText(), point.reason);
+          assert.equal(await page.locator("#benchmark-status").innerText(), point.reason);
           continue;
         }
         const readings = (await page.locator(".measure-row strong").allTextContents()).map(number);
-        const ranges = await page.locator("#timing-ranges").innerText();
+        assert.equal(await page.locator("#benchmark-status").textContent(),"");
         for (const [lib, data] of point.series.entries()) {
-          assert(ranges.includes(data.lo.toFixed(3) + "–" + data.hi.toFixed(3)));
-          assert(ranges.includes(data.mode));
+          assert(measurements.includes(data.lo.toFixed(3) + "–" + data.hi.toFixed(3)));
+          assert(measurements.includes(data.mode));
           data.numbers.forEach((v,m) => assert(Math.abs(readings[m*2+lib]-v) <= .000501));
         }
         for (const metric of [0,1,2]) {
@@ -72,7 +74,7 @@ module.exports = async function checkBenchmarks(page, width) {
       (_,before,after)=>before+JSON.stringify(points)+after)});
   });
   await page.reload();
-  assert.equal(await page.locator("#timing-ranges").innerText(),"Incomplete validation");
+  assert.equal(await page.locator("#benchmark-status").innerText(),"Incomplete validation");
   assert.equal(await page.locator(".plot polyline").count(),0);
   assert.equal(await page.locator(".point.selected").count(),0);
   assert.equal(await page.locator(".b-track:visible").count(),0);

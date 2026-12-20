@@ -91,8 +91,11 @@ def test_wrong_binary(tmp_path: Path) -> None:
     assert not (tmp_path / RELEASE["wheel"]).exists()
 
 
-def test_reconcile_late_release_retry_and_recovery(tmp_path: Path) -> None:
+def test_reconcile_late_release_retry_and_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Arrange
+    monkeypatch.chdir(tmp_path)
     archive = tmp_path / "retained"
     newer = {**RELEASE, "version": "0.10.0", "wheel": RELEASE["wheel"].replace("0.2.3", "0.10.0")}
     records = [RELEASE, newer]

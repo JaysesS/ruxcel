@@ -137,9 +137,24 @@ def update_comparison(archive: Path, accepted: dict[str, str]) -> Path:
         text=True,
         env={**os.environ, "PYTHONPATH": "benchmarks"},
     )
-    path.write_text(
-        html.split(start)[0] + start + "\n" + rendered + end + html.split(end)[1], encoding="utf-8"
+    # The first archived template placed Method outside the replaceable W1 section.
+    tail, removed = re.subn(
+        r'^\s*<div class="prose"><h2>Method</h2>.*?</div>',
+        "",
+        html.split(end)[1],
+        count=1,
+        flags=re.DOTALL,
     )
+    if removed:
+        index = path.parents[1] / "search/search_index.json"
+        search = json.loads(index.read_bytes())
+        for entry in search["docs"]:
+            if entry["location"] == "benchmarks/":
+                entry["text"] = "XLSX export time, peak memory and file size."
+        index.write_text(json.dumps(search, ensure_ascii=False, separators=(",", ":")))
+    for asset in ("benchmarks.css", "benchmarks.js"):
+        shutil.copy2(Path("docs/assets") / asset, path.parents[1] / "assets" / asset)
+    path.write_text(html.split(start)[0] + start + "\n" + rendered + end + tail, encoding="utf-8")
     return path
 
 
@@ -188,7 +203,7 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
         (wheel,) = (source / "dist").glob("*.whl")
         dev_site = build(source, dev, wheel)
         shutil.copytree(dev_site, staged / "dev")
-        registry = Path(".github/docs-w1.json")
+        registry = Path(".github/docs-benchmarks.json")
         changes: list[Path] = []
         if registry.is_file():
             approvals: list[dict[str, str]] = json.loads(registry.read_bytes())
@@ -204,7 +219,14 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
                 else:
                     shutil.copy2(item, archive / item.name)
         for page in changes:
-            shutil.copy2(page, archive / page.relative_to(staged))
+            for resource in (
+                "benchmarks/index.html",
+                "search/search_index.json",
+                "assets/benchmarks.css",
+                "assets/benchmarks.js",
+            ):
+                item = page.parents[1] / resource
+                shutil.copy2(item, archive / item.relative_to(staged))
 
 
 if __name__ == "__main__":

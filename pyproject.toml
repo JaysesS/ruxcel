@@ -15,6 +15,10 @@ classifiers = [
     "Programming Language :: Rust",
 ]
 
+[project.urls]
+Source = "https://github.com/JaysesS/ruxcel"
+Documentation = "https://jaysess.github.io/ruxcel/latest/"
+
 [project.optional-dependencies]
 arrow = ["pyarrow>=15"]
 pandas = ["pandas>=2.2", "pyarrow>=15"]

@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "ruxcel-adapters"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "calamine",
  "crc32fast",
@@ -221,14 +221,14 @@ dependencies = [
 
 [[package]]
 name = "ruxcel-application"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ruxcel-domain",
 ]
 
 [[package]]
 name = "ruxcel-domain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "unicase",
 ]

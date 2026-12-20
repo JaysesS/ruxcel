@@ -14,12 +14,18 @@ def stage_pages(tmp_path: Path) -> Path:
     archive = tmp_path / "archive"
     for name in ("dev", "0.1.0", "0.2.0"):
         folder = archive / name
+        (folder / "assets").mkdir(parents=True)
         for route in ("api", "guides", "benchmarks", "search"):
             (folder / route).mkdir(parents=True)
             (folder / route / "index.html").write_text(name)
-        (folder / "search/search_index.json").write_text("{}")
+        (folder / "search/search_index.json").write_text(
+            '{"docs":[{"location":"benchmarks/","text":"Old method"}]}'
+        )
         (folder / "index.html").write_text(name)
-        (folder / "benchmarks/index.html").write_text("<!-- W1 start -->Pending<!-- W1 end -->")
+        (folder / "benchmarks/index.html").write_text(
+            '<!-- W1 start -->Pending<!-- W1 end -->\n<div class="prose">'
+            "<h2>Method</h2><p>Old method</p></div>\n<footer>Ruxcel</footer>"
+        )
         (archive / f"{name}.json").write_text(
             json.dumps({"version": name, "revision": "a" * 40, "sha256": "1" * 64})
         )
@@ -44,7 +50,18 @@ def test_w1_update_preserves_release_pages(tmp_path: Path, release: str) -> None
     for name in ("dev", "0.1.0", "0.2.0", "latest"):
         base = tmp_path / "output" / name
         actual = "0.2.0" if name == "latest" else name
-        assert ("Checked" in (base / "benchmarks/index.html").read_text()) == (actual == release)
+        comparison = (base / "benchmarks/index.html").read_text()
+        assert ("Checked" in comparison) == (actual == release)
+        assert ("<h2>Method</h2>" in comparison) == (actual != release)
+        assert ("Old method" in (base / "search/search_index.json").read_text()) == (
+            actual != release
+        )
+        assert "<footer>Ruxcel</footer>" in comparison
+        if actual == release:
+            for asset in ("benchmarks.css", "benchmarks.js"):
+                assert (base / "assets" / asset).read_bytes() == (
+                    ROOT / "docs/assets" / asset
+                ).read_bytes()
         for route in ("api", "guides"):
             assert (base / route / "index.html").read_text() == actual
 
@@ -60,6 +77,54 @@ def test_reject_w1_for_another_wheel(tmp_path: Path) -> None:
 
     # Assert
     assert "Pending" in (archive / "0.2.0/benchmarks/index.html").read_text()
+
+
+def test_pre_release_measurements_keep_their_build_identity() -> None:
+    # Arrange
+    measured = json.loads((ROOT / "benchmarks/results/site.json").read_bytes())
+    approved = {
+        **measured,
+        "revision": "a" * 40,
+        "wheel_sha256": "1" * 64,
+        "measured_revision": measured["revision"],
+        "measured_wheel_sha256": measured["wheel_sha256"],
+    }
+
+    # Act
+    with patch("scripts.site_w1.revision_source_hash", return_value=measured["sources_sha256"]):
+        html = render(approved, "main")
+
+    # Assert
+    assert "Pre-release build" in html
+    assert "bench-intro" not in html
+    assert "W1" not in html
+    assert measured["revision"][:12] in html
+    assert measured["wheel_sha256"] in html
+    assert approved["wheel_sha256"] not in html
+    with (
+        patch("scripts.site_w1.revision_source_hash", return_value=measured["sources_sha256"]),
+        pytest.raises(ValueError, match="W1 approval"),
+    ):
+        render({**approved, "measured_wheel_sha256": "2" * 64}, "main")
+
+
+@pytest.mark.parametrize("hashes", [("wrong", "same"), ("same", "wrong")])
+def test_reject_different_benchmark_sources(hashes: tuple[str, str]) -> None:
+    # Arrange
+    approved = {
+        "revision": "a" * 40,
+        "wheel_sha256": "1" * 64,
+        "measured_revision": "b" * 40,
+        "measured_wheel_sha256": "2" * 64,
+        "sources_sha256": "same",
+    }
+
+    # Act / Assert
+    with (
+        patch("scripts.site_w1.revision_source_hash", side_effect=hashes),
+        pytest.raises(ValueError, match="W1 sources differ"),
+    ):
+        render(approved, "main")
 
 
 def test_rebuild_approved_points_without_the_prototype() -> None:
