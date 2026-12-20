@@ -9,18 +9,23 @@ from common.series import load
 
 
 def compare(ids: list[str]) -> str:
-    assert len(ids) in (2, 5)
+    assert len(ids) == 2 or len(ids) >= 5
+    earlier = [load(s) for s in ids[5:]]
+    ids = ids[:5]
     series = [load(s) for s in ids]
     out = ["# O20 · Повтор внутренних операций", "",
            " · ".join(f"[{s}](../{s}/summary.md)" for s in ids), "",
            "Время в мс, память в МиБ, размер в байтах. Номера из A. D до округления.", "",
            "| Вход | Метрика | A | B | D₀ | C1 | Контроль | C2 | D | Δ1 | Δ2 | Итог |",
            "|---|---|"+"---:|"*10]
-    for i, index in enumerate(series[1][0]["reference_jobs"]):
+    if earlier:
+        links = [f"[{m['series']}](../{m['series']}/summary.md)" for m, _ in earlier]
+        out[4:4] = ["В размах D включены и предыдущие контроли " + ", ".join(links) + ".", ""]
+    for index in series[-1][0]["reference_jobs"]:
         groups = []
         job = series[0][0]["jobs"][index]
         for j, (meta, data) in enumerate(series):
-            n = i if j else index
+            n = meta["jobs"].index(job) if j else index
             assert meta["jobs"][n] == job
             assert meta["wheel_sha256"] == series[2 if j in (2, 4) else 0][0]["wheel_sha256"]
             group = [r for r in data if r["job"] == n]
@@ -39,7 +44,16 @@ def compare(ids: list[str]) -> str:
             flag = "·"
             if len(med) == 5:
                 first, control, second = med[2:]
-                limit = max(noise, abs(control - a), abs(control - b))
+                controls = [a, b, control]
+                for meta, records in earlier:
+                    if job not in meta["jobs"]:
+                        continue
+                    assert meta["wheel_sha256"] == series[0][0]["wheel_sha256"]
+                    previous_job = meta["jobs"].index(job)
+                    prev = [r for r in records if r["job"] == previous_job and r["repeat"] > 0]
+                    assert len(prev) == 5 and all(r["validation"] == "passed" for r in prev)
+                    controls.append(median(r[key] for r in prev))
+                limit = max(noise, max(controls) - min(controls))
                 one, two = first - b, second - control
                 if min(one, two) > limit:
                     flag = "↑"

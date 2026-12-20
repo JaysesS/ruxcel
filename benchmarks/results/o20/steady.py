@@ -97,7 +97,7 @@ def measure(args: argparse.Namespace) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--group", type=int, choices=[64, 1024], default=64)
+    parser.add_argument("--group", type=int, choices=[64, 1024, 4096], default=64)
     parser.add_argument("--series")
     parser.add_argument("--wheel", type=Path)
     parser.add_argument("--worker")

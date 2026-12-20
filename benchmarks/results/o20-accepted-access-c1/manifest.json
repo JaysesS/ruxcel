@@ -1,0 +1,78 @@
+{
+  "series": "o20-accepted-access-c1",
+  "started_utc": "2026-12-20T06:41:00.930503+00:00",
+  "commit": "8f4b4241b7e475522db0bf30ec34cd00f8fa6eeb",
+  "sources_sha256": "9df5448eebb0bda2350f3e97aa7166b2f2446322cbd655d189c23cccdf949704",
+  "runner_sha256": "bd14b46264ebb8f18461197e03719e8f77b3d4251d0831946b892a501bb838c2",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "80b54bf6e1cad9bc8b8a55a78aa523619b4ce9fceeefeb7681ecab3b70ca5276",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34706292,
+    "free_disk_bytes": 4201697280,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": null,
+  "command": "python benchmarks/results/o19/phases.py --series o20-accepted-access-c1 --wheel target/o20/accepted-access/wheels/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --edit",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 1,
+  "repetitions": 5,
+  "order": "raw.jsonl order, one process at a time",
+  "jobs": [
+    {
+      "profile": "numbers",
+      "rows": 10000,
+      "columns": 20,
+      "mode": "edit",
+      "fixture": "w1-v1-p1-numbers-10000x20.jsonl",
+      "input_sha256": "5fce7df4399a298faa9c5cf57e91203da3c583252519ff10343eb45255a9904f",
+      "cache_sha256": "e9b36960b590fcfc386ef1750f2ca8452f3cf9c655b25d57980b9a2f5299cc49",
+      "input_bytes": 1297785
+    },
+    {
+      "profile": "repeated",
+      "rows": 10000,
+      "columns": 20,
+      "mode": "edit",
+      "fixture": "w1-v1-p1-repeated-10000x20.jsonl",
+      "input_sha256": "f5b2a8629e841e12c0ea987fba9e4d0a055cf416edaa2a15cd5d0ec4f8cd2589",
+      "cache_sha256": "ded44f5cb8bdf8d7a0edc014572476878d012f2ef4ff48fa95d1097b636d6697",
+      "input_bytes": 3620000
+    },
+    {
+      "profile": "unique",
+      "rows": 10000,
+      "columns": 20,
+      "mode": "edit",
+      "fixture": "w1-v1-p1-unique-10000x20.jsonl",
+      "input_sha256": "ded138cb5ab87ece1607f879270157dbd3b05393b3c75ada9440909d2ecbb548",
+      "cache_sha256": "8c07111e7c772e8baff8f2221e62805b629ff371e7c0360bc99cd01e002f79f9",
+      "input_bytes": 3620000
+    },
+    {
+      "profile": "mixed",
+      "rows": 10000,
+      "columns": 20,
+      "mode": "edit",
+      "fixture": "w1-v1-p1-mixed-10000x20.jsonl",
+      "input_sha256": "f055aa4b3d29e4f9ca202cf372731c1c481e5bb28ede44ade34a039766969ea8",
+      "cache_sha256": "e55b9a3615faf5a8cf2c820d6f89f259fc5c4ca1d1c2b60324ffdf8f25919998",
+      "input_bytes": 2605560
+    }
+  ],
+  "raw_sha256": "0f6e0dd1a7baa80867c4140994b062fc49cf6ab6261b5a9a4ccfda448990e550"
+}

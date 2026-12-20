@@ -1,0 +1,66 @@
+{
+  "series": "o20-check-o14-ctrl",
+  "started_utc": "2026-12-20T07:36:43.628257+00:00",
+  "commit": "a911802dda022dcb4e95dafd5e418b67b44ce8e5",
+  "sources_sha256": "b6626f524d98fa35fefc4db77ca1b9f1c200df8e96c2c9119e5f2011b3a49993",
+  "runner_sha256": "5ed07deceab27d4c357668c3753e680bdc0ee21cf0e37377cadee346475820f8",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "78236419a0827a89b119d6d1df898986de86d89461ab017b11231b6a8e9e7844",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34770008,
+    "free_disk_bytes": 4198666240,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": 16777216,
+  "command": "python benchmarks/run.py --series o20-check-o14-ctrl --wheel target/o19/runs/wheels/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --case O14 --jobs 3 --reference o20-base-o14",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 1,
+  "repetitions": 5,
+  "order": "raw.jsonl order, one process at a time",
+  "reference": "o20-base-o14",
+  "reference_jobs": [
+    3
+  ],
+  "working_sources_sha256": "b6626f524d98fa35fefc4db77ca1b9f1c200df8e96c2c9119e5f2011b3a49993",
+  "jobs": [
+    {
+      "mode": "new",
+      "label": "2000-matrix-bytes",
+      "profile": "repeated",
+      "rows": 2000,
+      "columns": 20,
+      "cells": 40003,
+      "sheets": [
+        "Data",
+        "Pad"
+      ],
+      "pad_text_rows": 0,
+      "pad_text_width": 0,
+      "input_sha256": "5bfb29caf63579d5124963548a0509cd1f447e4b782d4a2e4b64567da9d94c30",
+      "case": "O14",
+      "participant": "ruxcel",
+      "pair": null,
+      "source": "bytes"
+    }
+  ],
+  "cases": [
+    "O14"
+  ],
+  "cache": "SHA-256 before every path or bytes scan, OS cache not flushed",
+  "raw_sha256": "a3f78d7f8e57f8ba7b17ca54132c4b57c38f6ec642f257706b2454b5683c821c"
+}
