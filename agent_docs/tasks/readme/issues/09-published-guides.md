@@ -18,3 +18,7 @@ Blocked by: 07, tech-debt/docs-site/46
 ## Comments
 
 Часть [задачи 01](01-redesign-readme.md). [Эталон A](../variants/index.html#A) · [Условия проверки](../spec.md#testing-decisions).
+
+## Answer
+
+После D46 проверить latest под префиксом проекта, переход к B2 и ссылки API, затем заменить Hosted docs pending. До этого рабочие локальные команды и примеры сохраняются.

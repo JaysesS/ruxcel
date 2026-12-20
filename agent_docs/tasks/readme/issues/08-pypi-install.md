@@ -18,3 +18,7 @@ Blocked by: 07, excel-engine/42
 ## Comments
 
 Часть [задачи 01](01-redesign-readme.md). [Эталон A](../variants/index.html#A) · [Условия проверки](../spec.md#testing-decisions).
+
+## Answer
+
+После E42 проверить чистую установку из PyPI для базы и каждого extra, затем обновить команды и статус PyPI. До этого рабочие локальные команды и примеры сохраняются.

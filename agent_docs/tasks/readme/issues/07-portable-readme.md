@@ -1,7 +1,7 @@
 # 07. Открыть вариант A на GitHub и в описании пакета
 
 Type: task
-Status: ready-for-agent
+Status: ready-for-human
 Blocked by: 04, 05, 06
 
 ## What to build
@@ -18,3 +18,15 @@ Blocked by: 04, 05, 06
 ## Comments
 
 Часть [задачи 01](01-redesign-readme.md). [Эталон A](../variants/index.html#A) · [Условия проверки](../spec.md#testing-decisions).
+
+## Answer
+
+Локальная часть варианта A реализована. Проверены PyPA readme-renderer
+46.0, якоря user-content, локальные пути, видимость картинок и текста,
+копирование кода, ширины 375 и 1280 при светлом и тёмном оформлении в
+Chrome. Прямые URL raw.githubusercontent.com для SVG и страница
+github.com/JaysesS/ruxcel/tree/develop вернули HTTP 404 без авторизации
+после push 5486a88. До подтверждения доступности сохранены относительные
+пути. Перед сборкой для внешней публикации проверить обе темы на GitHub,
+перевести ресурсы и ссылки на проверенные HTTPS-адреса, повторить PyPA
+и E41. Внешнее отображение не подтверждено.
