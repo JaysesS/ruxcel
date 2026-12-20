@@ -17,12 +17,12 @@
 - [51. Снять обязательные внутренние baseline на принятом коде](issues/51-release-baselines.md) — resolved. [I1–I3](issues/51-release-baselines.md#answer) на 4f8a69497911, 40 прогревов и 200 замеров.
 - [34: Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md) — resolved. [436 проверок](issues/34-insert-rows-with-formula-updates.md#answer) прошли, сверка с Excel остаётся в 46.
 - [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — resolved. [Автоматическая приёмка](issues/40-public-limits-and-compatibility-verification.md#answer) включает 2 892 E2E и I1–I3. Результаты Excel учитываются отдельно в 46.
-- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — ready-for-human. [Проверены](issues/41-prepare-pypi-release.md#кандидат-73d0f95c9654-от-19-декабря-2026-года) Linux x86_64 и состав P5.1. Остались чистая ревизия, полная матрица и TestPyPI.
+- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — claimed. [Проверены](issues/41-prepare-pypi-release.md#кандидат-73d0f95c9654-от-19-декабря-2026-года) Linux x86_64 и состав P5.1. Остались чистая ревизия, полная матрица и TestPyPI.
 
 ## Ожидают выполнения человеком
 
 - [42: Публикация первого релиза в PyPI](issues/42-publish-first-release-to-pypi.md) — ready-for-human.
-- [46: Выполнить приёмку в desktop Excel](issues/46-desktop-excel-acceptance.md) — ready-for-human, отложена. [Комплект для Windows 11](issues/46-desktop-excel-acceptance.md#answer) содержит [промпт](windows-excel-prompt.md), 23 книги, [чек-лист](desktop-excel-checklist.md) и [форму](desktop-excel-results.txt).
+- [46: Выполнить приёмку в desktop Excel](issues/46-desktop-excel-acceptance.md) — claimed, отложена. [Комплект для Windows 11](issues/46-desktop-excel-acceptance.md#answer) содержит [промпт](windows-excel-prompt.md), 23 книги, [чек-лист](desktop-excel-checklist.md) и [форму](desktop-excel-results.txt).
 
 ## Выполнено в указанном scope
 

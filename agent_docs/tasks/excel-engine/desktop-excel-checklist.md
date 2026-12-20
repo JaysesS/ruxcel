@@ -21,25 +21,35 @@
 
 ## Подготовка комплекта
 
-В Bash на Linux из корня проекта с установленным проверяемым wheel, NumPy
-и pytest. Для каждой сборки использовать новые каталоги. Записать базовый
+В Bash на Linux из корня чистого Git checkout проверяемой ревизии с установленным
+wheel, NumPy и pytest. В WHEEL указать полный путь к архиву wheel, в PY —
+полный путь к Python установленного окружения. Для каждой сборки
+использовать новые каталоги. Записать базовый
 коммит и хеш именно тех исходников, из которых собран проверяемый пакет.
 
 ```bash
 set -eu
+mkdir -p target
 tests="$(mktemp -d target/e46-tests-XXXXXXXX)"
 pack="$(mktemp -d target/desktop-excel-XXXXXXXX)"
-target/ruxcel-check/bin/python -m pytest -q tests/e2e/installed/*.py \
+"$PY" -I -m pytest -q tests/e2e/installed/*.py \
   -k 'test_desktop_ or test_excel_acceptance_' --basetemp="$tests"
 find "$tests" -type f -name '*.xlsx' -exec cp -t "$pack" -- {} +
-target/ruxcel-check/bin/python scripts/prepare_zip64_samples.py "$pack"
+"$PY" -I scripts/prepare_zip64_samples.py "$pack"
+"$PY" -I scripts/check_excel_samples.py "$pack" > "$pack/validation.txt"
+cp agent_docs/tasks/excel-engine/windows-excel-prompt.md "$pack/"
 cp agent_docs/tasks/excel-engine/desktop-excel-checklist.md "$pack/"
 cp agent_docs/tasks/excel-engine/desktop-excel-results.txt "$pack/results.txt"
-git ls-files -co --exclude-standard -- Cargo.toml Cargo.lock pyproject.toml ruxcel.pyi py.typed src \
+git ls-files -- Cargo.toml Cargo.lock pyproject.toml ruxcel.pyi py.typed src \
   | LC_ALL=C sort | xargs sha256sum > "$pack/sources.sha256"
-printf 'Ruxcel 0.1.0, Git base %s, source manifest SHA-256 %s\n' \
-  "$(git rev-parse HEAD)" "$(sha256sum "$pack/sources.sha256" | cut -d' ' -f1)" > "$pack/BUILD.txt"
+{
+  git rev-parse HEAD
+  (cd "$pack" && sha256sum sources.sha256)
+  "$PY" -I scripts/verify_installation.py "$WHEEL"
+} > "$pack/BUILD.txt"
 (cd "$pack" && sha256sum *.xlsx > SHA256SUMS && sha256sum -c SHA256SUMS)
+(cd "$pack" && "$PY" -m zipfile -c ../"$(basename "$pack")".zip *.xlsx *.md *.txt SHA256SUMS sources.sha256)
+sha256sum "$pack.zip"
 printf 'Комплект %s\n' "$pack"
 ```
 
@@ -114,8 +124,7 @@ Total и сводную SalesPivot. Сохранить данные источн
 
 ```bash
 native="$(mktemp -d target/e46-native-XXXXXXXX)" &&
-PYTHONPATH=tests/e2e/installed \
-target/ruxcel-check/bin/python - "$pack/excel-source.xlsx" "$native" <<'PY'
+"$PY" -I - "$pack/excel-source.xlsx" "$native" <<'PY'
 import sys
 from pathlib import Path
 from posixpath import join, normpath, split
@@ -123,6 +132,7 @@ from xml.etree import ElementTree as XML
 from zipfile import ZipFile
 
 import ruxcel
+sys.path.insert(0, str(Path("tests/e2e/installed").resolve()))
 from workbook import assert_package_relationships
 
 

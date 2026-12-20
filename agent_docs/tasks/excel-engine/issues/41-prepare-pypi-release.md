@@ -1,7 +1,7 @@
 # 41: Подготовка PyPI-релиза
 
 Type: task
-Status: ready-for-human
+Status: claimed
 Blocked by: 02, 40, 45
 
 ## What to build
