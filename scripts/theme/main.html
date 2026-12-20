@@ -97,9 +97,9 @@
   {% if comparison %}{{ comparison|safe }}{% else %}
   <div class="bench-eyebrow"><div class="label kicker">{{ icon('chart') }}XLSX export</div><span>Results pending verification</span></div>
   <h1>Benchmarks<span>.</span></h1>
+  <div class="prose">{{ page.content }}</div>
   {% endif %}
   <!-- W1 end -->
-  <div class="prose"><h2>Method</h2>{{ page.content }}</div>
 </div>
 {% elif route == 'api' %}
 <div class="docs">

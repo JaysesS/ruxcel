@@ -17,9 +17,14 @@ def stage_pages(tmp_path: Path) -> Path:
         for route in ("api", "guides", "benchmarks", "search"):
             (folder / route).mkdir(parents=True)
             (folder / route / "index.html").write_text(name)
-        (folder / "search/search_index.json").write_text("{}")
+        (folder / "search/search_index.json").write_text(
+            '{"docs":[{"location":"benchmarks/","text":"Old method"}]}'
+        )
         (folder / "index.html").write_text(name)
-        (folder / "benchmarks/index.html").write_text("<!-- W1 start -->Pending<!-- W1 end -->")
+        (folder / "benchmarks/index.html").write_text(
+            '<!-- W1 start -->Pending<!-- W1 end -->\n<div class="prose">'
+            "<h2>Method</h2><p>Old method</p></div>\n<footer>Ruxcel</footer>"
+        )
         (archive / f"{name}.json").write_text(
             json.dumps({"version": name, "revision": "a" * 40, "sha256": "1" * 64})
         )
@@ -44,7 +49,13 @@ def test_w1_update_preserves_release_pages(tmp_path: Path, release: str) -> None
     for name in ("dev", "0.1.0", "0.2.0", "latest"):
         base = tmp_path / "output" / name
         actual = "0.2.0" if name == "latest" else name
-        assert ("Checked" in (base / "benchmarks/index.html").read_text()) == (actual == release)
+        comparison = (base / "benchmarks/index.html").read_text()
+        assert ("Checked" in comparison) == (actual == release)
+        assert ("<h2>Method</h2>" in comparison) == (actual != release)
+        assert ("Old method" in (base / "search/search_index.json").read_text()) == (
+            actual != release
+        )
+        assert "<footer>Ruxcel</footer>" in comparison
         for route in ("api", "guides"):
             assert (base / route / "index.html").read_text() == actual
 

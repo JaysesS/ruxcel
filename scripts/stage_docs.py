@@ -137,9 +137,22 @@ def update_comparison(archive: Path, accepted: dict[str, str]) -> Path:
         text=True,
         env={**os.environ, "PYTHONPATH": "benchmarks"},
     )
-    path.write_text(
-        html.split(start)[0] + start + "\n" + rendered + end + html.split(end)[1], encoding="utf-8"
+    # The first archived template placed Method outside the replaceable W1 section.
+    tail, removed = re.subn(
+        r'^\s*<div class="prose"><h2>Method</h2>.*?</div>',
+        "",
+        html.split(end)[1],
+        count=1,
+        flags=re.DOTALL,
     )
+    if removed:
+        index = path.parents[1] / "search/search_index.json"
+        search = json.loads(index.read_bytes())
+        for entry in search["docs"]:
+            if entry["location"] == "benchmarks/":
+                entry["text"] = "XLSX export time, peak memory and file size."
+        index.write_text(json.dumps(search, ensure_ascii=False, separators=(",", ":")))
+    path.write_text(html.split(start)[0] + start + "\n" + rendered + end + tail, encoding="utf-8")
     return path
 
 
@@ -205,6 +218,8 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
                     shutil.copy2(item, archive / item.name)
         for page in changes:
             shutil.copy2(page, archive / page.relative_to(staged))
+            index = page.parents[1] / "search/search_index.json"
+            shutil.copy2(index, archive / index.relative_to(staged))
 
 
 if __name__ == "__main__":
