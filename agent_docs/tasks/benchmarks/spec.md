@@ -1,6 +1,9 @@
 # Сравнительные бенчмарки Ruxcel
 
-Status: ready-for-agent
+Status: ready-for-human
+
+На 20 декабря 2026 года выполнены [B14 и сверка протокола](../../../benchmarks/results/pre001.md).
+Остаётся B11 (I8), только по отдельному запросу владельца.
 
 ## Problem Statement
 

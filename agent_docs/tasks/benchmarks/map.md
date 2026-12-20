@@ -3,7 +3,9 @@
 [Спецификация](spec.md) · [каталог всех кейсов](../../../benchmarks/README.md) ·
 [сессия решений](grilling.md) · [приёмка кода](../release-readiness.md)
 
-[W1 на e9b36e7](../../../benchmarks/results/w1-o20.md) · [Повтор](../../../benchmarks/results/w1-o20-repeat.md) · [O20 и фиксированные режимы](../../../benchmarks/results/o20/report.md) · [Инфографика](../../../benchmarks/results/o20/infographic.html) ·
+[Предрелизный отчёт B14](../../../benchmarks/results/pre001.md) · [Новая W1](../../../benchmarks/results/w1-pre001.md) · [Автономная инфографика](../../../benchmarks/results/pre001/infographic.html)
+
+История измерений · [W1 на e9b36e7](../../../benchmarks/results/w1-o20.md) · [Повтор](../../../benchmarks/results/w1-o20-repeat.md) · [O20 и фиксированные режимы](../../../benchmarks/results/o20/report.md) · [Инфографика](../../../benchmarks/results/o20/infographic.html) ·
 [W1 на 532d0cb](../../../benchmarks/results/w1-o19.md) · [Фиксированные режимы и итог O19](../../../benchmarks/results/o19/report.md) ·
 [W1 на cc292dd](../../../benchmarks/results/w1-o18.md) · [Сравнение версий](../../../benchmarks/results/o18/report.md#полная-w1-после-o18) ·
 [W1 на 1d26dbd](../../../benchmarks/results/p19-w1.md) · [Анализ режимов](../performance-research.md#влияние-режима-на-mixed).
@@ -19,7 +21,7 @@
 
 ## Реализация после приёмки
 
-- [14. Свести предрелизные бенчмарки в итоговую таблицу](issues/14-release-summary.md) — claimed, после O20. Парные сравнения W1 и внутренние замеры I1–I7.
+- [14. Свести предрелизные бенчмарки в итоговую таблицу](issues/14-release-summary.md) — resolved, после O20. Парные сравнения W1 и внутренние замеры I1–I7. [Проверка](issues/14-release-summary.md#answer).
 
 - [13. Полная W1 после внедрения редактируемых блоков](issues/13-w1-editable-blocks.md) — resolved. [Итог обеих пар](issues/13-w1-editable-blocks.md#answer).
 

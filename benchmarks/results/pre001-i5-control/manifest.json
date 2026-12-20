@@ -1,0 +1,437 @@
+{
+  "series": "pre001-i5-control",
+  "started_utc": "2026-12-20T16:02:26.845460+00:00",
+  "commit": "ce7005f2157837fe69289743784e10a12fe70b98",
+  "sources_sha256": "2000c63c993ceb32aafdd74bdec872bd0bcba9cbf1664d32f096df3f306bc9f9",
+  "runner_sha256": "3e831bde596080fc8755aa26144545844bf5b1ac75999ecd92339824b8e7908c",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "1d12ad9e975deeca2c3a42232adc4877e55e309668ffe898698711f33c09e271",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34033296,
+    "free_disk_bytes": 1661255680,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": 16777216,
+  "command": "python benchmarks/run.py --case I5 --variant control --series pre001-i5-control --wheel target/pre001/perf/dist/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --reference o20-complete-i5-control",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 1,
+  "repetitions": 5,
+  "order": "raw.jsonl order, one process at a time",
+  "reference": "o20-complete-i5-control",
+  "reference_jobs": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "jobs": [
+    {
+      "case": "I5",
+      "profile": "alternating",
+      "label": "control",
+      "participant": "ruxcel",
+      "pair": null,
+      "source": "path",
+      "rows": 16,
+      "columns": 20,
+      "sheets": [
+        "Data1",
+        "Data2",
+        "Data3"
+      ],
+      "fixture": "i5-v1-3x16x20.xlsx",
+      "input_sha256": "0f5d1c2f21a22d4dd8828394fc480a18fe8123362fabe061b86a6e8afee94c61",
+      "input_bytes": 7378,
+      "uncompressed_bytes": 46339,
+      "max_ratio": 8.845873786407767,
+      "zip_format": "classic",
+      "input_parts": {
+        "[Content_Types].xml": {
+          "method": "deflate",
+          "bytes": 718,
+          "compressed_bytes": 218,
+          "crc32": "31fa8744"
+        },
+        "_rels/.rels": {
+          "method": "deflate",
+          "bytes": 240,
+          "compressed_bytes": 138,
+          "crc32": "72865bfe"
+        },
+        "xl/workbook.xml": {
+          "method": "deflate",
+          "bytes": 317,
+          "compressed_bytes": 164,
+          "crc32": "badcd921"
+        },
+        "xl/_rels/workbook.xml.rels": {
+          "method": "deflate",
+          "bytes": 523,
+          "compressed_bytes": 157,
+          "crc32": "b28a0c33"
+        },
+        "xl/worksheets/_rels/sheet1.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 159,
+          "crc32": "ce4fbb14"
+        },
+        "xl/worksheets/_rels/sheet2.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 159,
+          "crc32": "f6743067"
+        },
+        "xl/worksheets/_rels/sheet3.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 160,
+          "crc32": "574db489"
+        },
+        "xl/worksheets/sheet1.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1649,
+          "crc32": "eaaf17ff"
+        },
+        "xl/worksheets/sheet2.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1648,
+          "crc32": "2bb0b298"
+        },
+        "xl/worksheets/sheet3.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1648,
+          "crc32": "dd952c7a"
+        }
+      },
+      "sheet_sha256": {
+        "xl/worksheets/sheet1.xml": "fde57137dd62acac7d379f7754bcc2f3c426267ee203e3c648b1fc443386517a",
+        "xl/worksheets/sheet2.xml": "639237833a03f21f251fbb40cb749544db89883bc5f9ae5c0bd9eceeb7491c1a",
+        "xl/worksheets/sheet3.xml": "bf7c1fcc3b4a8f9ed87552cc27349349354af3e41dbbe39a9d872ca620a2b4b5",
+        "edited": "e405aed511f81efb9f574f671edbe67d62a547b2d9b1a63dc3f1984e8616ac0d"
+      },
+      "load_limits": {
+        "max_compressed_bytes": 104857600,
+        "max_uncompressed_bytes": 1073741824,
+        "max_compression_ratio": 100,
+        "max_xml_depth": 128
+      },
+      "input_compression": "zipfile Deflate, zlib 1.3",
+      "mode": "open_read"
+    },
+    {
+      "case": "I5",
+      "profile": "alternating",
+      "label": "control",
+      "participant": "ruxcel",
+      "pair": null,
+      "source": "path",
+      "rows": 16,
+      "columns": 20,
+      "sheets": [
+        "Data1",
+        "Data2",
+        "Data3"
+      ],
+      "fixture": "i5-v1-3x16x20.xlsx",
+      "input_sha256": "0f5d1c2f21a22d4dd8828394fc480a18fe8123362fabe061b86a6e8afee94c61",
+      "input_bytes": 7378,
+      "uncompressed_bytes": 46339,
+      "max_ratio": 8.845873786407767,
+      "zip_format": "classic",
+      "input_parts": {
+        "[Content_Types].xml": {
+          "method": "deflate",
+          "bytes": 718,
+          "compressed_bytes": 218,
+          "crc32": "31fa8744"
+        },
+        "_rels/.rels": {
+          "method": "deflate",
+          "bytes": 240,
+          "compressed_bytes": 138,
+          "crc32": "72865bfe"
+        },
+        "xl/workbook.xml": {
+          "method": "deflate",
+          "bytes": 317,
+          "compressed_bytes": 164,
+          "crc32": "badcd921"
+        },
+        "xl/_rels/workbook.xml.rels": {
+          "method": "deflate",
+          "bytes": 523,
+          "compressed_bytes": 157,
+          "crc32": "b28a0c33"
+        },
+        "xl/worksheets/_rels/sheet1.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 159,
+          "crc32": "ce4fbb14"
+        },
+        "xl/worksheets/_rels/sheet2.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 159,
+          "crc32": "f6743067"
+        },
+        "xl/worksheets/_rels/sheet3.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 160,
+          "crc32": "574db489"
+        },
+        "xl/worksheets/sheet1.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1649,
+          "crc32": "eaaf17ff"
+        },
+        "xl/worksheets/sheet2.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1648,
+          "crc32": "2bb0b298"
+        },
+        "xl/worksheets/sheet3.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1648,
+          "crc32": "dd952c7a"
+        }
+      },
+      "sheet_sha256": {
+        "xl/worksheets/sheet1.xml": "fde57137dd62acac7d379f7754bcc2f3c426267ee203e3c648b1fc443386517a",
+        "xl/worksheets/sheet2.xml": "639237833a03f21f251fbb40cb749544db89883bc5f9ae5c0bd9eceeb7491c1a",
+        "xl/worksheets/sheet3.xml": "bf7c1fcc3b4a8f9ed87552cc27349349354af3e41dbbe39a9d872ca620a2b4b5",
+        "edited": "e405aed511f81efb9f574f671edbe67d62a547b2d9b1a63dc3f1984e8616ac0d"
+      },
+      "load_limits": {
+        "max_compressed_bytes": 104857600,
+        "max_uncompressed_bytes": 1073741824,
+        "max_compression_ratio": 100,
+        "max_xml_depth": 128
+      },
+      "input_compression": "zipfile Deflate, zlib 1.3",
+      "mode": "open_edit"
+    },
+    {
+      "case": "I5",
+      "profile": "alternating",
+      "label": "control",
+      "participant": "ruxcel",
+      "pair": null,
+      "source": "path",
+      "rows": 16,
+      "columns": 20,
+      "sheets": [
+        "Data1",
+        "Data2",
+        "Data3"
+      ],
+      "fixture": "i5-v1-3x16x20.xlsx",
+      "input_sha256": "0f5d1c2f21a22d4dd8828394fc480a18fe8123362fabe061b86a6e8afee94c61",
+      "input_bytes": 7378,
+      "uncompressed_bytes": 46339,
+      "max_ratio": 8.845873786407767,
+      "zip_format": "classic",
+      "input_parts": {
+        "[Content_Types].xml": {
+          "method": "deflate",
+          "bytes": 718,
+          "compressed_bytes": 218,
+          "crc32": "31fa8744"
+        },
+        "_rels/.rels": {
+          "method": "deflate",
+          "bytes": 240,
+          "compressed_bytes": 138,
+          "crc32": "72865bfe"
+        },
+        "xl/workbook.xml": {
+          "method": "deflate",
+          "bytes": 317,
+          "compressed_bytes": 164,
+          "crc32": "badcd921"
+        },
+        "xl/_rels/workbook.xml.rels": {
+          "method": "deflate",
+          "bytes": 523,
+          "compressed_bytes": 157,
+          "crc32": "b28a0c33"
+        },
+        "xl/worksheets/_rels/sheet1.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 159,
+          "crc32": "ce4fbb14"
+        },
+        "xl/worksheets/_rels/sheet2.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 159,
+          "crc32": "f6743067"
+        },
+        "xl/worksheets/_rels/sheet3.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 160,
+          "crc32": "574db489"
+        },
+        "xl/worksheets/sheet1.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1649,
+          "crc32": "eaaf17ff"
+        },
+        "xl/worksheets/sheet2.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1648,
+          "crc32": "2bb0b298"
+        },
+        "xl/worksheets/sheet3.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1648,
+          "crc32": "dd952c7a"
+        }
+      },
+      "sheet_sha256": {
+        "xl/worksheets/sheet1.xml": "fde57137dd62acac7d379f7754bcc2f3c426267ee203e3c648b1fc443386517a",
+        "xl/worksheets/sheet2.xml": "639237833a03f21f251fbb40cb749544db89883bc5f9ae5c0bd9eceeb7491c1a",
+        "xl/worksheets/sheet3.xml": "bf7c1fcc3b4a8f9ed87552cc27349349354af3e41dbbe39a9d872ca620a2b4b5",
+        "edited": "e405aed511f81efb9f574f671edbe67d62a547b2d9b1a63dc3f1984e8616ac0d"
+      },
+      "load_limits": {
+        "max_compressed_bytes": 104857600,
+        "max_uncompressed_bytes": 1073741824,
+        "max_compression_ratio": 100,
+        "max_xml_depth": 128
+      },
+      "input_compression": "zipfile Deflate, zlib 1.3",
+      "mode": "save"
+    },
+    {
+      "case": "I5",
+      "profile": "alternating",
+      "label": "control",
+      "participant": "ruxcel",
+      "pair": null,
+      "source": "path",
+      "rows": 16,
+      "columns": 20,
+      "sheets": [
+        "Data1",
+        "Data2",
+        "Data3"
+      ],
+      "fixture": "i5-v1-3x16x20.xlsx",
+      "input_sha256": "0f5d1c2f21a22d4dd8828394fc480a18fe8123362fabe061b86a6e8afee94c61",
+      "input_bytes": 7378,
+      "uncompressed_bytes": 46339,
+      "max_ratio": 8.845873786407767,
+      "zip_format": "classic",
+      "input_parts": {
+        "[Content_Types].xml": {
+          "method": "deflate",
+          "bytes": 718,
+          "compressed_bytes": 218,
+          "crc32": "31fa8744"
+        },
+        "_rels/.rels": {
+          "method": "deflate",
+          "bytes": 240,
+          "compressed_bytes": 138,
+          "crc32": "72865bfe"
+        },
+        "xl/workbook.xml": {
+          "method": "deflate",
+          "bytes": 317,
+          "compressed_bytes": 164,
+          "crc32": "badcd921"
+        },
+        "xl/_rels/workbook.xml.rels": {
+          "method": "deflate",
+          "bytes": 523,
+          "compressed_bytes": 157,
+          "crc32": "b28a0c33"
+        },
+        "xl/worksheets/_rels/sheet1.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 159,
+          "crc32": "ce4fbb14"
+        },
+        "xl/worksheets/_rels/sheet2.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 159,
+          "crc32": "f6743067"
+        },
+        "xl/worksheets/_rels/sheet3.xml.rels": {
+          "method": "deflate",
+          "bytes": 269,
+          "compressed_bytes": 160,
+          "crc32": "574db489"
+        },
+        "xl/worksheets/sheet1.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1649,
+          "crc32": "eaaf17ff"
+        },
+        "xl/worksheets/sheet2.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1648,
+          "crc32": "2bb0b298"
+        },
+        "xl/worksheets/sheet3.xml": {
+          "method": "deflate",
+          "bytes": 14578,
+          "compressed_bytes": 1648,
+          "crc32": "dd952c7a"
+        }
+      },
+      "sheet_sha256": {
+        "xl/worksheets/sheet1.xml": "fde57137dd62acac7d379f7754bcc2f3c426267ee203e3c648b1fc443386517a",
+        "xl/worksheets/sheet2.xml": "639237833a03f21f251fbb40cb749544db89883bc5f9ae5c0bd9eceeb7491c1a",
+        "xl/worksheets/sheet3.xml": "bf7c1fcc3b4a8f9ed87552cc27349349354af3e41dbbe39a9d872ca620a2b4b5",
+        "edited": "e405aed511f81efb9f574f671edbe67d62a547b2d9b1a63dc3f1984e8616ac0d"
+      },
+      "load_limits": {
+        "max_compressed_bytes": 104857600,
+        "max_uncompressed_bytes": 1073741824,
+        "max_compression_ratio": 100,
+        "max_xml_depth": 128
+      },
+      "input_compression": "zipfile Deflate, zlib 1.3",
+      "mode": "save_edit"
+    }
+  ],
+  "cases": [
+    "I5"
+  ],
+  "cache": "SHA-256 before every path or bytes scan, OS cache not flushed",
+  "raw_sha256": "6e91bce33f8a0c564e64da710211a3b3a7b03c08b4cc4363e76fd952920a7239"
+}
