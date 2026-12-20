@@ -1,3 +1,4 @@
+use super::xml_offset;
 use std::collections::HashMap;
 
 use quick_xml::events::{BytesStart, Event};
@@ -27,7 +28,11 @@ struct DxfXml {
 }
 
 impl DifferentialFormat {
-    pub fn with_number(&self, number: Option<(&str, u32)>, namespace: &str) -> Option<String> {
+    pub(crate) fn with_number(
+        &self,
+        number: Option<(&str, u32)>,
+        namespace: &str,
+    ) -> Option<String> {
         let Some((code, id)) = number else {
             let source = self.source.as_ref().filter(|s| s.keep_without_number)?;
             return Some(format!("{}{}", source.before, source.after));
@@ -107,7 +112,7 @@ fn read_dxf(
         }
         return Ok(dxf);
     }
-    let open = reader.buffer_position() as usize;
+    let open = xml_offset(reader.buffer_position());
     let mut number = open..open;
     let close = loop {
         let (pos, child) =
@@ -124,7 +129,7 @@ fn read_dxf(
                 .read_to_end(child.name())
                 .map_err(|error| error.to_string())?;
         }
-        let end = reader.buffer_position() as usize;
+        let end = xml_offset(reader.buffer_position());
         if direct && child.local_name().as_ref() == b"numFmt" {
             number = pos..end;
             number_tag = edit_tag_attributes(&child, &[], &["numFmtId", "formatCode"])?;
@@ -151,7 +156,7 @@ fn read_dxf(
     if keep_without_number || number_tag != "numFmt" {
         dxf.source = Some(DxfXml {
             before: xml[start..number.start].to_owned(),
-            after: xml[number.end..reader.buffer_position() as usize].to_owned(),
+            after: xml[number.end..xml_offset(reader.buffer_position())].to_owned(),
             number_tag,
             keep_without_number,
         });

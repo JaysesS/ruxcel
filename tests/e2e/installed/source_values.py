@@ -4,7 +4,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 import pytest
-from workbook import _replace_sheet_xml, assert_package_relationships
+from workbook import assert_package_relationships, replace_sheet_xml
 
 import ruxcel
 
@@ -17,7 +17,7 @@ def _report(rows: str) -> bytes:
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         f"<sheetData>{rows}</sheetData></worksheet>"
     )
-    return _replace_sheet_xml(workbook.to_bytes(), lambda _: sheet)
+    return replace_sheet_xml(workbook.to_bytes(), lambda _: sheet)
 
 
 def _open(source: bytes | Path) -> tuple[ruxcel.ReadWorkbook, ruxcel.Workbook, ruxcel.Workbook]:
@@ -110,7 +110,7 @@ def test_source_text_round_trip(tmp_path: Path, styled: bool, edit: bool) -> Non
         '<c r="D1" t="str"><f>"0012"</f><v>0012</v></c>'
     )
     style = ' s="1"' if styled else ""
-    rows = []
+    rows: list[str] = []
     for row, (value, _) in enumerate(_TEXT, 1):
         text = _cell(f"E{row}", "str", value, style)
         end = f'<c r="H{row}"><v>1</v></c>'
@@ -149,9 +149,7 @@ def test_source_text_supplies_link_label() -> None:
     # Arrange
     data = _report('<row r="1"><c r="A1" t="str"><v>0012</v></c></row>')
     links = '<hyperlinks><hyperlink ref="A1" location="Report!B1"/></hyperlinks>'
-    data = _replace_sheet_xml(
-        data, lambda xml: xml.replace("</worksheet>", links + "</worksheet>")
-    )
+    data = replace_sheet_xml(data, lambda xml: xml.replace("</worksheet>", links + "</worksheet>"))
 
     # Act
     cells = [book.worksheet("Report").cell("A1") for book in _open(data)]
@@ -226,7 +224,7 @@ def _assert_flags(source: bytes | Path) -> None:
 @pytest.mark.parametrize("rewrite", [False, True])
 def test_source_boolean_round_trip(tmp_path: Path, rewrite: bool) -> None:
     # Arrange
-    rows = []
+    rows: list[str] = []
     for row, (value, _) in enumerate(_FLAGS, 1):
         flag_xml = _cell(f"F{row}", "b", value, ' s="1"')
         formula_xml = _cell(f"G{row}", "b", f"<f>A1&gt;0</f>{value or ''}", "")
@@ -320,7 +318,8 @@ def test_source_style_patch_preserves_empty_text_blanks_and_caches() -> None:
         for column in "ABCDEF":
             applied = current.cell(f"{column}1").style
             assert applied.number_format == "yyyy-mm-dd"
-            assert applied.font is not None and applied.font.bold
+            assert applied.font is not None
+            assert applied.font.bold
         assert current.cell("A1").type is current.cell("C1").type is ruxcel.CellType.EMPTY
         assert current.cell("B1").type is ruxcel.CellType.TEXT
         assert current.cell("B1").value == ""
@@ -408,10 +407,7 @@ def test_skipped_boolean_still_checks_xml_depth(metadata: bool, start_row: int) 
 def test_scan_selects_shared_string_indices(metadata: bool, index: str | None) -> None:
     # Arrange
     invalid = _cell("B1", "s", index, "")
-    data = _report(
-        f'<row r="1">{invalid}</row>'
-        '<row r="2"><c r="A2" t="s"><v>0</v></c></row>'
-    )
+    data = _report(f'<row r="1">{invalid}</row><row r="2"><c r="A2" t="s"><v>0</v></c></row>')
     after = ruxcel.BatchConfig(start_row=2, end_column="B", metadata=metadata)
     left = ruxcel.BatchConfig(end_column="A", metadata=metadata)
     included = ruxcel.BatchConfig(end_column="B", metadata=metadata)
@@ -431,7 +427,7 @@ def test_scan_keeps_shared_anchor_before_start_row(metadata: bool) -> None:
     # Arrange
     data = _report(
         '<row r="1"><c r="A1" t="b"><f t="shared" ref="A1:B2" si="0">C1&gt;0</f>'
-        '<v>yes</v></c></row>'
+        "<v>yes</v></c></row>"
         '<row r="2"><c r="B2" t="b"><f t="shared" si="0"/><v>false</v></c></row>'
     )
     config = ruxcel.BatchConfig(start_row=2, start_column="B", end_column="B", metadata=metadata)
@@ -458,13 +454,11 @@ def test_desktop_source_values(tmp_path: Path) -> None:
     )
     for column in "ABCD":
         report.set_column_width(column, 16)
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: xml.replace(
             '<c r="A2"><v>12</v></c>', '<c r="A2" t="str"><v>0012</v></c>'
-        ).replace(
-            '<c r="A3"><v>34</v></c>', '<c r="A3" t="str"><v>=A1+B1</v></c>'
-        ),
+        ).replace('<c r="A3"><v>34</v></c>', '<c r="A3" t="str"><v>=A1+B1</v></c>'),
     )
     source = tmp_path / "source-values.xlsx"
     source.write_bytes(data)

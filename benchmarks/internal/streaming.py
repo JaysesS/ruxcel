@@ -38,9 +38,7 @@ def _fixture(profile: str) -> bytes:
     values[0][-1] = ruxcel.Link(_URL, _LABEL)
     book = ruxcel.Workbook.new()
     sheet = book.add_worksheet("Data")
-    sheet.write_matrix(
-        "A1", cast(list[list[int | str | date | ruxcel.Link | None]], values)
-    )
+    sheet.write_matrix("A1", cast(list[list[int | str | date | ruxcel.Link | None]], values))
 
     return normalize(book.to_bytes())
 
@@ -76,7 +74,7 @@ def prepare(profile: str, cache: Path) -> Path:
 
 def _value(
     cell: ruxcel.BatchCell,
-) -> int | str | date | None | tuple[str, str, str | None]:
+) -> int | str | date | tuple[str, str, str | None] | None:
     kind = cell.type
     if kind == ruxcel.CellType.NUMBER and cell.number.is_integer():
         return int(cell.number)
@@ -108,8 +106,7 @@ def _checked_rows(
             expected[-1] = (_URL, _URL, _LABEL) if metadata else _LABEL
         actual: list[object] = [_value(cell) for cell in row]
         if len(actual) != WIDTH or any(
-            type(a) is not type(b) or a != b
-            for a, b in zip(actual, expected, strict=True)
+            type(a) is not type(b) or a != b for a, b in zip(actual, expected, strict=True)
         ):
             raise ValueError(f"I2 row {number} differs: {actual!r} != {expected!r}")
         yield actual
@@ -133,9 +130,7 @@ def run(
     if path.name != _filename(profile) or not _verified(path, payload):
         raise ValueError(f"Invalid I2 input {path}")
     data = path if payload is None else payload
-    config = ruxcel.BatchConfig(
-        end_column="T", batch_size=batch_size, metadata=metadata
-    )
+    config = ruxcel.BatchConfig(end_column="T", batch_size=batch_size, metadata=metadata)
     before = rss_kib()
     start = perf_counter_ns()
     with ruxcel.scan_batches(data, sheet="Data", config=config) as batches:

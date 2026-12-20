@@ -376,6 +376,10 @@ impl<T> BatchScan<T> {
         self.closed.store(true, Ordering::Relaxed);
         self.receiver = None;
         if let Some(worker) = self.worker.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "close also runs in Drop and must not propagate a second panic"
+            )]
             let _ = worker.join();
         }
     }
@@ -392,19 +396,15 @@ fn send_batch_error<T>(
     closed: &AtomicBool,
     error: BatchScanError,
 ) {
-    let mut value = Some(Err(error));
+    let mut value = Err(error);
     loop {
         if closed.load(Ordering::Relaxed) {
             return;
         }
-        match sender.try_send(
-            value
-                .take()
-                .expect("batch error is retained after a full channel"),
-        ) {
+        match sender.try_send(value) {
             Ok(()) | Err(TrySendError::Disconnected(_)) => return,
             Err(TrySendError::Full(item)) => {
-                value = Some(item);
+                value = item;
                 std::thread::sleep(Duration::from_millis(1));
             }
         }

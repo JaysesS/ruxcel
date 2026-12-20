@@ -53,8 +53,16 @@ fn check_directory(footer: &[u8; 22], end: u64) -> Result<(), String> {
     if !footer.starts_with(b"PK\x05\x06") || footer[20..] != [0, 0] {
         return Err("invalid ZIP directory".into());
     }
-    let size = u32::from_le_bytes(footer[12..16].try_into().unwrap());
-    let start = u32::from_le_bytes(footer[16..20].try_into().unwrap());
+    let size = u32::from_le_bytes(
+        footer[12..16]
+            .try_into()
+            .map_err(|_| "invalid ZIP directory")?,
+    );
+    let start = u32::from_le_bytes(
+        footer[16..20]
+            .try_into()
+            .map_err(|_| "invalid ZIP directory")?,
+    );
     if u64::from(start) + u64::from(size) != end {
         return Err(DIRECTORY_OVERFLOW.into());
     }
@@ -198,8 +206,10 @@ mod tests {
             for (offset, length) in [(size, 500u64), (500u64, size)] {
                 let mut footer = [0; 22];
                 footer[..4].copy_from_slice(b"PK\x05\x06");
-                footer[12..16].copy_from_slice(&(length.min(max) as u32).to_le_bytes());
-                footer[16..20].copy_from_slice(&(offset.min(max) as u32).to_le_bytes());
+                footer[12..16]
+                    .copy_from_slice(&u32::try_from(length.min(max)).unwrap().to_le_bytes());
+                footer[16..20]
+                    .copy_from_slice(&u32::try_from(offset.min(max)).unwrap().to_le_bytes());
                 assert_eq!(
                     check_directory(&footer, offset + length).is_ok(),
                     size <= max

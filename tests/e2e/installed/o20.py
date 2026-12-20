@@ -3,7 +3,7 @@
 from datetime import UTC, date, datetime, time
 from io import BytesIO
 from pathlib import Path
-from typing import Literal
+from typing import Literal, override
 from zipfile import ZipFile
 from zoneinfo import ZoneInfo
 
@@ -16,6 +16,7 @@ import ruxcel
 def test_calendar_snapshot_preserves_timezone_and_subclass_fields(zone: str) -> None:
     class SpecialDay(date):
         @property
+        @override
         def day(self) -> int:
             return 29
 
@@ -28,7 +29,9 @@ def test_calendar_snapshot_preserves_timezone_and_subclass_fields(zone: str) -> 
     sheet.write_matrix("A1", [[day, naive, ambiguous, SpecialDay(2024, 2, 1)]] * 300)
     assert sheet.cell("A1").date == day
     book.commit()
-    assert sheet.cell("B257").datetime == naive.replace(tzinfo=UTC).astimezone(local).replace(tzinfo=None)
+    assert sheet.cell("B257").datetime == naive.replace(tzinfo=UTC).astimezone(local).replace(
+        tzinfo=None
+    )
     assert sheet.cell("C300").datetime == ambiguous.astimezone(local).replace(tzinfo=None)
     assert sheet.cell("D300").date == day
     restored = ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Dates")
@@ -82,13 +85,15 @@ def test_inline_escaping_and_column_boundaries() -> None:
     with ZipFile(BytesIO(book.to_bytes())) as z:
         assert z.testzip() is None
         xml = z.read("xl/worksheets/sheet1.xml")
-        assert b'xml:space="preserve"' in xml and b"&lt;&amp;&gt;" in xml
-        assert b"_x005F_x000A_" in xml and b"_x000D_" in xml
+        assert b'xml:space="preserve"' in xml
+        assert b"&lt;&amp;&gt;" in xml
+        assert b"_x005F_x000A_" in xml
+        assert b"_x000D_" in xml
     view = ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")
     for start, next_col, end in (("Y", "Z", "AH"), ("ZZ", "AAA", "AAI"), ("XEU", "XEV", "XFD")):
-        assert view.cell(start+"1").type == ruxcel.CellType.TEXT
-        assert view.cell(next_col+"1").value == "simple!"
-        assert view.cell(end+"150").value == "j-149"
+        assert view.cell(start + "1").type == ruxcel.CellType.TEXT
+        assert view.cell(next_col + "1").value == "simple!"
+        assert view.cell(end + "150").value == "j-149"
 
 
 def test_exact_utc_and_non_utc_datetimes_use_the_workbook_zone() -> None:
@@ -101,7 +106,10 @@ def test_exact_utc_and_non_utc_datetimes_use_the_workbook_zone() -> None:
         book.commit()
         expected = utc.astimezone(ZoneInfo(zone)).replace(tzinfo=None)
         assert [view.cell(f"{col}512").datetime for col in "ABC"] == [expected] * 3
-        assert ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Dates").cell("B1").datetime == expected
+        assert (
+            ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Dates").cell("B1").datetime
+            == expected
+        )
 
 
 def test_empty_text_and_reuse_across_edits() -> None:
@@ -130,7 +138,10 @@ def test_formula_scan_decision_is_per_sheet() -> None:
     sheet.write_matrix("A1", [[i] for i in range(1100)])
     sheet.write("A1101", formula=ruxcel.Formula("=A1+1", cached_value=1))
     payload = book.to_bytes()
-    for opened in (ruxcel.Workbook.open_read_bytes(payload), ruxcel.Workbook.open_edit_bytes(payload)):
+    for opened in (
+        ruxcel.Workbook.open_read_bytes(payload),
+        ruxcel.Workbook.open_edit_bytes(payload),
+    ):
         assert opened.worksheet("Plain").cell("A1100").number == 1099
         assert opened.worksheet("Expressions").cell("A1101").type == ruxcel.CellType.FORMULA
         assert opened.worksheet("Expressions").cell("A1101").value == "=A1+1"
@@ -160,7 +171,9 @@ def test_repeated_rows_shift_dense_suffix_and_leave_other_copies_alone() -> None
 
 @pytest.mark.parametrize("at", [1, 256, 257, 513, 768])
 @pytest.mark.parametrize("source", ["above", "below"])
-def test_dense_insert_moves_old_values_and_inherits_date(at: int, source: Literal["above", "below"]) -> None:
+def test_dense_insert_moves_old_values_and_inherits_date(
+    at: int, source: Literal["above", "below"]
+) -> None:
     book = ruxcel.Workbook.new()
     sheet = book.add_worksheet("Data")
     day = date(2026, 12, 20)
@@ -171,10 +184,13 @@ def test_dense_insert_moves_old_values_and_inherits_date(at: int, source: Litera
     book.commit()
     for copy in (sheet, ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")):
         assert copy.cell(f"A{at}").value == ""
-        assert copy.cell(f"A{at+2}").number == at-1
-        assert copy.cell(f"B{at+2}").date == day
+        assert copy.cell(f"A{at + 2}").number == at - 1
+        assert copy.cell(f"B{at + 2}").date == day
         if at > 1 or source == "below":
-            assert copy.cell(f"B{at}").style.number_format == copy.cell(f"B{at+2}").style.number_format
+            assert (
+                copy.cell(f"B{at}").style.number_format
+                == copy.cell(f"B{at + 2}").style.number_format
+            )
         assert copy.cell("C801").value == "override"
 
 
@@ -235,7 +251,7 @@ def test_formula_export_layout_and_cache(kind: str, insert: bool) -> None:
     raw = book.to_bytes()
     with ZipFile(BytesIO(raw)) as archive:
         assert archive.testzip() is None
-        assert (b' spans=' in archive.read("xl/worksheets/sheet1.xml")) == (kind != "unique")
+        assert (b" spans=" in archive.read("xl/worksheets/sheet1.xml")) == (kind != "unique")
         assert b"<f>1+1</f><v>2</v>" in archive.read("xl/worksheets/sheet2.xml")
     opened = ruxcel.Workbook.open_edit_bytes(raw)
     assert opened.worksheet("Dense").cell("A2048").value == ("63" if kind == "repeated" else "2047")
@@ -258,11 +274,12 @@ def test_dense_with_formulas_preserves_cache_and_array_metadata() -> None:
         with ZipFile(BytesIO(out)) as z:
             xml = z.read("xl/worksheets/sheet1.xml")
             assert b' t="str"><f>A256&amp;"yes"</f><v>yes</v>' in xml
-            assert b'<f>A512+1</f><v>512</v>' in xml
-            assert b'<f>A511+1</f></c>' in xml
+            assert b"<f>A512+1</f><v>512</v>" in xml
+            assert b"<f>A511+1</f></c>" in xml
             assert b' t="b"><f>1&lt;2</f><v>1</v>' in xml
             if extra:
-                assert b"_xlfn." in xml and b' t="array"' in xml
+                assert b"_xlfn." in xml
+                assert b' t="array"' in xml
         reopened = ruxcel.Workbook.open_edit_bytes(out)
         assert reopened.worksheet("Data").cell("D512").value == "=A512+1"
         assert reopened.worksheet("Data").cell("C257").value == "256"
@@ -295,7 +312,8 @@ def test_patch_existing_cells_preserves_xml_attributes_and_fallback() -> None:
         with ZipFile(BytesIO(result)) as z:
             assert z.testzip() is None
             xml = z.read("xl/worksheets/sheet1.xml")
-            assert b'xmlns:q="urn:test"' in xml and b'q:keep="a&amp;b"' in xml
+            assert b'xmlns:q="urn:test"' in xml
+            assert b'q:keep="a&amp;b"' in xml
             assert b"<f>1+1</f><v>2</v>" in xml
         restored = ruxcel.Workbook.open_read_bytes(result)
         assert restored.worksheet("Other").cell("A1").value == "other"

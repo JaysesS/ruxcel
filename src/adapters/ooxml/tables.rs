@@ -1,3 +1,4 @@
+use super::{sheet_delta, xml_offset};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -42,7 +43,7 @@ pub(super) struct TableElement<'a> {
 }
 
 impl TableElement<'_> {
-    pub fn attr(&self, name: &[u8]) -> Option<String> {
+    pub(crate) fn attr(&self, name: &[u8]) -> Option<String> {
         event_attribute(&self.tag, name)
     }
 
@@ -79,7 +80,7 @@ pub(crate) struct TableXml<'a> {
 }
 
 impl<'a> TableXml<'a> {
-    pub fn parse(xml: &'a str) -> Result<Self, String> {
+    pub(crate) fn parse(xml: &'a str) -> Result<Self, String> {
         let mut reader = NsReader::from_str(xml);
         let (start, Event::Start(tag)) =
             next_spreadsheet_tag(&mut reader, |name| name == b"table")?
@@ -89,7 +90,7 @@ impl<'a> TableXml<'a> {
         let namespace = spreadsheet_namespace(&reader, &tag);
         let root = TableElement {
             tag,
-            span: start..reader.buffer_position() as usize,
+            span: start..xml_offset(reader.buffer_position()),
         };
         let mut filter = None;
         let mut sort_refs = Vec::new();
@@ -131,7 +132,7 @@ impl<'a> TableXml<'a> {
                     };
                     container = Some(TableElement {
                         tag,
-                        span: open..reader.buffer_position() as usize,
+                        span: open..xml_offset(reader.buffer_position()),
                     });
                     continue;
                 }
@@ -154,7 +155,7 @@ impl<'a> TableXml<'a> {
             if direct {
                 let element = TableElement {
                     tag,
-                    span: start..reader.buffer_position() as usize,
+                    span: start..xml_offset(reader.buffer_position()),
                 };
                 match element.tag.local_name().as_ref() {
                     b"tableColumn" => columns.push(element),
@@ -188,7 +189,7 @@ impl<'a> TableXml<'a> {
         else {
             return Ok(());
         };
-        let shift = table.first_row as isize - top as isize - resize_row_delta;
+        let shift = sheet_delta(table.first_row, top)? - resize_row_delta;
         if shift == 0 {
             return Ok(());
         }
@@ -229,7 +230,7 @@ impl<'a> TableXml<'a> {
 
     // Repeating rows can move a table without changing its specification.
     // Keep the original columns, styling and absence of an optional filter.
-    pub fn patch_range(&self, xml: &str, table: &TableData) -> Result<String, String> {
+    pub(crate) fn patch_range(&self, xml: &str, table: &TableData) -> Result<String, String> {
         let reference = cell_range_reference(table);
         if self.root.attr(b"ref").as_deref() == Some(&reference) {
             return Ok(xml.to_owned());
@@ -242,7 +243,7 @@ impl<'a> TableXml<'a> {
         Self::apply_edits(xml, edits)
     }
 
-    pub fn patch(
+    pub(crate) fn patch(
         &self,
         xml: &str,
         table: &TableData,

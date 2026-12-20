@@ -232,7 +232,8 @@ fn next_reference<'a>(
         let mut index = *cursor;
         let rest = &formula[index..];
         // Advance on unsupported tokens too, always to a UTF-8 boundary.
-        *cursor += rest.chars().next().unwrap().len_utf8();
+        let Some(ch) = rest.chars().next() else { break };
+        *cursor += ch.len_utf8();
         let name_start = index == 0 || !is_name_byte(bytes[index - 1]);
         let qualifier = if name_start {
             worksheet_prefix(rest, worksheets, usage)
@@ -550,6 +551,7 @@ fn column_letters(mut column: usize, lowercase: bool) -> String {
     let mut letters = String::new();
     while column > 0 {
         column -= 1;
+        #[expect(clippy::cast_possible_truncation, reason = "the remainder is in 0..26")]
         letters.insert(0, char::from(base + (column % 26) as u8));
         column /= 26;
     }

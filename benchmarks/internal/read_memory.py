@@ -111,10 +111,7 @@ def prepare(
         if split:
             for index in range(len(pads)):
                 part = archive.getinfo(f"xl/worksheets/sheet{index + 2}.xml")
-                if (
-                    part.compress_type != ZIP_STORED
-                    or not 2**20 < part.file_size < 2**20 + 4096
-                ):
+                if part.compress_type != ZIP_STORED or not 2**20 < part.file_size < 2**20 + 4096:
                     raise ValueError(f"Incorrect split part {part.filename}")
         ratio = max(part.file_size / part.compress_size for part in parts)
         strings = unique = 0
@@ -199,9 +196,7 @@ def jobs(cache: Path, *, split: bool = False) -> list[Record]:
             else [(False, 1000, "full")]
         )
         for metadata, size, mode in grid:
-            result.append(
-                {**common, "mode": mode, "batch_size": size, "metadata": metadata}
-            )
+            result.append({**common, "mode": mode, "batch_size": size, "metadata": metadata})
         if info["pad_method"] == "deflate":
             if info["load_limits"] == _LIMITS:
                 raise ValueError("Expected Pad to exceed the default compression ratio")
@@ -232,9 +227,7 @@ def _value(cell: ruxcel.Cell | ruxcel.BatchCell) -> int | str:
 def _sheet_rows(book: ruxcel.ReadWorkbook, count: int) -> Iterator[list[object]]:
     sheet = book.worksheet("Data")
     for index in range(1, count + 1):
-        yield [
-            _value(sheet.cell(f"{column}{index}")) for column in "ABCDEFGHIJKLMNOPQRST"
-        ]
+        yield [_value(sheet.cell(f"{column}{index}")) for column in "ABCDEFGHIJKLMNOPQRST"]
 
 
 def _batch_rows(batches: ruxcel.BatchScanner, job: Record) -> Iterator[list[object]]:
@@ -257,9 +250,7 @@ def _batch_rows(batches: ruxcel.BatchScanner, job: Record) -> Iterator[list[obje
         raise ValueError(f"Read {count} rows, expected {expected}")
 
 
-def _consume(
-    rows: Iterator[list[object]], job: Record, start: int, opened: int
-) -> Record:
+def _consume(rows: Iterator[list[object]], job: Record, start: int, opened: int) -> Record:
     # Exclude the two /proc reads from timings. Only retain the first typed row.
     rss_open = rss_kib()
     reading = perf_counter_ns()
@@ -319,9 +310,7 @@ def _read(job: Record, source: Path | bytes) -> Record:
         end_column="T", batch_size=job["batch_size"], metadata=job["metadata"]
     )
     start = perf_counter_ns()
-    with ruxcel.scan_batches(
-        source, sheet="Data", config=config, load_limits=limits
-    ) as batches:
+    with ruxcel.scan_batches(source, sheet="Data", config=config, load_limits=limits) as batches:
         opened = perf_counter_ns()
         if job["mode"] == "reject-scan":
             try:
@@ -343,9 +332,7 @@ def run(job: Record, cache: Path) -> dict[str, object]:
     """Verify the original, record memory with and without bytes, then check P3."""
     path = cache / job["fixture"]
     source: Path | bytes = path if job["source"] == "path" else path.read_bytes()
-    digest = (
-        sha256(path) if isinstance(source, Path) else hashlib.sha256(source).hexdigest()
-    )
+    digest = sha256(path) if isinstance(source, Path) else hashlib.sha256(source).hexdigest()
     if digest != job["input_sha256"] or path.stat().st_size != job["input_bytes"]:
         raise ValueError(f"Invalid O13 input {path.name}")
     before = rss_kib()
@@ -355,9 +342,7 @@ def run(job: Record, cache: Path) -> dict[str, object]:
     del source
     final = rss_kib()
     if "checksum" in result:
-        expected = matrix_hash(
-            row_values(job["profile"], i) for i in range(result["rows_read"])
-        )
+        expected = matrix_hash(row_values(job["profile"], i) for i in range(result["rows_read"]))
         if result["checksum"] != expected:
             raise ValueError("Typed Data checksum differs from P3")
     return {

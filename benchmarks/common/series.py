@@ -68,11 +68,7 @@ def machine() -> Record:
         "kernel": platform.release(),
         "arch": platform.machine(),
         "cpu": next(
-            (
-                s.split(":")[-1].strip()
-                for s in cpu.splitlines()
-                if s.startswith("model name")
-            ),
+            (s.split(":")[-1].strip() for s in cpu.splitlines() if s.startswith("model name")),
             None,
         ),
         "cpus": len(os.sched_getaffinity(0)),
@@ -126,9 +122,7 @@ def launch(
 
     with (
         TemporaryFile(dir=CACHE) as log,
-        subprocess.Popen(
-            command, cwd=ROOT, env=worker_env, stdout=log, stderr=log
-        ) as child,
+        subprocess.Popen(command, cwd=ROOT, env=worker_env, stdout=log, stderr=log) as child,
     ):
         status = Path(f"/proc/{child.pid}/status")
         try:
@@ -139,11 +133,7 @@ def launch(
                 try:
                     with status.open() as stream:
                         hwm = next(
-                            (
-                                int(s.split()[1])
-                                for s in stream
-                                if s.startswith("VmHWM:")
-                            ),
+                            (int(s.split()[1]) for s in stream if s.startswith("VmHWM:")),
                             0,
                         )
                 except (ProcessLookupError, FileNotFoundError):

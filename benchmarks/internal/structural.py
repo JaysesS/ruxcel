@@ -9,12 +9,10 @@ from internal import insert_rows, template_blocks
 
 
 def jobs(case: str) -> list[Record]:
-    result = []
+    result: list[Record] = []
     common: Record = {"case": case, "pair": None, "participant": "ruxcel", "columns": 1}
     if case == "I6":
-        for n, rich, mode in product(
-            (0, 2000, 8000), (False, True), ("single", "batch")
-        ):
+        for n, rich, mode in product((0, 2000, 8000), (False, True), ("single", "batch")):
             key = f"I6/v1/Target:A1:A3/24/Untouched:{n}/rich:{rich}"
             result.append(
                 {
@@ -47,9 +45,7 @@ def jobs(case: str) -> list[Record]:
 
 def run(job: Record) -> Record:
     if job["case"] == "I6":
-        result: Record = insert_rows.worker(
-            job["rows"], job["count"], job["rich"], job["mode"]
-        )
+        result: Record = insert_rows.worker(job["rows"], job["count"], job["rich"], job["mode"])
     else:
         result = template_blocks.worker(job["rows"], job["blocks"])
     return {

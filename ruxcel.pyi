@@ -5,7 +5,7 @@ from datetime import time as _time
 from decimal import Decimal
 from enum import Enum
 from os import PathLike
-from typing import Literal, Protocol, Self, overload
+from typing import Literal, Protocol, Self, final, overload, override
 
 from pandas import DataFrame as _PandasDataFrame
 from polars import DataFrame as _PolarsDataFrame
@@ -15,8 +15,41 @@ from pyarrow import Table as _ArrowTable
 type _Path = str | PathLike[str]
 type _DataFrame = _ArrowTable | _RecordBatch | _PandasDataFrame | _PolarsDataFrame
 
-__version__: str
+__all__ = [
+    "UNSET",
+    "Alignment",
+    "BatchCell",
+    "BatchConfig",
+    "BatchScanner",
+    "Border",
+    "BorderSide",
+    "Cell",
+    "CellType",
+    "Color",
+    "ExcelError",
+    "ExcelTable",
+    "Fill",
+    "Font",
+    "Formula",
+    "Link",
+    "LoadLimits",
+    "OpenOptions",
+    "Range",
+    "ReadWorkbook",
+    "RowBatch",
+    "SortKey",
+    "Style",
+    "TableSpec",
+    "Template",
+    "Workbook",
+    "WorkbookDefaults",
+    "Worksheet",
+    "_Unset",
+    "__version__",
+    "scan_batches",
+]
 
+__version__: str
 
 class CellType(Enum):
     """Kinds of values exposed by Cell and BatchCell."""
@@ -40,7 +73,6 @@ class CellType(Enum):
     ERROR = "ERROR"
     """Excel error value."""
 
-
 class ExcelError(Enum):
     """Excel error values that can be stored in a cell."""
 
@@ -59,7 +91,7 @@ class ExcelError(Enum):
     NA = "#N/A"
     """Value unavailable error."""
 
-
+@final
 class Formula:
     """A formula expression with an optional cached result.
 
@@ -69,11 +101,11 @@ class Formula:
     Exceeding either limit raises ValueError before the workbook changes.
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         expression: str,
         cached_value: str | float | bool | ExcelError | None = None,
-    ) -> None:
+    ) -> Self:
         """Create a formula with an optional cached result."""
     @property
     def expression(self) -> str:
@@ -85,11 +117,11 @@ class Formula:
     def has_cached_value(self) -> bool:
         """Report whether a cached result was supplied."""
 
-
+@final
 class Link:
     """A hyperlink target with optional display text."""
 
-    def __init__(self, url: str, display_text: str | None = None) -> None:
+    def __new__(cls, url: str, display_text: str | None = None) -> Self:
         """Create a hyperlink with an optional label."""
     @property
     def url(self) -> str:
@@ -98,33 +130,31 @@ class Link:
     def display_text(self) -> str | None:
         """Return the displayed label, if supplied."""
 
-
 # Use the sentinel signatures from pandas-stubs. Importing their types directly
 # would make every scalar accept Any when the optional stubs are absent.
 class _PandasNA(Protocol):
+    @override
     def __reduce__(self) -> Literal["NA"]: ...
-
 
 class _PandasNaT(Protocol):
     def date(self) -> Self: ...
     def to_pydatetime(self) -> Self: ...
 
-
-type _Missing = None | _PandasNA | _PandasNaT
+type _Missing = _PandasNA | _PandasNaT | None
 type _Number = int | float | Decimal
 type _Scalar = str | _Number | bool | _date | _datetime | Formula | Link | ExcelError | _Missing
 
-
+@final
 class LoadLimits:
     """Resource limits applied while opening XLSX packages."""
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         max_compressed_bytes: int = 104_857_600,
         max_uncompressed_bytes: int = 1_073_741_824,
         max_compression_ratio: int = 100,
         max_xml_depth: int = 128,
-    ) -> None:
+    ) -> Self:
         """Limit XLSX size, total unpacked bytes, per-part compression ratio, and XML depth.
 
         All limits are inclusive and accept positional or keyword arguments.
@@ -136,51 +166,53 @@ class LoadLimits:
             ValueError: A limit is zero, negative, or exceeds its supported range.
         """
 
-
+@final
 class OpenOptions:
     """Options for reading, editing, or templating an XLSX package."""
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         warn_on_unsupported_artifacts: bool = True,
         load_limits: LoadLimits | None = None,
-    ) -> None:
+    ) -> Self:
         """Configure unsupported-artifact warnings and XLSX load limits."""
 
-
+@final
 class WorkbookDefaults:
     """Default timezone and number formats for new writes."""
 
-    def __init__(
-        self,
-        timezone: str = "UTC",
-        number: str = "General",
-        money: str = "$#,##0.00",
-        percent: str = "0.00%",
-        date: str = "yyyy-mm-dd",
-        datetime: str = "yyyy-mm-dd hh:mm:ss",
-        time: str = "hh:mm:ss",
-    ) -> None:
+    def __new__(
+        cls,
+        timezone: str | None = "UTC",
+        number: str | None = "General",
+        money: str | None = "$#,##0.00",
+        percent: str | None = "0.00%",
+        date: str | None = "yyyy-mm-dd",
+        datetime: str | None = "yyyy-mm-dd hh:mm:ss",
+        time: str | None = "hh:mm:ss",
+    ) -> Self:
         """Set the timezone and formats used by semantic write aliases.
+
+        Passing None selects the displayed built-in default for that argument.
 
         Raises:
             ValueError: A number format is empty.
             zoneinfo.ZoneInfoNotFoundError: The timezone is unknown.
         """
 
-
+@final
 class BatchConfig:
     """Row and column bounds for streaming worksheet scans."""
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         start_row: int = 1,
         start_column: str | None = None,
         *,
         end_column: str,
         batch_size: int = 1000,
         metadata: bool = False,
-    ) -> None:
+    ) -> Self:
         """Select a 1-based starting row, inclusive columns, and batch size.
 
         Rows run from 1 through 1,048,576. Columns use uppercase names from A
@@ -194,7 +226,7 @@ class BatchConfig:
             ValueError: A column name is invalid or the bounds or batch size are out of range.
         """
 
-
+@final
 class BatchCell:
     """An immutable cell snapshot returned by a batch scan."""
 
@@ -264,7 +296,7 @@ class BatchCell:
             TypeError: The cell is not an error.
         """
 
-
+@final
 class RowBatch:
     """A consecutive group of rows from a batch scan."""
 
@@ -275,7 +307,7 @@ class RowBatch:
     def rows(self) -> tuple[tuple[BatchCell, ...], ...]:
         """Return immutable rows of BatchCell snapshots."""
 
-
+@final
 class BatchScanner:
     """An iterator that streams worksheet rows and owns scan resources."""
 
@@ -295,7 +327,6 @@ class BatchScanner:
         """
     def close(self) -> None:
         """Release scan resources; subsequent iteration is exhausted."""
-
 
 def scan_batches(
     source: bytes | _Path,
@@ -321,7 +352,7 @@ def scan_batches(
         A scanner that should be closed or used as a context manager.
     """
 
-
+@final
 class Color:
     """A color used by font, fill, and border styles."""
 
@@ -347,27 +378,28 @@ class Color:
             ValueError: A channel is invalid or alpha is not opaque.
         """
 
-
+@final
 class _Unset: ...
-
 
 UNSET: _Unset
 
-
+@final
 class Font:
     """Font attributes for a full style or a style patch."""
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         *,
-        name: str | None | _Unset = ...,
-        size: float | None | _Unset = ...,
-        bold: bool | None | _Unset = ...,
-        italic: bool | None | _Unset = ...,
-        underline: Literal["single", "double", "singleAccounting", "doubleAccounting"] | None | _Unset = ...,
-        strike: bool | None | _Unset = ...,
-        color: Color | None | _Unset = ...,
-    ) -> None:
+        name: str | _Unset | None = ...,
+        size: float | _Unset | None = ...,
+        bold: bool | _Unset | None = ...,
+        italic: bool | _Unset | None = ...,
+        underline: Literal["single", "double", "singleAccounting", "doubleAccounting"]
+        | _Unset
+        | None = ...,
+        strike: bool | _Unset | None = ...,
+        color: Color | _Unset | None = ...,
+    ) -> Self:
         """Set font attributes; UNSET leaves an attribute unchanged in a patch."""
 
     @property
@@ -395,11 +427,16 @@ class Font:
     def color(self) -> Color | None:
         """Return the font color, if specified."""
 
-
+@final
 class Fill:
     """Fill attributes for a full style or a style patch."""
 
-    def __init__(self, *, pattern: Literal["solid"] | None | _Unset = ..., color: Color | None | _Unset = ...) -> None:
+    def __new__(
+        cls,
+        *,
+        pattern: Literal["solid"] | _Unset | None = ...,
+        color: Color | _Unset | None = ...,
+    ) -> Self:
         """Set a solid fill pattern and color; UNSET preserves patch targets."""
     @property
     def pattern(self) -> str | None:
@@ -408,11 +445,13 @@ class Fill:
     def color(self) -> Color | None:
         """Return the fill color, if specified."""
 
-
+@final
 class BorderSide:
     """Style and color of one cell border side."""
 
-    def __init__(self, *, style: str | None | _Unset = ..., color: Color | None | _Unset = ...) -> None:
+    def __new__(
+        cls, *, style: str | _Unset | None = ..., color: Color | _Unset | None = ...
+    ) -> Self:
         """Set a border side's line style and color."""
     @property
     def style(self) -> str | None:
@@ -421,11 +460,19 @@ class BorderSide:
     def color(self) -> Color | None:
         """Return the border color, if specified."""
 
-
+@final
 class Border:
     """The five sides of a cell border."""
 
-    def __init__(self, *, left: BorderSide | None | _Unset = ..., right: BorderSide | None | _Unset = ..., top: BorderSide | None | _Unset = ..., bottom: BorderSide | None | _Unset = ..., diagonal: BorderSide | None | _Unset = ...) -> None:
+    def __new__(
+        cls,
+        *,
+        left: BorderSide | _Unset | None = ...,
+        right: BorderSide | _Unset | None = ...,
+        top: BorderSide | _Unset | None = ...,
+        bottom: BorderSide | _Unset | None = ...,
+        diagonal: BorderSide | _Unset | None = ...,
+    ) -> Self:
         """Set border sides; UNSET preserves a side during patching."""
     @property
     def left(self) -> BorderSide | None:
@@ -443,11 +490,20 @@ class Border:
     def diagonal(self) -> BorderSide | None:
         """Return the diagonal border side, if specified."""
 
-
+@final
 class Alignment:
     """Text alignment and layout attributes of a cell."""
 
-    def __init__(self, *, horizontal: str | None | _Unset = ..., vertical: str | None | _Unset = ..., wrap: bool | None | _Unset = ..., shrink: bool | None | _Unset = ..., indent: int | None | _Unset = ..., rotation: int | None | _Unset = ...) -> None:
+    def __new__(
+        cls,
+        *,
+        horizontal: str | _Unset | None = ...,
+        vertical: str | _Unset | None = ...,
+        wrap: bool | _Unset | None = ...,
+        shrink: bool | _Unset | None = ...,
+        indent: int | _Unset | None = ...,
+        rotation: int | _Unset | None = ...,
+    ) -> Self:
         """Set text alignment, wrapping, indentation, and rotation."""
     @property
     def horizontal(self) -> str | None:
@@ -468,19 +524,19 @@ class Alignment:
     def rotation(self) -> int | None:
         """Return the text rotation, if specified."""
 
-
+@final
 class Style:
     """A cell style or a patch applied to an existing style."""
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         *,
-        number_format: str | None | _Unset = ...,
-        font: Font | None | _Unset = ...,
-        fill: Fill | None | _Unset = ...,
-        border: Border | None | _Unset = ...,
-        alignment: Alignment | None | _Unset = ...,
-    ) -> None:
+        number_format: str | _Unset | None = ...,
+        font: Font | _Unset | None = ...,
+        fill: Fill | _Unset | None = ...,
+        border: Border | _Unset | None = ...,
+        alignment: Alignment | _Unset | None = ...,
+    ) -> Self:
         """Set a number format and nested cell style components."""
 
     @property
@@ -506,7 +562,7 @@ class Style:
     def default() -> Style:
         """Return the default cell style."""
 
-
+@final
 class TableSpec:
     """Column, header, totals, formatting, and sort settings for a table.
 
@@ -521,8 +577,8 @@ class TableSpec:
     Table number and apply_spec keeps the current name.
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         headers: list[str] | None = None,
         header_first_row: bool = False,
         name: str | None = None,
@@ -531,7 +587,7 @@ class TableSpec:
         range: str | None = None,
         column_formats: Mapping[str, str] | None = None,
         sort_by: Iterable[SortKey] | None = None,
-    ) -> None:
+    ) -> Self:
         """Configure a table's headers, range, style, totals, formats, and sorting.
 
         Raises:
@@ -584,11 +640,11 @@ class TableSpec:
     def sort_by(self, value: Iterable[SortKey]) -> None:
         """Set the ordered columns used to sort table rows."""
 
-
+@final
 class SortKey:
     """A column used to sort table rows."""
 
-    def __init__(self, column: str | int, descending: bool = False) -> None:
+    def __new__(cls, column: str | int, descending: bool = False) -> Self:
         """Select a table column by header or 1-based index.
 
         Raises:
@@ -602,7 +658,7 @@ class SortKey:
     def descending(self) -> bool:
         """Report whether rows sort in descending order."""
 
-
+@final
 class ExcelTable:
     """A table attached to a worksheet.
 
@@ -648,7 +704,7 @@ class ExcelTable:
             ValueError: The table no longer exists or is a Pivot source.
         """
 
-
+@final
 class Workbook:
     """A mutable workbook that can be saved or serialized as XLSX."""
 
@@ -662,9 +718,7 @@ class Workbook:
         """Create an empty mutable workbook with optional named styles and defaults."""
 
     @classmethod
-    def open_read_bytes(
-        cls, bytes: bytes, options: OpenOptions | None = None
-    ) -> ReadWorkbook:
+    def open_read_bytes(cls, bytes: bytes, options: OpenOptions | None = None) -> ReadWorkbook:
         """Open XLSX bytes for read-only worksheet access.
 
         Raises:
@@ -771,7 +825,7 @@ class Workbook:
     def commit(self) -> None:
         """Materialize pending writes before structural edits such as row insertion."""
 
-
+@final
 class Template:
     """A compiled workbook template rendered with a context."""
 
@@ -790,7 +844,7 @@ class Template:
                 or a rendered formula exceeds the expression length limit.
         """
 
-
+@final
 class ReadWorkbook:
     """A read-only workbook opened from an XLSX package."""
 
@@ -801,7 +855,7 @@ class ReadWorkbook:
             ValueError: No worksheet has that name.
         """
 
-
+@final
 class Worksheet:
     """A worksheet view for reading and editing cells and layout."""
 
@@ -974,7 +1028,9 @@ class Worksheet:
     @overload
     def write(self, address: str, *, time: _time | _Missing, style: Style = ...) -> None: ...
     @overload
-    def write(self, address: str, *, formula: str | Formula | _Missing, style: Style = ...) -> None: ...
+    def write(
+        self, address: str, *, formula: str | Formula | _Missing, style: Style = ...
+    ) -> None: ...
     @overload
     def write(self, address: str, *, link: str | Link | _Missing, style: Style = ...) -> None: ...
     @overload
@@ -985,7 +1041,6 @@ class Worksheet:
         error: ExcelError | _Missing,
         style: Style = ...,
     ) -> None: ...
-
     def write_row(self, address: str, values: Iterable[_Scalar]) -> None:
         """Write consecutive values starting at an A1 cell.
 
@@ -1034,9 +1089,7 @@ class Worksheet:
             ValueError: A formula is too long or the matrix intersects a table header or totals row.
         """
     @overload
-    def write_dataframe(
-        self, address: str, values: _DataFrame, table: TableSpec
-    ) -> ExcelTable:
+    def write_dataframe(self, address: str, values: _DataFrame, table: TableSpec) -> ExcelTable:
         """Write an Arrow, pandas, or Polars frame, optionally as a table.
 
         Numeric NaN raises ValueError. For example, pandas may convert
@@ -1059,16 +1112,14 @@ class Worksheet:
             ValueError: Input or table data is unsupported.
         """
     @overload
-    def write_dataframe(
-        self, address: str, values: _DataFrame, table: None = None
-    ) -> None:
+    def write_dataframe(self, address: str, values: _DataFrame, table: None = None) -> None:
         """Write dataframe data without creating an Excel table.
 
         Raises:
             ValueError: The frame intersects a table header or totals row.
         """
 
-
+@final
 class Range:
     """A rectangular worksheet region selected by A1 notation."""
 
@@ -1101,7 +1152,7 @@ class Range:
     def patch_style(self, style: Style) -> None:
         """Apply a partial style without replacing unspecified attributes."""
 
-
+@final
 class Cell:
     """A cell view with typed accessors and style operations."""
 

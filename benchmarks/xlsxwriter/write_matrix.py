@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import date, datetime
 from importlib import import_module
 from io import BytesIO
@@ -31,15 +32,15 @@ def prepare_writer(participant: str, mode: str, profile: str) -> Writer:
             with xlsxwriter.Workbook(output, options) as workbook:
                 sheet = workbook.add_worksheet("Data")
                 # write_string preserves empty text, literal formulas and URLs.
-                writers = {
+                writers: dict[
+                    type[object], tuple[Callable[[int, int, object, object], int], object]
+                ] = {
                     int: (sheet.write_number, None),
                     str: (sheet.write_string, None),
                 }
                 if profile == "mixed":
                     day = workbook.add_format({"num_format": "yyyy-mm-dd"})
-                    timestamp = workbook.add_format(
-                        {"num_format": "yyyy-mm-dd hh:mm:ss"}
-                    )
+                    timestamp = workbook.add_format({"num_format": "yyyy-mm-dd hh:mm:ss"})
                     writers.update(
                         {
                             bool: (sheet.write_boolean, None),

@@ -20,10 +20,9 @@ def _include_stub_only_overloads(module: ast.Module) -> None:
         implemented = {
             node.name
             for node in cls.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and not _is_overload(node)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not _is_overload(node)
         }
-        additions = []
+        additions: list[tuple[int, ast.FunctionDef | ast.AsyncFunctionDef]] = []
         for index, node in enumerate(cls.body):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue

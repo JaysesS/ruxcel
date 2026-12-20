@@ -18,9 +18,7 @@ from packaging.tags import Tag
 from packaging.utils import parse_wheel_filename
 
 
-def _check_names(
-    names: list[str], expected: set[str], *, changed: list[str] | None = None
-) -> None:
+def _check_names(names: list[str], expected: set[str], *, changed: list[str] | None = None) -> None:
     duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
     missing = sorted(expected.difference(names))
     extra = sorted(set(names) - expected)
@@ -57,7 +55,7 @@ def _sdist(path: Path, source: Path, package: str) -> bytes:
                 files.add(relative.as_posix())
 
     expected = {f"{package}/{name}" for name in files}
-    changed = []
+    changed: list[str] = []
     info = b""
     with tarfile.open(path, "r:gz") as archive:
         for member in archive:
@@ -118,8 +116,7 @@ def _wheel(path: Path, source: Path, package: str) -> bytes:
         if (
             headers.get("Wheel-Version") != "1.0"
             or headers.get("Root-Is-Purelib") != "false"
-            or headers.get_all("Build", [])
-            != ([path.name.split("-")[2]] if build else [])
+            or headers.get_all("Build", []) != ([path.name.split("-")[2]] if build else [])
             or sorted(headers.get_all("Tag", [])) != sorted(map(str, tags))
         ):
             raise ValueError("WHEEL headers disagree with the native wheel filename")
@@ -142,9 +139,7 @@ def _wheel(path: Path, source: Path, package: str) -> bytes:
 
 def _metadata(info: bytes, source: Path, package: str) -> None:
     meta = Metadata.from_email(info, validate=True)
-    project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"
-    ]
+    project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     extras = project["optional-dependencies"]
     requirements = {
         Requirement(f'{requirement}; extra == "{extra}"')
@@ -171,32 +166,26 @@ def _metadata(info: bytes, source: Path, package: str) -> None:
         raise ValueError("Description differs from README.md or is not Markdown")
 
 
-def _check_targets(paths: list[Path]) -> None:
+def check_targets(paths: list[Path]) -> None:
     expected = {
         (interpreter, platform)
         for interpreter in ("cp312", "cp313", "cp314")
         for platform in ("manylinux", "macosx", "win")
     }
     wheels = [path for path in paths if path.suffix == ".whl"]
-    actual = []
+    actual: list[tuple[str, str]] = []
     for path in wheels:
         _, _, _, tags = parse_wheel_filename(path.name)
         # A wheel can carry several manylinux compatibility tags.
         (target,) = {
             (
                 tag.interpreter,
-                "manylinux"
-                if tag.platform.startswith("manylinux")
-                else tag.platform.split("_")[0],
+                "manylinux" if tag.platform.startswith("manylinux") else tag.platform.split("_")[0],
             )
             for tag in tags
         }
         actual.append(target)
-    if (
-        len(paths) - len(wheels) != 1
-        or len(wheels) != len(expected)
-        or set(actual) != expected
-    ):
+    if len(paths) - len(wheels) != 1 or len(wheels) != len(expected) or set(actual) != expected:
         raise ValueError(
             f"Expected one sdist and nine release wheels, missing={sorted(expected - set(actual))}, "
             f"received={sorted(actual)}"
@@ -205,9 +194,7 @@ def _check_targets(paths: list[Path]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--source", type=Path, required=True, help="Source snapshot directory"
-    )
+    parser.add_argument("--source", type=Path, required=True, help="Source snapshot directory")
     parser.add_argument(
         "--release",
         action="store_true",
@@ -228,7 +215,7 @@ def main() -> None:
         reference = info
         print(f"OK {path.name}")
     if args.release:
-        _check_targets(args.archives)
+        check_targets(args.archives)
 
 
 if __name__ == "__main__":

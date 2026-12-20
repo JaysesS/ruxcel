@@ -5,7 +5,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
-from workbook import _load_limit_package, _replace_zip_part
+from workbook import load_limit_package, replace_zip_part
 
 import ruxcel
 
@@ -20,9 +20,7 @@ def _source(data: bytes, as_path: bool, tmp_path: Path) -> bytes | Path:
 
 def _rows() -> bytes:
     book = ruxcel.Workbook.new()
-    book.add_worksheet("Data").write_matrix(
-        "A1", [["one"], ["two"], ["three"], ["four"]]
-    )
+    book.add_worksheet("Data").write_matrix("A1", [["one"], ["two"], ["three"], ["four"]])
     book.add_worksheet("Other").write("A1", number=1)
     return book.to_bytes()
 
@@ -84,8 +82,7 @@ def test_scan_invalid_final_block_matches_bytes(
         with ruxcel.scan_batches(source, sheet="Data", config=config) as scan:
             starts: list[int] = []
             with pytest.raises(OSError, match=rf"^scan_batches: .*{damage}$"):
-                for batch in scan:
-                    starts.append(batch.start_row)
+                starts.extend(batch.start_row for batch in scan)
             prefixes.append(starts)
             assert next(scan, None) is None
 
@@ -111,14 +108,10 @@ def test_limits_signature() -> None:
         "max_xml_depth",
     ]
     assert [p.default for p in parameters.values()] == defaults
-    assert all(
-        p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD for p in parameters.values()
-    )
+    assert all(p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD for p in parameters.values())
     assert list(scan) == ["source", "sheet", "config", "load_limits"]
     assert scan["source"].kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
-    assert all(
-        scan[name].kind == inspect.Parameter.KEYWORD_ONLY for name in list(scan)[1:]
-    )
+    assert all(scan[name].kind == inspect.Parameter.KEYWORD_ONLY for name in list(scan)[1:])
     assert scan["load_limits"].default is None
 
     # Act / Assert
@@ -134,7 +127,7 @@ def test_limits_signature() -> None:
 @pytest.mark.parametrize("metadata", [False, True])
 def test_scan_inclusive_limits(as_path: bool, metadata: bool, tmp_path: Path) -> None:
     # Arrange
-    data = _load_limit_package()
+    data = load_limit_package()
     source = _source(data, as_path, tmp_path)
     config = ruxcel.BatchConfig(end_column="B", metadata=metadata)
     with ZipFile(BytesIO(data)) as archive:
@@ -161,11 +154,7 @@ def test_scan_inclusive_limits(as_path: bool, metadata: bool, tmp_path: Path) ->
         )
 
         # Assert
-        assert (
-            batches[0].rows[1][1].value
-            == book.worksheet("Sales").cell("B2").value
-            == "Original"
-        )
+        assert batches[0].rows[1][1].value == book.worksheet("Sales").cell("B2").value == "Original"
 
     # Act / Assert
     for index, reason in enumerate(
@@ -174,12 +163,8 @@ def test_scan_inclusive_limits(as_path: bool, metadata: bool, tmp_path: Path) ->
         lower = bounds.copy()
         lower[index] -= 1
         limits = ruxcel.LoadLimits(*lower)
-        with ruxcel.scan_batches(
-            source, sheet="Sales", config=config, load_limits=limits
-        ) as scan:
-            with pytest.raises(
-                OSError, match=rf"^scan_batches: .*exceeds {reason} limit$"
-            ):
+        with ruxcel.scan_batches(source, sheet="Sales", config=config, load_limits=limits) as scan:
+            with pytest.raises(OSError, match=rf"^scan_batches: .*exceeds {reason} limit$"):
                 next(scan)
             assert next(scan, None) is None
 
@@ -202,26 +187,18 @@ def test_trusted_source_ratio(as_path: bool, metadata: bool, tmp_path: Path) -> 
     # Act / Assert
     for scan in [
         ruxcel.scan_batches(source, sheet="Data", config=config),
-        ruxcel.scan_batches(
-            source=source, sheet="Data", config=config, load_limits=None
-        ),
-        ruxcel.scan_batches(
-            source, sheet="Data", config=config, load_limits=ruxcel.LoadLimits()
-        ),
+        ruxcel.scan_batches(source=source, sheet="Data", config=config, load_limits=None),
+        ruxcel.scan_batches(source, sheet="Data", config=config, load_limits=ruxcel.LoadLimits()),
     ]:
         with (
             scan,
-            pytest.raises(
-                OSError, match="^scan_batches: XLSX exceeds compression ratio limit$"
-            ),
+            pytest.raises(OSError, match=r"^scan_batches: XLSX exceeds compression ratio limit$"),
         ):
             next(scan)
 
     # Act
     limits = ruxcel.LoadLimits(max_compression_ratio=ratio)
-    with ruxcel.scan_batches(
-        source, sheet="Data", config=config, load_limits=limits
-    ) as scan:
+    with ruxcel.scan_batches(source, sheet="Data", config=config, load_limits=limits) as scan:
         batches = list(scan)
 
     # Assert
@@ -236,7 +213,7 @@ def test_scan_depth_failure_keeps_complete_batches(
 ) -> None:
     # Arrange
     deep = "<ext>" * 12 + "<x/>" + "</ext>" * 12
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _rows(),
         "xl/worksheets/sheet1.xml",
         lambda xml: xml.replace(
@@ -249,19 +226,13 @@ def test_scan_depth_failure_keeps_complete_batches(
     limits = ruxcel.LoadLimits(max_xml_depth=16)
 
     # Act
-    with ruxcel.scan_batches(
-        source, sheet="Other", config=config, load_limits=limits
-    ) as other:
+    with ruxcel.scan_batches(source, sheet="Other", config=config, load_limits=limits) as other:
         unaffected = list(other)
-    with ruxcel.scan_batches(
-        source, sheet="Data", config=config, load_limits=limits
-    ) as scan:
+    with ruxcel.scan_batches(source, sheet="Data", config=config, load_limits=limits) as scan:
         first = None if metadata else next(scan)
 
         # Act / Assert
-        with pytest.raises(
-            OSError, match="^scan_batches: XML exceeds nesting depth limit$"
-        ):
+        with pytest.raises(OSError, match=r"^scan_batches: XML exceeds nesting depth limit$"):
             next(scan)
         assert next(scan, None) is None
         if first is not None:
@@ -282,7 +253,7 @@ def test_scan_depth_failure_keeps_complete_batches(
 def test_scan_checks_metadata_xml_depth(part: str) -> None:
     # Arrange
     deep = "<ext>" * 15 + "<x/>" + "</ext>" * 15
-    source = _replace_zip_part(
+    source = replace_zip_part(
         _rows(),
         part,
         lambda xml: xml[: xml.rindex("</")] + deep + xml[xml.rindex("</") :],
@@ -292,21 +263,17 @@ def test_scan_checks_metadata_xml_depth(part: str) -> None:
 
     # Act / Assert
     with (
-        ruxcel.scan_batches(
-            source, sheet="Data", config=config, load_limits=limits
-        ) as scan,
-        pytest.raises(OSError, match="^scan_batches: XML exceeds nesting depth limit$"),
+        ruxcel.scan_batches(source, sheet="Data", config=config, load_limits=limits) as scan,
+        pytest.raises(OSError, match=r"^scan_batches: XML exceeds nesting depth limit$"),
     ):
         next(scan)
 
 
 @pytest.mark.parametrize("as_path", [False, True])
 @pytest.mark.parametrize("metadata", [False, True])
-def test_unread_sheet_declared_limits(
-    as_path: bool, metadata: bool, tmp_path: Path
-) -> None:
+def test_unread_sheet_declared_limits(as_path: bool, metadata: bool, tmp_path: Path) -> None:
     # Arrange
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _rows(),
         "xl/worksheets/sheet2.xml",
         lambda xml: xml.replace("</worksheet>", " " * 30000 + "</worksheet>"),
@@ -323,19 +290,13 @@ def test_unread_sheet_declared_limits(
     for limits, reason in [
         (ruxcel.LoadLimits(max_compression_ratio=ratio - 1), "compression ratio"),
         (
-            ruxcel.LoadLimits(
-                max_compression_ratio=ratio, max_uncompressed_bytes=total - 1
-            ),
+            ruxcel.LoadLimits(max_compression_ratio=ratio, max_uncompressed_bytes=total - 1),
             "uncompressed size",
         ),
     ]:
         with (
-            ruxcel.scan_batches(
-                source, sheet="Data", config=config, load_limits=limits
-            ) as scan,
-            pytest.raises(
-                OSError, match=f"^scan_batches: XLSX exceeds {reason} limit$"
-            ),
+            ruxcel.scan_batches(source, sheet="Data", config=config, load_limits=limits) as scan,
+            pytest.raises(OSError, match=f"^scan_batches: XLSX exceeds {reason} limit$"),
         ):
             next(scan)
 
@@ -348,7 +309,7 @@ def test_scan_counts_inflated_bytes(
 ) -> None:
     # Arrange
     data = bytearray(
-        _replace_zip_part(
+        replace_zip_part(
             _rows(),
             part,
             lambda xml: xml[: xml.rindex("</")] + " " * 12000 + xml[xml.rindex("</") :],
@@ -389,12 +350,8 @@ def test_scan_counts_inflated_bytes(
         for offset in [header + field + 2, info.header_offset + field]:
             altered[offset : offset + 4] = value.to_bytes(4, "little")
         source = _source(bytes(altered), as_path, tmp_path)
-        with ruxcel.scan_batches(
-            source, sheet="Data", config=config, load_limits=limits
-        ) as scan:
-            with pytest.raises(
-                OSError, match=f"^scan_batches: XLSX exceeds {reason} limit$"
-            ):
+        with ruxcel.scan_batches(source, sheet="Data", config=config, load_limits=limits) as scan:
+            with pytest.raises(OSError, match=f"^scan_batches: XLSX exceeds {reason} limit$"):
                 next(scan)
             assert next(scan, None) is None
 
@@ -404,7 +361,7 @@ def test_hyperlink_relationship_depth_requires_metadata() -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Data").write("A1", link="https://example.org")
     deep = "<ext>" * 15 + "<x/>" + "</ext>" * 15
-    source = _replace_zip_part(
+    source = replace_zip_part(
         workbook.to_bytes(),
         "xl/worksheets/_rels/sheet1.xml.rels",
         lambda xml: xml.replace("</Relationships>", deep + "</Relationships>"),
@@ -414,9 +371,7 @@ def test_hyperlink_relationship_depth_requires_metadata() -> None:
     linked = ruxcel.BatchConfig(end_column="A", metadata=True)
 
     # Act
-    with ruxcel.scan_batches(
-        source, sheet="Data", config=plain, load_limits=limits
-    ) as scan:
+    with ruxcel.scan_batches(source, sheet="Data", config=plain, load_limits=limits) as scan:
         batches = list(scan)
 
     # Assert
@@ -424,18 +379,14 @@ def test_hyperlink_relationship_depth_requires_metadata() -> None:
 
     # Act / Assert
     with (
-        ruxcel.scan_batches(
-            source, sheet="Data", config=linked, load_limits=limits
-        ) as scan,
-        pytest.raises(OSError, match="^scan_batches: XML exceeds nesting depth limit$"),
+        ruxcel.scan_batches(source, sheet="Data", config=linked, load_limits=limits) as scan,
+        pytest.raises(OSError, match=r"^scan_batches: XML exceeds nesting depth limit$"),
     ):
         next(scan)
 
 
 @pytest.mark.parametrize("as_path", [False, True])
-def test_late_uncompressed_limit_returns_valid_prefix(
-    as_path: bool, tmp_path: Path
-) -> None:
+def test_late_uncompressed_limit_returns_valid_prefix(as_path: bool, tmp_path: Path) -> None:
     # Arrange
     data = bytearray(_rows())
     name = "xl/worksheets/sheet1.xml"
@@ -451,15 +402,11 @@ def test_late_uncompressed_limit_returns_valid_prefix(
     limits = ruxcel.LoadLimits(max_uncompressed_bytes=total - info.file_size + allowed)
 
     # Act
-    with ruxcel.scan_batches(
-        source, sheet="Data", config=config, load_limits=limits
-    ) as scan:
+    with ruxcel.scan_batches(source, sheet="Data", config=config, load_limits=limits) as scan:
         first = next(scan)
 
         # Act / Assert
-        with pytest.raises(
-            OSError, match="^scan_batches: XLSX exceeds uncompressed size limit$"
-        ):
+        with pytest.raises(OSError, match=r"^scan_batches: XLSX exceeds uncompressed size limit$"):
             next(scan)
         assert [row[0].value for row in first.rows] == ["one", "two"]
         assert next(scan, None) is None
@@ -474,7 +421,7 @@ def test_actual_ratio_failure_preserves_previous_batch(
     # Arrange
     name = "xl/worksheets/sheet1.xml"
     data = bytearray(
-        _replace_zip_part(
+        replace_zip_part(
             _rows(),
             name,
             lambda xml: xml.replace('<row r="4"', " " * padding + '<row r="4"'),
@@ -492,15 +439,11 @@ def test_actual_ratio_failure_preserves_previous_batch(
     limits = ruxcel.LoadLimits(max_compression_ratio=ratio)
 
     # Act
-    with ruxcel.scan_batches(
-        source, sheet="Data", config=config, load_limits=limits
-    ) as scan:
+    with ruxcel.scan_batches(source, sheet="Data", config=config, load_limits=limits) as scan:
         first = None if metadata else next(scan)
 
         # Act / Assert
-        with pytest.raises(
-            OSError, match="^scan_batches: XLSX exceeds compression ratio limit$"
-        ):
+        with pytest.raises(OSError, match=r"^scan_batches: XLSX exceeds compression ratio limit$"):
             next(scan)
         assert next(scan, None) is None
         if first is not None:

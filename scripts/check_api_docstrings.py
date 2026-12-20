@@ -6,7 +6,9 @@ from pathlib import Path
 STUB = Path(__file__).resolve().parents[1] / "ruxcel.pyi"
 
 
-def _has_docstring(node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+def _has_docstring(
+    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> bool:
     return bool(ast.get_docstring(node))
 
 
@@ -24,7 +26,7 @@ def _is_public_callable(name: str) -> bool:
 def _enum_members(cls: ast.ClassDef) -> list[str]:
     if not any(isinstance(base, ast.Name) and base.id == "Enum" for base in cls.bases):
         return []
-    missing = []
+    missing: list[str] = []
     for index, node in enumerate(cls.body):
         if not isinstance(node, ast.Assign):
             continue
@@ -46,7 +48,7 @@ def _enum_members(cls: ast.ClassDef) -> list[str]:
 
 def missing_docstrings(source: str) -> list[str]:
     module = ast.parse(source)
-    missing = []
+    missing: list[str] = []
     for node in module.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if _is_public_callable(node.name) and not _has_docstring(node):

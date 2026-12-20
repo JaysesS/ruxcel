@@ -1,6 +1,7 @@
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import run
@@ -123,9 +124,7 @@ def test_reordered_or_missing_result_excludes_comparison() -> None:
     assert incomplete is None
 
 
-@pytest.mark.parametrize(
-    ("valid", "expected"), [(True, "normal"), (False, "write_only")]
-)
+@pytest.mark.parametrize(("valid", "expected"), [(True, "normal"), (False, "write_only")])
 def test_only_successful_pilots_select_mode(valid: bool, expected: str) -> None:
     # Arrange
     rows = _measurements()
@@ -162,9 +161,7 @@ def test_no_successful_pilot_or_incomplete_coverage() -> None:
         pairs.choose(pilots[:1], "ruxcel")
 
 
-def test_summary_from_id_and_corrupt_raw(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_summary_from_id_and_corrupt_raw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Arrange
     monkeypatch.setattr(series, "RESULTS", tmp_path)
     folder = series.directory("control")
@@ -214,15 +211,13 @@ def test_summary_from_id_and_corrupt_raw(
     assert (folder / "summary.md").read_text() == report
 
 
-def test_existing_id_is_not_overwritten(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_existing_id_is_not_overwritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Arrange
     monkeypatch.setattr(series, "RESULTS", tmp_path)
     monkeypatch.setattr(series, "CACHE", tmp_path)
     monkeypatch.setattr(series, "verify_wheel", series.sha256)
     monkeypatch.setattr(series, "machine", dict)
-    monkeypatch.setattr(series, "source_digest", lambda *paths: "unchanged")
+    monkeypatch.setattr(series, "source_digest", Mock(return_value="unchanged"))
     folder = series.directory("existing")
     folder.mkdir()
     manifest = folder / "manifest.json"
@@ -281,10 +276,10 @@ def test_mode_selection_and_repeated_xml_reference_stay_local_to_pair_and_input(
             "sources_sha256": "same",
         }
 
-    monkeypatch.setattr(pairs, "python_for", lambda _: Path(sys.prefix) / "bin/python")
+    monkeypatch.setattr(pairs, "python_for", Mock(return_value=Path(sys.prefix) / "bin/python"))
     monkeypatch.setattr(pairs, "SIZES", (16, 18))
-    monkeypatch.setattr(pairs, "version", lambda _: "test")
-    monkeypatch.setattr(pairs, "source_digest", lambda *_: "same")
+    monkeypatch.setattr(pairs, "version", Mock(return_value="test"))
+    monkeypatch.setattr(pairs, "source_digest", Mock(return_value="same"))
     monkeypatch.setattr(series, "RESULTS", tmp_path)
     monkeypatch.setattr(pairs, "start", preflight)
     monkeypatch.setattr(pairs, "launch", trial)
@@ -322,7 +317,7 @@ def test_stop_both_pairs_only_for_an_incorrect_ruxcel_result(
         attempted.append(flags[flags.index("--pair") + 1])
         return exit_code
 
-    monkeypatch.setattr(pairs, "python_for", lambda _: Path(sys.executable))
+    monkeypatch.setattr(pairs, "python_for", Mock(return_value=Path(sys.executable)))
     monkeypatch.setattr(subprocess, "call", launch)
     monkeypatch.setattr(
         sys,
@@ -376,8 +371,8 @@ def test_incorrect_ruxcel_control_keeps_evidence_and_returns_stop_code(
             "machine": {"python": "test"},
         }
 
-    monkeypatch.setattr(pairs, "python_for", lambda _: Path(sys.prefix) / "bin/python")
-    monkeypatch.setattr(pairs, "version", lambda _: "test")
+    monkeypatch.setattr(pairs, "python_for", Mock(return_value=Path(sys.prefix) / "bin/python"))
+    monkeypatch.setattr(pairs, "version", Mock(return_value="test"))
     monkeypatch.setattr(series, "RESULTS", tmp_path)
     monkeypatch.setattr(pairs, "start", preflight)
     monkeypatch.setattr(pairs, "launch", trial)

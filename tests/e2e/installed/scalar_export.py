@@ -70,7 +70,8 @@ def test_scalar_export_preserves_snapshot_styles_and_sparse_sheets(tmp_path: Pat
         assert read.cell("J1").type == ruxcel.CellType.TEXT
         for address, expected in (("G1", "thin"), ("G2", None)):
             border = read.cell(address).style.border
-            assert border is not None and border.left is not None
+            assert border is not None
+            assert border.left is not None
             assert border.left.style == expected
 
 
@@ -90,7 +91,8 @@ def test_unique_export_retries_after_invalid_value(tmp_path: Path) -> None:
         assert "xl/sharedStrings.xml" not in archive.namelist()
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         dimension = xml.find("{*}dimension")
-        assert dimension is not None and dimension.get("ref") == "B3:B1202"
+        assert dimension is not None
+        assert dimension.get("ref") == "B3:B1202"
     assert_package_relationships(path.read_bytes())
     read = ruxcel.Workbook.open_read(path).worksheet("Data")
     assert read.cell("B4").value == "ok"
@@ -111,7 +113,8 @@ def test_block_edits_survive_commit_and_repeated_saves(tmp_path: Path) -> None:
     rows[0][0] = -1
     assert sheet.cell("B3").number == 0
     font = sheet.cell("C3").style.font
-    assert font is not None and font.bold
+    assert font is not None
+    assert font.bold
     assert sheet.cell("C3").date == day
     book.commit()
     assert sheet.cell("B3").number == 0
@@ -141,14 +144,18 @@ def test_block_edits_survive_commit_and_repeated_saves(tmp_path: Path) -> None:
         assert read.cell("B3").number == 17
         assert read.cell("C3").date == day
         font = read.cell("C3").style.font
-        assert font is not None and font.bold
+        assert font is not None
+        assert font.bold
         assert read.cell("B258").number == 7
         assert read.cell("C258").date == day
         font = read.cell("C258").style.font
-        assert font is not None and font.italic
+        assert font is not None
+        assert font.italic
         assert read.cell("C259").type == ruxcel.CellType.EMPTY
         font = read.cell("D259").style.font
-        assert font is not None and font.italic and font.bold
+        assert font is not None
+        assert font.italic
+        assert font.bold
         assert read.cell("D259").datetime == stamp
         assert read.cell("B260").number == 42
         assert read.cell("C260").type == ruxcel.CellType.TEXT

@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from common.data import matrix, matrix_hash
-from common.recheck import _xml_digest
+from common.recheck import xml_digest
 from common.validate import validate_sheet
 
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -27,8 +27,8 @@ def run(kind: str, k: int) -> dict[str, Any]:
     sheet.write_matrix("A1", rows)  # type: ignore[arg-type]
     book.commit()
     assert sheet.cell("A1").value == "-100000"
+    position = len(rows) // 2
     if kind == "insert":
-        position = len(rows) // 2
         sheet.insert_rows(position)
         book.commit()
         rows.insert(position - 1, [None] * 20)
@@ -53,7 +53,8 @@ def run(kind: str, k: int) -> dict[str, Any]:
     if kind == "template":
         assert [opened.worksheet("Report").cell(a).value for a in ("A1", "A2")] == ["Ada", "Lin"]
     if kind == "formula":
-        assert view.cell("V1").type == rx.CellType.FORMULA and view.cell("V1").value == "=A1+1"
+        assert view.cell("V1").type == rx.CellType.FORMULA
+        assert view.cell("V1").value == "=A1+1"
     with ZipFile(BytesIO(output)) as z:
         assert z.testzip() is None
         members = {part.filename: part.compress_size for part in z.infolist()}
@@ -66,23 +67,37 @@ def run(kind: str, k: int) -> dict[str, Any]:
         cells = xml.findall(f".//{NS}c")
         coords = {c.attrib["r"] for c in cells}
         assert len(coords) == len(cells)
-        expected = {f"{col}{i}" for i, row in enumerate(rows, 1)
-                    for col, v in zip("ABCDEFGHIJKLMNOPQRST", row, strict=True) if v is not None}
+        expected = {
+            f"{col}{i}"
+            for i, row in enumerate(rows, 1)
+            for col, v in zip("ABCDEFGHIJKLMNOPQRST", row, strict=True)
+            if v is not None
+        }
         if kind == "formula":
             expected.add("V1")
         assert expected <= coords
         for cell in cells:
             ref = cell.attrib["r"]
             if ref not in expected:
-                assert len(cell) == 0 and kind == "insert" and ref[0] in "OPQR" and int(ref[1:]) == position
+                assert len(cell) == 0
+                assert kind == "insert"
+                assert ref[0] in "OPQR"
+                assert int(ref[1:]) == position
             if cell.get("t") == "s":
                 assert strings[int(cell.findtext(NS + "v") or "-1")] == view.cell(ref).value
         if kind == "template":
             report_xml = ET.fromstring(z.read("xl/worksheets/sheet2.xml"))
-            assert [c.attrib["r"] for c in report_xml.iter(NS+"c")] == ["A1", "A2"]
-        return dict(mode=kind, k=k, input_sha256=digest, logical=logical.hexdigest(),
-                    xml=_xml_digest(output, digest), positions=len(coords), sst=len(strings),
-                    size_without_core=len(output)-members["docProps/core.xml"])
+            assert [c.attrib["r"] for c in report_xml.iter(NS + "c")] == ["A1", "A2"]
+        return {
+            "mode": kind,
+            "k": k,
+            "input_sha256": digest,
+            "logical": logical.hexdigest(),
+            "xml": xml_digest(output, digest),
+            "positions": len(coords),
+            "sst": len(strings),
+            "size_without_core": len(output) - members["docProps/core.xml"],
+        }
 
 
 if __name__ == "__main__":

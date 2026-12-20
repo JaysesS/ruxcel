@@ -119,7 +119,17 @@ cells.patch_style(style)
 worksheet.fill_range("C1:C2", "text")
 worksheet.write_row(
     "A1",
-    ["text", 1, True, date(2026, 9, 21), datetime(2026, 9, 21, tzinfo=UTC), ruxcel.Formula("=1"), ruxcel.Link("https://example.com"), ruxcel.ExcelError.NA, None],
+    [
+        "text",
+        1,
+        True,
+        date(2026, 9, 21),
+        datetime(2026, 9, 21, tzinfo=UTC),
+        ruxcel.Formula("=1"),
+        ruxcel.Link("https://example.com"),
+        ruxcel.ExcelError.NA,
+        None,
+    ],
 )
 worksheet.write_column("A2", ["text", 1, True, None])
 worksheet.write_matrix("B2", [["text", 1], [True, None]])
@@ -140,7 +150,9 @@ assert_type(worksheet.write_dataframe("A1", pandas.DataFrame({"value": [1]})), N
 assert_type(worksheet.write_dataframe("A1", polars.DataFrame({"value": [1]})), None)
 
 config = ruxcel.BatchConfig(2, "B", end_column="C")
-assert_type(ruxcel.BatchConfig(start_column=None, end_column="C", batch_size=10), ruxcel.BatchConfig)
+assert_type(
+    ruxcel.BatchConfig(start_column=None, end_column="C", batch_size=10), ruxcel.BatchConfig
+)
 assert_type(ruxcel.LoadLimits(), ruxcel.LoadLimits)
 assert_type(ruxcel.LoadLimits(65_536), ruxcel.LoadLimits)
 assert_type(ruxcel.LoadLimits(65_536, 262_144, 10, 16), ruxcel.LoadLimits)
@@ -182,9 +194,12 @@ assert_type(ruxcel.Workbook.open_read_bytes(workbook.to_bytes()), ruxcel.ReadWor
 assert_type(ruxcel.Workbook.open_read(Path("report.xlsx")), ruxcel.ReadWorkbook)
 assert_type(ruxcel.Workbook.open_read_bytes(workbook.to_bytes(), options), ruxcel.ReadWorkbook)
 assert_type(ruxcel.Workbook.open_read(Path("report.xlsx"), options), ruxcel.ReadWorkbook)
-assert_type(
-    ruxcel.Workbook.open_edit_bytes(workbook.to_bytes(), options), ruxcel.Workbook
-)
+assert_type(ruxcel.Workbook.open_edit_bytes(workbook.to_bytes(), options), ruxcel.Workbook)
 assert_type(ruxcel.Workbook.open_edit(Path("report.xlsx"), options), ruxcel.Workbook)
 assert_type(ruxcel.Workbook.open_template_bytes(workbook.to_bytes(), options), ruxcel.Template)
 assert_type(ruxcel.Workbook.open_template(Path("report.xlsx"), options), ruxcel.Template)
+
+assert_type(
+    ruxcel.WorkbookDefaults(timezone=None, number=None, money=None), ruxcel.WorkbookDefaults
+)
+assert_type(worksheet.insert_rows(1, format_from="below"), None)

@@ -36,9 +36,7 @@ def test_patch_reuses_only_unchanged_deflate(edit: bool) -> None:
             if name == keep:
                 contents = b"\xef\xbb\xbf" + contents
             if name == "xl/workbook.xml":
-                contents = contents.replace(
-                    b'fullCalcOnLoad="1"', b'fullCalcOnLoad="0"'
-                )
+                contents = contents.replace(b'fullCalcOnLoad="1"', b'fullCalcOnLoad="0"')
             method = ZIP_STORED if name == stored else ZIP_DEFLATED
             archive.writestr(name, contents, compress_type=method)
     data = source.getvalue()
@@ -73,9 +71,7 @@ def test_patch_reuses_only_unchanged_deflate(edit: bool) -> None:
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "edited"])
 @pytest.mark.parametrize("render", [False, True], ids=["direct", "rendered"])
-def test_small_workbooks_use_classic_zip(
-    tmp_path: Path, opened: bool, render: bool
-) -> None:
+def test_small_workbooks_use_classic_zip(tmp_path: Path, opened: bool, render: bool) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Data").write("A1", text="Keep")
@@ -124,7 +120,7 @@ def test_zip_directory_overflow_preserves_workbook_and_target(tmp_path: Path) ->
     sheet.write_matrix("C3", [[42]])
 
     # Act / Assert
-    with pytest.raises(OSError, match="to_bytes.*ZIP64"):
+    with pytest.raises(OSError, match=r"to_bytes.*ZIP64"):
         workbook.to_bytes()
     with pytest.raises(OSError, match=r"save.*report\.xlsx.*ZIP64"):
         workbook.save(target)

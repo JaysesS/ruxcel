@@ -483,7 +483,7 @@ pub fn merge(
     };
     let (_, interior) = bounds
         .split_intersection(anchor)
-        .expect("anchor is in merge");
+        .ok_or_else(|| DomainError::new("merge anchor is outside the range"))?;
     let clears = |position| bounds.contains(position) && !anchor.contains(position);
     let change = clear_formula_groups(state, bounds, &interior)?;
     for area in &interior {

@@ -23,7 +23,7 @@ pub(super) struct ZipBudget {
 }
 
 impl ZipBudget {
-    pub fn check<R: Read + Seek>(
+    pub(crate) fn check<R: Read + Seek>(
         archive: &mut ZipArchive<R>,
         mut spare: u64,
         ratio: u64,
@@ -40,7 +40,7 @@ impl ZipBudget {
         Ok(Self { spare, ratio })
     }
 
-    pub fn reader<'a>(
+    pub(crate) fn reader<'a>(
         &self,
         file: ZipFile<'a>,
         source: ZipSource<'a>,
@@ -127,10 +127,13 @@ impl Read for DeflatePart<'_> {
         // Return the valid prefix before reporting a late limit failure.
         let ratio_bound = self.compressed_size.saturating_mul(self.ratio);
         let available = (ratio_bound.min(self.remaining) - output).max(1);
-        let len = available.min(buffer.len() as u64) as usize;
+        let len = usize::try_from(available)
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        let byte_count = |n| usize::try_from(n).map_err(|_| io::Error::other(SIZE));
         loop {
             let input = self.inflater.total_in();
-            let written = (self.inflater.total_out() - output) as usize;
+            let written = byte_count(self.inflater.total_out() - output)?;
             // Retrying the whole read would discard output already produced
             // from the previous compressed block and leave the CRC incomplete.
             let block = match self.compressed.fill_buf() {
@@ -142,9 +145,9 @@ impl Read for DeflatePart<'_> {
                 .inflater
                 .decompress(block, &mut buffer[written..len], FlushDecompress::None)
                 .map_err(|error| io::Error::other(format!("invalid XLSX: {error}")))?;
-            let consumed = (self.inflater.total_in() - input) as usize;
+            let consumed = byte_count(self.inflater.total_in() - input)?;
             self.compressed.consume(consumed);
-            let produced = (self.inflater.total_out() - output) as usize;
+            let produced = byte_count(self.inflater.total_out() - output)?;
             if self.inflater.total_out() > self.remaining {
                 return Err(io::Error::other(SIZE));
             }
@@ -171,7 +174,7 @@ impl Read for DeflatePart<'_> {
                 // earlier complete batch inside this buffer.
                 if actual_bound > output {
                     self.pending_ratio_error = true;
-                    return Ok((actual_bound - output) as usize);
+                    return byte_count(actual_bound - output);
                 }
                 return Err(io::Error::other(RATIO));
             }
@@ -205,13 +208,13 @@ pub(super) struct XmlDepth {
 }
 
 impl XmlDepth {
-    pub fn new(limit: usize) -> Self {
+    pub(crate) fn new(limit: usize) -> Self {
         Self { level: 0, limit }
     }
 
     // The metadata pass consumes every event in sheetData just to check depth.
     #[inline(always)]
-    pub fn next<'a, R: io::BufRead>(
+    pub(crate) fn next<'a, R: io::BufRead>(
         &mut self,
         reader: &mut NsReader<R>,
         buffer: &'a mut Vec<u8>,
@@ -236,7 +239,7 @@ impl XmlDepth {
         Ok(event)
     }
 
-    pub fn skip<R: io::BufRead>(
+    pub(crate) fn skip<R: io::BufRead>(
         &mut self,
         reader: &mut NsReader<R>,
         buffer: &mut Vec<u8>,

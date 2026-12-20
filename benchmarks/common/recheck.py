@@ -10,7 +10,7 @@ from common.data import matrix_hash
 from common.validate import validate_matrix, validate_sheet
 
 
-def _xml_digest(data: bytes, input_hash: str) -> str:
+def xml_digest(data: bytes, input_hash: str) -> str:
     """Bind all part names and uncompressed XML to a single typed input.
 
     Parse XML and check CRC even for exact matches. Core document properties
@@ -45,7 +45,7 @@ def verify(
     if matrix_hash(rows) != expected_hash:
         raise ValueError("The writer mutated the input")
     try:
-        digest = _xml_digest(data, expected_hash)
+        digest = xml_digest(data, expected_hash)
     except (BadZipFile, ExpatError, OSError, RuntimeError, zlib.error) as error:
         raise ValueError(f"Invalid XLSX: {error}") from error
     if digest != warmup_digest:

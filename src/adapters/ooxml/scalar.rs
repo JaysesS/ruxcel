@@ -111,6 +111,10 @@ impl<'a> Strings<'a> {
             .min(1 << 22)
             .next_power_of_two();
         let mut counts = vec![0u8; size];
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the mask uses only the low bits of the hash"
+        )]
         let index = |text: &str| hash.hash_one(text) as usize & (size - 1);
         for (sheet, rows) in sheets.iter_mut().enumerate() {
             rows.sparse.sort_unstable_by_key(|(pos, _)| **pos);
@@ -148,7 +152,7 @@ impl<'a> Strings<'a> {
                 let Some(Scalar::Text(text)) = value else {
                     continue;
                 };
-                if text.is_empty() || counts[index(text)] < MIN_USES as u8 {
+                if text.is_empty() || usize::from(counts[index(text)]) < MIN_USES {
                     continue;
                 }
                 let n = uses.entry(text).or_insert(0usize);
@@ -218,7 +222,9 @@ fn write_rows<'a>(
         while column != 0 {
             column -= 1;
             start -= 1;
-            letters[start] = b'A' + (column % 26) as u8;
+            #[expect(clippy::cast_possible_truncation, reason = "the remainder is in 0..26")]
+            let letter = (column % 26) as u8;
+            letters[start] = b'A' + letter;
             column /= 26;
         }
         out.write_all(b"<c r=\"")?;
@@ -301,12 +307,12 @@ fn write_to(state: &WorkbookState, sink: &mut dyn Sink) -> Result<(), Applicatio
         if let Some(b) = sheets[sheet].bounds {
             let (left, right) = (b.first_column, b.last_column);
             worksheet
-                .write_number(b.first_row as u32, left as u16, 0.0)
+                .write_number(xlsx_row(b.first_row)?, xlsx_column(left)?, 0.0)
                 .map_err(error)?;
             if strings.entries.is_empty() {
-                worksheet.write_number(b.last_row as u32, right as u16, 0.0)
+                worksheet.write_number(xlsx_row(b.last_row)?, xlsx_column(right)?, 0.0)
             } else {
-                worksheet.write_string(b.last_row as u32, right as u16, "sst")
+                worksheet.write_string(xlsx_row(b.last_row)?, xlsx_column(right)?, "sst")
             }
             .map_err(error)?;
         }
@@ -350,12 +356,12 @@ fn assemble(
             let mut out = BufWriter::new(&mut output);
             strings.write(&mut out).map_err(error)?;
             out.flush().map_err(error)?;
-        } else if let Some(rows) = name
+        } else if let Some((rows, bounds)) = name
             .strip_prefix("xl/worksheets/sheet")
             .and_then(|s| s.strip_suffix(".xml"))
             .and_then(|s| s.parse::<usize>().ok())
-            .and_then(|n| sheets.get(n - 1))
-            .filter(|rows| rows.bounds.is_some())
+            .and_then(|n| sheets.get(n.checked_sub(1)?))
+            .and_then(|rows| Some((rows, rows.bounds?)))
         {
             let xml = std::str::from_utf8(&contents).map_err(|e| e.to_string())?;
             let (before, data) = xml.split_once("<sheetData>").ok_or("missing sheetData")?;
@@ -367,7 +373,7 @@ fn assemble(
             write!(out, "{before}<sheetData>").map_err(error)?;
             write_rows(
                 &mut out,
-                rows.cells(state, rows.bounds.unwrap().sheet),
+                rows.cells(state, bounds.sheet),
                 &styles,
                 samples,
                 strings,

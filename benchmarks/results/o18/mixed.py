@@ -21,8 +21,9 @@ def summary(series: str) -> None:
         "[Среда и вход](manifest.json) · [Процессы](raw.jsonl)",
         "",
         "Mixed × 20, от создания книги до bytes. Пик с входом до проверки XML.",
-        "Разовая проверка без прогрева." if not meta["warmups"] else
-        "Медиана и диапазон пяти процессов после прогрева. В рейтинг W1 не входит.",
+        "Разовая проверка без прогрева."
+        if not meta["warmups"]
+        else "Медиана и диапазон пяти процессов после прогрева. В рейтинг W1 не входит.",
         "",
         "| Режим | Строк | мс | МиБ | XLSX, байт |",
         "|---|---:|---:|---:|---:|",
@@ -42,7 +43,13 @@ def summary(series: str) -> None:
                 cell += f" [{min(values):.3f}–{max(values):.3f}]"
             row.append(cell)
         lines.append("| " + " | ".join(row) + " |")
-    lines += ["", "```bash", meta["command"], f"python benchmarks/results/o18/mixed.py --summary {series}", "```"]
+    lines += [
+        "",
+        "```bash",
+        meta["command"],
+        f"python benchmarks/results/o18/mixed.py --summary {series}",
+        "```",
+    ]
     (directory(series) / "summary.md").write_text("\n".join(lines) + "\n")
 
 
@@ -54,8 +61,17 @@ def measure(args: argparse.Namespace) -> None:
     if args.competitors:
         modes = [("openpyxl", "write_only"), ("xlsxwriter", "constant_memory")]
     jobs: list[Record] = [
-        dict(case="W1", pair="openpyxl" if p == "ruxcel" else p, participant=p,
-             profile="mixed", rows=n, columns=20, control=False, mode=m, **info)
+        dict(
+            case="W1",
+            pair="openpyxl" if p == "ruxcel" else p,
+            participant=p,
+            profile="mixed",
+            rows=n,
+            columns=20,
+            control=False,
+            mode=m,
+            **info,
+        )
         for p, m in modes
     ]
     meta = start(args.series, args.wheel)
@@ -67,9 +83,12 @@ def measure(args: argparse.Namespace) -> None:
             original, _ = load("o18-mixed-a")
             if meta["wheel_sha256"] != original["wheel_sha256"]:
                 raise ValueError("Expected the baseline wheel")
-            meta.update(working_sources_sha256=meta["sources_sha256"],
-                        sources_sha256=original["sources_sha256"],
-                        commit=original["commit"], wheel_reference="o18-mixed-a")
+            meta.update(
+                working_sources_sha256=meta["sources_sha256"],
+                sources_sha256=original["sources_sha256"],
+                commit=original["commit"],
+                wheel_reference="o18-mixed-a",
+            )
     meta.update(jobs=jobs)
     save(meta)
     for i, job in enumerate(jobs):
@@ -82,8 +101,13 @@ def measure(args: argparse.Namespace) -> None:
             ).strip()
         digest = None
         for rep in range(meta["warmups"] + meta["repetitions"]):
-            trial = dict(**job, job=i, repeat=rep, phase="warmup" if rep < meta["warmups"] else "measure",
-                         warmup_xml_sha256=digest)
+            trial = dict(
+                **job,
+                job=i,
+                repeat=rep,
+                phase="warmup" if rep < meta["warmups"] else "measure",
+                warmup_xml_sha256=digest,
+            )
             result = launch(python, trial)
             record(args.series, trial, result)
             save(meta)

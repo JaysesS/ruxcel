@@ -99,6 +99,10 @@ impl TextOffsets {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "push_row bounds the arena by MAX_TEXT or one string fitting u32, including every prefix"
+    )]
     fn append(&mut self, width: usize, end: usize) {
         match self {
             Self::Fixed { count, step, hint } => {
@@ -193,6 +197,10 @@ impl Block {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "MAX_CELLS bounds indices, push_row checks text lengths against u32::MAX"
+    )]
     fn push_text(&mut self, text: &str) -> u16 {
         let count = self.offsets.count();
         if let Some(candidate) = self.next_text().filter(|_| count != 0) {
@@ -206,6 +214,10 @@ impl Block {
     }
 
     fn push(&mut self, value: Scalar<'_>) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "each pool has at most MAX_CELLS slots"
+        )]
         fn append<T>(pool: &mut Vec<T>, value: T) -> u16 {
             let index = pool.len() as u16;
             pool.push(value);
@@ -217,6 +229,10 @@ impl Block {
             Scalar::Number(v) => Slot::Number(append(&mut self.numbers, v)),
             Scalar::Date(v) => Slot::Date(append(&mut self.dates, v.clone())),
             Scalar::DateTime(v) => Slot::DateTime(append(&mut self.times, v.clone())),
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "next_text returns zero or a physical string index below MAX_CELLS"
+            )]
             Scalar::Text("") => Slot::EmptyText(self.next_text().unwrap_or(0) as u16),
             Scalar::Text(s) => Slot::Text(self.push_text(s)),
         };
@@ -329,11 +345,11 @@ impl Dense {
     }
 
     fn insert(&mut self, snapshot: Self) -> Result<(), Self> {
-        let Some(first) = snapshot.blocks.first() else {
+        let (Some(first), Some(last)) = (snapshot.blocks.first(), snapshot.blocks.last()) else {
             return Err(snapshot);
         };
         let start = first.start();
-        let end = snapshot.blocks.last().unwrap().end();
+        let end = last.end();
         let i = self.blocks.partition_point(|b| b.end() < start);
         if self.blocks.get(i).is_some_and(|b| b.start() <= end) {
             return Err(snapshot);
@@ -386,9 +402,17 @@ impl Dense {
                 );
                 self.blocks.push(Arc::new(block));
             }
+            #[expect(
+                clippy::unwrap_used,
+                reason = "an existing block was extended or a new one was just pushed"
+            )]
             let block = Arc::make_mut(self.blocks.last_mut().unwrap());
             block.bounds.last_row = row;
             for value in &values[start..end] {
+                #[expect(
+                    clippy::unwrap_used,
+                    reason = "all immutable input cells passed the scalar check before mutation"
+                )]
                 block.push(Scalar::from_cell(value).unwrap());
             }
             start = end;
@@ -509,7 +533,7 @@ mod tests {
         for row in 2..302 {
             let cells = [
                 CellValue::Text("same".into()),
-                CellValue::Number(row as f64),
+                CellValue::Number(f64::from(u16::try_from(row).unwrap())),
                 CellValue::Blank,
                 CellValue::Date(DateValue {
                     year: 2026,
@@ -542,7 +566,7 @@ mod tests {
             assert!(matches!(copy.dense.get((0, row, 5)), Some(Scalar::Blank)));
             assert!(state.dense.get((0, row, 5)).is_none());
             assert!(
-                matches!(state.dense.get((0, row, 4)), Some(Scalar::Number(v)) if v == row as f64)
+                matches!(state.dense.get((0, row, 4)), Some(Scalar::Number(v)) if v == f64::from(u16::try_from(row).unwrap()))
             );
         }
         assert_eq!(state.dense.cells().count(), 1196);

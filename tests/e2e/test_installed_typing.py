@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,15 @@ def test_installed_package_has_a_checked_typing_contract(
     tmp_path: Path,
     checker: str,
 ) -> None:
+    _check_typing(installed_python, tmp_path, checker)
+
+
+@pytest.mark.parametrize("checker", ["mypy", "pyright"])
+def test_local_typing(tmp_path: Path, checker: str) -> None:
+    _check_typing(Path(sys.executable), tmp_path, checker)
+
+
+def _check_typing(installed_python: Path, tmp_path: Path, checker: str) -> None:
     # Arrange
     sources = Path(__file__).with_name("typecheck")
     valid = tmp_path / "valid.py"
@@ -45,6 +55,10 @@ def test_installed_package_has_a_checked_typing_contract(
     if checker == "mypy":
         options = ["--strict", "--output=json", "--python-executable", str(installed_python)]
     else:
+        (tmp_path / "pyrightconfig.json").write_text(
+            json.dumps({"typeCheckingMode": "strict", "pythonVersion": "3.12"}),
+            encoding="utf-8",
+        )
         options = ["--outputjson", "--pythonpath", str(installed_python)]
 
     # Act

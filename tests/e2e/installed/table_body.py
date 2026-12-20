@@ -5,17 +5,17 @@ from zipfile import ZipFile
 
 import pytest
 from workbook import (
-    _assert_desktop_bindings,
-    _assert_formula_xml,
-    _assert_no_header_or_filter,
-    _desktop_pivot,
-    _open_table_without_header_row,
-    _replace_sheet_xml,
-    _replace_zip_part,
-    _separate_sales_pivot_caches,
-    _table_parts,
-    _table_workbook,
+    assert_desktop_bindings,
+    assert_formula_xml,
+    assert_no_header_or_filter,
     assert_package_relationships,
+    desktop_pivot,
+    open_table_without_header_row,
+    replace_sheet_xml,
+    replace_zip_part,
+    separate_sales_pivot_caches,
+    table_parts,
+    table_workbook,
 )
 
 import ruxcel
@@ -32,12 +32,9 @@ def test_table_creation_requires_data_row(
     opened: bool, operation: str, header: str, totals: bool
 ) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
-    if operation == "write_dataframe":
-        arrow = pytest.importorskip("pyarrow")
-        frame = arrow.table({header: arrow.array([], type=arrow.int64())})
-    else:
+    if operation != "write_dataframe":
         sheet.write("A1", text=header if operation == "add_table" else "keep")
     sheet.cell("A1").patch_style(ruxcel.Style(number_format="0.000"))
     sheet.write_matrix("A2", [[None if totals else "below", 42], ["keep", 7]])
@@ -45,12 +42,16 @@ def test_table_creation_requires_data_row(
     address = "A1:A1" if operation == "add_table" else "A1"
 
     # Act / Assert
-    with pytest.raises(ValueError, match=rf"{operation}: Report!{address}: .*data row"):
-        if operation == "write_matrix":
+    if operation == "write_matrix":
+        with pytest.raises(ValueError, match=rf"{operation}: Report!{address}: .*data row"):
             sheet.write_matrix(address, [[header]], table=spec)
-        elif operation == "add_table":
+    elif operation == "add_table":
+        with pytest.raises(ValueError, match=rf"{operation}: Report!{address}: .*data row"):
             sheet.add_table(address, spec)
-        else:
+    else:
+        arrow = pytest.importorskip("pyarrow")
+        frame = arrow.table({header: arrow.array([], type=arrow.int64())})
+        with pytest.raises(ValueError, match=rf"{operation}: Report!{address}: .*data row"):
             sheet.write_dataframe(address, frame, table=spec)
     with pytest.raises(ValueError, match="commit"):
         sheet.insert_rows(1)
@@ -60,7 +61,7 @@ def test_table_creation_requires_data_row(
     saved = workbook.to_bytes()
 
     # Assert
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     assert [name for name in parts if name.startswith("xl/tables/")] == [TABLE]
     assert ElementTree.fromstring(parts[TABLE]).get("ref") == "D1:D2"
     assert ElementTree.fromstring(parts[SHEET]).find(".//{*}f") is None
@@ -82,11 +83,11 @@ def test_empty_frame_needs_data_only_for_table(opened: bool) -> None:
     # Arrange
     arrow = pytest.importorskip("pyarrow")
     frame = arrow.table({"Value": arrow.array([], type=arrow.int64())})
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
 
     # Act / Assert
-    with pytest.raises(ValueError, match="write_dataframe: Report!A1: .*data row"):
+    with pytest.raises(ValueError, match=r"write_dataframe: Report!A1: .*data row"):
         sheet.write_dataframe("A1", frame, table=ruxcel.TableSpec(headers=["Override"]))
 
     # Act
@@ -102,9 +103,7 @@ def test_empty_frame_needs_data_only_for_table(opened: bool) -> None:
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize("totals", [None, {"FILTER(X)": "sum"}], ids=["header", "header-totals"])
-def test_table_cannot_shrink_to_zero_data_rows(
-    opened: bool, totals: dict[str, str] | None
-) -> None:
+def test_table_cannot_shrink_to_zero_data_rows(opened: bool, totals: dict[str, str] | None) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
@@ -131,7 +130,7 @@ def test_table_cannot_shrink_to_zero_data_rows(
 
     # Assert
     expected_range = "A1:A3" if totals else "A1:A2"
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     assert ElementTree.fromstring(parts[TABLE]).get("ref") == expected_range
     xml = ElementTree.fromstring(parts[SHEET])
     assert [f.text for f in xml.findall(".//{*}f")] == (["SUBTOTAL(109,A2:A2)"] if totals else [])
@@ -146,7 +145,7 @@ def test_table_cannot_shrink_to_zero_data_rows(
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 def test_table_accepts_a_blank_body_and_a_single_row_with_explicit_headers(opened: bool) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     sheet.write("A1", number=7)
     workbook.commit()
@@ -168,7 +167,7 @@ def test_table_accepts_a_blank_body_and_a_single_row_with_explicit_headers(opene
 
 def test_headerless_table_counts_first_row_as_data() -> None:
     # Arrange
-    workbook = _open_table_without_header_row()
+    workbook = open_table_without_header_row()
     table = workbook.worksheet("Report").table("Items")
     spec = table.spec
     spec.range = "A2:A2"
@@ -178,7 +177,7 @@ def test_headerless_table_counts_first_row_as_data() -> None:
     saved = workbook.to_bytes()
 
     # Assert
-    assert _assert_no_header_or_filter(_table_parts(saved)).get("ref") == "A2:A2"
+    assert assert_no_header_or_filter(table_parts(saved)).get("ref") == "A2:A2"
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert restored.cell("A2").number == 5
     assert restored.cell("A3").number == 6
@@ -207,18 +206,18 @@ def _empty_source(total: str = "none") -> bytes:
             .replace('name="Value"', f'name="Value" {attribute}')
         )
 
-    return _replace_zip_part(workbook.to_bytes(), TABLE, remove_body)
+    return replace_zip_part(workbook.to_bytes(), TABLE, remove_body)
 
 
 @pytest.mark.parametrize("reference", ["A1:A1", "A1"])
 def test_headerless_source_with_only_a_total_preserves_its_formula(reference: str) -> None:
     # Arrange
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _empty_source("missing"),
         TABLE,
         lambda xml: xml.replace('ref="A1:A2"', f'ref="{reference}" headerRowCount="0"'),
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         data,
         lambda xml: xml.replace(
             '<c r="A1" t="s"><v>0</v></c>', '<c r="A1"><f>6*7</f><v>42</v></c>'
@@ -240,7 +239,7 @@ def test_headerless_source_with_only_a_total_preserves_its_formula(reference: st
 
     # Assert
     saved = workbook.to_bytes()
-    xml = _assert_no_header_or_filter(_table_parts(saved))
+    xml = assert_no_header_or_filter(table_parts(saved))
     assert xml.get("totalsRowCount") == "1"
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert restored.table("Stock").spec.range == "A1:A1"
@@ -272,17 +271,19 @@ def test_empty_source_table_preserves_totals(total: str, action: str) -> None:
 
     # Assert
     expected_range = "A1:A1" if total == "none" else "A1:A2"
-    expected_totals = {"none": None, "label": {}}.get(total, {"Value": "sum"})
+    totals_by_mode: dict[str, dict[str, str] | None] = {"none": None, "label": {}}
+    expected_totals = totals_by_mode.get(total, {"Value": "sum"})
     assert original.table("Items").spec.range == expected_range
     assert original.table("Items").spec.totals == expected_totals
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     xml = ElementTree.fromstring(parts[TABLE])
     expected_name = "Stock" if action == "rename" else "Items"
     assert xml.get("displayName") == xml.get("name") == expected_name
     assert xml.get("ref") == expected_range
     assert xml.find("{*}autoFilter") is None
     column = xml.find(".//{*}tableColumn")
-    assert column is not None and column.get("name") == "Value"
+    assert column is not None
+    assert column.get("name") == "Value"
     assert column.get("totalsRowFunction") == ("sum" if total in ("formula", "missing") else None)
     assert column.get("totalsRowLabel") == ("Total" if total == "label" else None)
     root = ElementTree.fromstring(parts[SHEET])
@@ -313,7 +314,7 @@ def test_empty_source_table_rejects_structural_edits_atomically(change: str) -> 
     workbook = ruxcel.Workbook.open_edit_bytes(source)
     sheet = workbook.worksheet("Report")
     table = sheet.table("Items")
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     spec = table.spec
     spec.name = "Stock"
     if change == "range":
@@ -333,7 +334,7 @@ def test_empty_source_table_rejects_structural_edits_atomically(change: str) -> 
 
     # Assert
     assert table.name == "Items"
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
     assert sheet.cell("C1").formula.expression == "=COUNTA(Items[Value])"
 
 
@@ -369,7 +370,7 @@ def test_empty_source_table_can_be_deleted() -> None:
     saved = workbook.to_bytes()
 
     # Assert
-    assert TABLE not in _table_parts(saved)
+    assert TABLE not in table_parts(saved)
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert restored.tables() == []
     assert restored.cell("A1").type is restored.cell("A2").type is ruxcel.CellType.EMPTY
@@ -378,8 +379,8 @@ def test_empty_source_table_can_be_deleted() -> None:
 
 def test_empty_pivot_source_rename_updates_both_caches() -> None:
     # Arrange
-    data = _replace_zip_part(
-        _separate_sales_pivot_caches(),
+    data = replace_zip_part(
+        separate_sales_pivot_caches(),
         TABLE,
         lambda xml: xml.replace('ref="A1:A2"', 'ref="A1:A1"'),
     )
@@ -420,7 +421,8 @@ def _assert_caches(data: bytes, name: str) -> None:
         for index in (1, 2):
             part = f"xl/pivotCache/pivotCacheDefinition{index}.xml"
             source = ElementTree.fromstring(archive.read(part)).find(".//{*}worksheetSource")
-            assert source is not None and source.get("name") == name
+            assert source is not None
+            assert source.get("name") == name
 
 
 def _desktop_empty_source() -> bytes:
@@ -441,23 +443,25 @@ def _desktop_empty_source() -> bytes:
 
     # Construct the source directly in OOXML. The public API forbids creating
     # empty tables and only preserves existing custom totals.
-    data = _replace_zip_part(
+    data = replace_zip_part(
         workbook.to_bytes(), TABLE, lambda xml: xml.replace('ref="A1:A2"', 'ref="A1:A1"')
     )
-    data = _replace_zip_part(
+    data = replace_zip_part(
         data,
         "xl/tables/table2.xml",
-        lambda xml: xml.replace('totalsRowShown="0"', 'totalsRowShown="1"')
-        .replace('totalsRowCount="0"', 'totalsRowCount="1"')
-        .replace('<autoFilter ref="A1:B2"/>', '<autoFilter ref="A1:B1"/>')
-        .replace(
-            'name="Amount"/>',
-            'name="Amount" totalsRowFunction="custom">'
-            "<totalsRowFormula>6*7</totalsRowFormula></tableColumn>",
+        lambda xml: (
+            xml.replace('totalsRowShown="0"', 'totalsRowShown="1"')
+            .replace('totalsRowCount="0"', 'totalsRowCount="1"')
+            .replace('<autoFilter ref="A1:B2"/>', '<autoFilter ref="A1:B1"/>')
+            .replace(
+                'name="Amount"/>',
+                'name="Amount" totalsRowFunction="custom">'
+                "<totalsRowFormula>6*7</totalsRowFormula></tableColumn>",
+            )
         ),
     )
-    data = _replace_zip_part(
-        _desktop_pivot(data),
+    data = replace_zip_part(
+        desktop_pivot(data),
         "xl/pivotCache/pivotCacheDefinition1.xml",
         lambda xml: xml.replace('recordCount="2"', 'recordCount="0"').replace(
             '<sharedItems containsSemiMixedTypes="0" containsString="0" containsNumber="1" '
@@ -465,7 +469,7 @@ def _desktop_empty_source() -> bytes:
             '<sharedItems count="0" containsString="0" containsSemiMixedTypes="0"/>',
         ),
     )
-    return _replace_zip_part(
+    return replace_zip_part(
         data,
         "xl/pivotCache/pivotCacheRecords1.xml",
         lambda xml: xml.replace('count="2"><r><n v="20"/></r><r><n v="10"/></r>', 'count="0">'),
@@ -496,7 +500,7 @@ def _assert_empty_desktop_file(data: bytes, *, edited: bool) -> None:
     with ZipFile(BytesIO(data)) as archive:
         assert archive.testzip() is None
         assert len(archive.namelist()) == len(set(archive.namelist()))
-        _assert_desktop_bindings(
+        assert_desktop_bindings(
             archive, ("Report", "Summary", "Fields"), tables=2, pivot=True, table_sheets=(1, 3)
         )
         table = ElementTree.fromstring(archive.read(TABLE))
@@ -511,7 +515,7 @@ def _assert_empty_desktop_file(data: bytes, *, edited: bool) -> None:
         assert table.find("{*}autoFilter[@ref='A1:B1']") is not None
         assert table.findtext(".//{*}totalsRowFormula") == "6*7"
         sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet3.xml"))
-        _assert_formula_xml(sheet, "A2", "6*7", "n", "42")
+        assert_formula_xml(sheet, "A2", "6*7", "n", "42")
         assert sheet.find(".//{*}c[@r='B2']/{*}f") is None
         cache = ElementTree.fromstring(archive.read("xl/pivotCache/pivotCacheDefinition1.xml"))
         records = ElementTree.fromstring(archive.read("xl/pivotCache/pivotCacheRecords1.xml"))
@@ -519,11 +523,13 @@ def _assert_empty_desktop_file(data: bytes, *, edited: bool) -> None:
         assert not records.findall("{*}r")
         assert cache.find(f".//{{*}}worksheetSource[@name='{name}']") is not None
         field = cache.find("{*}cacheFields/{*}cacheField[@name='Amount']/{*}sharedItems")
-        assert field is not None and field.get("count") == "0"
+        assert field is not None
+        assert field.get("count") == "0"
         if edited:
             assert cache.get("refreshOnLoad") == "1"
         pivot = ElementTree.fromstring(archive.read("xl/pivotTables/pivotTable1.xml"))
-        assert pivot.get("cacheId") == "1" and pivot.get("name") == "SalesPivot"
+        assert pivot.get("cacheId") == "1"
+        assert pivot.get("name") == "SalesPivot"
         assert pivot.find("{*}location[@ref='A1:A2']") is not None
         assert pivot.find(".//{*}dataField[@fld='0'][@subtotal='sum']") is not None
 

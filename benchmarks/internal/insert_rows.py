@@ -20,10 +20,7 @@ import ruxcel
 
 def peak_mib() -> float:
     with Path("/proc/self/status").open() as stream:
-        return (
-            next(int(line.split()[1]) for line in stream if line.startswith("VmHWM:"))
-            / 1024
-        )
+        return next(int(line.split()[1]) for line in stream if line.startswith("VmHWM:")) / 1024
 
 
 def make_workbook(rows: int, rich: bool) -> ruxcel.Workbook:
@@ -134,7 +131,8 @@ def main() -> None:
     parser.add_argument("--mode", choices=("single", "batch"))
     args = parser.parse_args()
     if args.worker:
-        assert args.row_count is not None and args.mode is not None
+        assert args.row_count is not None
+        assert args.mode is not None
         print(json.dumps(worker(args.row_count, args.count, args.rich, args.mode)))
         return
     if args.count < 1 or args.repeats < 1:
@@ -174,9 +172,7 @@ def main() -> None:
                     sample = json.loads(subprocess.check_output(command, text=True))
                     samples[mode].append(sample)
             for digest_key in ("digest", "xlsx_digest"):
-                digests = {
-                    sample[digest_key] for mode in samples for sample in samples[mode]
-                }
+                digests = {sample[digest_key] for mode in samples for sample in samples[mode]}
                 if len(digests) != 1:
                     raise AssertionError(
                         f"different {digest_key} for rows={rows}, rich={rich}: {digests}"

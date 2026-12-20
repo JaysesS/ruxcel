@@ -26,10 +26,7 @@ ITEMS = (
 
 def peak_mib() -> float:
     with Path("/proc/self/status").open() as stream:
-        return (
-            next(int(line.split()[1]) for line in stream if line.startswith("VmHWM:"))
-            / 1024
-        )
+        return next(int(line.split()[1]) for line in stream if line.startswith("VmHWM:")) / 1024
 
 
 def reset_peak_mib() -> None:
@@ -79,20 +76,23 @@ def check_result(
             assert report.cell(f"B{row + 1}").value == "{{ item.amount }}"
             assert report.cell(f"A{row + 2}").value == "{{/items}}"
             font = report.cell(f"A{row + 1}").style.font
-            assert font is not None and font.bold
+            assert font is not None
+            assert font.bold
         elif slot < blocks:
             for index, item in enumerate(ITEMS):
                 assert report.cell(f"A{row + index}").value == item["name"]
                 assert report.cell(f"B{row + index}").number == item["amount"]
                 font = report.cell(f"A{row + index}").style.font
-                assert font is not None and font.bold
+                assert font is not None
+                assert font.bold
         else:
             assert report.cell(f"A{row}").value == f"Static {slot} start"
             assert report.cell(f"A{row + 1}").value == f"Static {slot}"
             assert report.cell(f"B{row + 1}").number == slot
             assert report.cell(f"A{row + 2}").value == f"Static {slot} end"
             font = report.cell(f"A{row + 1}").style.font
-            assert font is not None and font.bold
+            assert font is not None
+            assert font.bold
     for row in range(1, cells + 1):
         assert untouched.cell(f"A{row}").number == row
 
@@ -135,7 +135,8 @@ def main() -> None:
     parser.add_argument("--block-count", type=int)
     args = parser.parse_args()
     if args.worker:
-        assert args.cell_count is not None and args.block_count is not None
+        assert args.cell_count is not None
+        assert args.block_count is not None
         print(json.dumps(worker(args.cell_count, args.block_count)))
         return
     cells_list = [int(value) for value in args.cells.split(",")]
@@ -171,18 +172,12 @@ def main() -> None:
             summary = {
                 "cells": cells,
                 "blocks": blocks,
-                "seconds_median": statistics.median(
-                    sample["seconds"] for sample in samples
-                ),
-                "peak_mib_median": statistics.median(
-                    sample["peak_mib"] for sample in samples
-                ),
+                "seconds_median": statistics.median(sample["seconds"] for sample in samples),
+                "peak_mib_median": statistics.median(sample["peak_mib"] for sample in samples),
                 "peak_growth_mib_median": statistics.median(
                     sample["peak_growth_mib"] for sample in samples
                 ),
-                "xlsx_bytes_median": statistics.median(
-                    sample["xlsx_bytes"] for sample in samples
-                ),
+                "xlsx_bytes_median": statistics.median(sample["xlsx_bytes"] for sample in samples),
                 "seconds_samples": [sample["seconds"] for sample in samples],
                 "equal": all(sample["equal"] for sample in samples),
             }

@@ -16,14 +16,28 @@ def compare(ids: list[str]) -> str:
     origin, _ = data[0]
     fields = ["elapsed_ns", "peak_kib", "size_bytes", "extra_kib"]
     if origin["jobs"][0]["mode"] == "edit":
-        fields = fields[:-1] + ["random_ns", "sequential_ns", "scattered_ns", "rewrite_ns",
-                                "export_ns", "committed_kib", "scattered_kib"]
-    lines = ["# O19 · O2", "", " · ".join(f"[{s}](../{s}/summary.md)" for s in ids), "",
-             "Медианы в мс, МиБ и байтах. Δ = кандидат − соответствующая база.",
-             "D учитывает размах медиан всех контролей и MAD исходных A, B.",
-             "Стрелка отмечает две разницы одного знака строго за D.", "",
-             "| Вход | Метрика | A | B | MAD A | MAD B | D₀ | C1 | Контроль | C2 | D | Δ1 | Δ2 | Итог |",
-             "|---|---|"+"---:|"*12]
+        fields = [
+            *fields[:-1],
+            "random_ns",
+            "sequential_ns",
+            "scattered_ns",
+            "rewrite_ns",
+            "export_ns",
+            "committed_kib",
+            "scattered_kib",
+        ]
+    lines = [
+        "# O19 · O2",
+        "",
+        " · ".join(f"[{s}](../{s}/summary.md)" for s in ids),
+        "",
+        "Медианы в мс, МиБ и байтах. Δ = кандидат − соответствующая база.",
+        "D учитывает размах медиан всех контролей и MAD исходных A, B.",
+        "Стрелка отмечает две разницы одного знака строго за D.",
+        "",
+        "| Вход | Метрика | A | B | MAD A | MAD B | D₀ | C1 | Контроль | C2 | D | Δ1 | Δ2 | Итог |",
+        "|---|---|" + "---:|" * 12,
+    ]
     for index, job in enumerate(origin["jobs"]):
         groups: list[list[Record]] = []
         for j, (meta, rows) in enumerate(data):
@@ -42,19 +56,25 @@ def compare(ids: list[str]) -> str:
             samples = [[r[field] for r in g] for g in groups]
             med = [median(v) for v in samples]
             a, b = med[:2]
-            mad_a, mad_b = [median(abs(v-m) for v in g) for m, g in zip(med[:2], samples[:2])]
-            d = max(abs(a-b), mad_a, mad_b)
+            mad_a, mad_b = [
+                median(abs(v - m) for v in g) for m, g in zip(med[:2], samples[:2], strict=True)
+            ]
+            d = max(abs(a - b), mad_a, mad_b)
             values = [a, b, mad_a, mad_b, d]
             label = "·"
             if len(med) == 5:
                 c1, ctrl, c2 = med[2:]
-                d = max(d, abs(a-ctrl), abs(b-ctrl))
-                x, y = c1-b, c2-ctrl
+                d = max(d, abs(a - ctrl), abs(b - ctrl))
+                x, y = c1 - b, c2 - ctrl
                 label = "↓" if max(x, y) < -d else "↑" if min(x, y) > d else "·"
                 values += [c1, ctrl, c2, d, x, y]
-            row = [f"{job['profile']} {job['mode']}", field.removesuffix("_ns").removesuffix("_kib") + (" RSS" if field == "scattered_kib" else "")]
-            row.extend(f"{v/scale:.5f}" if scale != 1 else str(v) for v in values)
-            row += ["—"]*(13-len(row)) + [label]
+            row = [
+                f"{job['profile']} {job['mode']}",
+                field.removesuffix("_ns").removesuffix("_kib")
+                + (" RSS" if field == "scattered_kib" else ""),
+            ]
+            row.extend(f"{v / scale:.5f}" if scale != 1 else str(v) for v in values)
+            row += ["—"] * (13 - len(row)) + [label]
             lines.append("| " + " | ".join(row) + " |")
     lines += ["", "```bash", "python benchmarks/results/o19/compare.py " + " ".join(ids), "```"]
     return "\n".join(lines)

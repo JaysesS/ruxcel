@@ -17,7 +17,7 @@ from pathlib import Path
 from posixpath import dirname, join, normpath
 from struct import pack
 from types import MappingProxyType
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast, override
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -65,7 +65,9 @@ def assert_package_relationships(data: bytes) -> None:
                 target = (
                     target.lstrip("/")
                     if target.startswith("/")
-                    else normpath(f"{base}/{target}") if base else target
+                    else normpath(f"{base}/{target}")
+                    if base
+                    else target
                 )
                 assert target in names
 
@@ -79,7 +81,7 @@ def test_workbook_creates_named_worksheet() -> None:
 
     assert type(worksheet) is ruxcel.Worksheet
     assert worksheet.name == "Report"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"invalid worksheet name"):
         workbook.add_worksheet("Report")
 
 
@@ -214,9 +216,9 @@ def test_worksheet_writes_number() -> None:
     assert worksheet.cell("A1").number == 12.5
     with pytest.raises(TypeError):
         _ = worksheet.cell("A2").number
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"15 significant digits"):
         worksheet.write("A2", number=1234567890123456)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"15 significant digits"):
         worksheet.write("A2", number=float("nan"))
 
 
@@ -346,14 +348,16 @@ def test_worksheet_round_trips_empty_text_and_blanks(opened: bool) -> None:
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
         assert values(restored) == expected
         plain_font = restored.cell("A3").style.font
-        assert plain_font is not None and plain_font.color is None
+        assert plain_font is not None
+        assert plain_font.color is None
         assert restored.cell("D1").formula.cached_value == ""
         formats = _xml_values_formats_and_bold(data)
         for address in "A1", "B1", "C1", "A2", "B2":
             assert formats[address][1:] == ("0.000", True)
             direct = restored.cell(address).style
             assert direct.number_format == "0.000"
-            assert direct.font is not None and direct.font.bold
+            assert direct.font is not None
+            assert direct.font.bold
         with ruxcel.scan_batches(
             data, sheet="Report", config=ruxcel.BatchConfig(end_column="C")
         ) as batches:
@@ -381,21 +385,23 @@ def test_worksheet_writes_dates_and_datetimes() -> None:
     assert reopened.worksheet("Report").cell("A2").datetime == moment.replace(tzinfo=None)
 
 
+_FORMAT_REWRITES: list[Callable[[str], str] | None] = [
+    None,
+    lambda xml: xml.replace("<numFmt ", "<numFmt\n"),
+    lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
+    lambda xml: xml.replace("yyyy-mm-dd", "&#121;&#121;&#121;&#121;-mm-&#100;&#100;").replace(
+        "hh:mm:ss", "&#104;&#104;:mm:&#115;&#115;"
+    ),
+]
+
+
 @pytest.mark.parametrize("date_1904", [False, True], ids=["1900", "1904"])
 @pytest.mark.parametrize(
     "rewrite",
-    [
-        None,
-        lambda xml: xml.replace("<numFmt ", "<numFmt\n"),
-        lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
-        lambda xml: xml.replace("yyyy-mm-dd", "&#121;&#121;&#121;&#121;-mm-&#100;&#100;")
-        .replace("hh:mm:ss", "&#104;&#104;:mm:&#115;&#115;"),
-    ],
+    _FORMAT_REWRITES,
     ids=["original", "newline", "prefixed", "character-references"],
 )
-def test_midnight_formats_round_trip(
-    date_1904: bool, rewrite: Callable[[str], str] | None
-) -> None:
+def test_midnight_formats_round_trip(date_1904: bool, rewrite: Callable[[str], str] | None) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
@@ -407,7 +413,7 @@ def test_midnight_formats_round_trip(
     if date_1904:
         source = _with_date_1904(source)
     if rewrite is not None:
-        source = _replace_zip_part(source, "xl/styles.xml", rewrite)
+        source = replace_zip_part(source, "xl/styles.xml", rewrite)
     serial = "1" if date_1904 else "1463"
 
     # Act
@@ -569,7 +575,7 @@ def test_builtin_serial_formats(format_id: int, expected: ruxcel.CellType) -> No
         styles.findall("{*}cellXfs/{*}xf")[style_id].set("numFmtId", str(format_id))
         return ElementTree.tostring(styles, encoding="unicode")
 
-    source = _replace_zip_part(data, "xl/styles.xml", use_builtin)
+    source = replace_zip_part(data, "xl/styles.xml", use_builtin)
 
     # Act
     opened = ruxcel.Workbook.open_read_bytes(source).worksheet("Report")
@@ -588,23 +594,21 @@ def test_reader_rounds_datetime_microseconds_across_day_boundary() -> None:
     workbook = ruxcel.Workbook.new()
     worksheet = workbook.add_worksheet("Report")
     source_moment = datetime(1900, 1, 2, tzinfo=UTC)
-    before_midnight = datetime(1900, 1, 1, 23, 59, 59, 999999, tzinfo=UTC).replace(
-        tzinfo=None
-    )
+    before_midnight = datetime(1900, 1, 1, 23, 59, 59, 999999, tzinfo=UTC).replace(tzinfo=None)
     next_midnight = source_moment.replace(tzinfo=None)
     for address in ("A1", "A2", "A3", "A4"):
         worksheet.write(address, datetime=source_moment)
     day_microseconds = 86_400_000_000.0
 
     # Act
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(),
-        lambda xml: xml.replace(
-            "<v>2</v>", f"<v>{2.0 - 1.4 / day_microseconds}</v>", 1
-        )
-        .replace("<v>2</v>", f"<v>{2.0 - 0.4 / day_microseconds}</v>", 1)
-        .replace("<v>2</v>", f"<v>{2.0 + 0.4 / day_microseconds}</v>", 1)
-        .replace("<v>2</v>", "<v>60</v>", 1),
+        lambda xml: (
+            xml.replace("<v>2</v>", f"<v>{2.0 - 1.4 / day_microseconds}</v>", 1)
+            .replace("<v>2</v>", f"<v>{2.0 - 0.4 / day_microseconds}</v>", 1)
+            .replace("<v>2</v>", f"<v>{2.0 + 0.4 / day_microseconds}</v>", 1)
+            .replace("<v>2</v>", "<v>60</v>", 1)
+        ),
     )
     reopened = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
     with ruxcel.scan_batches(
@@ -624,7 +628,7 @@ def test_out_of_range_date_serial_is_number() -> None:
     worksheet = workbook.add_worksheet("Report")
     worksheet.write("A1", date=date(1900, 3, 1))
     worksheet.write("A2", datetime=datetime(1900, 3, 1, 12, tzinfo=UTC))
-    fixture = _replace_sheet_xml(
+    fixture = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: xml.replace("<v>61</v>", "<v>2958466</v>").replace(
             "<v>61.5</v>", "<v>2958466.5</v>"
@@ -669,7 +673,7 @@ def test_opened_workbook_preserves_date_1904() -> None:
 
     with ZipFile(BytesIO(saved)) as archive:
         assert b'date1904="1"' in archive.read("xl/workbook.xml")
-        assert b'<v>2</v>' in archive.read("xl/worksheets/sheet1.xml")
+        assert b"<v>2</v>" in archive.read("xl/worksheets/sheet1.xml")
     reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert reopened.cell("A1").date == date(1904, 1, 2)
     assert reopened.cell("A2").date == date(1904, 1, 3)
@@ -679,10 +683,9 @@ def test_opened_workbook_preserves_date_1904() -> None:
     default_saved = ruxcel.Workbook.open_edit_bytes(default_system.to_bytes()).to_bytes()
     with ZipFile(BytesIO(default_saved)) as archive:
         assert b'date1904="1"' not in archive.read("xl/workbook.xml")
-    assert (
-        ruxcel.Workbook.open_read_bytes(default_saved).worksheet("Report").cell("A1").date
-        == date(1900, 3, 1)
-    )
+    assert ruxcel.Workbook.open_read_bytes(default_saved).worksheet("Report").cell(
+        "A1"
+    ).date == date(1900, 3, 1)
 
 
 @pytest.mark.parametrize("flag", ["1", " 1 ", " true "], ids=["one", "padded-one", "padded-true"])
@@ -690,7 +693,7 @@ def test_prefixed_workbook_preserves_date_1904(flag: str) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").write("A1", date=date(1904, 1, 2))
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _with_date_1904(source.to_bytes()),
         "xl/workbook.xml",
         lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode").replace(
@@ -968,7 +971,9 @@ def test_write_uses_semantic_format_only_when_style_format_is_unset(opened: bool
         for row, code in enumerate(expected, start=1):
             style = current.cell(f"A{row}").style
             assert style.number_format == code
-            assert style.font is not None and style.font.italic is True and style.font.bold is False
+            assert style.font is not None
+            assert style.font.italic is True
+            assert style.font.bold is False
             assert cells[f"A{row}"][1:] == (code, False)
         assert current.cell("A6").style.number_format == "$#,##0.00"
         assert current.cell("A7").style.number_format == "General"
@@ -985,7 +990,7 @@ def test_repeated_number_write_respects_style_and_custom_default() -> None:
     sheet.write("B1", number=1, style=custom)
 
     # Act
-    outputs = []
+    outputs: list[bytes] = []
     for _ in range(2):
         sheet.write("A1", number=8, style=italic)
         sheet.write("B1", number=8)
@@ -1001,7 +1006,8 @@ def test_repeated_number_write_respects_style_and_custom_default() -> None:
         for current in sheet, restored:
             assert _number_and_format(current.cell("A1")) == (8, "0.0")
             font = current.cell("A1").style.font
-            assert font is not None and font.italic is True
+            assert font is not None
+            assert font.italic is True
             assert current.cell("B1").style.number_format == "0.000"
             assert current.cell("C1").style.number_format == "General"
             assert current.cell("D1").style.number_format == "General"
@@ -1057,7 +1063,8 @@ def test_nullable_alias_preserves_style_when_writing_blank(
             assert cell.type is ruxcel.CellType.EMPTY
             assert cell.value == ""
             assert cell.style.number_format == "0.000"
-            assert cell.style.font is not None and cell.style.font.bold is True
+            assert cell.style.font is not None
+            assert cell.style.font.bold is True
     for address in addresses:
         assert cells[address] == (None, "0.000", True)
     for current in sheet, restored:
@@ -1078,6 +1085,7 @@ def test_nullable_alias_preserves_style_when_writing_blank(
 def test_missing_value_spellings_remain_text(text: str) -> None:
     # Arrange
     class NAType:
+        @override
         def __str__(self) -> str:
             return text
 
@@ -1156,22 +1164,22 @@ def test_nonfinite_numbers_or_excess_precision_leave_cells_unchanged(
         sheet = workbook.worksheet("Report")
 
     # Act
-    with pytest.raises(ValueError, match="write: Report!C8: .*finite"):
+    with pytest.raises(ValueError, match=r"write: Report!C8: .*finite"):
         sheet.write("C8", number=value)
-    with pytest.raises(ValueError, match="write: Report!C8: .*finite"):
+    with pytest.raises(ValueError, match=r"write: Report!C8: .*finite"):
         sheet.write("C8", money=value)
-    with pytest.raises(ValueError, match="write: Report!C8: .*finite"):
+    with pytest.raises(ValueError, match=r"write: Report!C8: .*finite"):
         sheet.write("C8", percent=value)
-    with pytest.raises(ValueError, match="write_row: Report!C8: .*finite"):
+    with pytest.raises(ValueError, match=r"write_row: Report!C8: .*finite"):
         sheet.write_row("C8", [None, value])
-    with pytest.raises(ValueError, match="write_column: Report!C8: .*finite"):
+    with pytest.raises(ValueError, match=r"write_column: Report!C8: .*finite"):
         sheet.write_column("C8", [None, value])
-    with pytest.raises(ValueError, match="write_matrix: Report!C8: .*finite"):
+    with pytest.raises(ValueError, match=r"write_matrix: Report!C8: .*finite"):
         sheet.write_matrix("C8", [[None], [value]])
     if isinstance(value, float):
-        with pytest.raises(ValueError, match="write_matrix: Report!C8: .*finite"):
+        with pytest.raises(ValueError, match=r"write_matrix: Report!C8: .*finite"):
             sheet.write_matrix("C8", numpy.array([[1.0, value]]))
-    with pytest.raises(ValueError, match="fill_range: Report!C8:D9: .*finite"):
+    with pytest.raises(ValueError, match=r"fill_range: Report!C8:D9: .*finite"):
         sheet.fill_range("C8:D9", value)
     with pytest.raises(ValueError, match=r"Range\.fill: Report!C8:D9: .*finite"):
         sheet.range("C8:D9").fill(value)
@@ -1198,7 +1206,7 @@ def test_matrix_builtin_integer_boundary_preserves_atomicity_and_types() -> None
     sheet.write_matrix("A1", [[-last, last, 10**15, True, "#N/A", "", None]])
 
     # Act
-    with pytest.raises(ValueError, match="write_matrix: Data!A1: .*15 significant digits"):
+    with pytest.raises(ValueError, match=r"write_matrix: Data!A1: .*15 significant digits"):
         sheet.write_matrix("A1", [["changed", -(10**15 + 1)]])
     restored = ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")
 
@@ -1253,6 +1261,7 @@ def test_numeric_scalars_preserve_representable_small_decimals_and_zero(opened: 
 def test_numeric_alias_rejects_text_and_bool_without_overwriting_batch(opened: bool) -> None:
     # Arrange
     class NumericText:
+        @override
         def __str__(self) -> str:
             return "123"
 
@@ -1312,19 +1321,22 @@ def test_numeric_alias_rejects_text_with_spoofed_class(
 def test_numeric_scalars_keep_values_and_formats_despite_custom_text(opened: bool) -> None:
     # Arrange
     class LabelledInt(int):
+        @override
         def __str__(self) -> str:
             return "123"
 
     class LabelledFloat(float):
+        @override
         def __str__(self) -> str:
             return "123"
 
     class LabelledDecimal(Decimal):
+        @override
         def __str__(self) -> str:
             return "123"
 
     class LabelledScalar(numpy.float32):
-        class dtype:
+        class dtype:  # pyright: ignore[reportIncompatibleMethodOverride]  # spoofed dtype
             kind = "f"
             type = LabelledFloat
 
@@ -1354,15 +1366,8 @@ def test_numeric_scalars_keep_values_and_formats_despite_custom_text(opened: boo
     sheet.write("A2", money=LabelledDecimal("19.9500"))
     sheet.write("A3", percent=LabelledFloat(0.125))
     # Optional NumPy scalar classes are outside the stub's built-in numeric types.
-    sheet.write_row(
-        "B1",
-        [
-            numpy.int64(17),  # type: ignore[list-item]
-            numpy.float32(0.1),  # type: ignore[list-item]
-            numpy.float64(1.25),
-            LabelledScalar(7),  # type: ignore[list-item]
-        ],
-    )
+    scalars = [numpy.int64(17), numpy.float32(0.1), numpy.float64(1.25), LabelledScalar(7)]
+    sheet.write_row("B1", scalars)  # type: ignore[arg-type]  # optional NumPy scalars
     sheet.write_column("B2", [Decimal("1234567890123.4500")])
     sheet.write_matrix("C2", [[Decimal("7.5")]])
     sheet.fill_range("C3:D3", Decimal("9.50"))
@@ -1426,7 +1431,7 @@ _formula_cache_cases = pytest.mark.parametrize(
 )
 
 
-def _assert_formula_xml(
+def assert_formula_xml(
     xml: ElementTree.Element, address: str, expression: str, kind: str, value: str | None
 ) -> None:
     cell = xml.find(f".//{{*}}c[@r='{address}']")
@@ -1439,13 +1444,11 @@ def _assert_formula_xml(
 _formula_at_limit = '"Ж😀"&' + "1+" * 4093 + "1"
 
 
-def _assert_report_formula(
-    data: bytes, address: str, expression: str, cache: str | None
-) -> None:
+def _assert_report_formula(data: bytes, address: str, expression: str, cache: str | None) -> None:
     assert_package_relationships(data)
     with ZipFile(BytesIO(data)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-        _assert_formula_xml(xml, address, expression, "n", cache)
+        assert_formula_xml(xml, address, expression, "n", cache)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -1463,7 +1466,7 @@ def test_write_formula_length_before_replacing_cell(opened: bool, cached: bool) 
     workbook.commit()
 
     # Act / Assert
-    with pytest.raises(ValueError, match="write: Report!B2.*formula.*8192"):
+    with pytest.raises(ValueError, match=r"write: Report!B2.*formula.*8192"):
         sheet.write(
             "B2",
             formula=ruxcel.Formula(invalid, 7) if cached else invalid,
@@ -1498,7 +1501,7 @@ def test_stored_formula_length_includes_writer_prefixes(body: str, prefix: str) 
     overflow = "=+" + body
 
     # Act / Assert
-    with pytest.raises(ValueError, match="write: Report!B2.*formula.*8192"):
+    with pytest.raises(ValueError, match=r"write: Report!B2.*formula.*8192"):
         sheet.write("B2", formula=overflow)
     saved = workbook.to_bytes()
     opened = ruxcel.Workbook.open_edit_bytes(saved)
@@ -1531,12 +1534,21 @@ def test_formula_length_includes_leading_array_literal(body: str, prefix: str) -
     sheet.write("B2", formula=ruxcel.Formula(expression, 42))
 
     # Act / Assert
-    with pytest.raises(ValueError, match="write: Report!B2.*formula.*8192"):
+    with pytest.raises(ValueError, match=r"write: Report!B2.*formula.*8192"):
         sheet.write("B2", formula=expression + "0")
 
     # Assert
     assert sheet.cell("B2").formula.expression == expression
     _assert_report_formula(workbook.to_bytes(), "B2", "{1,2}+" + prefix + body, "42")
+
+
+_FORMULA_WRITES: list[tuple[Callable[[ruxcel.Worksheet, ruxcel.Formula], None], str, str]] = [
+    (lambda s, f: s.write_row("A1", [1, f]), "write_row", "B1"),
+    (lambda s, f: s.write_column("A1", [1, f]), "write_column", "A2"),
+    (lambda s, f: s.write_matrix("A1", [[1, 2], [3, f]]), "write_matrix", "B2"),
+    (lambda s, f: s.fill_range("A1:B2", f), "fill_range", "B2"),
+    (lambda s, f: s.range("A1:B2").fill(f), "Range.fill", "B2"),
+]
 
 
 @pytest.mark.parametrize(
@@ -1550,13 +1562,7 @@ def test_formula_length_includes_leading_array_literal(body: str, prefix: str) -
 )
 @pytest.mark.parametrize(
     ("write", "operation", "last"),
-    [
-        (lambda s, f: s.write_row("A1", [1, f]), "write_row", "B1"),
-        (lambda s, f: s.write_column("A1", [1, f]), "write_column", "A2"),
-        (lambda s, f: s.write_matrix("A1", [[1, 2], [3, f]]), "write_matrix", "B2"),
-        (lambda s, f: s.fill_range("A1:B2", f), "fill_range", "B2"),
-        (lambda s, f: s.range("A1:B2").fill(f), "Range.fill", "B2"),
-    ],
+    _FORMULA_WRITES,
 )
 def test_batch_formula_length_before_first_cell(
     opened: bool,
@@ -1606,7 +1612,7 @@ def test_template_formula_length_after_replacement(opened: bool, typed: bool) ->
     template = _report_template(workbook, opened, render_formulas=True)
 
     # Act / Assert
-    with pytest.raises(ValueError, match="Template.render: Report!B2.*formula.*8192"):
+    with pytest.raises(ValueError, match=r"Template.render: Report!B2.*formula.*8192"):
         template.render({"n": ruxcel.Formula(replacement + "1", 7), "label": "Discard"})
     rendered = template.render({"n": ruxcel.Formula(replacement, 42), "label": "Keep"})
 
@@ -1630,7 +1636,7 @@ def test_template_formula_length_includes_writer_prefix_after_substitution() -> 
     overflow = {"n": ruxcel.Formula(body + "1")}
 
     # Act / Assert
-    with pytest.raises(ValueError, match="Template.render: Report!B2.*formula.*8192"):
+    with pytest.raises(ValueError, match=r"Template.render: Report!B2.*formula.*8192"):
         template.render(overflow)
     saved = template.render({"n": ruxcel.Formula(body)}).to_bytes()
     edited = opened.render(overflow).to_bytes()
@@ -1648,7 +1654,7 @@ def test_template_formula_length_counts_escaped_quotes() -> None:
     template = ruxcel.Template.compile(workbook, render_formulas=True)
 
     # Act / Assert
-    with pytest.raises(ValueError, match="Template.render: Report!B2.*formula.*8192"):
+    with pytest.raises(ValueError, match=r"Template.render: Report!B2.*formula.*8192"):
         template.render({"n": "x" * 34 + '"'})
     rendered = template.render({"n": "x" * 35})
 
@@ -1666,7 +1672,7 @@ def test_shifted_formula_length_includes_writer_prefix() -> None:
     workbook.commit()
 
     # Act / Assert
-    with pytest.raises(ValueError, match="insert_rows: Report!B2.*formula.*8192"):
+    with pytest.raises(ValueError, match=r"insert_rows: Report!B2.*formula.*8192"):
         sheet.insert_rows(9)
 
     # Assert
@@ -1719,7 +1725,9 @@ def test_shifted_formula_length_before_row_insertion(
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
-@pytest.mark.parametrize("operation", ["write_matrix", "write_dataframe", "add_table", "apply_spec"])
+@pytest.mark.parametrize(
+    "operation", ["write_matrix", "write_dataframe", "add_table", "apply_spec"]
+)
 @pytest.mark.parametrize("overflow", [False, True], ids=["at-limit", "too-long"])
 def test_table_formula_length_after_header_escaping(
     opened: bool, operation: str, overflow: bool
@@ -1775,7 +1783,7 @@ def test_table_formula_length_after_header_escaping(
         else:
             assert current.table("Items").spec.totals == (None if overflow else {header: "sum"})
     if overflow:
-        xml = ElementTree.fromstring(_table_parts(data)["xl/worksheets/sheet1.xml"])
+        xml = ElementTree.fromstring(table_parts(data)["xl/worksheets/sheet1.xml"])
         assert xml.find(".//{*}f") is None
     else:
         _assert_report_formula(data, "A3", expected, None)
@@ -1795,7 +1803,7 @@ def _formula_report(value: str | int = "{{ root.n }}") -> bytes:
 )
 def test_source_formula_length_only_checked_on_new_write(body: str) -> None:
     # Arrange
-    source = _replace_sheet_xml(_formula_report(), lambda xml: xml.replace("A1+1", body))
+    source = replace_sheet_xml(_formula_report(), lambda xml: xml.replace("A1+1", body))
     workbook = ruxcel.Workbook.open_edit_bytes(source)
     sheet = workbook.worksheet("Report")
     formula = sheet.cell("B1").formula
@@ -1803,7 +1811,7 @@ def test_source_formula_length_only_checked_on_new_write(body: str) -> None:
 
     # Act / Assert
     unchanged = workbook.to_bytes()
-    with pytest.raises(ValueError, match="write: Report!C1.*formula.*8192"):
+    with pytest.raises(ValueError, match=r"write: Report!C1.*formula.*8192"):
         sheet.write("C1", formula=formula)
     sheet.insert_rows(3)
     sheet.write("A1", number=10)
@@ -1825,7 +1833,7 @@ def _with_calculation_properties(data: bytes, properties: str) -> bytes:
         end = xml.index("/>", start) + 2
         return xml[:start] + properties + xml[end:]
 
-    return _replace_zip_part(data, "xl/workbook.xml", replace)
+    return replace_zip_part(data, "xl/workbook.xml", replace)
 
 
 def _assert_recalculation(archive: ZipFile) -> tuple[ElementTree.Element, ElementTree.Element]:
@@ -1841,7 +1849,7 @@ def _assert_formula_report(data: bytes) -> tuple[ElementTree.Element, ElementTre
     with ZipFile(BytesIO(data)) as archive:
         root, settings = _assert_recalculation(archive)
         sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-        _assert_formula_xml(sheet, "B1", "A1+1", "n", "42")
+        assert_formula_xml(sheet, "B1", "A1+1", "n", "42")
     report = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
     assert report.cell("A1").number == 10
     assert report.cell("B1").formula.expression == "=A1+1"
@@ -1977,35 +1985,33 @@ def test_formula_edit_requests_recalculation_before_pivot_caches() -> None:
             ):
                 assert archive.read(name) == original.read(name)
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-            _assert_formula_xml(sheet, "B2", "A2+2", "n", "53")
+            assert_formula_xml(sheet, "B2", "A2+2", "n", "53")
+
+
+_WORKSHEET_EDITS: dict[str, Callable[[ruxcel.Worksheet], ruxcel.ExcelTable | None]] = {
+    "insert-rows": lambda sheet: sheet.insert_rows(3),
+    "width": lambda sheet: sheet.set_column_width("A", 18),
+    "height": lambda sheet: sheet.set_row_height(2, 26),
+    "freeze": lambda sheet: sheet.freeze_panes(1, 0),
+    "unfreeze-already-unfrozen": lambda sheet: sheet.freeze_panes(0, 0),
+    "rewrite-same-values": lambda sheet: sheet.write_row("A3", [7, 3]),
+    "merge": lambda sheet: sheet.merge("C1:D1"),
+    "unmerge": lambda sheet: sheet.unmerge("C2:D2"),
+    "clear-merged-blank": lambda sheet: sheet.cell("D2").clear(),
+    "clear-range-link": lambda sheet: sheet.range("F2:G2").clear(),
+    "clear-cell": lambda sheet: sheet.cell("A2").clear(),
+    "clear-sheet": lambda sheet: sheet.clear(),
+    "style": lambda sheet: sheet.cell("A2").set_style(ruxcel.Style(number_format="0.000")),
+    "add-table": lambda sheet: sheet.add_table("B1:B2", ruxcel.TableSpec(header_first_row=True)),
+    "rename-table": lambda sheet: _rename_table(sheet.table("Sales"), "Costs"),
+    "delete-table": lambda sheet: sheet.table("Sales").delete(),
+}
 
 
 @pytest.mark.parametrize(
     "edit",
-    [
-        pytest.param(lambda sheet: sheet.insert_rows(3), id="insert-rows"),
-        pytest.param(lambda sheet: sheet.set_column_width("A", 18), id="width"),
-        pytest.param(lambda sheet: sheet.set_row_height(2, 26), id="height"),
-        pytest.param(lambda sheet: sheet.freeze_panes(1, 0), id="freeze"),
-        pytest.param(lambda sheet: sheet.freeze_panes(0, 0), id="unfreeze-already-unfrozen"),
-        pytest.param(lambda sheet: sheet.write_row("A3", [7, 3]), id="rewrite-same-values"),
-        pytest.param(lambda sheet: sheet.merge("C1:D1"), id="merge"),
-        pytest.param(lambda sheet: sheet.unmerge("C2:D2"), id="unmerge"),
-        pytest.param(lambda sheet: sheet.cell("D2").clear(), id="clear-merged-blank"),
-        pytest.param(lambda sheet: sheet.range("F2:G2").clear(), id="clear-range-link"),
-        pytest.param(lambda sheet: sheet.cell("A2").clear(), id="clear-cell"),
-        pytest.param(lambda sheet: sheet.clear(), id="clear-sheet"),
-        pytest.param(
-            lambda sheet: sheet.cell("A2").set_style(ruxcel.Style(number_format="0.000")),
-            id="style",
-        ),
-        pytest.param(
-            lambda sheet: sheet.add_table("B1:B2", ruxcel.TableSpec(header_first_row=True)),
-            id="add-table",
-        ),
-        pytest.param(lambda sheet: _rename_table(sheet.table("Sales"), "Costs"), id="rename-table"),
-        pytest.param(lambda sheet: sheet.table("Sales").delete(), id="delete-table"),
-    ],
+    list(_WORKSHEET_EDITS.values()),
+    ids=list(_WORKSHEET_EDITS),
 )
 def test_worksheet_edit_requests_recalculation(
     edit: Callable[[ruxcel.Worksheet], ruxcel.ExcelTable | None],
@@ -2019,7 +2025,7 @@ def test_worksheet_edit_requests_recalculation(
     sheet.write("E2", link="https://example.com")
     source.add_worksheet("Report").write("A1", formula=ruxcel.Formula("=Data!A2", 5))
     data = _with_calculation_properties(source.to_bytes(), "")
-    data = _replace_sheet_xml(data, lambda xml: xml.replace('ref="E2" r:id', 'ref="E2:H2" r:id'))
+    data = replace_sheet_xml(data, lambda xml: xml.replace('ref="E2" r:id', 'ref="E2:H2" r:id'))
     workbook = ruxcel.Workbook.open_edit_bytes(data)
 
     # Act
@@ -2032,7 +2038,7 @@ def test_worksheet_edit_requests_recalculation(
     with ZipFile(BytesIO(saved)) as archive:
         _assert_recalculation(archive)
         report = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
-        _assert_formula_xml(report, "A1", "Data!A2", "n", "5")
+        assert_formula_xml(report, "A1", "Data!A2", "n", "5")
     formula = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report").cell("A1").formula
     assert formula.expression == "=Data!A2"
     assert formula.cached_value == 5
@@ -2056,7 +2062,7 @@ def test_render_requests_recalculation(value: str | int, properties: str) -> Non
             ElementTree.fromstring(xml), encoding="unicode", short_empty_elements=False
         )
 
-    data = _replace_zip_part(data, "xl/workbook.xml", prefixed)
+    data = replace_zip_part(data, "xl/workbook.xml", prefixed)
     template = ruxcel.Workbook.open_template_bytes(data)
 
     # Act
@@ -2090,16 +2096,14 @@ def test_formula_rejects_invalid_cache_type(
     cache: Decimal | numpy.int64 | numpy.float32 | date | time | ruxcel.Formula | ruxcel.Link,
 ) -> None:
     # Act / Assert
-    with pytest.raises(TypeError, match="^Formula:"):
+    with pytest.raises(TypeError, match=r"^Formula:"):
         ruxcel.Formula("=1", cached_value=cache)  # type: ignore[arg-type]  # invalid cache
 
 
-@pytest.mark.parametrize(
-    "cache", [float("nan"), float("inf"), 1234567890123456, 1.234567890123456]
-)
+@pytest.mark.parametrize("cache", [float("nan"), float("inf"), 1234567890123456, 1.234567890123456])
 def test_formula_rejects_invalid_cached_number(cache: float) -> None:
     # Act / Assert
-    with pytest.raises(ValueError, match="^Formula:"):
+    with pytest.raises(ValueError, match=r"^Formula:"):
         ruxcel.Formula("=1", cached_value=cache)
 
 
@@ -2112,7 +2116,7 @@ def test_formula_rejects_spoofed_excel_error_cache() -> None:
     cache = FakeError()
 
     # Act / Assert
-    with pytest.raises(TypeError, match="^Formula:"):
+    with pytest.raises(TypeError, match=r"^Formula:"):
         ruxcel.Formula("=1", cached_value=cache)  # type: ignore[arg-type]  # invalid cache
 
 
@@ -2150,10 +2154,10 @@ def test_formula_cache_accepts_scalar_subclasses() -> None:
     assert_package_relationships(data)
     with ZipFile(BytesIO(data)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-    _assert_formula_xml(xml, "A1", "1", "str", "001")
-    _assert_formula_xml(xml, "B1", "1", "n", "42")
-    _assert_formula_xml(xml, "C1", "1", "n", "1.25")
-    _assert_formula_xml(xml, "D1", "1", "n", "7")
+    assert_formula_xml(xml, "A1", "1", "str", "001")
+    assert_formula_xml(xml, "B1", "1", "n", "42")
+    assert_formula_xml(xml, "C1", "1", "n", "1.25")
+    assert_formula_xml(xml, "D1", "1", "n", "7")
     for address, value in expected.items():
         for result in (
             formulas[address],
@@ -2203,7 +2207,7 @@ def test_write_preserves_formula_cache(
         assert_package_relationships(data)
         with ZipFile(BytesIO(data)) as archive:
             xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-        _assert_formula_xml(xml, typed, "1", kind, value)
+        assert_formula_xml(xml, typed, "1", kind, value)
         assert xml.findtext(f".//{{*}}c[@r='{plain}']/{{*}}f") == "2"
         assert xml.find(f".//{{*}}c[@r='{plain}']/{{*}}v") is None
 
@@ -2255,7 +2259,7 @@ def test_fill_preserves_formula_cache(
             xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
         for address in addresses:
-            _assert_formula_xml(xml, address, "E3+1", kind, value)
+            assert_formula_xml(xml, address, "E3+1", kind, value)
             readings.append(restored.cell(address).formula)
 
     for result in readings:
@@ -2324,7 +2328,7 @@ def test_read_worksheet_cdata(tmp_path: Path, expression: str, number: str) -> N
         '<c r="F1" t="str"><f>&quot;A&amp;<![CDATA[<Б> &amp; _x0041_]]>&quot;</f>'
         "<v>A&amp;<![CDATA[<Б> &amp; _x005F_]]>x0041_</v></c>"
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(), lambda xml: xml.replace("</row>", cells + "</row>")
     )
     path = tmp_path / "report.xlsx"
@@ -2338,7 +2342,7 @@ def test_read_worksheet_cdata(tmp_path: Path, expression: str, number: str) -> N
         ruxcel.Workbook.open_edit_bytes(data),
         ruxcel.Workbook.open_edit(path),
     )
-    streamed = []
+    streamed: list[tuple[ruxcel.BatchCell, ...]] = []
     for source in (data, path):
         with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
             streamed.append(next(batches).rows[0])
@@ -2374,7 +2378,7 @@ def _worksheet_with_cdata_formula(text: str) -> bytes:
     workbook.add_worksheet("Report").write("A1", number=1)
     literal = text.replace('"', '""')
     cell = f'<c r="B1" t="str"><f><![CDATA["{literal}"]]></f><v><![CDATA[{text}]]></v></c>'
-    return _replace_sheet_xml(
+    return replace_sheet_xml(
         workbook.to_bytes(), lambda xml: xml.replace("</row>", cell + "</row>")
     )
 
@@ -2458,7 +2462,7 @@ def test_worksheet_merges_ignore_foreign_and_nested_elements() -> None:
         '<m:mergeCells count="1"><m:mergeCell ref="E1:F1"></m:mergeCell></m:mergeCells>'
         f"{nested}</m:worksheet>"
     )
-    data = _replace_sheet_xml(workbook.to_bytes(), lambda _: xml)
+    data = replace_sheet_xml(workbook.to_bytes(), lambda _: xml)
     edit = ruxcel.Workbook.open_edit_bytes(data)
 
     # Act
@@ -2578,7 +2582,7 @@ def test_worksheet_cdata_keeps_neighboring_table_without_count(prefixed: bool) -
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     start = f'<m:tableParts xmlns:m="{main}">' if prefixed else "<tableParts>"
     end = "</m:tableParts>" if prefixed else "</tableParts>"
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         _orders_table_with_cdata(text),
         lambda xml: xml.replace('<tableParts count="1">', start).replace("</tableParts>", end),
     )
@@ -2612,7 +2616,7 @@ def test_edit_preserves_worksheet_cdata_and_shared_formula() -> None:
     # Arrange
     anchor = "C<![CDATA[1+]]>1</f><v>1<![CDATA[3]]></v>"
     number = '<c r="C1"><v><![CDATA[12]]></v></c>'
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         _shared_formula_pair("=C1+1", "B1"),
         lambda xml: xml.replace("C1+1</f>", anchor).replace("</row>", number + "</row>"),
     )
@@ -2710,9 +2714,9 @@ def test_formula_rejects_invalid_xml_characters_on_save(
     sheet.write("B3", formula=expression)
 
     # Act / Assert
-    with pytest.raises(ValueError, match="to_bytes.*Report!B3.*formula.*XML"):
+    with pytest.raises(ValueError, match=r"to_bytes.*Report!B3.*formula.*XML"):
         workbook.to_bytes()
-    with pytest.raises(ValueError, match="save.*Report!B3.*formula.*XML"):
+    with pytest.raises(ValueError, match=r"save.*Report!B3.*formula.*XML"):
         workbook.save(path)
     assert path.read_bytes() == original
     assert sheet.cell("B3").formula.expression == expression
@@ -2735,7 +2739,7 @@ def test_formula_preserves_cached_value_states() -> None:
         '<row r="6"><c r="A6" t="e"><f>NA()</f><v>#N/A</v></c></row>'
         "</sheetData>"
     )
-    cached = _replace_sheet_xml(
+    cached = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: xml.replace('<dimension ref="A1"/>', '<dimension ref="A1:A6"/>').replace(
             "<sheetData/>", sheet_data
@@ -2812,7 +2816,7 @@ def test_open_edit_add_worksheets_preserves_source_package(tmp_path: Path) -> No
     original = _rename_worksheet_part(
         original, target="/xl/worksheets/sheet3.xml", part="xl/worksheets/sheet3.xml"
     )
-    original = _replace_zip_part(
+    original = replace_zip_part(
         original,
         "xl/workbook.xml",
         lambda xml: xml.replace('sheetId="2"', 'sheetId="4"'),
@@ -2871,7 +2875,7 @@ def _assert_added_worksheet_parts(archive: ZipFile) -> None:
     assert by_id["rId2"].get("Target") == "/xl/worksheets/sheet3.xml"
     assert by_id["rId99"].get("Target") == "pivotCache/pivotCacheDefinition1.xml"
     content_types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
-    targets = set()
+    targets: set[str] = set()
     for sheet in sheets:
         relationship = by_id[sheet.attrib[f"{{{rel}}}id"]]
         assert relationship.get("Type") == f"{rel}/worksheet"
@@ -2903,7 +2907,7 @@ def test_open_edit_add_worksheet_with_utf8_bom(part: str) -> None:
     report = source.add_worksheet("Source")
     report.write("A1", text="Original")
     report.write("B1", link="https://example.com/old")
-    original = _replace_zip_part(source.to_bytes(), part, lambda xml: "\ufeff" + xml)
+    original = replace_zip_part(source.to_bytes(), part, lambda xml: "\ufeff" + xml)
     edited = ruxcel.Workbook.open_edit_bytes(original)
 
     # Act
@@ -2954,7 +2958,7 @@ def test_utf16_relationship_depth_limit(encoding: str) -> None:
     assert opened.worksheet("Source").cell("A1").value == "Original"
 
     # Act / Assert
-    with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
+    with pytest.raises(OSError, match=r"^open_read: XML exceeds nesting depth limit$"):
         ruxcel.Workbook.open_read_bytes(data, lower)
 
 
@@ -2987,7 +2991,7 @@ def test_open_edit_add_worksheet_rejects_dangling_utf16_relationship(encoding: s
     edited.add_worksheet("Extra")
 
     # Act / Assert
-    with pytest.raises(OSError, match="^to_bytes:") as error:
+    with pytest.raises(OSError, match=r"^to_bytes:") as error:
         edited.to_bytes()
 
     # Assert
@@ -3096,7 +3100,7 @@ def test_open_edit_add_worksheet_rejects_dangling_reference(
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Source").write("A1", link="https://example.com")
     reference = reference.format(missing=missing, target=missing.removeprefix("xl/"))
-    data = _replace_zip_part(
+    data = replace_zip_part(
         workbook.to_bytes(), part, lambda xml: xml.replace(closing_tag, reference + closing_tag)
     )
     path = tmp_path / "source.xlsx"
@@ -3109,9 +3113,9 @@ def test_open_edit_add_worksheet_rejects_dangling_reference(
         )
 
     # Act / Assert
-    with pytest.raises(OSError, match="^to_bytes:") as serialization:
+    with pytest.raises(OSError, match=r"^to_bytes:") as serialization:
         edited.to_bytes()
-    with pytest.raises(OSError, match="^save:") as save:
+    with pytest.raises(OSError, match=r"^save:") as save:
         edited.save(path)
 
     # Assert
@@ -3129,7 +3133,7 @@ def test_open_edit_add_worksheet_preserves_external_target_matching_new_part() -
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Source").write("A1", link="https://example.com")
     part = "xl/worksheets/_rels/sheet1.xml.rels"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         workbook.to_bytes(), part, lambda xml: xml.replace("https://example.com", "sheet2.xml")
     )
     edited = ruxcel.Workbook.open_edit_bytes(data)
@@ -3152,7 +3156,7 @@ def test_open_edit_add_worksheet_registers_relationship_content_type() -> None:
     mime = "application/vnd.openxmlformats-package.relationships+xml"
     source = ruxcel.Workbook.new()
     source.add_worksheet("Source").write("A1", text="Keep")
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "[Content_Types].xml",
         lambda xml: xml.replace(
@@ -3355,50 +3359,53 @@ def test_worksheet_relationship_targets(target: str, part: str) -> None:
     assert other.findtext(".//{*}c[@r='B2']/{*}v") == "91"
 
 
+_NAMESPACE_REWRITES: list[tuple[str, Callable[[str], str]]] = [
+    (
+        "xl/workbook.xml",
+        lambda xml: xml.replace(" xmlns:r=", " xmlns:ref=").replace(" r:id=", " ref:id="),
+    ),
+    (
+        "xl/workbook.xml",
+        lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
+    ),
+    (
+        "xl/workbook.xml",
+        lambda xml: xml.replace(
+            "<sheets>",
+            '<sheets xmlns:other="urn:other"><other:sheet name="Sales" r:id="rId2"/>',
+        ),
+    ),
+    ("xl/workbook.xml", lambda xml: xml.replace('r:id="rId1"', 'r:id="rId&#49;"')),
+    ("xl/workbook.xml", lambda xml: xml.replace('sheetId="1"', 'sheetId=" 1 "')),
+    (
+        "xl/_rels/workbook.xml.rels",
+        lambda xml: xml.replace("worksheets/sheet1.xml", "/xl/worksheets/sheet&#49;.xml"),
+    ),
+    ("xl/_rels/workbook.xml.rels", lambda xml: xml.replace('Id="rId1"', 'Id="rId&#49;"')),
+    (
+        "xl/_rels/workbook.xml.rels",
+        lambda xml: xml.replace(
+            "</Relationships>",
+            '<o:Relationship xmlns:o="urn:other" Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            'Target="worksheets/sheet2.xml"/></Relationships>',
+        ),
+    ),
+    (
+        "xl/_rels/workbook.xml.rels",
+        lambda xml: xml.replace(
+            "</Relationships>",
+            '<o:ext xmlns:o="urn:other"><o:Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            'Target="worksheets/sheet2.xml"/></o:ext></Relationships>',
+        ),
+    ),
+]
+
+
 @pytest.mark.parametrize(
     ("part", "rewrite"),
-    [
-        (
-            "xl/workbook.xml",
-            lambda xml: xml.replace(" xmlns:r=", " xmlns:ref=").replace(" r:id=", " ref:id="),
-        ),
-        (
-            "xl/workbook.xml",
-            lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
-        ),
-        (
-            "xl/workbook.xml",
-            lambda xml: xml.replace(
-                "<sheets>",
-                '<sheets xmlns:other="urn:other"><other:sheet name="Sales" r:id="rId2"/>',
-            ),
-        ),
-        ("xl/workbook.xml", lambda xml: xml.replace('r:id="rId1"', 'r:id="rId&#49;"')),
-        ("xl/workbook.xml", lambda xml: xml.replace('sheetId="1"', 'sheetId=" 1 "')),
-        (
-            "xl/_rels/workbook.xml.rels",
-            lambda xml: xml.replace("worksheets/sheet1.xml", "/xl/worksheets/sheet&#49;.xml"),
-        ),
-        ("xl/_rels/workbook.xml.rels", lambda xml: xml.replace('Id="rId1"', 'Id="rId&#49;"')),
-        (
-            "xl/_rels/workbook.xml.rels",
-            lambda xml: xml.replace(
-                "</Relationships>",
-                '<o:Relationship xmlns:o="urn:other" Id="rId1" '
-                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
-                'Target="worksheets/sheet2.xml"/></Relationships>',
-            ),
-        ),
-        (
-            "xl/_rels/workbook.xml.rels",
-            lambda xml: xml.replace(
-                "</Relationships>",
-                '<o:ext xmlns:o="urn:other"><o:Relationship Id="rId1" '
-                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
-                'Target="worksheets/sheet2.xml"/></o:ext></Relationships>',
-            ),
-        ),
-    ],
+    _NAMESPACE_REWRITES,
     ids=[
         "relationship-prefix",
         "all-prefixes",
@@ -3418,7 +3425,7 @@ def test_worksheet_identity_uses_workbook_namespaces(
     source = ruxcel.Workbook.new()
     source.add_worksheet("Sales").write("A1", number=24)
     source.add_worksheet("Other").write("A1", number=91)
-    data = _replace_zip_part(source.to_bytes(), part, rewrite)
+    data = replace_zip_part(source.to_bytes(), part, rewrite)
     config = ruxcel.BatchConfig(end_column="A")
 
     # Act
@@ -3476,7 +3483,7 @@ def test_relationship_namespace_preserves_link_and_table(part: str, reference: s
         "G1", [["Item"], ["first"]], table=ruxcel.TableSpec(header_first_row=True, name="Items")
     )
     suffix = f"/relat{reference}onships"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(), part, lambda xml: xml.replace("/relationships", suffix)
     )
     plain = ruxcel.BatchConfig(start_row=2, end_column="A", metadata=False)
@@ -3584,7 +3591,7 @@ def test_worksheet_relationship_rejects_wrong_part(
     source = ruxcel.Workbook.new()
     source.add_worksheet("Sales").write("A1", number=24)
     source.add_worksheet("Other").write("A1", number=91)
-    data = _replace_zip_part(source.to_bytes(), part, lambda xml: xml.replace(before, after))
+    data = replace_zip_part(source.to_bytes(), part, lambda xml: xml.replace(before, after))
     config = ruxcel.BatchConfig(end_column="A")
 
     # Act / Assert
@@ -3614,7 +3621,7 @@ def test_worksheet_relationship_rejects_invalid_path(target: str) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Sales").write("A1", number=24)
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/_rels/workbook.xml.rels",
         lambda xml: xml.replace("worksheets/sheet1.xml", target),
@@ -3633,21 +3640,24 @@ def test_worksheet_relationship_rejects_invalid_path(target: str) -> None:
         next(batches)
 
 
+_INVALID_ROOTS: list[Callable[[str], str]] = [
+    lambda xml: xml.replace(
+        'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', 'xmlns="urn:other"'
+    ),
+    lambda xml: "",
+]
+
+
 @pytest.mark.parametrize(
     "rewrite",
-    [
-        lambda xml: xml.replace(
-            'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', 'xmlns="urn:other"'
-        ),
-        lambda xml: "",
-    ],
+    _INVALID_ROOTS,
     ids=["foreign-namespace", "empty-part"],
 )
 def test_worksheet_readers_reject_missing_root(rewrite: Callable[[str], str]) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Sales").write("A1", number=24)
-    data = _replace_sheet_xml(source.to_bytes(), rewrite)
+    data = replace_sheet_xml(source.to_bytes(), rewrite)
     config = ruxcel.BatchConfig(end_column="A")
 
     # Act / Assert
@@ -3671,7 +3681,7 @@ def test_root_worksheet_resolves_table_relationships(operation: str) -> None:
     sales.write_matrix(
         "A1", [["Item"], ["first"]], table=ruxcel.TableSpec(header_first_row=True, name="Items")
     )
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _rename_worksheet_part(source.to_bytes(), target="/sales.xml", part="sales.xml"),
         "_rels/sales.xml.rels",
         lambda xml: xml.replace('Target="../tables/', 'Target="xl/tables/'),
@@ -3706,11 +3716,9 @@ def test_open_edit_patches_reordered_cell_attributes_and_preserves_text_spaces()
     source = ruxcel.Workbook.new()
     worksheet = source.add_worksheet("Report")
     worksheet.write("A1", text="before")
-    reordered = _replace_sheet_xml(
+    reordered = replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace(
-            '<c r="A1" t="inlineStr">', '<c t="inlineStr" r="A1">'
-        ),
+        lambda xml: xml.replace('<c r="A1" t="inlineStr">', '<c t="inlineStr" r="A1">'),
     )
 
     # Act
@@ -3808,7 +3816,7 @@ def _implicit_styled_blank() -> bytes:
     sheet = source.add_worksheet("Input")
     sheet.write("B2", text="start")
     sheet.cell("C2").set_style(ruxcel.Style(number_format="0.00"))
-    return _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace('<c r="C2" ', "<c "))
+    return replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace('<c r="C2" ', "<c "))
 
 
 def _checked_sheet_xml(data: bytes) -> bytes:
@@ -3882,7 +3890,7 @@ def test_edit_implicit_styled_blank(
 def test_write_implicit_styled_blank_preserves_extension_attributes() -> None:
     # Arrange
     attributes = """xmlns:x="urn:other" x:r="kept" x:note='kept &amp; "checked"'"""
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         _implicit_styled_blank(), lambda xml: xml.replace("<c s=", f"<c {attributes} s=")
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -3907,7 +3915,7 @@ def _template_with_styled_blank(*, implicit: bool) -> bytes:
     sheet.write_column("B2", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
     sheet.cell("C3").set_style(ruxcel.Style(number_format="0.00"))
     address = "" if implicit else 'r="C3" '
-    return _replace_sheet_xml(
+    return replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace('<c r="C3" ', f'<c {address}xmlns:x="urn:other" x:note="kept" '),
     )
@@ -4009,11 +4017,9 @@ def test_template_sort_does_not_restore_replaced_xml_value() -> None:
         table=ruxcel.TableSpec(header_first_row=True, name="Items"),
     )
     sheet.write_column("A5", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace(
-            '<c r="B2"><v>99</v></c>', '<c r="B2" t="d"><v>2026-12-17</v></c>'
-        ),
+        lambda xml: xml.replace('<c r="B2"><v>99</v></c>', '<c r="B2" t="d"><v>2026-12-17</v></c>'),
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     edited = workbook.worksheet("Input")
@@ -4047,12 +4053,14 @@ def test_insert_rows_then_edit_implicit_styled_blanks() -> None:
         sheet.cell(f"{column}2").set_style(ruxcel.Style(number_format=code))
     foreign = '<x:c xmlns:x="urn:other" s="1"/>'
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace('<c r="A2" ', "<c ")
-        .replace('<c r="C2" ', f'{foreign}<m:c xmlns:m="{main}" ')
-        .replace('<c r="D2" ', "<c ")
-        .replace('<c r="F2" ', "<c "),
+        lambda xml: (
+            xml.replace('<c r="A2" ', "<c ")
+            .replace('<c r="C2" ', f'{foreign}<m:c xmlns:m="{main}" ')
+            .replace('<c r="D2" ', "<c ")
+            .replace('<c r="F2" ', "<c ")
+        ),
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     edited = workbook.worksheet("Input")
@@ -4087,7 +4095,7 @@ def test_implicit_styled_blank_at_worksheet_limit() -> None:
     sheet.write("XFC1048575", text="start")
     sheet.write("XFC1048576", text="end")
     sheet.cell("XFD1048576").set_style(ruxcel.Style(number_format="0.00"))
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(), lambda xml: xml.replace('<c r="XFD1048576" ', "<c ")
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -4164,7 +4172,7 @@ def test_reject_implicit_styled_blank_outside_worksheet(rows: str, error: str) -
         start = xml.index("<sheetData>") + len("<sheetData>")
         return xml[:start] + rows + xml[xml.index("</sheetData>") :]
 
-    data = _replace_sheet_xml(_implicit_styled_blank(), replace_rows)
+    data = replace_sheet_xml(_implicit_styled_blank(), replace_rows)
 
     # Act / Assert
     with pytest.raises(OSError, match=error):
@@ -4178,7 +4186,7 @@ def test_reject_implicit_styled_blank_outside_worksheet(rows: str, error: str) -
 @pytest.mark.parametrize("content", ["<v>6</v>", "<f>1+2</f>"], ids=["value", "formula"])
 def test_reject_cell_content_without_address(content: str) -> None:
     # Arrange
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         _implicit_styled_blank(), lambda xml: xml.replace("</row>", f"<c>{content}</c></row>")
     )
 
@@ -4205,7 +4213,8 @@ def test_open_edit_sheet_dimension_includes_implicit_styled_blank() -> None:
         root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
     first, blank = root.findall("{*}sheetData/{*}row[@r='2']/{*}c")
     assert first.get("r") == "B2"
-    assert blank.get("r") is None and blank.get("s") is not None
+    assert blank.get("r") is None
+    assert blank.get("s") is not None
     assert root.find("{*}dimension[@ref='B2:C3']") is not None
 
 
@@ -4222,7 +4231,7 @@ def test_open_edit_sheet_dimension_preserves_extensions(present: bool) -> None:
         '<extLst><ext uri="urn:other"><dimension ref="K8"/>'
         '<row r="9"><c r="X9"/></row></ext></extLst>'
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace('<dimension ref="B2"/>', other + dimension).replace(
             "</worksheet>", extension + "</worksheet>"
@@ -4239,7 +4248,8 @@ def test_open_edit_sheet_dimension_preserves_extensions(present: bool) -> None:
     with ZipFile(BytesIO(output)) as archive:
         xml = archive.read("xl/worksheets/sheet1.xml").decode()
     root = ElementTree.fromstring(xml)
-    assert other in xml and extension in xml
+    assert other in xml
+    assert extension in xml
     dimensions = root.findall(f"{{{main}}}dimension")
     if present:
         assert dimensions == [root[1]]
@@ -4269,7 +4279,7 @@ def test_open_edit_sheet_dimension_after_local_namespace(local: str) -> None:
             )
         return xml.replace("</row>", '<extra xmlns="urn:other"><c r="K8"/></extra></row>')
 
-    data = _replace_sheet_xml(source.to_bytes(), declare_locally)
+    data = replace_sheet_xml(source.to_bytes(), declare_locally)
     workbook = ruxcel.Workbook.open_edit_bytes(data)
 
     # Act
@@ -4323,12 +4333,14 @@ def test_open_edit_sheet_dimension_ignores_foreign_rows_and_cells(
     if operation != "write":
         cell = f'<{prefix}c{local} r="G8" s="99"><{prefix}v>99</{prefix}v></{prefix}c>'
 
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace(transitional, main)
-        .replace("<worksheet ", f"<worksheet {declarations}")
-        .replace('<row r="8"', row + '<row r="8"')
-        .replace('<c r="E8"', cell + '<c r="E8"'),
+        lambda xml: (
+            xml.replace(transitional, main)
+            .replace("<worksheet ", f"<worksheet {declarations}")
+            .replace('<row r="8"', row + '<row r="8"')
+            .replace('<c r="E8"', cell + '<c r="E8"')
+        ),
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     sheet = workbook.worksheet("Input")
@@ -4350,7 +4362,8 @@ def test_open_edit_sheet_dimension_ignores_foreign_rows_and_cells(
     # Assert
     with ZipFile(BytesIO(output)) as archive:
         xml = archive.read("xl/worksheets/sheet1.xml").decode()
-    assert row in xml and cell in xml
+    assert row in xml
+    assert cell in xml
     root = ElementTree.fromstring(xml)
     assert root.find(f"{{{main}}}dimension[@ref='{dimension}']") is not None
     restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Input")
@@ -4372,10 +4385,8 @@ def test_open_edit_clear_preserves_foreign_sheet_data(namespace: str) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Input").write("E8", text="start")
-    foreign = (
-        f'<sheetData xmlns="{namespace}"><row r="9"><c r="X9"><v>99</v></c></row></sheetData>'
-    )
-    data = _replace_sheet_xml(
+    foreign = f'<sheetData xmlns="{namespace}"><row r="9"><c r="X9"><v>99</v></c></row></sheetData>'
+    data = replace_sheet_xml(
         source.to_bytes(), lambda xml: xml.replace("<sheetData>", foreign + "<sheetData>")
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -4408,10 +4419,9 @@ def test_open_edit_write_ignores_foreign_array_formula(namespace: str) -> None:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Input").write("E8", text="start")
     foreign = (
-        f'<x:c xmlns:x="{namespace}" r="G8">'
-        '<x:f t="array" ref="G8:H8">1+2</x:f><x:v>3</x:v></x:c>'
+        f'<x:c xmlns:x="{namespace}" r="G8"><x:f t="array" ref="G8:H8">1+2</x:f><x:v>3</x:v></x:c>'
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(), lambda xml: xml.replace('<c r="E8"', foreign + '<c r="E8"')
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -4436,9 +4446,7 @@ def test_open_edit_keeps_untouched_sheet_dimension() -> None:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Keep").write("B2", text="start")
     source.add_worksheet("Input")
-    data = _replace_sheet_xml(
-        source.to_bytes(), lambda xml: xml.replace('ref="B2"', 'ref="A1:J42"')
-    )
+    data = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace('ref="B2"', 'ref="A1:J42"'))
     workbook = ruxcel.Workbook.open_edit_bytes(data)
 
     # Act
@@ -4453,7 +4461,7 @@ def test_open_edit_keeps_untouched_sheet_dimension() -> None:
         assert root.find("{*}dimension[@ref='A1:J42']") is not None
 
 
-def _replace_sheet_xml(data: bytes, replace: Callable[[str], str]) -> bytes:
+def replace_sheet_xml(data: bytes, replace: Callable[[str], str]) -> bytes:
     output = BytesIO()
     with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
         for item in source.infolist():
@@ -4464,7 +4472,7 @@ def _replace_sheet_xml(data: bytes, replace: Callable[[str], str]) -> bytes:
     return output.getvalue()
 
 
-def _replace_zip_part(data: bytes, part: str, replace: Callable[[str], str]) -> bytes:
+def replace_zip_part(data: bytes, part: str, replace: Callable[[str], str]) -> bytes:
     output = BytesIO()
     with ZipFile(BytesIO(data)) as source, ZipFile(output, "w") as result:
         for item in source.infolist():
@@ -4483,9 +4491,8 @@ def _with_date_1904(data: bytes) -> bytes:
             if item.filename == "xl/workbook.xml":
                 content = content.replace(b"<workbookPr ", b'<workbookPr date1904="1" ')
             elif item.filename == "xl/worksheets/sheet1.xml":
-                content = (
-                    content.replace(b"<v>1463</v>", b"<v>1</v>")
-                    .replace(b"<v>1463.5</v>", b"<v>1.5</v>")
+                content = content.replace(b"<v>1463</v>", b"<v>1</v>").replace(
+                    b"<v>1463.5</v>", b"<v>1.5</v>"
                 )
             result.writestr(item, content)
     return output.getvalue()
@@ -4606,7 +4613,7 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
     worksheet.write("A2", number=2)
     source_bytes = source.to_bytes()
 
-    array = _replace_sheet_xml(
+    array = replace_sheet_xml(
         source_bytes,
         lambda xml: xml.replace('<c r="A1" cm="1">', '<c r="A1">').replace(
             'ref="A1"', 'ref="A1:A2"'
@@ -4616,7 +4623,7 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
     sheet = workbook.worksheet("Report")
 
     # Act / Assert
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"array formula"):
         sheet.write("A2", number=3)
     with pytest.raises(ValueError, match="array formula"):
         sheet.range("A2:B3").clear()
@@ -4635,7 +4642,7 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
         assert current.cell("A2").type is ruxcel.CellType.EMPTY
 
     # Arrange
-    spill = _replace_sheet_xml(
+    spill = replace_sheet_xml(
         source_bytes,
         lambda xml: xml.replace('ref="A1"', 'ref="A1:A2"'),
     )
@@ -4643,7 +4650,7 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
     sheet = workbook.worksheet("Report")
 
     # Act / Assert
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"spill formula"):
         sheet.write("A2", number=3)
     with pytest.raises(ValueError, match="spill formula"):
         sheet.range("A2:B3").fill(ruxcel.Formula("=3", 3))
@@ -4654,9 +4661,10 @@ def test_formula_groups_reject_partial_array_and_spill_changes() -> None:
     sheet.cell("A1").clear()
 
     # Assert
-    assert ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report").cell(
-        "A1"
-    ).type is ruxcel.CellType.EMPTY
+    assert (
+        ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report").cell("A1").type
+        is ruxcel.CellType.EMPTY
+    )
 
 
 def test_clear_spill_anchor_keeps_styles_outside_range() -> None:
@@ -4665,9 +4673,7 @@ def test_clear_spill_anchor_keeps_styles_outside_range() -> None:
     sheet = source.add_worksheet("Report")
     sheet.write("A1", formula="=SEQUENCE(3)")
     sheet.write("A3", number=3, style=ruxcel.Style(number_format="0.000"))
-    data = _replace_sheet_xml(
-        source.to_bytes(), lambda xml: xml.replace('ref="A1"', 'ref="A1:A3"')
-    )
+    data = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace('ref="A1"', 'ref="A1:A3"'))
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     report = workbook.worksheet("Report")
 
@@ -4694,11 +4700,11 @@ def test_editing_shared_formula_materializes_the_group() -> None:
     worksheet = source.add_worksheet("Report")
     worksheet.write("A1", formula="=A3")
     worksheet.write("A2", formula="=A4")
-    shared = _replace_sheet_xml(
+    shared = replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace(
-            "<f>A3</f>", '<f t="shared" ref="A1:A2" si="0">A3</f>'
-        ).replace("<f>A4</f>", '<f t="shared" si="0"/>'),
+        lambda xml: xml.replace("<f>A3</f>", '<f t="shared" ref="A1:A2" si="0">A3</f>').replace(
+            "<f>A4</f>", '<f t="shared" si="0"/>'
+        ),
     )
 
     workbook = ruxcel.Workbook.open_edit_bytes(shared)
@@ -4718,14 +4724,14 @@ def test_shared_formula_with_utf8_sheet_name_reads_and_materializes() -> None:
         def mark_shared(xml: str, sheet_name: str = sheet_name) -> str:
             return xml.replace(
                 f"<f>'{sheet_name}'!C1</f>",
-                f"<f t=\"shared\" ref=\"A1:B1\" si=\"0\">'{sheet_name}'!C1</f>",
+                f'<f t="shared" ref="A1:B1" si="0">\'{sheet_name}\'!C1</f>',
             ).replace(f"<f>'{sheet_name}'!D1</f>", '<f t="shared" si="0"/>')
 
         source = ruxcel.Workbook.new()
         worksheet = source.add_worksheet(sheet_name)
         worksheet.write("A1", formula=f"='{sheet_name}'!C1")
         worksheet.write("B1", formula=f"='{sheet_name}'!D1")
-        shared = _replace_sheet_xml(source.to_bytes(), mark_shared)
+        shared = replace_sheet_xml(source.to_bytes(), mark_shared)
 
         # Act
         read = ruxcel.Workbook.open_read_bytes(shared).worksheet(sheet_name)
@@ -4772,7 +4778,7 @@ def test_shared_formula_translates_only_relative_a1_coordinates() -> None:
         other.write(address, formula="=0")
     other.write("C1", formula=ruxcel.Formula("=IF(1<2,10,20)", 10))
     other.write("D1", link="https://example.com")
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/worksheets/sheet2.xml",
         lambda xml: _shared_formula_xml(xml, "B2"),
@@ -4829,7 +4835,7 @@ def _shared_formula_pair(anchor: str, follower: str) -> bytes:
     sheet = source.add_worksheet("Report")
     sheet.write("A1", formula=anchor)
     sheet.write(follower, formula="=0")
-    return _replace_sheet_xml(source.to_bytes(), lambda xml: _shared_formula_xml(xml, follower))
+    return replace_sheet_xml(source.to_bytes(), lambda xml: _shared_formula_xml(xml, follower))
 
 
 def test_range_clear_keeps_shared_formula_outside_range() -> None:
@@ -4860,7 +4866,7 @@ def test_shared_formula_ignores_sheets_in_workbook_extensions(tag: str) -> None:
         '<extLst><ext uri="{12345678-ABCD-EF01-2345-6789ABCD1234}" xmlns:other="urn:other">'
         f'<{tag} name="C1" r:id="rId1"/></ext></extLst>'
     )
-    data = _replace_zip_part(
+    data = replace_zip_part(
         shared,
         "xl/workbook.xml",
         lambda xml: xml.replace("</workbook>", extension + "</workbook>"),
@@ -4903,8 +4909,8 @@ def test_shared_formula_preserves_3d_sheet_names_and_defined_names() -> None:
     report.write("B1", number=7)
     report.write("A1", formula=r"=SUM(Q1:Q2!B1)+\A1+B1")
     report.write("A2", formula="=0")
-    shared = _replace_sheet_xml(source.to_bytes(), lambda xml: _shared_formula_xml(xml, "A2"))
-    data = _replace_zip_part(
+    shared = replace_sheet_xml(source.to_bytes(), lambda xml: _shared_formula_xml(xml, "A2"))
+    data = replace_zip_part(
         shared,
         "xl/workbook.xml",
         lambda xml: xml.replace(
@@ -4942,16 +4948,16 @@ def test_shared_formula_reads_only_sheet_data_cells(prefixed: bool) -> None:
         '<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" '
         'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
         'xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">'
-        '<x14:conditionalFormattings><x14:conditionalFormatting>'
+        "<x14:conditionalFormattings><x14:conditionalFormatting>"
         '<x14:cfRule type="expression" priority="1"><xm:f>A1&gt;0</xm:f></x14:cfRule>'
-        '<xm:sqref>A1:A2</xm:sqref></x14:conditionalFormatting>'
-        '</x14:conditionalFormattings></ext></extLst>'
+        "<xm:sqref>A1:A2</xm:sqref></x14:conditionalFormatting>"
+        "</x14:conditionalFormattings></ext></extLst>"
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         data, lambda xml: xml.replace("</worksheet>", f"{extension}</worksheet>")
     )
     if prefixed:
-        data = _replace_sheet_xml(
+        data = replace_sheet_xml(
             data, lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode")
         )
     config = ruxcel.BatchConfig(end_column="A")
@@ -4981,7 +4987,7 @@ def test_scan_batches_ignores_extension_text_in_shared_formula_and_number() -> N
         '<extLst><ext uri="{12345678-ABCD-EF01-2345-6789ABCD1234}" xmlns:other="urn:other">'
         "<other:t>9</other:t></ext></extLst>"
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         shared,
         lambda xml: xml.replace(
             "</f></c>",
@@ -5033,7 +5039,7 @@ def test_spreadsheet_text_decodes_each_run_once(inline: bool, content: str, expe
         workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
         workbook.worksheet("Report").write("A1", text="example")
     part = "xl/worksheets/sheet1.xml" if inline else "xl/sharedStrings.xml"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         workbook.to_bytes(), part, lambda xml: xml.replace("<t>example</t>", content)
     )
 
@@ -5066,9 +5072,7 @@ def test_scan_batches_reads_inline_text_and_runs_without_phonetic_hints() -> Non
         '</rPh><phoneticPr fontId="0"/></is></c>'
         '<c r="B3" t="inlineStr"><is><r><t>東</t></r><r><t>京</t></r></is></c></row>'
     )
-    data = _replace_sheet_xml(
-        shared, lambda xml: xml.replace("</sheetData>", f"{row}</sheetData>")
-    )
+    data = replace_sheet_xml(shared, lambda xml: xml.replace("</sheetData>", f"{row}</sheetData>"))
     config = ruxcel.BatchConfig(start_row=3, end_column="B")
 
     # Act
@@ -5173,7 +5177,7 @@ def test_shared_formula_rejects_shift_outside_worksheet(anchor: str, address: st
 def test_shared_formula_rejects_invalid_groups(before: str, after: str, address: str) -> None:
     # Arrange
     shared = _shared_formula_pair("=B1", "A2")
-    data = _replace_sheet_xml(shared, lambda xml: xml.replace(before, after))
+    data = replace_sheet_xml(shared, lambda xml: xml.replace(before, after))
 
     # Act / Assert
     _assert_invalid_shared_formula(data, address)
@@ -5185,7 +5189,7 @@ def test_shared_formula_rejects_follower_before_anchor(address: str) -> None:
     shared = _shared_formula_pair("=LOG10(C1)", address)
     follower = '<f t="shared" si="0"/>'
     anchor = f'<f t="shared" ref="A1:{address}" si="0">'
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         shared,
         lambda xml: xml.replace(follower, f"{anchor}LOG10(C2)</f>").replace(
             f"{anchor}LOG10(C1)</f>", follower
@@ -5393,7 +5397,7 @@ def test_open_edit_insert_rows_inherits_direct_style_and_height(
 
     # Assert
     assert heights == [21, height, 32]
-    restored = []
+    restored: list[list[ruxcel.Cell]] = []
     for book in reopened:
         result = book.worksheet("Report")
         restored.append([result.cell(f"A{row}") for row in (1, 2, 3)])
@@ -5401,12 +5405,15 @@ def test_open_edit_insert_rows_inherits_direct_style_and_height(
         assert _number_and_format(book.worksheet("Other").cell("A2")) == (30, "0.00000")
     for header, inserted, moved in (immediate, *restored):
         assert _number_and_format(header) == (10, "0.000")
-        assert header.style.font is not None and header.style.font.bold is True
+        assert header.style.font is not None
+        assert header.style.font.bold is True
         assert inserted.type is ruxcel.CellType.EMPTY
         assert inserted.style.number_format == number_format
-        assert inserted.style.font is not None and inserted.style.font.bold is bold
+        assert inserted.style.font is not None
+        assert inserted.style.font.bold is bold
         assert _number_and_format(moved) == (20, "0.0000")
-        assert moved.style.font is not None and moved.style.font.bold is False
+        assert moved.style.font is not None
+        assert moved.style.font.bold is False
     for output in outputs:
         assert_package_relationships(output)
         assert _xml_values_formats_and_bold(output) == {
@@ -5445,7 +5452,7 @@ def test_open_edit_insert_rows_preserves_order_and_layout(variant: str) -> None:
             .replace(f"</{variant}>", f"</m:{variant}>")
         )
 
-    data = _replace_sheet_xml(source.to_bytes(), vary_xml)
+    data = replace_sheet_xml(source.to_bytes(), vary_xml)
     edited = ruxcel.Workbook.open_edit_bytes(data)
     sheet = edited.worksheet("Report")
 
@@ -5481,9 +5488,7 @@ def test_open_edit_insert_rows_preserves_order_and_layout(variant: str) -> None:
         assert [reopened.cell(address).number for address in ("B3", "C3")] == [21, 22]
 
 
-@pytest.mark.parametrize(
-    "omit", [(), (1,), (1, 2)], ids=["explicit", "implicit-first", "implicit"]
-)
+@pytest.mark.parametrize("omit", [(), (1,), (1, 2)], ids=["explicit", "implicit-first", "implicit"])
 def test_open_edit_infers_row_numbers_for_writes_and_insertion(omit: tuple[int, ...]) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
@@ -5498,7 +5503,7 @@ def test_open_edit_infers_row_numbers_for_writes_and_insertion(omit: tuple[int, 
             xml = xml.replace(f'<row r="{index}" ', "<row ")
         return xml
 
-    data = _replace_sheet_xml(source.to_bytes(), omit_row_numbers)
+    data = replace_sheet_xml(source.to_bytes(), omit_row_numbers)
     edited = ruxcel.Workbook.open_edit_bytes(data)
     sheet = edited.worksheet("Report")
 
@@ -5548,7 +5553,7 @@ def test_open_edit_appends_cell_before_row_extension(extension: str) -> None:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").write("A1", number=1)
     namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace("<worksheet ", f'<worksheet xmlns:m="{namespace}" ').replace(
             "</row>", f"{extension}</row>"
@@ -5581,7 +5586,7 @@ def test_open_edit_inserts_into_empty_row_without_changing_extension() -> None:
         "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
         "x": "urn:other",
     }
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda _: (
             f'<m:worksheet xmlns:m="{namespaces["m"]}" xmlns:x="urn:other">'
@@ -5643,7 +5648,8 @@ def test_open_edit_insert_rows_preserves_source_and_patched_styles_after_commit(
         assert result.cell("A2").style.number_format == "0.0"
         for row in (3, 4, 5):
             style = result.cell(f"A{row}").style
-            assert style.font is not None and style.font.bold is True
+            assert style.font is not None
+            assert style.font.bold is True
             assert style.number_format == "0.000"
             assert result.cell(f"B{row}").style.number_format == "0.0000"
         assert result.cell("A5").number == 7
@@ -5736,7 +5742,7 @@ def test_clear_last_row_protects_neighbor_on_insert(kind: str, value: str) -> No
         f'<sheetData><row r="1048576"><c r="A1048576" t="{kind}"><v>{value}</v></c>'
         '<c r="B1048576"><v>5</v></c></row></sheetData>'
     )
-    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    data = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     sheet = workbook.worksheet("Report")
     sheet.range("B1048576:C1048576").clear()
@@ -5766,7 +5772,7 @@ def test_clear_last_row_protects_remaining_hyperlink_until_cleared() -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").write("B1048576", link="https://old.example.com")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace('ref="B1048576" r:id', 'ref="B1048576:C1048576" r:id'),
     )
@@ -5862,7 +5868,7 @@ def test_open_edit_insert_rows_shifts_original_and_edited_formulas_after_commit(
     other = source.add_worksheet("Other")
     other.write("A1", formula=ruxcel.Formula("=Report!A2", 7))
     other.write("B1", formula="=1")
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/worksheets/sheet2.xml",
         lambda xml: xml.replace("<f>Report!A2</f><v>7</v>", "<f>Report!A2</f>"),
@@ -5908,7 +5914,7 @@ def test_open_edit_insert_rows_shifts_only_dependent_shared_formula_follower(fol
     other.write("A1", formula="=Report!A1")
     other.write("A2", number=42)
     other.write("A4", formula=ruxcel.Formula("=Report!A4", 7))
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/worksheets/sheet2.xml",
         lambda xml: xml.replace(
@@ -5949,7 +5955,7 @@ def test_open_edit_insert_rows_keeps_missing_cache_after_shared_anchor_edit() ->
     other = source.add_worksheet("Other")
     other.write("A1", formula=ruxcel.Formula("=Report!A1", 1))
     other.write("A2", formula=ruxcel.Formula("=Report!A2", 7))
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/worksheets/sheet2.xml",
         lambda xml: xml.replace(
@@ -5986,7 +5992,7 @@ def _dependent_array_workbook(tag: str) -> ruxcel.Workbook:
     other.write("A2", number=0)
     namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     array = f"<{tag} xmlns:m='{namespace}' ref='A1:A2' t='array' ca='1'>Report!A2:A3</{tag}>"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/worksheets/sheet2.xml",
         lambda xml: xml.replace("<f>Report!A2:A3</f>", array),
@@ -6012,7 +6018,7 @@ def test_open_edit_insert_rows_preserves_dependent_array_formula(tag: str) -> No
         assert f"<{tag} ".encode() in part
         assert xml.findtext(".//{*}f[@t='array'][@ref='A1:A2'][@ca='1']") == "Report!A3:A4"
     assert reopened.worksheet("Other").cell("A1").formula.expression == "=Report!A3:A4"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"array formula"):
         reopened.worksheet("Other").write("A2", number=1)
 
 
@@ -6023,12 +6029,14 @@ def test_open_edit_insert_rows_updates_prefixed_dependent_cell_once(tag: str) ->
     source.add_worksheet("Report").write("A2", number=7)
     source.add_worksheet("Other").write("A1", formula=ruxcel.Formula("=Report!A2", 7))
     namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/worksheets/sheet2.xml",
-        lambda xml: xml.replace('<c r="A1">', f'<m:c xmlns:m="{namespace}" r="A1">')
-        .replace("</c>", "</m:c>")
-        .replace("<f>Report!A2</f>", f"<{tag}>Report!A2</{tag}>"),
+        lambda xml: (
+            xml.replace('<c r="A1">', f'<m:c xmlns:m="{namespace}" r="A1">')
+            .replace("</c>", "</m:c>")
+            .replace("<f>Report!A2</f>", f"<{tag}>Report!A2</{tag}>")
+        ),
     )
     edited = ruxcel.Workbook.open_edit_bytes(data)
 
@@ -6061,7 +6069,7 @@ def test_open_edit_insert_rows_keeps_namespace_on_fully_prefixed_sheet() -> None
     source.add_worksheet("Report").write("A2", number=7)
     source.add_worksheet("Other")
     namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/worksheets/sheet2.xml",
         lambda _: (
@@ -6104,7 +6112,7 @@ def test_open_edit_insert_rows_preserves_quoted_hyperlink_attributes() -> None:
         '<hyperlinks><hyperlink ref="A2" location="Other!A1" '
         """tooltip='Say "yes"' display="A &amp; B&#xA;&quot;C&quot;"/></hyperlinks>"""
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace("</sheetData>", f"</sheetData>{links}"),
     )
@@ -6264,7 +6272,7 @@ def test_insert_rows_inside_table_preserves_data_and_dependent_formula(
     handle = sheet.table("Sales")
 
     # Act / Assert
-    with pytest.raises(ValueError, match="insert_rows.*Excel Table"):
+    with pytest.raises(ValueError, match=r"insert_rows.*Excel Table"):
         sheet.insert_rows(row, count=2)
 
     assert handle.spec.range == "A1:A3"
@@ -6426,94 +6434,95 @@ def test_write_reports_operation_and_address_once(operation: str, expected: str)
     sheet.merge("A2:B2")
 
     # Act
-    with pytest.raises(ValueError) as error:
-        if operation == "write":
+    if operation == "write":
+        with pytest.raises(ValueError, match=r"Report!") as error:
             sheet.write("B2", number=1)
-        else:
+    else:
+        with pytest.raises(ValueError, match=r"Report!") as error:
             sheet.write_column("C1048576", [1, 2])
 
     # Assert
     assert str(error.value) == expected
 
 
+_INVALID_COORDINATES: list[tuple[Callable[[ruxcel.Worksheet], object], str]] = [
+    (lambda ws: ws.write("XFE1", number=1), "write: Data!XFE1: invalid address"),
+    (lambda ws: ws.cell("A0"), "cell: Data!A0: invalid address"),
+    (lambda ws: ws.cell("a1"), "cell: Data!a1: invalid address"),
+    (lambda ws: ws.cell("$A$1"), "cell: Data!$A$1: invalid address"),
+    (
+        lambda ws: ws.set_named_style("A1:B1", "header"),
+        "set_named_style: Data!A1:B1: invalid address",
+    ),
+    (lambda ws: ws.write_row("A0", [1]), "write_row: Data!A0: invalid address"),
+    (
+        lambda ws: ws.write_column("A1048577", [1]),
+        "write_column: Data!A1048577: invalid address",
+    ),
+    (
+        lambda ws: ws.write_matrix("A1:B1", [[1]]),
+        "write_matrix: Data!A1:B1: invalid address",
+    ),
+    (
+        lambda ws: ws.write_dataframe("XFE1", pytest.importorskip("pyarrow").table({"x": [1]})),
+        "write_dataframe: Data!XFE1: invalid address",
+    ),
+    (lambda ws: ws.range("A1:A0"), "range: Data!A1:A0: invalid range"),
+    (lambda ws: ws.range("A1"), "range: Data!A1: invalid range"),
+    (lambda ws: ws.fill_range("A1:A0", 2), "fill_range: Data!A1:A0: invalid range"),
+    (lambda ws: ws.merge("A0:B1"), "merge: Data!A0:B1: invalid range"),
+    (lambda ws: ws.unmerge("B1:A1"), "unmerge: Data!B1:A1: invalid range"),
+    (lambda ws: ws.merge("A1:A1"), "merge: Data!A1:A1: range must contain multiple cells"),
+    (lambda ws: ws.unmerge("A1:A1"), "unmerge: Data!A1:A1: range is not merged"),
+    (
+        lambda ws: ws.add_table("A1:B1:C1", ruxcel.TableSpec(header_first_row=True)),
+        "add_table: Data!A1:B1:C1: invalid range",
+    ),
+    (
+        lambda ws: ws.write_matrix("A1", [[1], [2, 3]]),
+        "write_matrix: Data!A1: matrix must be rectangular",
+    ),
+    (
+        lambda ws: ws.write_matrix("A1", [], table=ruxcel.TableSpec(headers=["Value"])),
+        "write_matrix: Data!A1: table data must not be empty",
+    ),
+    (
+        lambda ws: ws.write_dataframe("A1", pytest.importorskip("pyarrow").table({})),
+        "write_dataframe: Data!A1: dataframe must have at least one column",
+    ),
+    (
+        lambda ws: ws.write_row("XFD1", [1, 2]),
+        "write_row: Data!XFD1: range exceeds worksheet bounds",
+    ),
+    (
+        lambda ws: ws.write_column("A1048576", [1, 2]),
+        "write_column: Data!A1048576: range exceeds worksheet bounds",
+    ),
+    (
+        lambda ws: ws.write_matrix("XFD1", [[1, 2]]),
+        "write_matrix: Data!XFD1: range exceeds worksheet bounds",
+    ),
+    (
+        lambda ws: ws.write_dataframe("A1048576", pytest.importorskip("pyarrow").table({"x": [1]})),
+        "write_dataframe: Data!A1048576: range exceeds worksheet bounds",
+    ),
+    (
+        lambda ws: ws.fill_range("A1:A1000001", 1),
+        "fill_range: Data!A1:A1000001: range exceeds 1000000-cell limit",
+    ),
+]
+_BUFFER_CASE: tuple[Callable[[ruxcel.Worksheet], object], str] = (
+    lambda ws: ws.write_matrix("A1", memoryview(b"12")),
+    "write_matrix: Data!A1: buffer must be two-dimensional C-contiguous native-endian bool, integer, float32, or float64",
+)
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 @pytest.mark.parametrize(
     ("invoke", "expected"),
     [
-        (lambda ws: ws.write("XFE1", number=1), "write: Data!XFE1: invalid address"),
-        (lambda ws: ws.cell("A0"), "cell: Data!A0: invalid address"),
-        (lambda ws: ws.cell("a1"), "cell: Data!a1: invalid address"),
-        (lambda ws: ws.cell("$A$1"), "cell: Data!$A$1: invalid address"),
-        (
-            lambda ws: ws.set_named_style("A1:B1", "header"),
-            "set_named_style: Data!A1:B1: invalid address",
-        ),
-        (lambda ws: ws.write_row("A0", [1]), "write_row: Data!A0: invalid address"),
-        (
-            lambda ws: ws.write_column("A1048577", [1]),
-            "write_column: Data!A1048577: invalid address",
-        ),
-        (
-            lambda ws: ws.write_matrix("A1:B1", [[1]]),
-            "write_matrix: Data!A1:B1: invalid address",
-        ),
-        (
-            lambda ws: ws.write_dataframe(
-                "XFE1", pytest.importorskip("pyarrow").table({"x": [1]})
-            ),
-            "write_dataframe: Data!XFE1: invalid address",
-        ),
-        (lambda ws: ws.range("A1:A0"), "range: Data!A1:A0: invalid range"),
-        (lambda ws: ws.range("A1"), "range: Data!A1: invalid range"),
-        (lambda ws: ws.fill_range("A1:A0", 2), "fill_range: Data!A1:A0: invalid range"),
-        (lambda ws: ws.merge("A0:B1"), "merge: Data!A0:B1: invalid range"),
-        (lambda ws: ws.unmerge("B1:A1"), "unmerge: Data!B1:A1: invalid range"),
-        (lambda ws: ws.merge("A1:A1"), "merge: Data!A1:A1: range must contain multiple cells"),
-        (lambda ws: ws.unmerge("A1:A1"), "unmerge: Data!A1:A1: range is not merged"),
-        (
-            lambda ws: ws.add_table("A1:B1:C1", ruxcel.TableSpec(header_first_row=True)),
-            "add_table: Data!A1:B1:C1: invalid range",
-        ),
-        (
-            lambda ws: ws.write_matrix("A1", [[1], [2, 3]]),
-            "write_matrix: Data!A1: matrix must be rectangular",
-        ),
-        (
-            lambda ws: ws.write_matrix("A1", [], table=ruxcel.TableSpec(headers=["Value"])),
-            "write_matrix: Data!A1: table data must not be empty",
-        ),
-        pytest.param(
-            lambda ws: ws.write_matrix("A1", memoryview(b"12")),
-            "write_matrix: Data!A1: buffer must be two-dimensional C-contiguous native-endian "
-            "bool, integer, float32, or float64",
-            id="one-dimensional-buffer",
-        ),
-        (
-            lambda ws: ws.write_dataframe("A1", pytest.importorskip("pyarrow").table({})),
-            "write_dataframe: Data!A1: dataframe must have at least one column",
-        ),
-        (
-            lambda ws: ws.write_row("XFD1", [1, 2]),
-            "write_row: Data!XFD1: range exceeds worksheet bounds",
-        ),
-        (
-            lambda ws: ws.write_column("A1048576", [1, 2]),
-            "write_column: Data!A1048576: range exceeds worksheet bounds",
-        ),
-        (
-            lambda ws: ws.write_matrix("XFD1", [[1, 2]]),
-            "write_matrix: Data!XFD1: range exceeds worksheet bounds",
-        ),
-        (
-            lambda ws: ws.write_dataframe(
-                "A1048576", pytest.importorskip("pyarrow").table({"x": [1]})
-            ),
-            "write_dataframe: Data!A1048576: range exceeds worksheet bounds",
-        ),
-        (
-            lambda ws: ws.fill_range("A1:A1000001", 1),
-            "fill_range: Data!A1:A1000001: range exceeds 1000000-cell limit",
-        ),
+        *_INVALID_COORDINATES,
+        pytest.param(*_BUFFER_CASE, id="one-dimensional-buffer"),
     ],
 )
 def test_worksheet_reports_invalid_coordinates(
@@ -6532,7 +6541,7 @@ def test_worksheet_reports_invalid_coordinates(
     addresses = ("A1", "B1", "C3")
 
     # Act
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=r"Data!") as error:
         invoke(sheet)
     pending = [sheet.cell(address).number for address in addresses]
     workbook.commit()
@@ -6553,43 +6562,46 @@ def test_worksheet_reports_invalid_coordinates(
 
 
 class _NonStringAddress:
+    @override
     def __str__(self) -> str:
         raise AssertionError("unexpected address conversion")
 
+    @override
     def __repr__(self) -> str:
         raise AssertionError("unexpected address representation")
+
+
+_ADDRESS_OPERATIONS: list[tuple[Callable[[ruxcel.Worksheet, str], object], str]] = [
+    (lambda ws, arg: ws.cell(arg), "cell: address"),
+    (lambda ws, arg: ws.range(arg), "range: address"),
+    (lambda ws, arg: ws.write(arg, number=1), "write: address"),
+    (lambda ws, arg: ws.set_named_style(arg, "header"), "set_named_style: address"),
+    (lambda ws, arg: ws.fill_range(arg, 1), "fill_range: address"),
+    (lambda ws, arg: ws.merge(arg), "merge: range"),
+    (lambda ws, arg: ws.unmerge(arg), "unmerge: range"),
+    (
+        lambda ws, arg: ws.add_table(arg, ruxcel.TableSpec(header_first_row=True)),
+        "add_table: range",
+    ),
+    (lambda ws, arg: ws.write_row(arg, [1]), "write_row: address"),
+    (lambda ws, arg: ws.write_column(arg, [1]), "write_column: address"),
+    (lambda ws, arg: ws.write_matrix(arg, [[1]]), "write_matrix: address"),
+    (
+        lambda ws, arg: ws.write_dataframe(arg, pytest.importorskip("pyarrow").table({"x": [1]})),
+        "write_dataframe: address",
+    ),
+]
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 @pytest.mark.parametrize(
     ("invoke", "context"),
-    [
-        (lambda ws, arg: ws.cell(arg), "cell: address"),
-        (lambda ws, arg: ws.range(arg), "range: address"),
-        (lambda ws, arg: ws.write(arg, number=1), "write: address"),
-        (lambda ws, arg: ws.set_named_style(arg, "header"), "set_named_style: address"),
-        (lambda ws, arg: ws.fill_range(arg, 1), "fill_range: address"),
-        (lambda ws, arg: ws.merge(arg), "merge: range"),
-        (lambda ws, arg: ws.unmerge(arg), "unmerge: range"),
-        (
-            lambda ws, arg: ws.add_table(arg, ruxcel.TableSpec(header_first_row=True)),
-            "add_table: range",
-        ),
-        (lambda ws, arg: ws.write_row(arg, [1]), "write_row: address"),
-        (lambda ws, arg: ws.write_column(arg, [1]), "write_column: address"),
-        (lambda ws, arg: ws.write_matrix(arg, [[1]]), "write_matrix: address"),
-        (
-            lambda ws, arg: ws.write_dataframe(
-                arg, pytest.importorskip("pyarrow").table({"x": [1]})
-            ),
-            "write_dataframe: address",
-        ),
-    ],
+    _ADDRESS_OPERATIONS,
 )
 def test_worksheet_reports_non_string_coordinates(
     opened: bool,
     invoke: Callable[
-        [ruxcel.Worksheet, _NonStringAddress],
+        [ruxcel.Worksheet, str],
         ruxcel.Cell | ruxcel.Range | ruxcel.ExcelTable | None,
     ],
     context: str,
@@ -6605,7 +6617,7 @@ def test_worksheet_reports_non_string_coordinates(
 
     # Act
     with pytest.raises(TypeError) as error:
-        invoke(sheet, invalid)
+        invoke(sheet, invalid)  # type: ignore[arg-type]  # exercise non-string addresses
     pending = sheet.cell("A1").number, sheet.cell("B1").number
     workbook.commit()
     saved = workbook.to_bytes()
@@ -6620,6 +6632,7 @@ def test_worksheet_reports_non_string_coordinates(
 def test_worksheet_uses_original_coordinates_from_str_subclass() -> None:
     # Arrange
     class Address(str):
+        @override
         def __str__(self) -> str:
             return "Z9"
 
@@ -6628,7 +6641,7 @@ def test_worksheet_uses_original_coordinates_from_str_subclass() -> None:
     # Act
     sheet.write(Address("A1"), number=7)
     sheet.fill_range(Address("B1:C1"), 8)
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=r"invalid address") as error:
         sheet.cell(Address("a1"))
 
     # Assert
@@ -6637,14 +6650,14 @@ def test_worksheet_uses_original_coordinates_from_str_subclass() -> None:
     assert sheet.cell("Z9").type is ruxcel.CellType.EMPTY
 
 
-def _open_table_without_header_row() -> ruxcel.Workbook:
+def open_table_without_header_row() -> ruxcel.Workbook:
     source = ruxcel.Workbook.new()
     sheet = source.add_worksheet("Report")
     sheet.write_matrix(
         "A1", [[5], [6], [7]], table=ruxcel.TableSpec(name="Items", headers=["Value"])
     )
     sheet.cell("A2").patch_style(ruxcel.Style(font=ruxcel.Font(bold=True)))
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/tables/table1.xml",
         lambda xml: xml.replace('<autoFilter ref="A1:A4"/>', "").replace(
@@ -6654,7 +6667,7 @@ def _open_table_without_header_row() -> ruxcel.Workbook:
     return ruxcel.Workbook.open_edit_bytes(data)
 
 
-def _assert_no_header_or_filter(parts: dict[str, bytes]) -> ElementTree.Element:
+def assert_no_header_or_filter(parts: dict[str, bytes]) -> ElementTree.Element:
     definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     assert definition.get("headerRowCount") == "0"
     assert definition.find("{*}autoFilter") is None
@@ -6668,7 +6681,7 @@ def _assert_no_header_or_filter(parts: dict[str, bytes]) -> ElementTree.Element:
 )
 def test_table_without_header_row_accepts_body_edits(operation: str, expected: list[str]) -> None:
     # Arrange
-    workbook = _open_table_without_header_row()
+    workbook = open_table_without_header_row()
     sheet = workbook.worksheet("Report")
 
     # Act / Assert
@@ -6690,13 +6703,13 @@ def test_table_without_header_row_accepts_body_edits(operation: str, expected: l
         assert current.cell("A1").value == "Value"
         assert [current.cell(f"A{row}").value for row in (2, 3, 4)] == expected
         assert current.table("Items").spec.headers == ["Value"]
-    _assert_no_header_or_filter(_table_parts(saved))
+    assert_no_header_or_filter(table_parts(saved))
 
 
 @pytest.mark.parametrize("target", ["A2:A4", "B2:B4"], ids=["rename", "move"])
 def test_apply_spec_preserves_table_without_header_row(target: str) -> None:
     # Arrange
-    workbook = _open_table_without_header_row()
+    workbook = open_table_without_header_row()
     sheet = workbook.worksheet("Report")
     sheet.write("B3", number=8)
     table = sheet.table("Items")
@@ -6720,9 +6733,9 @@ def test_apply_spec_preserves_table_without_header_row(target: str) -> None:
         assert current.cell("A2").number == 5
         assert current.cell("B2").type is ruxcel.CellType.EMPTY
         assert current.cell("B3").number == 8
-    parts = _table_parts(saved)
-    assert _table_parts(workbook.to_bytes()) == parts
-    definition = _assert_no_header_or_filter(parts)
+    parts = table_parts(saved)
+    assert table_parts(workbook.to_bytes()) == parts
+    definition = assert_no_header_or_filter(parts)
     assert definition.get("ref") == target
     assert definition.find(".//{*}tableColumn[@name='Units']") is not None
 
@@ -6735,7 +6748,7 @@ def _cell_font(cell: ruxcel.Cell) -> ruxcel.Font:
 
 def test_sort_table_without_header_row_includes_first_value_and_style() -> None:
     # Arrange
-    workbook = _open_table_without_header_row()
+    workbook = open_table_without_header_row()
     sheet = workbook.worksheet("Report")
     table = sheet.table("Items")
     spec = table.spec
@@ -6753,15 +6766,15 @@ def test_sort_table_without_header_row_includes_first_value_and_style() -> None:
         assert [cell.number for cell in cells] == [7, 6, 5]
         assert [_cell_font(cell).bold for cell in cells] == [False, False, True]
         assert all(cell.style.number_format == "0.000" for cell in cells)
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert worksheet.findtext(".//{*}c[@r='A2']/{*}v") == "7"
-    _assert_no_header_or_filter(parts)
+    assert_no_header_or_filter(parts)
 
 
 def test_table_without_header_row_includes_first_value_in_totals() -> None:
     # Arrange
-    workbook = _open_table_without_header_row()
+    workbook = open_table_without_header_row()
     sheet = workbook.worksheet("Report")
     table = sheet.table("Items")
     spec = table.spec
@@ -6783,8 +6796,8 @@ def test_table_without_header_row_includes_first_value_in_totals() -> None:
     for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
         assert current.cell("A2").number == 5
         assert current.cell("A5").formula.expression == "=SUBTOTAL(109,A2:A4)"
-    parts = _table_parts(saved)
-    definition = _assert_no_header_or_filter(parts)
+    parts = table_parts(saved)
+    definition = assert_no_header_or_filter(parts)
     assert definition.get("totalsRowCount") == "1"
     xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert xml.findtext(".//{*}c[@r='A5']/{*}f") == "SUBTOTAL(109,A2:A4)"
@@ -6807,13 +6820,14 @@ def test_write_rejects_table_header_and_totals(opened: bool, address: str) -> No
     workbook = _workbook_with_table_totals(opened)
     sheet = workbook.worksheet("Report")
     sheet.range("B2:C4").set_style(ruxcel.Style(number_format="0.000"))
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act / Assert
-    with pytest.raises(ValueError, match=rf"write: Report!{address}.*Table"):
-        if address == "C4":
+    if address == "C4":
+        with pytest.raises(ValueError, match=rf"write: Report!{address}.*Table"):
             sheet.write(address, formula=ruxcel.Formula('="foo"', "foo"))
-        else:
+    else:
+        with pytest.raises(ValueError, match=rf"write: Report!{address}.*Table"):
             sheet.write(address, text="Other", style=ruxcel.Style.default())
 
     # Assert
@@ -6828,8 +6842,8 @@ def test_write_rejects_table_header_and_totals(opened: bool, address: str) -> No
     _assert_items_header_and_totals(sheet, address)
     restored = ruxcel.Workbook.open_read_bytes(repeated).worksheet("Report")
     _assert_items_header_and_totals(restored, address)
-    parts = _table_parts(saved)
-    assert parts == _table_parts(repeated) == before
+    parts = table_parts(saved)
+    assert parts == table_parts(repeated) == before
     xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert xml.findtext(".//{*}c[@r='C4']/{*}f") == "SUBTOTAL(109,[Sum])"
     assert xml.find(".//{*}c[@r='C4']/{*}v") is None
@@ -6854,24 +6868,28 @@ def test_batch_rejects_table_header_and_totals(opened: bool, operation: str, add
     workbook = _workbook_with_table_totals(opened)
     sheet = workbook.worksheet("Report")
     sheet.write_column("A2", ["top", "middle", "bottom"])
-    before = _table_parts(workbook.to_bytes())
-    if operation == "write_dataframe":
-        pyarrow = pytest.importorskip("pyarrow")
-        frame = pyarrow.table({"Code": [1], "Price": [2]})
+    before = table_parts(workbook.to_bytes())
 
     # Act / Assert
-    with pytest.raises(ValueError, match=rf"{operation}: Report!{address}.*Table"):
-        if operation == "write_row":
+    if operation == "write_row":
+        with pytest.raises(ValueError, match=rf"{operation}: Report!{address}.*Table"):
             sheet.write_row(address, [1, 2])
-        elif operation == "write_column":
+    elif operation == "write_column":
+        with pytest.raises(ValueError, match=rf"{operation}: Report!{address}.*Table"):
             sheet.write_column(address, [1, 2])
-        elif operation == "write_matrix":
+    elif operation == "write_matrix":
+        with pytest.raises(ValueError, match=rf"{operation}: Report!{address}.*Table"):
             sheet.write_matrix(address, [[1, 2], [3, 4]])
-        elif operation == "write_dataframe":
+    elif operation == "write_dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table({"Code": [1], "Price": [2]})
+        with pytest.raises(ValueError, match=rf"{operation}: Report!{address}.*Table"):
             sheet.write_dataframe(address, frame)
-        elif operation == "fill_range":
+    elif operation == "fill_range":
+        with pytest.raises(ValueError, match=rf"{operation}: Report!{address}.*Table"):
             sheet.fill_range(address, 1)
-        else:
+    else:
+        with pytest.raises(ValueError, match=rf"{operation}: Report!{address}.*Table"):
             sheet.range(address).fill(1)
 
     # Assert
@@ -6886,7 +6904,7 @@ def test_batch_rejects_table_header_and_totals(opened: bool, operation: str, add
     workbook.commit()
 
     # Assert
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -6895,7 +6913,7 @@ def test_formula_fill_rejects_table_header_and_totals_atomically(opened: bool) -
     workbook = _workbook_with_table_totals(opened)
     sheet = workbook.worksheet("Report")
     sheet.fill_range("A2:A4", value=ruxcel.Formula("=1", "original"))
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     replacement = ruxcel.Formula("=2", 2)
 
     # Act / Assert
@@ -6912,7 +6930,7 @@ def test_formula_fill_rejects_table_header_and_totals_atomically(opened: bool) -
     workbook.commit()
 
     # Assert
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -6920,7 +6938,7 @@ def test_empty_batch_preserves_table_header_and_totals(opened: bool) -> None:
     # Arrange
     workbook = _workbook_with_table_totals(opened)
     sheet = workbook.worksheet("Report")
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act
     sheet.write_row("B2", [])
@@ -6929,7 +6947,7 @@ def test_empty_batch_preserves_table_header_and_totals(opened: bool) -> None:
     workbook.commit()
 
     # Assert
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
     # Act / Assert
     with pytest.raises(ValueError, match="worksheet bounds"):
@@ -6970,9 +6988,7 @@ def test_write_table_body_and_released_totals(opened: bool) -> None:
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
-@pytest.mark.parametrize(
-    "address", ["B2", "B4", "C4", "C2:C3", "B4:B4", "C3:C4", "A3:B3", "C3:D3"]
-)
+@pytest.mark.parametrize("address", ["B2", "B4", "C4", "C2:C3", "B4:B4", "C3:C4", "A3:B3", "C3:D3"])
 def test_clear_rejects_table_header_totals_and_crossing_body(opened: bool, address: str) -> None:
     # Arrange
     workbook = _workbook_with_table_totals(opened)
@@ -7034,9 +7050,7 @@ def test_excel_table_round_trip() -> None:
     table = worksheet.write_matrix(
         "A1",
         [["Item", "Amount"], ["Books", 3]],
-        table=ruxcel.TableSpec(
-            header_first_row=True, name="Sales", style="TableStyleMedium4"
-        ),
+        table=ruxcel.TableSpec(header_first_row=True, name="Sales", style="TableStyleMedium4"),
     )
     result = workbook.to_bytes()
     repeated = workbook.to_bytes()
@@ -7070,12 +7084,13 @@ def test_excel_table_round_trip() -> None:
     sheet.write_matrix("A1", [["Name", "Count"], ["Ada", 1]])
 
     # Act
-    assert sheet.add_table(
-        "A1:B2", ruxcel.TableSpec(header_first_row=True, name="People")
-    ).name == "People"
+    assert (
+        sheet.add_table("A1:B2", ruxcel.TableSpec(header_first_row=True, name="People")).name
+        == "People"
+    )
 
     # Assert
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"mutually exclusive"):
         ruxcel.TableSpec(headers=["Name"], header_first_row=True)
 
 
@@ -7111,7 +7126,7 @@ def test_excel_table_apply_spec_removes_style_and_totals() -> None:
     assert restored.cell("B2").value == "Units"
     assert restored.cell("B3").number == 42
     assert restored.cell("B4").value == ""
-    parts = _table_parts(result)
+    parts = table_parts(result)
     definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert definition.attrib["ref"] == "B2:B3"
@@ -7150,7 +7165,7 @@ def test_apply_spec_preserves_unchanged_table_totals(
             "SUBTOTAL(109,[Qty])</f>", "SUBTOTAL(109,[Qty])</f><v>5</v>"
         )
 
-    data = _replace_sheet_xml(source.to_bytes(), cached_totals)
+    data = replace_sheet_xml(source.to_bytes(), cached_totals)
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     sheet = workbook.worksheet("Report")
     table = sheet.table("Sales")
@@ -7174,7 +7189,7 @@ def test_apply_spec_preserves_unchanged_table_totals(
     assert pending.expression == f"={expression}"
     assert pending.cached_value == 3
     for package in saved, repeated:
-        xml = ElementTree.fromstring(_table_parts(package)["xl/worksheets/sheet1.xml"])
+        xml = ElementTree.fromstring(table_parts(package)["xl/worksheets/sheet1.xml"])
         assert xml.findtext(".//{*}c[@r='A3']/{*}f") == expression
         assert xml.findtext(".//{*}c[@r='A3']/{*}v") == "3"
         assert xml.findtext(".//{*}c[@r='B3']/{*}f") == expected_qty
@@ -7192,7 +7207,7 @@ def test_apply_spec_preserves_unchanged_table_totals(
 
 def test_apply_spec_regenerates_missing_table_total() -> None:
     # Arrange
-    source = _replace_sheet_xml(
+    source = replace_sheet_xml(
         _stock_with_totals(False).to_bytes(),
         lambda xml: xml.replace("<f>SUBTOTAL(109,[Value])</f>", ""),
     )
@@ -7213,7 +7228,7 @@ def test_apply_spec_regenerates_missing_table_total() -> None:
     assert before is ruxcel.CellType.EMPTY
     assert pending.expression == "=SUBTOTAL(109,[Value])"
     assert not pending.has_cached_value
-    xml = ElementTree.fromstring(_table_parts(saved)["xl/worksheets/sheet1.xml"])
+    xml = ElementTree.fromstring(table_parts(saved)["xl/worksheets/sheet1.xml"])
     assert xml.findtext(".//{*}c[@r='B3']/{*}f") == "SUBTOTAL(109,[Value])"
     assert xml.find(".//{*}c[@r='B3']/{*}v") is None
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
@@ -7227,7 +7242,7 @@ def test_open_edit_apply_spec_removes_and_restores_table_totals() -> None:
     original = source.worksheet("Report")
     original.cell("B3").set_style(ruxcel.Style(number_format="0.000"))
     original.write("C3", formula=ruxcel.Formula("=C2*2", 4))
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace("SUBTOTAL(109,[Value])</f>", "SUBTOTAL(109,[Value])</f><v>1</v>"),
     )
@@ -7250,7 +7265,7 @@ def test_open_edit_apply_spec_removes_and_restores_table_totals() -> None:
         assert current.cell("B3").type is ruxcel.CellType.EMPTY
         assert current.cell("B3").style.number_format == "0.000"
         assert current.cell("C3").formula.cached_value == 4
-    parts = _table_parts(removed)
+    parts = table_parts(removed)
     definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     assert definition.attrib["ref"] == "A1:B2"
     assert definition.find("{*}autoFilter[@ref='A1:B2']") is not None
@@ -7280,7 +7295,7 @@ def test_open_edit_apply_spec_removes_and_restores_table_totals() -> None:
         assert current.cell("B3").formula.cached_value is None
         assert current.cell("B3").style.number_format == "0.000"
         assert current.cell("C3").formula.cached_value == 4
-    parts = _table_parts(restored)
+    parts = table_parts(restored)
     definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     assert definition.attrib["ref"] == "A1:B3"
     assert definition.find("{*}autoFilter[@ref='A1:B2']") is not None
@@ -7290,7 +7305,7 @@ def test_open_edit_apply_spec_removes_and_restores_table_totals() -> None:
     assert xml.find(".//{*}c[@r='B3']/{*}v") is None
 
 
-def _table_workbook(opened: bool) -> ruxcel.Workbook:
+def table_workbook(opened: bool) -> ruxcel.Workbook:
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
     sheet.write_matrix(
@@ -7300,7 +7315,7 @@ def _table_workbook(opened: bool) -> ruxcel.Workbook:
     return ruxcel.Workbook.open_edit_bytes(workbook.to_bytes()) if opened else workbook
 
 
-def _table_parts(data: bytes) -> dict[str, bytes]:
+def table_parts(data: bytes) -> dict[str, bytes]:
     assert_package_relationships(data)
     with ZipFile(BytesIO(data)) as archive:
         return {
@@ -7328,12 +7343,12 @@ def test_table_creation_reports_operation(
     opened: bool, operation: str, case: str, reason: str
 ) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     sheet.write_matrix("A1", [["Item"], [11]])
     if case == "merge":
         sheet.merge("A1:B1")
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     column = "D" if case == "table" else "A"
     address = f"{column}1:{column}2" if operation == "add_table" else f"{column}1"
     spec = ruxcel.TableSpec(
@@ -7342,16 +7357,17 @@ def test_table_creation_reports_operation(
         totals={"Missing": "sum"} if case == "totals" else None,
         column_formats={"Missing": "0"} if case == "formats" else None,
     )
-    if operation == "write_dataframe":
-        frame = pytest.importorskip("pyarrow").table({"Item": [22]})
 
     # Act
-    with pytest.raises(ValueError) as error:
-        if operation == "add_table":
+    if operation == "add_table":
+        with pytest.raises(ValueError, match=r"Report!") as error:
             sheet.add_table(address, spec)
-        elif operation == "write_matrix":
+    elif operation == "write_matrix":
+        with pytest.raises(ValueError, match=r"Report!") as error:
             sheet.write_matrix(address, [["Item"], [22]], table=spec)
-        else:
+    else:
+        frame = pytest.importorskip("pyarrow").table({"Item": [22]})
+        with pytest.raises(ValueError, match=r"Report!") as error:
             sheet.write_dataframe(address, frame, table=spec)
     workbook.commit()
     saved = workbook.to_bytes()
@@ -7359,7 +7375,7 @@ def test_table_creation_reports_operation(
     # Assert
     assert str(error.value) == f"{operation}: Report!{address}: {reason}"
     assert [table.name for table in sheet.tables()] == ["Stock"]
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -7379,7 +7395,7 @@ def test_invalid_table_name_preserves_workbook(
     opened: bool, operation: str, address: str, name: str
 ) -> None:
     # Arrange
-    workbook = _table_workbook(opened=False)
+    workbook = table_workbook(opened=False)
     workbook.add_worksheet("Other").write_matrix(
         "A1", [[99]], table=ruxcel.TableSpec(headers=["Value"], name="Orders")
     )
@@ -7392,20 +7408,22 @@ def test_invalid_table_name_preserves_workbook(
     sheet = workbook.worksheet("Report")
     stock = sheet.table("Stock")
     orders = workbook.worksheet("Other").table("Orders")
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     spec = ruxcel.TableSpec(headers=["Qty"], name=name)
-    if operation == "write_dataframe":
-        frame = pytest.importorskip("pyarrow").table({"Qty": [22]})
 
     # Act
-    with pytest.raises(ValueError) as error:
-        if operation == "write_matrix":
+    if operation == "write_matrix":
+        with pytest.raises(ValueError, match=r"invalid or duplicate table name") as error:
             sheet.write_matrix(address, [[22]], table=spec)
-        elif operation == "write_dataframe":
+    elif operation == "write_dataframe":
+        frame = pytest.importorskip("pyarrow").table({"Qty": [22]})
+        with pytest.raises(ValueError, match=r"invalid or duplicate table name") as error:
             sheet.write_dataframe(address, frame, table=spec)
-        elif operation == "add_table":
+    elif operation == "add_table":
+        with pytest.raises(ValueError, match=r"invalid or duplicate table name") as error:
             sheet.add_table(address, spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match=r"invalid or duplicate table name") as error:
             stock.apply_spec(spec)
 
     # Assert
@@ -7418,7 +7436,7 @@ def test_invalid_table_name_preserves_workbook(
 
     workbook.commit()
     saved = workbook.to_bytes()
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert [table.name for table in restored.tables()] == ["Stock"]
     assert restored.cell("A1").value == "Item"
@@ -7438,7 +7456,7 @@ def test_invalid_table_name_preserves_workbook(
 )
 def test_table_name_boundaries(opened: bool, created: str, renamed: str) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     stock = sheet.table("Stock")
     spec = stock.spec
@@ -7458,7 +7476,7 @@ def test_table_name_boundaries(opened: bool, created: str, renamed: str) -> None
     assert restored.table(renamed).top_left.value == "Item"
     tables = [
         ElementTree.fromstring(xml)
-        for path, xml in _table_parts(saved).items()
+        for path, xml in table_parts(saved).items()
         if path.startswith("xl/tables/")
     ]
     assert {t.get("ref"): (t.get("name"), t.get("displayName")) for t in tables} == {
@@ -7471,8 +7489,8 @@ def test_table_name_boundaries(opened: bool, created: str, renamed: str) -> None
 def test_apply_spec_preserves_existing_table_name(name: str) -> None:
     # Arrange
     part = "xl/tables/table1.xml"
-    source = _table_workbook(opened=False).to_bytes()
-    legacy = _replace_zip_part(source, part, lambda xml: xml.replace("Stock", name))
+    source = table_workbook(opened=False).to_bytes()
+    legacy = replace_zip_part(source, part, lambda xml: xml.replace("Stock", name))
     workbook = ruxcel.Workbook.open_edit_bytes(legacy)
     table = workbook.worksheet("Report").table(name)
     spec = table.spec
@@ -7484,7 +7502,7 @@ def test_apply_spec_preserves_existing_table_name(name: str) -> None:
 
     # Assert
     assert table.name == name
-    definition = ElementTree.fromstring(_table_parts(saved)[part])
+    definition = ElementTree.fromstring(table_parts(saved)[part])
     assert definition.attrib["name"] == definition.attrib["displayName"] == name
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert restored.table(name).spec.style == "TableStyleMedium4"
@@ -7532,7 +7550,7 @@ def test_auto_table_name_skips_taken_names_after_delete(
     assert {t.name for t in restored.worksheet("Other").tables()} == set(reserved)
     assert {
         ElementTree.fromstring(xml).attrib["name"]
-        for path, xml in _table_parts(saved).items()
+        for path, xml in table_parts(saved).items()
         if path.startswith("xl/tables/")
     } == {"Table2", expected, *reserved}
 
@@ -7549,7 +7567,7 @@ def _assert_rejected_headers_preserve_data(
 
     workbook.commit()
     saved = workbook.to_bytes()
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert restored.cell("B2").formula.expression == "=6*7"
     assert restored.table("Stock").spec.headers == stock_headers
@@ -7581,28 +7599,29 @@ def test_excel_table_rejects_invalid_headers_before_writing(
     reason: str,
 ) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     sheet.write_matrix("A1", [["Имя", "имя"], [11, ruxcel.Formula("=6*7", 42)]])
     if operation == "add_table" and headers is not None:
         workbook.commit()
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     spec = ruxcel.TableSpec(
         headers=headers,
         header_first_row=headers is None,
         totals={"": "sum"} if headers and "" in headers else None,
     )
-    if operation == "write_dataframe":
-        pyarrow = pytest.importorskip("pyarrow")
-        frame = pyarrow.table([[1], [2]], names=["Name", "name"])
 
     # Act
-    with pytest.raises(ValueError, match=reason) as error:
-        if operation == "write_matrix":
+    if operation == "write_matrix":
+        with pytest.raises(ValueError, match=reason) as error:
             sheet.write_matrix(address, [[1, 2]], table=spec)
-        elif operation == "write_dataframe":
+    elif operation == "write_dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table([[1], [2]], names=["Name", "name"])
+        with pytest.raises(ValueError, match=reason) as error:
             sheet.write_dataframe(address, frame, table=spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match=reason) as error:
             sheet.add_table(address, spec)
 
     # Assert
@@ -7644,7 +7663,7 @@ def test_excel_table_apply_spec_rejects_invalid_headers(
         workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
     sheet = workbook.worksheet("Report")
     table = sheet.table("Stock")
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     spec = table.spec
     spec.name = "Changed"
     spec.headers = headers
@@ -7667,7 +7686,7 @@ def test_excel_table_apply_spec_rejects_invalid_headers(
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 def test_excel_table_preserves_distinct_unicode_headers(opened: bool) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     headers = ["i", "ı", "İ"]
 
@@ -7679,7 +7698,7 @@ def test_excel_table_preserves_distinct_unicode_headers(opened: bool) -> None:
     # Assert
     assert restored.table("Sales").spec.headers == headers
     assert [restored.cell(cell).value for cell in ("A1", "B1", "C1")] == headers
-    definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table2.xml"])
+    definition = ElementTree.fromstring(table_parts(saved)["xl/tables/table2.xml"])
     columns = definition.findall("{*}tableColumns/{*}tableColumn")
     assert [column.attrib["name"] for column in columns] == headers
 
@@ -7699,30 +7718,32 @@ def test_excel_table_rejects_style_with_leading_zero(
     address: str,
 ) -> None:
     # Arrange
-    workbook = _table_workbook(opened=False)
+    workbook = table_workbook(opened=False)
     sheet = workbook.worksheet("Report")
     sheet.write_matrix("A1", [["Units"], [42]])
     stock = sheet.table("Stock")
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     spec = (
         stock.spec
         if operation == "ExcelTable.apply_spec"
         else ruxcel.TableSpec(header_first_row=True)
     )
     spec.style = style
-    if operation == "write_dataframe":
-        pyarrow = pytest.importorskip("pyarrow")
-        frame = pyarrow.table({"Qty": [5]})
 
     # Act
-    with pytest.raises(ValueError, match="built-in Excel Table style") as error:
-        if operation == "write_matrix":
+    if operation == "write_matrix":
+        with pytest.raises(ValueError, match="built-in Excel Table style") as error:
             sheet.write_matrix("A1", [["Qty"], [5]], table=spec)
-        elif operation == "write_dataframe":
+    elif operation == "write_dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table({"Qty": [5]})
+        with pytest.raises(ValueError, match="built-in Excel Table style") as error:
             sheet.write_dataframe("A1", frame, table=spec)
-        elif operation == "add_table":
+    elif operation == "add_table":
+        with pytest.raises(ValueError, match="built-in Excel Table style") as error:
             sheet.add_table("A1:A2", spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match="built-in Excel Table style") as error:
             stock.apply_spec(spec)
 
     # Assert
@@ -7731,7 +7752,7 @@ def test_excel_table_rejects_style_with_leading_zero(
     assert sheet.cell("A2").number == 42
     assert stock.spec.style is None
     assert [table.name for table in sheet.tables()] == ["Stock"]
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -7748,27 +7769,27 @@ def test_excel_table_rejects_row_overflow(
     totals: bool,
 ) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     address = "A1048575" if totals else "A1048576"
     style = ruxcel.Style(font=ruxcel.Font(bold=True), number_format="0.0000")
     sheet.write(address, number=41, style=style)
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     spec = ruxcel.TableSpec(
         headers=None if header_first_row else ["Value"],
         header_first_row=header_first_row,
         totals={"Value": "sum"} if totals else None,
     )
     rows: list[list[str | int]] = [["Value"], [2]] if header_first_row else [[2]]
+
+    # Act
     if operation == "write_dataframe":
         pyarrow = pytest.importorskip("pyarrow")
         frame = pyarrow.table({"Value": [2]})
-
-    # Act
-    with pytest.raises(ValueError, match="range exceeds worksheet bounds") as error:
-        if operation == "write_dataframe":
+        with pytest.raises(ValueError, match="range exceeds worksheet bounds") as error:
             sheet.write_dataframe(address, frame, table=spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match="range exceeds worksheet bounds") as error:
             sheet.write_matrix(address, rows, table=spec)
 
     # Assert
@@ -7778,13 +7799,13 @@ def test_excel_table_rejects_row_overflow(
     workbook.commit()
     saved = workbook.to_bytes()
     assert _xml_values_formats_and_bold(saved)[address] == ("41", "0.0000", True)
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 def test_excel_table_overwrites_pending_fill_through_last_row(opened: bool) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     sheet.range("A1048575:B1048575").fill(7)
     spec = ruxcel.TableSpec(headers=["Count"], name="Stats")
@@ -7798,7 +7819,7 @@ def test_excel_table_overwrites_pending_fill_through_last_row(opened: bool) -> N
     assert sheet.cell("B1048576").number == 2
     workbook.commit()
     data = workbook.to_bytes()
-    parts = _table_parts(data)
+    parts = table_parts(data)
     table_xml = ElementTree.fromstring(parts["xl/tables/table2.xml"])
     assert table_xml.get("ref") == "B1048575:B1048576"
     (column,) = table_xml.findall(".//{*}tableColumn")
@@ -7826,13 +7847,13 @@ def test_excel_table_rejects_sort_before_writing(
     message: str,
 ) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     sheet.write_matrix("A1", [[11, 1], [None, "text"]])
     style = ruxcel.Style(font=ruxcel.Font(bold=True), number_format="0.0000")
     sheet.write("A2", formula=ruxcel.Formula("=6*7", 42), style=style)
     workbook.commit()
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     headers = ["Value", "Order"]
     first = operation in ("first_row", "dataframe")
     spec = ruxcel.TableSpec(
@@ -7843,17 +7864,18 @@ def test_excel_table_rejects_sort_before_writing(
     rows: list[list[str | int]] = [[5, 1], [6, "text"]]
     if operation == "first_row":
         rows.insert(0, [*headers])
+
+    # Act
     if operation == "dataframe":
         pyarrow = pytest.importorskip("pyarrow")
         frame = pyarrow.table({"Value": [5, 6], "Order": [1, 2]})
-
-    # Act
-    with pytest.raises(ValueError, match=message) as error:
-        if operation == "dataframe":
+        with pytest.raises(ValueError, match=message) as error:
             sheet.write_dataframe("A1", frame, table=spec)
-        elif operation == "add":
+    elif operation == "add":
+        with pytest.raises(ValueError, match=message) as error:
             sheet.add_table("A1:B2", spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match=message) as error:
             sheet.write_matrix("A1", rows, table=spec)
 
     # Assert
@@ -7865,12 +7887,13 @@ def test_excel_table_rejects_sort_before_writing(
     assert sheet.cell("A1").number == 11
     assert sheet.cell("A2").formula.cached_value == 42
     font = sheet.cell("A2").style.font
-    assert font is not None and font.bold
+    assert font is not None
+    assert font.bold
     assert sheet.cell("A2").style.number_format == "0.0000"
     assert [table.name for table in sheet.tables()] == ["Stock"]
     workbook.commit()
     saved = workbook.to_bytes()
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
     assert _xml_values_formats_and_bold(saved)["A2"] == ("42", "0.0000", True)
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert restored.cell("A2").formula.expression == "=6*7"
@@ -7889,7 +7912,7 @@ def _with_xml_date(source: ruxcel.Workbook, address: str, *, linked: bool = Fals
             xml = xml.replace("</sheetData>", "</sheetData>" + links)
         return xml.replace(numeric, dated)
 
-    return _replace_sheet_xml(source.to_bytes(), replace)
+    return replace_sheet_xml(source.to_bytes(), replace)
 
 
 def _assert_xml_date(data: bytes, address: str) -> None:
@@ -7915,7 +7938,7 @@ def test_apply_spec_protects_xml_date(row: str, target: str) -> None:
         spec.totals = {"Value": "sum"}
     else:
         spec.range = target
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act / Assert
     with pytest.raises(
@@ -7935,7 +7958,7 @@ def test_apply_spec_protects_xml_date(row: str, target: str) -> None:
     restored = ruxcel.Workbook.open_edit_bytes(saved).worksheet("Data")
 
     # Assert
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
     _assert_xml_date(saved, "A3")
     assert restored.table("DataTbl").spec.range == "A1:A2"
     assert restored.table("DataTbl").spec.totals is None
@@ -7960,17 +7983,18 @@ def test_table_creation_rejects_totals_over_xml_date(operation: str, context: st
     spec = ruxcel.TableSpec(header_first_row=True, totals={"Value": "sum"})
     if operation == "insert":
         spec = ruxcel.TableSpec(headers=["Value"], totals={"Value": "sum"})
-    elif operation == "dataframe":
-        frame = pytest.importorskip("pyarrow").table({"Value": [5]})
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act / Assert
-    with pytest.raises(ValueError, match=rf"{context} totals row is occupied"):
-        if operation == "matrix":
+    if operation == "matrix":
+        with pytest.raises(ValueError, match=rf"{context} totals row is occupied"):
             sheet.write_matrix("A1", [["Value"], [5]], table=spec)
-        elif operation == "dataframe":
+    elif operation == "dataframe":
+        frame = pytest.importorskip("pyarrow").table({"Value": [5]})
+        with pytest.raises(ValueError, match=rf"{context} totals row is occupied"):
             sheet.write_dataframe("A1", frame, table=spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match=rf"{context} totals row is occupied"):
             sheet.add_table("A2:A2" if operation == "insert" else "A1:A2", spec)
 
     # Assert
@@ -7983,7 +8007,7 @@ def test_table_creation_rejects_totals_over_xml_date(operation: str, context: st
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Data")
 
     # Assert
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
     _assert_xml_date(saved, "A3")
     assert restored.tables() == []
     assert restored.cell("A2").number == 1
@@ -7996,7 +8020,7 @@ def _open_table_with_total_cell(cell: str) -> ruxcel.Workbook:
         [[1]],
         table=ruxcel.TableSpec(headers=["Value"], name="DataTbl", totals={"Value": "sum"}),
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace('<c r="A3"><f>SUBTOTAL(109,[Value])</f></c>', cell),
     )
@@ -8009,14 +8033,14 @@ def test_apply_spec_preserves_xml_date_under_existing_total() -> None:
     table = workbook.worksheet("Data").table("DataTbl")
     spec = table.spec
     spec.totals = {"Value": "max"}
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act / Assert
     with pytest.raises(ValueError, match="totals row is occupied"):
         table.apply_spec(spec)
 
     # Assert
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
     assert table.spec.totals == {"Value": "sum"}
 
     # Arrange
@@ -8065,11 +8089,12 @@ def test_apply_spec_renames_table_or_header_with_existing_total(
         assert current.spec.headers == [header]
         assert current.spec.totals == {header: "sum"}
     for data in saved, repeated:
-        parts = _table_parts(data)
+        parts = table_parts(data)
         definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
         assert definition.get("name") == definition.get("displayName") == name
         column = definition.find(".//{*}tableColumn")
-        assert column is not None and column.get("name") == header
+        assert column is not None
+        assert column.get("name") == header
         assert column.get("totalsRowFunction") == "sum"
         if kind == "xml_date":
             _assert_xml_date(data, "A3")
@@ -8105,13 +8130,14 @@ def test_table_sort_rejects_xml_date(operation: str, context: str, key: str, lin
     spec.sort_by = [ruxcel.SortKey(key)]
     spec.name = "Sorted"
     spec.totals = {"Value": "sum"}
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act / Assert
-    with pytest.raises(ValueError, match=rf"{context} .*B2"):
-        if operation == "apply":
+    if operation == "apply":
+        with pytest.raises(ValueError, match=rf"{context} .*B2"):
             sheet.table("DataTbl").apply_spec(spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match=rf"{context} .*B2"):
             sheet.add_table("A2:B3" if operation == "insert" else "A1:B3", spec)
 
     # Assert
@@ -8126,7 +8152,7 @@ def test_table_sort_rejects_xml_date(operation: str, context: str, key: str, lin
     restored = ruxcel.Workbook.open_edit_bytes(saved).worksheet("Data")
 
     # Assert
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
     _assert_xml_date(saved, "B2")
     assert [table.name for table in restored.tables()] == names
     assert restored.cell("A2").number == 2
@@ -8156,7 +8182,7 @@ def test_table_sort_protects_xml_date_after_render_and_insert(linked: bool) -> N
     table = sheet.table("DataTbl")
     spec = table.spec
     spec.sort_by = [ruxcel.SortKey("Value")]
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act / Assert
     with pytest.raises(ValueError, match=r"ExcelTable.apply_spec: Data!A3:B5: .*B4"):
@@ -8168,7 +8194,7 @@ def test_table_sort_protects_xml_date_after_render_and_insert(linked: bool) -> N
     repeated = reopened.to_bytes()
 
     # Assert
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
     for data in saved, repeated:
         _assert_xml_date(data, "B4")
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Data")
@@ -8226,26 +8252,27 @@ def test_table_sort_uses_current_value_after_xml_date(operation: str) -> None:
 @pytest.mark.parametrize("operation", ["matrix", "dataframe", "add", "add_with_headers"])
 def test_excel_table_rejects_occupied_totals_row(opened: bool, operation: str) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     sheet.write_matrix("A1", [["Value"], [11]])
     sheet.range("A3:A3").fill(7)
     spec = ruxcel.TableSpec(header_first_row=True, totals={"Value": "sum"})
-    if operation == "dataframe":
-        pyarrow = pytest.importorskip("pyarrow")
-        frame = pyarrow.table({"Value": [5]})
-    elif operation == "add_with_headers":
+    if operation == "add_with_headers":
         workbook.commit()
         spec = ruxcel.TableSpec(headers=["Value"], totals={"Value": "sum"})
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act
-    with pytest.raises(ValueError, match="totals row") as error:
-        if operation == "matrix":
+    if operation == "matrix":
+        with pytest.raises(ValueError, match="totals row") as error:
             sheet.write_matrix("A1", [["Value"], [5]], table=spec)
-        elif operation == "dataframe":
+    elif operation == "dataframe":
+        pyarrow = pytest.importorskip("pyarrow")
+        frame = pyarrow.table({"Value": [5]})
+        with pytest.raises(ValueError, match="totals row") as error:
             sheet.write_dataframe("A1", frame, table=spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match="totals row") as error:
             sheet.add_table("A1:A2", spec)
 
     # Assert
@@ -8257,7 +8284,7 @@ def test_excel_table_rejects_occupied_totals_row(opened: bool, operation: str) -
     assert sheet.cell("A2").number == 11
     assert sheet.cell("A3").number == 7
     assert [table.name for table in sheet.tables()] == ["Stock"]
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -8306,7 +8333,7 @@ def test_excel_table_apply_spec_rejects_occupied_totals_row(
     assert restored.table("Stock").spec.range == original_range
     assert restored.cell("A3").formula.expression == "=3+4"
     assert restored.cell("A3").formula.cached_value == 7
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     assert definition.get("ref") == original_range
     assert definition.find(".//{*}tableColumn[@totalsRowFunction]") is None
@@ -8359,8 +8386,8 @@ def test_apply_spec_places_header_on_resized_table(opened: bool, column: str) ->
         assert current.cell("A4").number == 4
         assert current.cell("B4").number == 7
         assert current.cell(total).formula.expression == "=SUBTOTAL(109,[One])"
-    parts = _table_parts(saved)
-    assert _table_parts(repeated) == parts
+    parts = table_parts(saved)
+    assert table_parts(repeated) == parts
     assert _xml_report_text(saved)[header] == "One"
     xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert xml.find(".//{*}c[@r='A3']/{*}f") is None
@@ -8387,7 +8414,7 @@ def test_apply_spec_rejects_occupied_header(opened: bool, target: str, headers: 
     sheet = workbook.worksheet("Report")
     table = sheet.table("Sales")
     sheet.write_matrix("B3", [["Another"]])
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     spec = table.spec
     spec.range = target
     spec.name = "Moved"
@@ -8411,7 +8438,7 @@ def test_apply_spec_rejects_occupied_header(opened: bool, target: str, headers: 
     workbook.commit()
 
     # Assert
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
 
 def _open_group_across_b3(source: ruxcel.Workbook, kind: str) -> ruxcel.Workbook:
@@ -8426,8 +8453,8 @@ def _open_group_across_b3(source: ruxcel.Workbook, kind: str) -> ruxcel.Workbook
             xml = xml.replace('<c r="A3" cm="1">', '<c r="A3">')
         return xml.replace('ref="A3"', 'ref="A3:B3"')
 
-    data = _replace_sheet_xml(source.to_bytes(), extend_group)
-    xml = ElementTree.fromstring(_table_parts(data)["xl/worksheets/sheet1.xml"])
+    data = replace_sheet_xml(source.to_bytes(), extend_group)
+    xml = ElementTree.fromstring(table_parts(data)["xl/worksheets/sheet1.xml"])
     assert xml.find(".//{*}c[@r='B3']") is None
     assert xml.find(".//*[@ref='A3:B3']") is not None
     return ruxcel.Workbook.open_edit_bytes(data)
@@ -8444,7 +8471,7 @@ def test_apply_spec_rejects_header_over_grouped_cell(kind: str, reason: str) -> 
     sheet.write_matrix("B1", [[1]], table=ruxcel.TableSpec(headers=["Value"], name="Stock"))
     sheet.write("B4", number=4)
     workbook = _open_group_across_b3(source, kind)
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     table = workbook.worksheet("Report").table("Stock")
     spec = table.spec
     spec.range = "B3:B4"
@@ -8457,7 +8484,7 @@ def test_apply_spec_rejects_header_over_grouped_cell(kind: str, reason: str) -> 
     # Assert
     assert table.spec.range == "B1:B2"
     assert table.top_left.value == "Value"
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize(
@@ -8485,7 +8512,7 @@ def test_excel_table_rejects_totals_over_grouped_cell(
         report.write_matrix("B1", [["Value"], [1]])
     workbook = _open_group_across_b3(source, kind)
     sheet = workbook.worksheet("Report")
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     if operation == "apply_spec":
         spec = sheet.table("Stock").spec
     elif operation == "add_table":
@@ -8495,12 +8522,14 @@ def test_excel_table_rejects_totals_over_grouped_cell(
     spec.totals = {"Value": "sum"}
 
     # Act
-    with pytest.raises(ValueError, match=reason) as error:
-        if operation == "apply_spec":
+    if operation == "apply_spec":
+        with pytest.raises(ValueError, match=reason) as error:
             sheet.table("Stock").apply_spec(spec)
-        elif operation == "matrix":
+    elif operation == "matrix":
+        with pytest.raises(ValueError, match=reason) as error:
             sheet.write_matrix("B1", [[2]], table=spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match=reason) as error:
             sheet.add_table("B2:B2" if operation == "add_with_headers" else "B1:B2", spec)
 
     # Assert
@@ -8515,7 +8544,7 @@ def test_excel_table_rejects_totals_over_grouped_cell(
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
 
     # Assert
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
     for current in sheet, restored:
         if kind == "link":
             assert current.cell("B3").link.url == "https://example.com"
@@ -8546,7 +8575,7 @@ def test_apply_spec_preserves_group_beside_existing_totals(kind: str) -> None:
     # Assert
     assert restored.table("Stock").spec.style == "TableStyleDark2"
     assert restored.cell("C3").formula.expression == "=SUBTOTAL(109,[Count])"
-    before = _table_parts(saved)
+    before = table_parts(saved)
     xml = ElementTree.fromstring(before["xl/worksheets/sheet1.xml"])
     assert xml.find(".//*[@ref='A3:B3']") is not None
     assert xml.find(".//{*}c[@r='B3']") is None
@@ -8556,14 +8585,14 @@ def test_apply_spec_preserves_group_beside_existing_totals(kind: str) -> None:
     spec.totals = {"Value": "sum", "Count": "sum"}
 
     # Act
-    with pytest.raises(ValueError, match="ExcelTable.apply_spec: Report!B1:C3:"):
+    with pytest.raises(ValueError, match=r"ExcelTable.apply_spec: Report!B1:C3:"):
         table.apply_spec(spec)
     workbook.commit()
     result = workbook.to_bytes()
 
     # Assert
     assert table.spec.totals == {"Count": "sum"}
-    assert _table_parts(result) == before
+    assert table_parts(result) == before
 
 
 def _stock_with_totals(opened: bool) -> ruxcel.Workbook:
@@ -8593,7 +8622,7 @@ def test_excel_table_apply_spec_rejects_moving_totals_onto_data(
     sheet = workbook.worksheet("Report")
     table = sheet.table("Stock")
     sheet.write(occupied, number=7)
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     spec = table.spec
     spec.range = target
     spec.headers = headers
@@ -8616,14 +8645,14 @@ def test_excel_table_apply_spec_rejects_moving_totals_onto_data(
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
 
     # Assert
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
     assert restored.cell(occupied).number == 7
     assert restored.cell("B3").formula.expression == "=SUBTOTAL(109,[Value])"
 
 
 def test_excel_table_apply_spec_preserves_data_beside_existing_totals() -> None:
     # Arrange
-    source = _replace_sheet_xml(
+    source = replace_sheet_xml(
         _stock_with_totals(False).to_bytes(),
         lambda xml: xml.replace('<c r="B3"', '<c r="A3"><v>7</v></c><c r="B3"'),
     )
@@ -8688,7 +8717,7 @@ def test_excel_table_apply_spec_reuses_own_totals(opened: bool) -> None:
         assert [current.cell(f"{col}1").value for col in "ABC"] == ["Item", "Value", "Count"]
         assert [current.cell(f"{col}3").formula.expression for col in "BC"] == pending
         assert all(not current.cell(f"{col}3").formula.has_cached_value for col in "BC")
-    definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table1.xml"])
+    definition = ElementTree.fromstring(table_parts(saved)["xl/tables/table1.xml"])
     assert definition.get("ref") == "B1:C3"
     assert definition.find("{*}autoFilter[@ref='B1:C2']") is not None
 
@@ -8728,7 +8757,7 @@ def test_apply_spec_moves_totals_below_sorted_body(opened: bool) -> None:
         assert current.cell("A4").type is ruxcel.CellType.EMPTY
         assert current.cell("B5").formula.expression == pending
         assert current.table("Sales").spec.totals == {"M\rX": "average"}
-    parts = _table_parts(data)
+    parts = table_parts(data)
     worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert [node.text for node in worksheet.findall(".//{*}c/{*}f")] == ["SUBTOTAL(101,B2:B4)"]
     definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
@@ -8762,7 +8791,7 @@ def test_excel_table_apply_spec_rejects_invalid_totals_range(
         workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
     workbook.commit()
     table = workbook.worksheet("Report").table("Stock")
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
     spec = table.spec
     spec.range = target
     spec.totals = requested
@@ -8782,13 +8811,13 @@ def test_excel_table_apply_spec_rejects_invalid_totals_range(
     saved = workbook.to_bytes()
 
     # Assert
-    assert _table_parts(saved) == before
+    assert table_parts(saved) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 def test_excel_table_apply_spec_adds_and_removes_totals_at_last_row(opened: bool) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     table = sheet.table("Stock")
     sheet.write_matrix("A1048574", [["Item"], [5]])
@@ -8804,7 +8833,7 @@ def test_excel_table_apply_spec_adds_and_removes_totals_at_last_row(opened: bool
     # Assert
     assert table.spec.range == "A1048574:A1048576"
     assert table.spec.totals == {"Item": "sum"}
-    parts = _table_parts(workbook.to_bytes())
+    parts = table_parts(workbook.to_bytes())
     definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     assert definition.get("ref") == "A1048574:A1048576"
     assert definition.find(".//{*}tableColumn[@totalsRowFunction='sum']") is not None
@@ -8819,10 +8848,11 @@ def test_excel_table_apply_spec_adds_and_removes_totals_at_last_row(opened: bool
     workbook.commit()
 
     # Assert
-    assert table.spec.range == "D1:D2"
-    assert table.spec.totals is None
+    updated = table.spec
+    assert updated.range == "D1:D2"
+    assert updated.totals is None
     assert sheet.cell("D3").number == 7
-    parts = _table_parts(workbook.to_bytes())
+    parts = table_parts(workbook.to_bytes())
     definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     assert definition.get("ref") == "D1:D2"
     assert definition.find(".//{*}tableColumn[@totalsRowFunction]") is None
@@ -8850,7 +8880,7 @@ def test_add_table_preserves_dependent_array_formula(read_first: bool) -> None:
     assert visible == "=Report!A3:A4"
     assert other.cell("A1").formula.expression == "=Report!A3:A4"
     for data in saved, repeated:
-        parts = _table_parts(data)
+        parts = table_parts(data)
         xml = ElementTree.fromstring(parts["xl/worksheets/sheet2.xml"])
         formula = xml.find(".//{*}c[@r='A1']/{*}f")
         assert formula is not None
@@ -8886,7 +8916,7 @@ def _report_with_array(group: str | None) -> ruxcel.Workbook:
     report = source.add_worksheet("Report")
     report.write("A2", number=7)
     report.write(anchor, formula="=A2:A3")
-    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<f>", tag))
+    data = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<f>", tag))
     return ruxcel.Workbook.open_edit_bytes(data)
 
 
@@ -8904,7 +8934,7 @@ def test_add_table_shifts_array_formula_on_same_sheet() -> None:
 
     # Assert
     assert visible == "=A3:A4"
-    xml = ElementTree.fromstring(_table_parts(saved)["xl/worksheets/sheet1.xml"])
+    xml = ElementTree.fromstring(table_parts(saved)["xl/worksheets/sheet1.xml"])
     assert xml.findtext(".//{*}c[@r='B3']/{*}f[@t='array'][@ref='B3:B4']") == "A3:A4"
     for sheet in report, reopened.worksheet("Report"):
         assert sheet.cell("B2").type is ruxcel.CellType.EMPTY
@@ -8932,10 +8962,10 @@ def test_add_table_rejects_invalid_array_shift(group: str, reason: str) -> None:
     # Arrange
     workbook = _report_with_array(group)
     report = workbook.worksheet("Report")
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=reason) as error:
         report.add_table("A2:A2", ruxcel.TableSpec(headers=["Value"]))
 
     # Assert
@@ -8943,7 +8973,7 @@ def test_add_table_rejects_invalid_array_shift(group: str, reason: str) -> None:
     assert report.tables() == []
     assert report.cell("A2").number == 7
     assert report.cell(group.split(":")[0]).formula.expression == "=A2:A3"
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize("totals", [None, {"Value": "sum"}], ids=["no-totals", "totals"])
@@ -8952,10 +8982,10 @@ def test_add_table_reports_array_without_range(totals: dict[str, str] | None) ->
     workbook = _report_with_array(None)
     report = workbook.worksheet("Report")
     spec = ruxcel.TableSpec(headers=["Value"], totals=totals)
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=r"array formula has no range") as error:
         report.add_table("A2:A2", spec)
 
     # Assert
@@ -8964,7 +8994,7 @@ def test_add_table_reports_array_without_range(totals: dict[str, str] | None) ->
     )
     assert report.tables() == []
     assert report.cell("A2").number == 7
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -8986,7 +9016,7 @@ def test_add_table_requires_commit_before_header_insertion(
     dependent = workbook.worksheet(sheet)
     spec = ruxcel.TableSpec(headers=["Name"])
     dependent.write_matrix("B2", [[ruxcel.Formula("=Report!A1", 33)]])
-    before = _table_parts(workbook.to_bytes()) if serialize_first else None
+    before = table_parts(workbook.to_bytes()) if serialize_first else None
 
     # Act / Assert
     with pytest.raises(ValueError, match=r"^add_table: Report!A1:A1: .*commit\(\)"):
@@ -8997,7 +9027,7 @@ def test_add_table_requires_commit_before_header_insertion(
     assert report.cell("A1").number == 33
     assert dependent.cell("B2").formula.expression == "=Report!A1"
     if before is not None:
-        assert _table_parts(workbook.to_bytes()) == before
+        assert table_parts(workbook.to_bytes()) == before
 
     # Act
     workbook.commit()
@@ -9014,7 +9044,7 @@ def test_add_table_requires_commit_before_header_insertion(
         formula = book.worksheet(sheet).cell(shifted_address).formula
         assert formula.expression == "=Report!A2"
         assert formula.cached_value == 33
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     xml = ElementTree.fromstring(parts[f"xl/worksheets/sheet{sheet_number}.xml"])
     assert xml.findtext(f".//{{*}}c[@r='{shifted_address}']/{{*}}f") == "Report!A2"
 
@@ -9035,7 +9065,7 @@ def test_add_table_requires_commit_before_sorting(
     report = workbook.worksheet("Report")
     spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
     workbook.worksheet(sheet).write_matrix("A2", [[3]])
-    before = _table_parts(workbook.to_bytes()) if serialize_first else None
+    before = table_parts(workbook.to_bytes()) if serialize_first else None
 
     # Act / Assert
     with pytest.raises(ValueError, match=r"^add_table: Report!A1:A3: .*commit\(\)"):
@@ -9047,7 +9077,7 @@ def test_add_table_requires_commit_before_sorting(
     assert report.cell("A3").number == 1
     assert workbook.worksheet(sheet).cell("A2").number == 3
     if before is not None:
-        assert _table_parts(workbook.to_bytes()) == before
+        assert table_parts(workbook.to_bytes()) == before
 
     # Act
     workbook.commit()
@@ -9060,7 +9090,7 @@ def test_add_table_requires_commit_before_sorting(
         assert [table.spec.range for table in current.tables()] == ["A1:A3"]
         assert current.cell("A2").number == 1
         assert current.cell("A3").number == higher_rank
-    xml = ElementTree.fromstring(_table_parts(saved)["xl/worksheets/sheet1.xml"])
+    xml = ElementTree.fromstring(table_parts(saved)["xl/worksheets/sheet1.xml"])
     assert xml.findtext(".//{*}c[@r='A2']/{*}v") == "1"
     assert xml.findtext(".//{*}c[@r='A3']/{*}v") == str(higher_rank)
 
@@ -9068,7 +9098,7 @@ def test_add_table_requires_commit_before_sorting(
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 def test_add_table_sorts_body_with_totals_on_last_row(opened: bool) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     sheet.write_matrix("B1048573", [[2], [1]])
     workbook.commit()
@@ -9087,7 +9117,7 @@ def test_add_table_sorts_body_with_totals_on_last_row(opened: bool) -> None:
     assert sheet.cell("B1048575").number == 2
     workbook.commit()
     data = workbook.to_bytes()
-    parts = _table_parts(data)
+    parts = table_parts(data)
     table_xml = ElementTree.fromstring(parts["xl/tables/table2.xml"])
     assert table_xml.get("ref") == "B1048573:B1048576"
     cells = _xml_values_formats_and_bold(data)
@@ -9098,7 +9128,7 @@ def test_add_table_sorts_body_with_totals_on_last_row(opened: bool) -> None:
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 def test_add_table_rejects_shift_past_last_row(opened: bool) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     sheet.write_matrix(
         "D1048574",
@@ -9107,14 +9137,14 @@ def test_add_table_rejects_shift_past_last_row(opened: bool) -> None:
     )
     sheet.write("A1", number=11)
     workbook.commit()
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=r"worksheet bounds") as error:
         sheet.add_table("A1:A1", ruxcel.TableSpec(headers=["Name"]))
     workbook.commit()
     saved = workbook.to_bytes()
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
 
     # Assert
     assert str(error.value) == "add_table: Report!A1:A1: insertion exceeds worksheet bounds"
@@ -9127,9 +9157,7 @@ def test_add_table_rejects_shift_past_last_row(opened: bool) -> None:
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize("code", ["0.00", "General", '0.000 "a&b"', None])
-def test_table_column_format_is_independent_of_direct_style(
-    opened: bool, code: str | None
-) -> None:
+def test_table_column_format_is_independent_of_direct_style(opened: bool, code: str | None) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")
@@ -9182,7 +9210,8 @@ def test_table_column_format_is_independent_of_direct_style(
                 assert code == "0.00"
             else:
                 custom = styles.find(f"{{*}}numFmts/{{*}}numFmt[@numFmtId='{format_id}']")
-                assert custom is not None and custom.get("formatCode") == code
+                assert custom is not None
+                assert custom.get("formatCode") == code
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -9320,12 +9349,12 @@ def test_table_column_format_rejects_invalid_dxf_reference(dxf_id: str) -> None:
         [["Qty", "Sum"], [2, 3]],
         table=ruxcel.TableSpec(header_first_row=True, name="Items"),
     )
-    source = _replace_zip_part(
+    source = replace_zip_part(
         workbook.to_bytes(),
         "xl/tables/table1.xml",
         lambda xml: xml.replace('name="Qty"', f'name="Qty" dataDxfId="{dxf_id}"'),
     )
-    source = _replace_zip_part(
+    source = replace_zip_part(
         source, "xl/styles.xml", lambda xml: xml.replace('<dxfs count="0"/>', '<dxfs count="1"/>')
     )
 
@@ -9349,7 +9378,7 @@ def test_table_column_format_edit_preserves_shared_dxf(code: str | None) -> None
         )
     styles_path = "xl/custom/formats.xml"
     source = _rename_styles_part(workbook.to_bytes(), styles_path)
-    source = _replace_zip_part(
+    source = replace_zip_part(
         source,
         styles_path,
         lambda xml: xml.replace(
@@ -9357,11 +9386,11 @@ def test_table_column_format_edit_preserves_shared_dxf(code: str | None) -> None
             '<dxfs count="3"><dxf/><dxf xmlns:x="urn:source" x:keep="yes"><font><b/></font>'
             '<numFmt numFmtId="2" formatCode="0.00" x:label="USD"/>'
             '<alignment wrapText="1"/></dxf>'
-            '<dxf><font><i/></font></dxf></dxfs>',
+            "<dxf><font><i/></font></dxf></dxfs>",
         ),
     )
     for path in "xl/tables/table1.xml", "xl/tables/table2.xml":
-        source = _replace_zip_part(
+        source = replace_zip_part(
             source,
             path,
             lambda xml: xml.replace('name="Qty"', 'dataDxfId="2" name="Qty"').replace(
@@ -9449,7 +9478,7 @@ def test_table_column_format_resize_keeps_column_metadata(
         ElementTree.SubElement(amount, amount.tag.replace("tableColumn", "extLst"))
         return ElementTree.tostring(root, encoding="unicode")
 
-    original = _replace_zip_part(workbook.to_bytes(), part, preserve_attributes)
+    original = replace_zip_part(workbook.to_bytes(), part, preserve_attributes)
     edited = ruxcel.Workbook.open_edit_bytes(original)
     report = edited.worksheet("Report")
     table = report.table("Items")
@@ -9498,7 +9527,7 @@ def test_table_column_format_expansion_uses_container_namespace() -> None:
             .replace("</tableColumns>", "</m:tableColumns>")
         )
 
-    source = _replace_zip_part(workbook.to_bytes(), part, prefix_columns)
+    source = replace_zip_part(workbook.to_bytes(), part, prefix_columns)
     edited = ruxcel.Workbook.open_edit_bytes(source)
     table = edited.worksheet("Report").table("Items")
     spec = table.spec
@@ -9558,7 +9587,7 @@ def test_table_column_format_creates_missing_styles_part(code: str) -> None:
 @pytest.mark.parametrize("formats", [{}, {"Sales": "0%"}], ids=["remove", "change"])
 def test_pivot_source_column_format_is_independent_of_direct_style(formats: dict[str, str]) -> None:
     # Arrange
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         "xl/styles.xml",
         lambda xml: xml.replace(
@@ -9566,7 +9595,7 @@ def test_pivot_source_column_format_is_independent_of_direct_style(formats: dict
             '<dxfs count="1"><dxf><numFmt numFmtId="2" formatCode="0.00"/></dxf></dxfs>',
         ),
     )
-    package = _replace_zip_part(
+    package = replace_zip_part(
         package,
         "xl/tables/table1.xml",
         lambda xml: xml.replace("<tableColumn ", '<tableColumn dataDxfId="0" '),
@@ -9625,7 +9654,7 @@ def test_removing_table_column_format_keeps_direct_overrides() -> None:
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
 def test_table_spec_mapping_snapshot(opened: bool) -> None:
     # Arrange
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     totals = {"Amount": "sum"}
     formats = UserDict({"Amount": "0.00"})
@@ -9645,9 +9674,10 @@ def test_table_spec_mapping_snapshot(opened: bool) -> None:
     for snapshot in spec, table.spec, restored.table("Sales").spec:
         assert snapshot.totals == {"Amount": "sum"}
         assert snapshot.column_formats == {"Amount": "0.00"}
-    definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table2.xml"])
+    definition = ElementTree.fromstring(table_parts(saved)["xl/tables/table2.xml"])
     amount = definition.find(".//{*}tableColumn[@name='Amount']")
-    assert amount is not None and amount.get("totalsRowFunction") == "sum"
+    assert amount is not None
+    assert amount.get("totalsRowFunction") == "sum"
     assert _xml_values_formats_and_bold(saved)["A2"] == ("3", "0.00", False)
 
 
@@ -9658,13 +9688,13 @@ def test_table_spec_mapping_rejects_pairs() -> None:
     formats = [("Amount", "0%")]
 
     # Act / Assert
-    with pytest.raises(TypeError, match="TableSpec.*totals"):
+    with pytest.raises(TypeError, match=r"TableSpec.*totals"):
         ruxcel.TableSpec(totals=totals)  # type: ignore[arg-type]  # list of pairs
-    with pytest.raises(TypeError, match="TableSpec.*column_formats"):
+    with pytest.raises(TypeError, match=r"TableSpec.*column_formats"):
         ruxcel.TableSpec(column_formats=formats)  # type: ignore[arg-type]  # list of pairs
-    with pytest.raises(TypeError, match="TableSpec.*totals"):
+    with pytest.raises(TypeError, match=r"TableSpec.*totals"):
         spec.totals = totals  # type: ignore[assignment]  # list of pairs
-    with pytest.raises(TypeError, match="TableSpec.*column_formats"):
+    with pytest.raises(TypeError, match=r"TableSpec.*column_formats"):
         spec.column_formats = formats  # type: ignore[assignment]  # list of pairs
     assert spec.totals == {"Amount": "sum"}
     assert spec.column_formats == {"Amount": "0.00"}
@@ -9681,11 +9711,11 @@ def test_table_spec_mapping_setters_preserve_snapshot_on_error() -> None:
     formats = {"Sum": "0.00"}
 
     # Act / Assert
-    with pytest.raises(TypeError, match="TableSpec.*totals"):
+    with pytest.raises(TypeError, match=r"TableSpec.*totals"):
         spec.totals = UserDict({"Sum": "max", "Qty": 3})  # type: ignore[dict-item]  # int value
     with pytest.raises(ValueError, match="totals"):
         spec.totals = MappingProxyType({})
-    with pytest.raises(TypeError, match="TableSpec.*column_formats"):
+    with pytest.raises(TypeError, match=r"TableSpec.*column_formats"):
         spec.column_formats = MappingProxyType(
             {"Sum": "0.00", 1: "0%"}  # type: ignore[dict-item]  # int key
         )
@@ -9707,7 +9737,7 @@ def test_table_spec_mapping_setters_preserve_snapshot_on_error() -> None:
     for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
         assert current.table("Items").spec.totals == {"Sum": "max"}
         assert current.table("Items").spec.column_formats == {"Sum": "0.00"}
-    definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table1.xml"])
+    definition = ElementTree.fromstring(table_parts(saved)["xl/tables/table1.xml"])
     assert definition.find(".//{*}tableColumn[@name='Sum'][@totalsRowFunction='max']") is not None
 
 
@@ -9774,7 +9804,9 @@ def test_open_edit_adds_excel_table() -> None:
 
     no_op = ruxcel.Workbook.open_edit_bytes(source_bytes).to_bytes()
     with ZipFile(BytesIO(source_bytes)) as source_archive, ZipFile(BytesIO(no_op)) as no_op_archive:
-        assert no_op_archive.read("xl/tables/table1.xml") == source_archive.read("xl/tables/table1.xml")
+        assert no_op_archive.read("xl/tables/table1.xml") == source_archive.read(
+            "xl/tables/table1.xml"
+        )
 
     edited = ruxcel.Workbook.open_edit_bytes(source_bytes)
     table = edited.worksheet("Report").table("Sales")
@@ -9794,7 +9826,9 @@ def test_open_edit_adds_excel_table() -> None:
 
     with ZipFile(BytesIO(result)) as archive:
         assert {"xl/tables/table1.xml", "xl/tables/table2.xml"} <= set(archive.namelist())
-        assert b'Target="../tables/table1.xml"' in archive.read("xl/worksheets/_rels/sheet1.xml.rels")
+        assert b'Target="../tables/table1.xml"' in archive.read(
+            "xl/worksheets/_rels/sheet1.xml.rels"
+        )
         assert b'PartName="/xl/tables/table2.xml"' in archive.read("[Content_Types].xml")
         table_xml = archive.read("xl/tables/table1.xml")
         added_table_xml = archive.read("xl/tables/table2.xml")
@@ -9871,7 +9905,7 @@ def _report_with_orders_and_units() -> bytes:
 )
 def test_excel_table_rejects_invalid_relationship(original: str, replacement: str) -> None:
     # Arrange
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _report_with_orders_and_units(),
         _REPORT_RELS,
         lambda xml: xml.replace(original, replacement, 1),
@@ -9927,7 +9961,7 @@ def test_excel_table_delete_cleans_package(
     replacement: str,
 ) -> None:
     # Arrange
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _report_with_orders_and_units(),
         part,
         lambda xml: xml.replace(original, replacement),
@@ -9972,7 +10006,7 @@ def test_excel_table_delete_cleans_package(
 
 def test_excel_table_delete_frees_part_with_mixed_case_override() -> None:
     # Arrange
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _report_with_orders_and_units(),
         "[Content_Types].xml",
         lambda xml: xml.replace("/xl/tables/table1.xml", "/xl/tables/TABLE1.xml"),
@@ -10035,15 +10069,15 @@ def test_excel_table_delete_keeps_external_link_with_same_target() -> None:
 
 
 def _assert_deleted_table(table: ruxcel.ExcelTable) -> None:
-    with pytest.raises(ValueError, match="ExcelTable.delete"):
+    with pytest.raises(ValueError, match=r"ExcelTable.delete"):
         table.delete()
-    with pytest.raises(ValueError, match="ExcelTable.name"):
+    with pytest.raises(ValueError, match=r"ExcelTable.name"):
         _ = table.name
-    with pytest.raises(ValueError, match="ExcelTable.spec"):
+    with pytest.raises(ValueError, match=r"ExcelTable.spec"):
         _ = table.spec
-    with pytest.raises(ValueError, match="ExcelTable.top_left"):
+    with pytest.raises(ValueError, match=r"ExcelTable.top_left"):
         _ = table.top_left
-    with pytest.raises(ValueError, match="ExcelTable.apply_spec"):
+    with pytest.raises(ValueError, match=r"ExcelTable.apply_spec"):
         table.apply_spec(ruxcel.TableSpec(name="Unexpected"))
 
 
@@ -10063,13 +10097,15 @@ def _assert_stock_table_package(data: bytes, opened: bool) -> None:
     assert table.get("displayName") == "Stock"
     assert table.get("ref") == "C1:C2"
     style = table.find("{*}tableStyleInfo")
-    assert style is not None and style.get("name") == "TableStyleMedium4"
+    assert style is not None
+    assert style.get("name") == "TableStyleMedium4"
     (override,) = [item for item in types if item.get("PartName", "").startswith("/xl/tables/")]
     assert override.attrib["PartName"] == f"/{part}"
     assert override.attrib["ContentType"].endswith(".table+xml")
 
     parts = worksheet.find("{*}tableParts")
-    assert parts is not None and parts.get("count") == "1"
+    assert parts is not None
+    assert parts.get("count") == "1"
     (reference,) = parts
     (relationship,) = [item for item in relationships if item.attrib["Type"].endswith("/table")]
     id_attribute = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -10077,7 +10113,8 @@ def _assert_stock_table_package(data: bytes, opened: bool) -> None:
     assert normpath(f"xl/worksheets/{relationship.attrib['Target']}") == part
 
     cell = worksheet.find(".//{*}c[@r='C2']")
-    assert cell is not None and cell.findtext("{*}v") == "42"
+    assert cell is not None
+    assert cell.findtext("{*}v") == "42"
     cell_style = styles.findall("{*}cellXfs/{*}xf")[int(cell.attrib["s"])]
     font = styles.findall("{*}fonts/{*}font")[int(cell_style.attrib["fontId"])]
     assert font.find("{*}b") is not None
@@ -10150,7 +10187,8 @@ def test_excel_table_delete_preserves_neighbor(opened: bool) -> None:
     assert restored.table("Stock").spec.style == "TableStyleMedium4"
     assert restored.cell("C2").number == 42
     font = restored.cell("C2").style.font
-    assert font is not None and font.bold is True
+    assert font is not None
+    assert font.bold is True
     _assert_stock_table_package(result, opened)
 
     # Act
@@ -10355,7 +10393,7 @@ def _change_formula_table(sheet: ruxcel.Worksheet, operation: str) -> None:
 
 
 def _shared_table_formulas(operation: str, expression: str) -> bytes:
-    return _replace_sheet_xml(
+    return replace_sheet_xml(
         _table_formula_source(operation),
         lambda xml: xml.replace(
             "<f>A2</f>", f'<f t="shared" ref="C2:D2" si="0">{expression}</f>'
@@ -10392,7 +10430,7 @@ def test_table_materializes_shared_formula_across_edge(operation: str, read_firs
     for output in saved, repeated:
         xml = ElementTree.fromstring(_checked_sheet_xml(output))
         assert xml.find(".//{*}f[@t='shared']") is None
-        _assert_formula_xml(xml, "D2", "B2", "n", "2")
+        assert_formula_xml(xml, "D2", "B2", "n", "2")
         restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
         outside = restored.cell("D2").formula
         assert (outside.expression, outside.cached_value) == ("=B2", 2)
@@ -10403,7 +10441,7 @@ def test_table_materializes_shared_formula_across_edge(operation: str, read_firs
         else:
             assert restored.table("Sales").spec.range == "B1:C3"
             assert restored.cell("C2").number == 400
-            _assert_formula_xml(xml, "C3", "A2", "n", "100")
+            assert_formula_xml(xml, "C3", "A2", "n", "100")
             inside = restored.cell("C3").formula
             assert (inside.expression, inside.cached_value) == ("=A2", 100)
 
@@ -10416,13 +10454,13 @@ def test_table_rejects_oversized_shared_formula_before_mutation(operation: str) 
     sheet = workbook.worksheet("Report")
 
     # Act / Assert
-    with pytest.raises(ValueError, match="Report!D2: formula.*8192"):
+    with pytest.raises(ValueError, match=r"Report!D2: formula.*8192"):
         _change_formula_table(sheet, operation)
 
     # Assert
     assert sheet.cell("B2").number == 2
     assert sheet.cell("D2").formula.cached_value == 2
-    assert _table_parts(workbook.to_bytes()) == _table_parts(data)
+    assert table_parts(workbook.to_bytes()) == table_parts(data)
 
 
 @pytest.mark.parametrize("operation", ["insert_rows", "add_table"])
@@ -10434,7 +10472,7 @@ def test_insert_rows_rejects_oversized_shared_formula_outside_table(operation: s
     prefix = "1+" * 4095
     report.write("D2", formula=ruxcel.Formula("=" + prefix + "Z1", 11))
     report.write("E2", formula=ruxcel.Formula("=0", 22))
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace("<f>", '<f t="shared" ref="D2:E2" si="0">', 1).replace(
             "<f>0</f>", '<f t="shared" si="0"/>'
@@ -10445,10 +10483,11 @@ def test_insert_rows_rejects_oversized_shared_formula_outside_table(operation: s
     context = "add_table: Report!B2:C3" if operation == "add_table" else "insert_rows"
 
     # Act / Assert
-    with pytest.raises(ValueError, match=rf"{context}: Report!E2: formula.*8192"):
-        if operation == "add_table":
+    if operation == "add_table":
+        with pytest.raises(ValueError, match=rf"{context}: Report!E2: formula.*8192"):
             _change_formula_table(sheet, "insert_header")
-        else:
+    else:
+        with pytest.raises(ValueError, match=rf"{context}: Report!E2: formula.*8192"):
             sheet.insert_rows(2)
 
     # Assert
@@ -10456,7 +10495,7 @@ def test_insert_rows_rejects_oversized_shared_formula_outside_table(operation: s
     assert sheet.cell("B2").number == 2
     assert sheet.cell("B3").number == 1
     assert sheet.cell("E2").formula.cached_value == 22
-    assert _table_parts(workbook.to_bytes()) == _table_parts(data)
+    assert table_parts(workbook.to_bytes()) == table_parts(data)
 
     # Act
     sheet.insert_rows(5)
@@ -10483,8 +10522,8 @@ def test_table_sort_after_header_insert_shifts_shared_formula_once() -> None:
     # Assert
     xml = ElementTree.fromstring(_checked_sheet_xml(saved))
     assert xml.find(".//{*}f[@t='shared']") is None
-    _assert_formula_xml(xml, "C4", "A3", "n", "100")
-    _assert_formula_xml(xml, "D3", "B3", "n", "2")
+    assert_formula_xml(xml, "C4", "A3", "n", "100")
+    assert_formula_xml(xml, "D3", "B3", "n", "2")
     for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
         assert current.table("Sales").spec.range == "B2:C4"
         assert current.cell("C3").number == 400
@@ -10507,11 +10546,9 @@ def _table_with_grouped_total(kind: str) -> bytes:
     else:
         anchor = '<f t="array" ref="C4:D4">A4</f>'
         follower = ""
-    return _replace_sheet_xml(
+    return replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace("<f>SUBTOTAL(109,[V])</f>", anchor).replace(
-            "<f>B4</f>", follower
-        ),
+        lambda xml: xml.replace("<f>SUBTOTAL(109,[V])</f>", anchor).replace("<f>B4</f>", follower),
     )
 
 
@@ -10532,7 +10569,7 @@ def test_table_apply_spec_materializes_shared_total(remove: bool) -> None:
     # Assert
     xml = ElementTree.fromstring(_checked_sheet_xml(saved))
     assert xml.find(".//{*}f[@t='shared']") is None
-    _assert_formula_xml(xml, "D4", "B4", "n", "2")
+    assert_formula_xml(xml, "D4", "B4", "n", "2")
     for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
         assert current.cell("B2").number == 1
         assert current.cell("D4").formula.expression == "=B4"
@@ -10553,18 +10590,18 @@ def test_table_rejects_partial_array_in_obsolete_totals_before_sort() -> None:
     spec.sort_by = [ruxcel.SortKey("Rank")]
 
     # Act / Assert
-    with pytest.raises(ValueError, match="ExcelTable.apply_spec: Report!B1:C3: .*array formula"):
+    with pytest.raises(ValueError, match=r"ExcelTable.apply_spec: Report!B1:C3: .*array formula"):
         table.apply_spec(spec)
 
     # Assert
     assert table.spec.totals == {"V": "sum"}
     assert sheet.cell("B2").number == 2
-    assert _table_parts(workbook.to_bytes()) == _table_parts(data)
+    assert table_parts(workbook.to_bytes()) == table_parts(data)
 
 
 def _table_with_array(operation: str, kind: str, group: str) -> bytes:
     metadata = ' cm="1"' if kind == "spill" else ""
-    return _replace_sheet_xml(
+    return replace_sheet_xml(
         _table_formula_source(operation),
         lambda xml: xml.replace(
             '<c r="C2"><f>A2</f>',
@@ -10593,7 +10630,7 @@ def test_table_rejects_partial_formula_group(operation: str, kind: str, read_fir
 
     # Assert
     saved = workbook.to_bytes()
-    assert _table_parts(saved) == _table_parts(data)
+    assert table_parts(saved) == table_parts(data)
     for current in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
         assert [table.name for table in current.tables()] == expected_tables
         assert current.cell("B2").number == 2
@@ -10651,11 +10688,13 @@ def test_table_delete_clears_linked_xml_date_in_spill(reference: str) -> None:
     report.write("D2", number=99, style=ruxcel.Style(number_format="0.000"))
     report.write("E2", text="Keep")
     links = f'<hyperlinks><hyperlink ref="{reference}" location="Report!A1"/></hyperlinks>'
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace('ref="C2"', 'ref="C2:D2"')
-        .replace("><v>99</v>", ' t="d"><v>2026-12-17</v>')
-        .replace("</sheetData>", "</sheetData>" + links),
+        lambda xml: (
+            xml.replace('ref="C2"', 'ref="C2:D2"')
+            .replace("><v>99</v>", ' t="d"><v>2026-12-17</v>')
+            .replace("</sheetData>", "</sheetData>" + links)
+        ),
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     sheet = workbook.worksheet("Report")
@@ -10698,14 +10737,14 @@ def _table_link_source(reference: str, *, existing_table: bool) -> ruxcel.Workbo
     sheet.write("B5", text="below")
     if existing_table:
         sheet.add_table("A1:C4", ruxcel.TableSpec(header_first_row=True, name="Sales"))
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(), lambda xml: xml.replace('ref="B2" r:id', f'ref="{reference}" r:id')
     )
     return ruxcel.Workbook.open_edit_bytes(data)
 
 
 def _assert_table_links(data: bytes, expected: dict[str, str]) -> None:
-    parts = _table_parts(data)
+    parts = table_parts(data)
     root = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     rels = ElementTree.fromstring(parts[_REPORT_RELS])
     links = [rel for rel in rels if rel.attrib["Type"].endswith("/hyperlink")]
@@ -10732,17 +10771,19 @@ def test_table_sort_rejects_grouped_link_key_atomically(
     linked, label = ("C2", "z") if key == "Code" else ("B3", "one")
 
     # Act / Assert
-    with pytest.raises(ValueError, match="Formula, Error, and Link cannot be sort keys"):
-        if operation == "apply_spec":
-            table = sheet.table("Sales")
-            spec = table.spec
-            spec.sort_by = keys
-            spec.name = "Changed"
+    if operation == "apply_spec":
+        table = sheet.table("Sales")
+        spec = table.spec
+        spec.sort_by = keys
+        spec.name = "Changed"
+        with pytest.raises(ValueError, match="Formula, Error, and Link cannot be sort keys"):
             table.apply_spec(spec)
-        elif operation == "insert_header":
-            spec = ruxcel.TableSpec(headers=["Rank", "Label", "Code"], sort_by=keys)
+    elif operation == "insert_header":
+        spec = ruxcel.TableSpec(headers=["Rank", "Label", "Code"], sort_by=keys)
+        with pytest.raises(ValueError, match="Formula, Error, and Link cannot be sort keys"):
             sheet.add_table("A2:C4", spec)
-        else:
+    else:
+        with pytest.raises(ValueError, match="Formula, Error, and Link cannot be sort keys"):
             sheet.add_table("A1:C4", ruxcel.TableSpec(header_first_row=True, sort_by=keys))
 
     # Assert
@@ -10863,7 +10904,7 @@ def test_table_sort_swaps_linked_formula_and_plain_link(insert_header: bool) -> 
         [["Rank", "Code"], [2, ruxcel.Formula("=40+2", 42)], [1, ruxcel.Link(plain_url, "one")]],
     )
     report.write("D2", link=formula_url)
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(), lambda xml: xml.replace('ref="D2" r:id', 'ref="B2" r:id')
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -10885,7 +10926,7 @@ def test_table_sort_swaps_linked_formula_and_plain_link(insert_header: bool) -> 
         assert current.cell(formula).link.url == formula_url
     _assert_table_links(saved, {plain: plain_url, formula: formula_url})
     xml = ElementTree.fromstring(_checked_sheet_xml(saved))
-    _assert_formula_xml(xml, formula, "40+2", "n", "42")
+    assert_formula_xml(xml, formula, "40+2", "n", "42")
 
 
 def test_table_sort_keeps_linked_formula_after_reusing_last_row() -> None:
@@ -10897,7 +10938,7 @@ def test_table_sort_keeps_linked_formula_after_reusing_last_row() -> None:
         "A1048574", [["Rank", "Code"], [2, "plain"], [1, ruxcel.Formula("=40+2", 42)]]
     )
     report.write("D1048574", link=url)
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(), lambda xml: xml.replace('ref="D1048574" r:id', 'ref="B1048576" r:id')
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -10923,7 +10964,7 @@ def test_table_sort_keeps_linked_formula_after_reusing_last_row() -> None:
     assert restored.cell("B1048576").link.url == url
     _assert_table_links(saved, {"B1048576": url})
     xml = ElementTree.fromstring(_checked_sheet_xml(saved))
-    _assert_formula_xml(xml, "B1048576", "40+2", "n", "42")
+    assert_formula_xml(xml, "B1048576", "40+2", "n", "42")
 
 
 def test_table_sort_without_body_preserves_grouped_link() -> None:
@@ -10933,7 +10974,7 @@ def test_table_sort_without_body_preserves_grouped_link() -> None:
     report = source.add_worksheet("Report")
     report.write_row("A1", [ruxcel.Link(url, "Report"), "Label", "Rank"])
     report.write("B3", text="below")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(), lambda xml: xml.replace('ref="A1" r:id', 'ref="A1:B3" r:id')
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -10941,7 +10982,7 @@ def test_table_sort_without_body_preserves_grouped_link() -> None:
     spec = ruxcel.TableSpec(header_first_row=True, sort_by=[ruxcel.SortKey("Rank")])
 
     # Act / Assert
-    with pytest.raises(ValueError, match="add_table: Report!B1:C1: .*data row"):
+    with pytest.raises(ValueError, match=r"add_table: Report!B1:C1: .*data row"):
         sheet.add_table("B1:C1", spec)
 
     # Act
@@ -11039,7 +11080,7 @@ def test_excel_table_writes_all_totals_functions(opened: bool) -> None:
         assert spec.headers == ["Sum", "Average", "Count", "Min", "Max"]
         assert [restored.cell(f"{col}2").number for col in "ABCDE"] == [1, 2, 3, 4, 5]
         assert restored.cell("F3").value == "neighbor"
-        parts = _table_parts(data)
+        parts = table_parts(data)
         definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
         assert definition.attrib["ref"] == "A1:E3"
         assert definition.attrib["totalsRowShown"] == "1"
@@ -11092,7 +11133,7 @@ def test_add_table_totals_escape_structured_references(opened: bool) -> None:
         assert current.table("Sales").spec.totals == totals
         assert [current.cell(f"{col}1").value for col in "ABCDE"] == headers
         assert [current.cell(f"{col}3").formula.expression for col in "ABCDE"] == pending
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert [node.text for node in xml.findall(".//{*}c/{*}f")] == expected
 
@@ -11130,7 +11171,7 @@ def test_table_totals_reference_distinct_spreadsheet_text_headers(
 
     # Assert
     for data in saved, resaved:
-        parts = _table_parts(data)
+        parts = table_parts(data)
         xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
         assert [node.text for node in xml.findall(".//{*}c/{*}f")] == expected
         assert xml.find(".//{*}f[@t='array']") is None
@@ -11167,7 +11208,7 @@ def test_excel_table_preserves_spreadsheet_text_headers(opened: bool) -> None:
     # Assert
     for data in saved, resaved:
         assert_package_relationships(data)
-        definition = ElementTree.fromstring(_table_parts(data)["xl/tables/table1.xml"])
+        definition = ElementTree.fromstring(table_parts(data)["xl/tables/table1.xml"])
         columns = definition.findall("{*}tableColumns/{*}tableColumn")
         assert [column.attrib["name"] for column in columns] == [
             "A\rB",
@@ -11225,7 +11266,7 @@ def test_excel_table_preserves_distinct_xml_headers_and_totals(opened: bool) -> 
     assert saved.totals == totals
     assert saved.style == ("TableStyleDark2" if opened else None)
     assert [sheet.cell(f"{col}1").value for col in "ABCDE"] == headers
-    definition = ElementTree.fromstring(_table_parts(data)["xl/tables/table1.xml"])
+    definition = ElementTree.fromstring(table_parts(data)["xl/tables/table1.xml"])
     columns = definition.findall("{*}tableColumns/{*}tableColumn")
     assert [column.attrib["name"] for column in columns] == headers
     assert [column.attrib["totalsRowFunction"] for column in columns] == list(totals.values())
@@ -11246,8 +11287,8 @@ def test_scan_batches_preserves_cdata_in_table_headers_and_totals() -> None:
     def use_cdata(xml: str) -> str:
         return xml.replace("Net&amp;lt;USD", "<![CDATA[Net&lt;USD]]>")
 
-    data = _replace_zip_part(workbook.to_bytes(), "xl/sharedStrings.xml", use_cdata)
-    data = _replace_sheet_xml(data, use_cdata)
+    data = replace_zip_part(workbook.to_bytes(), "xl/sharedStrings.xml", use_cdata)
+    data = replace_sheet_xml(data, use_cdata)
     config = ruxcel.BatchConfig(end_column="A", batch_size=3)
 
     # Act
@@ -11255,7 +11296,7 @@ def test_scan_batches_preserves_cdata_in_table_headers_and_totals() -> None:
         rows = next(batches).rows
 
     # Assert
-    parts = _table_parts(data)
+    parts = table_parts(data)
     assert b"<![CDATA[" in parts["xl/sharedStrings.xml"]
     assert b"<![CDATA[" in parts["xl/worksheets/sheet1.xml"]
     assert rows[0][0].value == "Net&lt;USD"
@@ -11273,7 +11314,7 @@ def test_excel_table_reads_totals_with_one_attribute(omitted: str) -> None:
     )
     part = "xl/tables/table1.xml"
     original = workbook.to_bytes()
-    data = _replace_zip_part(original, part, lambda xml: xml.replace(f' {omitted}="1"', ""))
+    data = replace_zip_part(original, part, lambda xml: xml.replace(f' {omitted}="1"', ""))
 
     # Act
     restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
@@ -11297,7 +11338,7 @@ def test_excel_table_reads_totals_with_one_attribute(omitted: str) -> None:
 )
 def test_table_totals_read_xml_attributes(original: str, variant: str) -> None:
     # Arrange
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _stock_with_totals(False).to_bytes(),
         "xl/tables/table1.xml",
         lambda xml: xml.replace(original, variant),
@@ -11320,7 +11361,7 @@ def test_table_totals_read_xml_attributes(original: str, variant: str) -> None:
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report")
     assert restored.table("Stock").spec.totals is None
     assert restored.cell("B3").type is ruxcel.CellType.EMPTY
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     worksheet = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
     assert worksheet.find(".//{*}c[@r='B3']/{*}f") is None
 
@@ -11338,7 +11379,7 @@ def test_table_totals_read_xml_attributes(original: str, variant: str) -> None:
 def test_table_totals_patch_xml_attributes(original: str, variant: str) -> None:
     # Arrange
     part = "xl/tables/table1.xml"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _stock_with_totals(False).to_bytes(), part, lambda xml: xml.replace(original, variant)
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -11352,9 +11393,9 @@ def test_table_totals_patch_xml_attributes(original: str, variant: str) -> None:
     repeated = workbook.to_bytes()
 
     # Assert
-    assert variant.encode() in _table_parts(data)[part]
+    assert variant.encode() in table_parts(data)[part]
     for package in saved, repeated:
-        definition = ElementTree.fromstring(_table_parts(package)[part])
+        definition = ElementTree.fromstring(table_parts(package)[part])
         assert definition.get("ref") == "A1:B2"
         assert definition.get("totalsRowCount", "0") == "0"
         assert definition.get("totalsRowShown") == "0"
@@ -11376,7 +11417,7 @@ def test_table_totals_patch_utf8_bom(header: str, declaration: bool) -> None:
         table=ruxcel.TableSpec(header_first_row=True, name="Sales", totals={"Total": "sum"}),
     )
     part = "xl/tables/table1.xml"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         part,
         lambda xml: "\ufeff" + (xml if declaration else xml[xml.index("<table ") :]),
@@ -11392,7 +11433,7 @@ def test_table_totals_patch_utf8_bom(header: str, declaration: bool) -> None:
 
     # Assert
     prefix = b"\xef\xbb\xbf" + (b"<?xml" if declaration else b"<table ")
-    xml = _table_parts(removed)[part]
+    xml = table_parts(removed)[part]
     assert xml.startswith(prefix)
     definition = ElementTree.fromstring(xml)
     assert definition.get("ref") == "A1:B2"
@@ -11410,7 +11451,7 @@ def test_table_totals_patch_utf8_bom(header: str, declaration: bool) -> None:
     restored = reopened.to_bytes()
 
     # Assert
-    xml = _table_parts(restored)[part]
+    xml = table_parts(restored)[part]
     assert xml.startswith(prefix)
     definition = ElementTree.fromstring(xml)
     assert definition.get("ref") == "A1:B3"
@@ -11474,17 +11515,17 @@ def test_row_shift_moves_table_sort_state(
         '<sortState ref="A7:B8" caseSensitive="1">'
         '<sortCondition descending="1" ref="B7:B8"/>'
         '<sortCondition ref="A7:A8"/>'
-        '</sortState>'
+        "</sortState>"
     )
     part = "xl/tables/table2.xml"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         part,
         lambda xml: xml.replace(
             '<autoFilter ref="A6:B8"/>', f'<autoFilter ref="A6:B8">{sort}</autoFilter>{sort}'
         ),
     )
-    original = _table_parts(data)
+    original = table_parts(data)
 
     # Act
     if items is None:
@@ -11507,9 +11548,9 @@ def test_row_shift_moves_table_sort_state(
     resaved = reopened.to_bytes()
 
     # Assert
-    parts = _table_parts(saved)
-    assert _table_parts(repeated) == parts
-    assert _table_parts(resaved)[part] == parts[part]
+    parts = table_parts(saved)
+    assert table_parts(repeated) == parts
+    assert table_parts(resaved)[part] == parts[part]
     assert parts["xl/tables/table1.xml"] == original["xl/tables/table1.xml"]
     table = ElementTree.fromstring(parts[part])
     assert table.get("ref") == expected
@@ -11539,10 +11580,10 @@ def test_insert_rows_moves_only_table_sort_references() -> None:
         '<m:sortCondition ref="D2" descending="1"></m:sortCondition>'
         '<m:extLst><m:ext uri="urn:test"><x:extra>'
         '<m:sortCondition ref="D2"/>'
-        '</x:extra></m:ext></m:extLst></m:sortState>'
+        "</x:extra></m:ext></m:extLst></m:sortState>"
     )
-    data = _replace_zip_part(
-        _table_workbook(False).to_bytes(),
+    data = replace_zip_part(
+        table_workbook(False).to_bytes(),
         part,
         lambda xml: xml.replace("<tableColumns", f"{sort}<tableColumns"),
     )
@@ -11553,7 +11594,7 @@ def test_insert_rows_moves_only_table_sort_references() -> None:
     saved = book.to_bytes()
 
     # Assert
-    table = ElementTree.fromstring(_table_parts(saved)[part])
+    table = ElementTree.fromstring(table_parts(saved)[part])
     (state,) = table.findall("{*}sortState")
     assert state.attrib == {"ref": "$D3:D$3", "{urn:extra}ref": "D2"}
     assert state.find("{*}sortCondition[@ref='D3'][@descending='1']") is not None
@@ -11567,9 +11608,7 @@ def test_table_totals_patch_prefixed_xml_preserves_sort_state(with_filter: bool)
     part = "xl/tables/table1.xml"
     sort = "<m:sortState ref='A2:B2'><m:sortCondition ref='B2' descending='1'/></m:sortState>"
     filters = (
-        f"<m:autoFilter\nref = 'A1:B2' x:ref='other'>{sort}</m:autoFilter>"
-        if with_filter
-        else sort
+        f"<m:autoFilter\nref = 'A1:B2' x:ref='other'>{sort}</m:autoFilter>" if with_filter else sort
     )
     source = (
         f"<m:table\nxmlns:m='{main}' xmlns:x='urn:extra' id='1' name='Stock' "
@@ -11587,7 +11626,7 @@ def test_table_totals_patch_prefixed_xml_preserves_sort_state(with_filter: bool)
         "<m:autoFilter ref='X1:X2'/><m:tableColumn name='Skip' totalsRowFunction='max'/>"
         "</x:extra></m:ext></m:extLst></m:table>"
     )
-    data = _replace_zip_part(_stock_with_totals(False).to_bytes(), part, lambda _: source)
+    data = replace_zip_part(_stock_with_totals(False).to_bytes(), part, lambda _: source)
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     table = workbook.worksheet("Report").table("Stock")
     before = table.spec
@@ -11607,7 +11646,7 @@ def test_table_totals_patch_prefixed_xml_preserves_sort_state(with_filter: bool)
     assert before.style == "TableStyleLight1"
     ns = {"m": main, "x": "urn:extra"}
     for package in saved, repeated:
-        definition = ElementTree.fromstring(_table_parts(package)[part])
+        definition = ElementTree.fromstring(table_parts(package)[part])
         assert definition.get("{urn:extra}totalsRowCount") == "keep"
         (auto_filter,) = definition.findall("m:autoFilter", ns)
         assert auto_filter.get("ref") == "A1:B2"
@@ -11635,7 +11674,7 @@ def test_table_totals_patch_prefixed_xml_preserves_sort_state(with_filter: bool)
 def test_table_totals_keep_unnamed_style_flags() -> None:
     # Arrange
     part = "xl/tables/table1.xml"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _stock_with_totals(False).to_bytes(),
         part,
         lambda xml: xml.replace("</table>", "<tableStyleInfo showRowStripes='1'/></table>"),
@@ -11650,7 +11689,7 @@ def test_table_totals_keep_unnamed_style_flags() -> None:
     saved = workbook.to_bytes()
 
     # Assert
-    definition = ElementTree.fromstring(_table_parts(saved)[part])
+    definition = ElementTree.fromstring(table_parts(saved)[part])
     assert definition.find("{*}tableStyleInfo[@showRowStripes='1']") is not None
     assert definition.find(".//{*}tableColumn[@totalsRowFunction]") is None
 
@@ -11666,7 +11705,7 @@ def _sales_pivot_package(source: str = 'name="Sales"', *, table_name: str = "Sal
     workbook.add_worksheet("Pivot")
     workbook.add_worksheet("Other").write_matrix("A1", [["Sales"], [2]])
     package = _with_pivot_package(workbook.to_bytes(), source=source, output_sheet=2)
-    return _replace_zip_part(
+    return replace_zip_part(
         package,
         "xl/pivotCache/pivotCacheDefinition1.xml",
         lambda xml: xml.replace(
@@ -11690,8 +11729,10 @@ def _assert_sales_pivot(data: bytes, source_name: str) -> None:
         cache = ElementTree.fromstring(archive.read("xl/pivotCache/pivotCacheDefinition1.xml"))
     source = cache.find("{*}cacheSource/{*}worksheetSource")
     field = cache.find("{*}cacheFields/{*}cacheField")
-    assert source is not None and source.get("name") == source_name
-    assert field is not None and field.get("name") == "Sales"
+    assert source is not None
+    assert source.get("name") == source_name
+    assert field is not None
+    assert field.get("name") == "Sales"
     assert cache.get("refreshOnLoad") == "1"
 
 
@@ -11782,7 +11823,7 @@ def test_pivot_resolves_output_relationship(part: str, original: str, replacemen
     source = _sales_pivot_package()
     with ZipFile(BytesIO(source)) as archive:
         assert original in archive.read(part).decode()
-    package = _replace_zip_part(source, part, lambda xml: xml.replace(original, replacement))
+    package = replace_zip_part(source, part, lambda xml: xml.replace(original, replacement))
     assert_package_relationships(package)
 
     # Act
@@ -11828,7 +11869,7 @@ def test_pivot_resolves_output_relationship(part: str, original: str, replacemen
         _PIVOT_PARTS.replace('count="1"', 'count="1" count="2"'),
         _PIVOT_PARTS.replace('r:id="rId1"', 'r:id="rId1" r:id="missing"'),
         _PIVOT_PARTS.replace('r:id="rId1"', f'r:id="rId1" {_PIVOT_ID_NAMESPACE} q:id="missing"'),
-        '<pivotTableParts><pivotTablePart/></pivotTableParts>',
+        "<pivotTableParts><pivotTablePart/></pivotTableParts>",
         '<pivotTableParts><pivotTablePart r:id="missing"/></pivotTableParts>',
         (
             '<pivotTableParts><pivotTablePart r:id="rId1"/>'
@@ -11850,7 +11891,7 @@ def test_pivot_resolves_output_relationship(part: str, original: str, replacemen
 )
 def test_pivot_rejects_broken_output_declaration(declaration: str) -> None:
     # Arrange
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         "xl/worksheets/sheet2.xml",
         lambda xml: xml.replace(_PIVOT_PARTS, declaration),
@@ -11935,12 +11976,12 @@ def test_pivot_rejects_invalid_output_relationship(
     part: str, original: str, replacement: str
 ) -> None:
     # Arrange
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         "xl/worksheets/sheet2.xml",
         lambda xml: xml.replace(_PIVOT_PARTS, ""),
     )
-    damaged = _replace_zip_part(package, part, lambda xml: xml.replace(original, replacement))
+    damaged = replace_zip_part(package, part, lambda xml: xml.replace(original, replacement))
 
     # Act / Assert
     with pytest.raises(OSError, match="invalid Pivot package"):
@@ -11966,7 +12007,7 @@ def test_pivot_rejects_invalid_output_relationship(
 )
 def test_pivot_rejects_ambiguous_definition(part: str, element: str, extra: str) -> None:
     # Arrange
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         part,
         lambda xml: xml.replace(f"<{element} ", f"{extra}<{element} "),
@@ -11989,7 +12030,7 @@ _PIVOT_XML_ROOTS = [
 @pytest.mark.parametrize("extra", ["<other/>", "unexpected"], ids=["extra-root", "text"])
 def test_pivot_rejects_content_before_root(part: str, root: str, extra: str) -> None:
     # Arrange
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         part,
         lambda xml: xml.replace(f"<{root} ", f"{extra}<{root} "),
@@ -12004,7 +12045,7 @@ def test_pivot_rejects_content_before_root(part: str, root: str, extra: str) -> 
 def test_pivot_preserves_xml_prolog(part: str, root: str) -> None:
     # Arrange
     prefix = "\n<!-- Pivot --><?vendor report?>\n"
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         part,
         lambda xml: xml.replace(f"<{root} ", f"{prefix}<{root} "),
@@ -12038,7 +12079,7 @@ def test_pivot_preserves_xml_prolog(part: str, root: str) -> None:
 def test_pivot_rejects_duplicate_expanded_attribute(part: str, element: str) -> None:
     # Arrange
     attributes = 'xmlns:p="urn:vendor" xmlns:q="urn:vend&#111;r" p:code="A" q:code="B"'
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         part,
         lambda xml: xml.replace(f"<{element} ", f"<{element} {attributes} "),
@@ -12053,7 +12094,7 @@ def test_pivot_resolves_default_content_type() -> None:
     # Arrange
     default = '<Default Extension="xml" ContentType="application/xml"/>'
     override = '<Override PartName="/xl/pivotTables/pivotTable1.xml"'
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         "[Content_Types].xml",
         lambda xml: xml.replace(default, "").replace(override, '<Default Extension="xml"'),
@@ -12074,7 +12115,7 @@ def test_pivot_resolves_default_content_type() -> None:
 def test_pivot_rejects_wrong_override_despite_matching_default() -> None:
     # Arrange
     mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         "[Content_Types].xml",
         lambda xml: xml.replace(mime, "application/xml").replace(
@@ -12096,7 +12137,7 @@ def test_clear_pivot_preserves_unrelated_relationship(part: str, kind: str) -> N
         f'<Relationship Id="rOther" Type="urn:vendor/{kind}" '
         'TargetMode="External" Target="https://example.org/other"/>'
     )
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         _PIVOT_RELATIONSHIPS,
         lambda xml: xml.replace("</Relationships>", neighbor + "</Relationships>"),
@@ -12119,8 +12160,16 @@ def test_clear_pivot_preserves_unrelated_relationship(part: str, kind: str) -> N
     ("part", "kind", "target"),
     [
         (_PIVOT_RELATIONSHIPS, "pivotTable", "../pivotTables/pivotTable1.xml"),
-        ("xl/_rels/workbook.xml.rels", "pivotCacheDefinition", "pivotCache/pivotCacheDefinition1.xml"),
-        ("xl/_rels/workbook.xml.rels", "pivotCacheRecords", "/xl/pivotCache/pivotCacheRecords1.xml"),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "pivotCacheDefinition",
+            "pivotCache/pivotCacheDefinition1.xml",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "pivotCacheRecords",
+            "/xl/pivotCache/pivotCacheRecords1.xml",
+        ),
     ],
     ids=["output", "cache", "records"],
 )
@@ -12130,7 +12179,7 @@ def test_clear_pivot_rejects_dangling_vendor_relationship(
     # Arrange
     neighbor = f'<Relationship Id="rOther" Type="urn:vendor/{kind}" Target="{target}"/>'
     expected = ElementTree.fromstring(neighbor).attrib
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package(),
         part,
         lambda xml: xml.replace("</Relationships>", neighbor + "</Relationships>"),
@@ -12259,7 +12308,7 @@ def test_pivot_rename_preserves_matching_cache_field(prefixed: bool) -> None:
     part = "xl/pivotCache/pivotCacheDefinition1.xml"
     if prefixed:
         namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-        package = _replace_zip_part(
+        package = replace_zip_part(
             package,
             part,
             lambda xml: xml.replace(
@@ -12298,11 +12347,12 @@ def test_pivot_range_field_name_does_not_protect_unrelated_table() -> None:
     with ZipFile(BytesIO(saved)) as archive:
         cache = ElementTree.fromstring(archive.read("xl/pivotCache/pivotCacheDefinition1.xml"))
         source = cache.find("{*}cacheSource/{*}worksheetSource")
-        assert source is not None and source.attrib == {"sheet": "Other", "ref": "A1:A2"}
+        assert source is not None
+        assert source.attrib == {"sheet": "Other", "ref": "A1:A2"}
 
 
 def _shared_sales_pivot_package() -> bytes:
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _sales_pivot_package('name="sales"'),
         "xl/worksheets/sheet3.xml",
         lambda xml: xml.replace(
@@ -12311,7 +12361,7 @@ def _shared_sales_pivot_package() -> bytes:
             "</worksheet>",
         ),
     )
-    package = _replace_zip_part(
+    package = replace_zip_part(
         package,
         "[Content_Types].xml",
         lambda xml: xml.replace(
@@ -12340,15 +12390,14 @@ def _shared_sales_pivot_package() -> bytes:
     return output.getvalue()
 
 
-def _separate_sales_pivot_caches() -> bytes:
+def separate_sales_pivot_caches() -> bytes:
     with ZipFile(BytesIO(_shared_sales_pivot_package())) as archive:
         parts = {part: archive.read(part) for part in archive.namelist()}
 
     workbook = "xl/workbook.xml"
     parts[workbook] = parts[workbook].replace(
         b'<pivotCache cacheId="1" r:id="rId99"/>',
-        b'<pivotCache cacheId="1" r:id="rId99"></pivotCache>'
-        b'<pivotCache cacheId="2" r:id="rId98"/>',
+        b'<pivotCache cacheId="1" r:id="rId99"></pivotCache><pivotCache cacheId="2" r:id="rId98"/>',
     )
     relationships = "xl/_rels/workbook.xml.rels"
     parts[relationships] = parts[relationships].replace(
@@ -12379,8 +12428,8 @@ def _separate_sales_pivot_caches() -> bytes:
 
 def test_pivot_rejects_mismatched_caches() -> None:
     # Arrange
-    package = _replace_zip_part(
-        _separate_sales_pivot_caches(),
+    package = replace_zip_part(
+        separate_sales_pivot_caches(),
         _PIVOT_CACHE_LINK,
         lambda xml: xml.replace("pivotCacheDefinition1.xml", "pivotCacheDefinition2.xml"),
     )
@@ -12393,9 +12442,9 @@ def test_pivot_rejects_mismatched_caches() -> None:
 
 def test_pivot_rejects_multiple_ids_for_one_cache_definition() -> None:
     # Arrange
-    package = _separate_sales_pivot_caches()
+    package = separate_sales_pivot_caches()
     for part in ("xl/_rels/workbook.xml.rels", "xl/pivotTables/_rels/pivotTable2.xml.rels"):
-        package = _replace_zip_part(
+        package = replace_zip_part(
             package,
             part,
             lambda xml: xml.replace("pivotCacheDefinition2.xml", "pivotCacheDefinition1.xml"),
@@ -12409,7 +12458,7 @@ def test_pivot_rejects_multiple_ids_for_one_cache_definition() -> None:
 
 def test_pivot_rejects_multiple_sheets_for_one_table_definition() -> None:
     # Arrange
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _shared_sales_pivot_package(),
         "xl/worksheets/_rels/sheet3.xml.rels",
         lambda xml: xml.replace("pivotTable2.xml", "pivotTable1.xml"),
@@ -12445,7 +12494,7 @@ def test_clear_pivot_preserves_other_cache(
     relationship: str,
 ) -> None:
     # Arrange
-    package = _separate_sales_pivot_caches()
+    package = separate_sales_pivot_caches()
     edited = ruxcel.Workbook.open_edit_bytes(package)
     _rename_table(edited.worksheet("Report").table("Sales"), "Revenue")
 
@@ -12466,7 +12515,8 @@ def test_clear_pivot_preserves_other_cache(
             cache_part = f"xl/pivotCache/pivotCacheDefinition{kept}.xml"
             cache = ElementTree.fromstring(archive.read(cache_part))
             source = cache.find("{*}cacheSource/{*}worksheetSource")
-            assert source is not None and source.get("name") == "Revenue"
+            assert source is not None
+            assert source.get("name") == "Revenue"
 
     # Act / Assert
     _assert_pivot_source_protected(reopened.worksheet("Report"), "Revenue")
@@ -12475,7 +12525,7 @@ def test_clear_pivot_preserves_other_cache(
 @pytest.mark.parametrize(("first", "last"), [("Pivot", "Other"), ("Other", "Pivot")])
 def test_clear_pivot_keeps_records_until_last_cache(first: str, last: str) -> None:
     # Arrange
-    package = BytesIO(_separate_sales_pivot_caches())
+    package = BytesIO(separate_sales_pivot_caches())
     records = "xl/pivotCache/pivotCacheRecords1.xml"
     with ZipFile(package, "a") as archive:
         expected = archive.read(records)
@@ -12601,7 +12651,7 @@ def test_clear_pivot_checks_vendor_relationship_to_table(target: str) -> None:
     items = ruxcel.TableSpec(header_first_row=True, name="Items")
     book.worksheet("Pivot").write_matrix("D1", [["Item"], [10]], table=items)
     neighbor = f'<Relationship Id="rOther" Type="urn:vendor/table" Target="{target}"/>'
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _rename_zip_part(book.to_bytes(), _PIVOT_RELATIONSHIPS, part),
         part,
         lambda xml: xml.replace("</Relationships>", neighbor + "</Relationships>"),
@@ -12675,7 +12725,7 @@ def test_clear_pivot_keeps_shared_cache_until_last_output(
     if relationships != _OTHER_PIVOT_RELATIONSHIPS:
         package = _rename_zip_part(package, _OTHER_PIVOT_RELATIONSHIPS, relationships)
     if not declared:
-        package = _replace_zip_part(
+        package = replace_zip_part(
             package, "xl/worksheets/sheet3.xml", lambda xml: xml.replace(_PIVOT_PARTS, "")
         )
     edited = ruxcel.Workbook.open_edit_bytes(package)
@@ -12738,7 +12788,7 @@ def test_clear_renamed_pivot_source_after_clearing_output(paired: bool) -> None:
             f"{target}/></Relationships>",
         )
 
-    package = _replace_zip_part(_sales_pivot_package(), part, vary_relationships)
+    package = replace_zip_part(_sales_pivot_package(), part, vary_relationships)
     with ZipFile(BytesIO(package)) as archive:
         original = ElementTree.fromstring(archive.read(part))
         expected = {item.attrib["Id"]: item.attrib for item in original}
@@ -12818,12 +12868,15 @@ def test_open_edit_marks_pivot_cache_for_refresh() -> None:
             pivot_sheet = archive.read("xl/worksheets/sheet2.xml")
             assert archive.read("xl/pivotCache/pivotCacheRecords1.xml") == expected_records
             assert archive.read("xl/pivotTables/pivotTable1.xml") == expected_table
-        assert b"<pivotCache cacheId=\"1\" r:id=\"rId99\"/>" in workbook_xml
-        assert b"<pivotTablePart r:id=\"rId1\"/>" in pivot_sheet
-        assert b"refreshOnLoad=\"1\"" in pivot
-        assert b"name=\"Revenue\"" in pivot
-        assert b"displayName=\"Revenue\"" in table_xml
-        assert b"<sortState ref=\"A2:A2\"><sortCondition ref=\"A2:A2\" descending=\"1\"/></sortState>" in table_xml
+        assert b'<pivotCache cacheId="1" r:id="rId99"/>' in workbook_xml
+        assert b'<pivotTablePart r:id="rId1"/>' in pivot_sheet
+        assert b'refreshOnLoad="1"' in pivot
+        assert b'name="Revenue"' in pivot
+        assert b'displayName="Revenue"' in table_xml
+        assert (
+            b'<sortState ref="A2:A2"><sortCondition ref="A2:A2" descending="1"/></sortState>'
+            in table_xml
+        )
 
 
 def _range_pivot_package() -> bytes:
@@ -12836,7 +12889,7 @@ def _range_pivot_package() -> bytes:
     package = _with_pivot_package(
         source.to_bytes(), source='sheet="Data" ref="A5:A6"', output_sheet=2
     )
-    return _replace_zip_part(
+    return replace_zip_part(
         package, "xl/pivotTables/pivotTable1.xml", lambda xml: xml.replace("A1:B4", "A4:B7")
     )
 
@@ -12853,11 +12906,13 @@ def _assert_range_pivot(original: bytes, saved: bytes, location: str, amount: in
             assert before.read(part) == after.read(part)
         cache = ElementTree.fromstring(after.read("xl/pivotCache/pivotCacheDefinition1.xml"))
         source = cache.find("{*}cacheSource/{*}worksheetSource")
-        assert source is not None and source.attrib == {"sheet": "Data", "ref": "A5:A6"}
+        assert source is not None
+        assert source.attrib == {"sheet": "Data", "ref": "A5:A6"}
         assert cache.get("refreshOnLoad") == "1"
         pivot = ElementTree.fromstring(after.read("xl/pivotTables/pivotTable1.xml"))
         area = pivot.find("{*}location")
-        assert area is not None and area.attrib == {
+        assert area is not None
+        assert area.attrib == {
             "ref": location,
             "firstHeaderRow": "1",
             "firstDataRow": "2",
@@ -12879,10 +12934,11 @@ def test_pivot_range_source_rejects_row_insertion(row: int, header: bool) -> Non
     data = book.worksheet("Data")
 
     # Act / Assert
-    with pytest.raises(ValueError, match="Pivot source"):
-        if header:
+    if header:
+        with pytest.raises(ValueError, match="Pivot source"):
             data.add_table(f"D{row}:D{row}", ruxcel.TableSpec(headers=["Region"]))
-        else:
+    else:
+        with pytest.raises(ValueError, match="Pivot source"):
             data.insert_rows(row)
 
     # Assert
@@ -12980,7 +13036,7 @@ def test_add_table_moves_only_one_pivot_output_with_shared_cache() -> None:
 @pytest.mark.parametrize("repeat", [False, True], ids=["insert", "template"])
 def test_pivot_output_insertion_checks_empty_last_row(repeat: bool) -> None:
     # Arrange
-    package = _replace_zip_part(
+    package = replace_zip_part(
         _range_pivot_package(),
         "xl/pivotTables/pivotTable1.xml",
         lambda xml: xml.replace("A4:B7", "A4:B1048576"),
@@ -12994,7 +13050,7 @@ def test_pivot_output_insertion_checks_empty_last_row(repeat: bool) -> None:
     # Act / Assert
     if repeat:
         with pytest.raises(ValueError, match=r"Template\.render: Pivot!A4:B1048576 .*bounds"):
-            template.render({"rows": [{}] * 4})
+            template.render({"rows": [dict[str, object]()] * 4})
     else:
         with pytest.raises(ValueError, match="exceeds worksheet bounds"):
             output.insert_rows(4)
@@ -13070,7 +13126,7 @@ def test_template_rejects_repeating_pivot_rows_at_equal_height(
 
     # Act / Assert
     with pytest.raises(ValueError, match=rf"Template\.render: {sheet}!{area} .*Pivot"):
-        template.render({"rows": [{}, {}]})
+        template.render({"rows": [dict[str, object](), dict[str, object]()]})
 
 
 def test_template_balanced_blocks_leave_pivot_source_in_place() -> None:
@@ -13087,7 +13143,9 @@ def test_template_balanced_blocks_leave_pivot_source_in_place() -> None:
     template = ruxcel.Workbook.open_template_bytes(package)
 
     # Act
-    rendered = template.render({"sales": [{}] * 4, "fees": [{}] * 2})
+    rendered = template.render(
+        {"sales": [dict[str, object]()] * 4, "fees": [dict[str, object]()] * 2}
+    )
     saved = rendered.to_bytes()
 
     # Assert
@@ -13165,7 +13223,8 @@ def test_template_render_preserves_opened_package_origin() -> None:
 def _assert_rendered_batch(report: ruxcel.Worksheet, name: str, total: int) -> None:
     assert report.cell("A1").value == name
     font = report.cell("A1").style.font
-    assert font is not None and font.bold is True
+    assert font is not None
+    assert font.bold is True
     assert report.cell("A2").value == name
     assert report.cell("B1").number == total
     assert report.cell("B2").number == 5
@@ -13274,10 +13333,12 @@ def test_template_insert_rows_keeps_patched_source_style(commit: bool) -> None:
     restored = ruxcel.Workbook.open_read_bytes(output).worksheet("Report")
 
     # Assert
-    assert old_font is not None and old_font.bold is False
+    assert old_font is not None
+    assert old_font.bold is False
     for cell in moved, restored.cell("A3"):
         assert cell.value == "Ada"
-        assert cell.style.font is not None and cell.style.font.bold is True
+        assert cell.style.font is not None
+        assert cell.style.font.bold is True
         assert cell.style.number_format == "0.000"
     assert_package_relationships(output)
     assert _xml_values_formats_and_bold(output)["A3"][1:] == ("0.000", True)
@@ -13301,7 +13362,8 @@ def test_template_insert_rows_applies_pending_patch_after_inheriting_edited_styl
     output = rendered.to_bytes()
 
     # Assert
-    assert immediate.font is not None and immediate.font.bold is True
+    assert immediate.font is not None
+    assert immediate.font.bold is True
     assert immediate.number_format == "0.000"
     assert_package_relationships(output)
     assert _xml_values_formats_and_bold(output) == {
@@ -13354,7 +13416,8 @@ def test_template_styles_follow_repeated_and_inserted_rows(
     for row in range(1, 10):
         style = restored.cell(f"B{row}").style
         assert style.number_format == "0.000"
-        assert style.font is not None and style.font.bold == (row in bold_rows)
+        assert style.font is not None
+        assert style.font.bold == (row in bold_rows)
     assert_package_relationships(data)
 
 
@@ -13483,7 +13546,8 @@ def test_template_datetime_uses_workbook_timezone(zone: timezone | None) -> None
     xml = _xml_values_formats_and_bold(saved)
     for address in ("A1", "B1", "A2"):
         serial = xml[address][0]
-        assert serial is not None and float(serial) == 46024 + 1 / 24
+        assert serial is not None
+        assert float(serial) == 46024 + 1 / 24
 
 
 @pytest.mark.parametrize("placeholder", ["root", "item"])
@@ -13504,7 +13568,7 @@ def test_template_datetime_overflow_keeps_source(placeholder: str) -> None:
     address = "A1" if placeholder == "root" else "B3"
 
     # Act
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=r"datetime is out of range") as error:
         template.render({**root, "items": [item]})
     rendered = template.render({**valid, "items": [valid]}).worksheet("Report")
 
@@ -13512,8 +13576,10 @@ def test_template_datetime_overflow_keeps_source(placeholder: str) -> None:
     assert str(error.value) == f"Template.render: Report!{address}: datetime is out of range"
     assert sheet.cell("A1").value == "{{ root.when }}"
     assert sheet.cell("B3").value == "{{ item.when }}"
-    assert rendered.cell("A1").datetime == rendered.cell("B2").datetime == datetime.combine(
-        date(2026, 1, 2), time(1)
+    assert (
+        rendered.cell("A1").datetime
+        == rendered.cell("B2").datetime
+        == datetime.combine(date(2026, 1, 2), time(1))
     )
 
 
@@ -13571,7 +13637,7 @@ def _report_round_trip(
     *addresses: str,
 ) -> tuple[bytes, tuple[dict[str, _TemplateCell], ...]]:
     def snapshot(report: ruxcel.Worksheet) -> dict[str, _TemplateCell]:
-        cells = {}
+        cells: dict[str, _TemplateCell] = {}
         for address in addresses:
             cell = report.cell(address)
             style = cell.style
@@ -13663,7 +13729,7 @@ def _with_template_number_format(data: bytes, address: str, format_id: int) -> b
         custom.attrib.update(numFmtId="164", formatCode="General")
         return ElementTree.tostring(styles, encoding="unicode")
 
-    return _replace_zip_part(data, "xl/styles.xml", set_source_format)
+    return replace_zip_part(data, "xl/styles.xml", set_source_format)
 
 
 @pytest.mark.parametrize("format_id", [11, 20, 37, 46, 49, 164])
@@ -13697,7 +13763,8 @@ def test_template_preserves_source_number_format_id(format_id: int, patch_font: 
         assert xf.get("numFmtId") == str(format_id)
         assert xf.get("quotePrefix") == xf.get("pivotButton") == "1"
         custom = styles.find("{*}numFmts/{*}numFmt[@numFmtId='164']")
-        assert custom is not None and custom.get("formatCode") == "General"
+        assert custom is not None
+        assert custom.get("formatCode") == "General"
         cell = ruxcel.Workbook.open_read_bytes(package).worksheet("Report").cell("A1")
         assert cell.type is ruxcel.CellType.NUMBER
         assert cell.number == 46023.5
@@ -13948,7 +14015,7 @@ def _xml_report_text(data: bytes) -> dict[str, str | None]:
     with ZipFile(BytesIO(data)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         strings = ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
-    text = {}
+    text: dict[str, str | None] = {}
     for cell in xml.findall(".//{*}c"):
         if cell.get("t") == "s":
             text[cell.attrib["r"]] = strings[int(cell.findtext("{*}v", ""))].findtext("{*}t")
@@ -14088,8 +14155,8 @@ def test_template_renders_only_original_formula_placeholders(opened: bool) -> No
     assert xml.findtext(".//{*}c[@r='A1']/{*}f") == 'LEN("{{ root.n }}")'
     assert xml.findtext(".//{*}c[@r='A1']/{*}v") == "12"
     assert xml.findtext(".//{*}c[@r='B1']/{*}f") == 'LEN("")'
-    _assert_formula_xml(xml, "B2", "1+2", "n", None)
-    _assert_formula_xml(xml, "B3", "2+1", "n", None)
+    assert_formula_xml(xml, "B2", "1+2", "n", None)
+    assert_formula_xml(xml, "B3", "2+1", "n", None)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -14241,13 +14308,19 @@ def test_template_opens_from_bytes_and_renders_formula_placeholders() -> None:
     worksheet.write("A2", formula="=1+{{ root.amount }}")
 
     template = ruxcel.Workbook.open_template_bytes(source.to_bytes())
-    assert template.render({"formula": ruxcel.Formula("=2+2"), "amount": 7}).worksheet(
-        "Report"
-    ).cell("A1").formula.expression == "=2+2"
+    assert (
+        template.render({"formula": ruxcel.Formula("=2+2"), "amount": 7})
+        .worksheet("Report")
+        .cell("A1")
+        .formula.expression
+        == "=2+2"
+    )
 
-    rendered = ruxcel.Template.compile(source, render_formulas=True).render(
-        {"formula": ruxcel.Formula("=2+2", 4), "amount": 7}
-    ).worksheet("Report")
+    rendered = (
+        ruxcel.Template.compile(source, render_formulas=True)
+        .render({"formula": ruxcel.Formula("=2+2", 4), "amount": 7})
+        .worksheet("Report")
+    )
     assert rendered.cell("A1").formula.expression == "=2+2"
     assert rendered.cell("A1").formula.cached_value == 4
     assert rendered.cell("A2").formula.expression == "=1+7"
@@ -14433,6 +14506,7 @@ class _ChangingCosts(Mapping[str, ruxcel.Formula]):
     def __init__(self) -> None:
         self.quantity = 0
 
+    @override
     def __getitem__(self, key: str) -> ruxcel.Formula:
         if key == "unused":
             raise AssertionError("unused placeholder value was read")
@@ -14441,9 +14515,11 @@ class _ChangingCosts(Mapping[str, ruxcel.Formula]):
         self.quantity += 1
         return ruxcel.Formula(f"={self.quantity}*2", cached_value=self.quantity * 2)
 
+    @override
     def __iter__(self) -> Iterator[str]:
         return iter(("cost", "unused"))
 
+    @override
     def __len__(self) -> int:
         return 2
 
@@ -14558,8 +14634,8 @@ def test_template_repeats_rows() -> None:
     assert result.cell("A3").value == "Total: 8"
     assert single.worksheet("Report").cell("A2").value == "Total: 3"
     assert empty.worksheet("Report").cell("A1").value == "Total: 0"
+    source.worksheet("Report").merge("A1:A2")
     with pytest.raises(ValueError, match="repeating rows"):
-        source.worksheet("Report").merge("A1:A2")
         ruxcel.Template.compile(source).render({"items": [], "total": 0})
 
     formula_source = ruxcel.Workbook.new()
@@ -14614,7 +14690,8 @@ def test_template_resizes_two_blocks_without_changing_other_sheets(
             assert sheet.cell(f"A{row}").value == item["name"]
             assert sheet.cell(f"B{row}").date == item["day"]
             font = sheet.cell(f"B{row}").style.font
-            assert font is not None and font.bold
+            assert font is not None
+            assert font.bold
             assert sheet.cell(f"C{row}").link.url == "https://example.com"
             assert sheet.cell(f"D{row}").style.number_format == "0.000"
         assert sheet.cell(f"A{item_count + 2}").value == "Between"
@@ -14646,7 +14723,7 @@ def test_template_rejects_table_header_substitution(opened: bool, header: str) -
     sheet.write_column("A1", ["{{#items}}", "{{item.a}}", "{{/items}}"])
     sheet.write_matrix("AA5", [[1], [2]], table=ruxcel.TableSpec(name="Items", headers=[header]))
     template = _report_template(source, opened)
-    before = _table_parts(source.to_bytes())
+    before = table_parts(source.to_bytes())
 
     # Act / Assert
     for name in ("Actual", "Other"):
@@ -14656,19 +14733,19 @@ def test_template_rejects_table_header_substitution(opened: bool, header: str) -
     # Assert
     assert sheet.cell("AA5").value == header
     assert sheet.table("Items").spec.headers == [header]
-    assert _table_parts(source.to_bytes()) == before
+    assert table_parts(source.to_bytes()) == before
 
 
 def test_template_rejects_table_totals_label_substitution() -> None:
     # Arrange
     data = _workbook_with_table_totals(False).to_bytes()
     label = "Total {{root.name}}"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         data,
         "xl/tables/table1.xml",
         lambda xml: xml.replace('name="Name"', f'name="Name" totalsRowLabel="{label}"'),
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         data,
         lambda xml: xml.replace(
             '<c r="C4">', f'<c r="B4" t="inlineStr"><is><t>{label}</t></is></c><c r="C4">'
@@ -14676,7 +14753,7 @@ def test_template_rejects_table_totals_label_substitution() -> None:
     )
     source = ruxcel.Workbook.open_edit_bytes(data)
     template = ruxcel.Template.compile(source)
-    before = _table_parts(source.to_bytes())
+    before = table_parts(source.to_bytes())
 
     # Act / Assert
     with pytest.raises(ValueError, match=r"Template\.render: Report!B4: .*Table"):
@@ -14684,7 +14761,7 @@ def test_template_rejects_table_totals_label_substitution() -> None:
 
     # Assert
     assert source.worksheet("Report").cell("B4").value == label
-    assert _table_parts(source.to_bytes()) == before
+    assert table_parts(source.to_bytes()) == before
     table = ElementTree.fromstring(before["xl/tables/table1.xml"])
     assert table.find(f".//{{*}}tableColumn[@totalsRowLabel='{label}']") is not None
 
@@ -14693,7 +14770,7 @@ def test_template_protects_table_totals_formula() -> None:
     # Arrange
     data = _workbook_with_table_totals(False).to_bytes()
     formula = "SUBTOTAL(109,[Sum])+{{root.extra}}"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         data,
         "xl/tables/table1.xml",
         lambda xml: xml.replace(
@@ -14702,7 +14779,7 @@ def test_template_protects_table_totals_formula() -> None:
             f"<totalsRowFormula>{formula}</totalsRowFormula></tableColumn>",
         ),
     )
-    data = _replace_sheet_xml(data, lambda xml: xml.replace("SUBTOTAL(109,[Sum])", formula))
+    data = replace_sheet_xml(data, lambda xml: xml.replace("SUBTOTAL(109,[Sum])", formula))
     template = ruxcel.Workbook.open_template_bytes(data, render_formulas=True)
 
     # Act / Assert
@@ -14714,7 +14791,7 @@ def test_template_protects_table_totals_formula() -> None:
     saved = untouched.to_bytes()
 
     # Assert
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     table = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     assert table.findtext(".//{*}totalsRowFormula") == formula
     for book in untouched, ruxcel.Workbook.open_read_bytes(saved):
@@ -14747,7 +14824,7 @@ def test_template_renders_table_body_and_neighbors(opened: bool) -> None:
         assert report.cell("D4").value == "Ada"
         assert report.table("Items").spec.headers == ["Name", "Sum"]
         assert report.table("Items").spec.totals == {"Sum": "sum"}
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     table = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     assert table.find(".//{*}tableColumn[@name='Sum'][@totalsRowFunction='sum']") is not None
     xml = ElementTree.fromstring(parts["xl/worksheets/sheet1.xml"])
@@ -14759,7 +14836,7 @@ def test_template_renders_table_body_and_neighbors(opened: bool) -> None:
 
 def test_template_renders_first_body_row_without_table_header() -> None:
     # Arrange
-    source = _open_table_without_header_row()
+    source = open_table_without_header_row()
     source.worksheet("Report").write("A2", text="{{root.amount}}")
     template = ruxcel.Template.compile(source)
 
@@ -14768,7 +14845,7 @@ def test_template_renders_first_body_row_without_table_header() -> None:
     saved = rendered.to_bytes()
 
     # Assert
-    _assert_no_header_or_filter(_table_parts(saved))
+    assert_no_header_or_filter(table_parts(saved))
     for book in rendered, ruxcel.Workbook.open_read_bytes(saved):
         assert book.worksheet("Report").cell("A2").number == 10
 
@@ -14798,8 +14875,8 @@ def test_template_moves_table_with_repeating_rows(origin: str, count: int, expec
 
     # Assert
     assert pending == expected
-    parts = _table_parts(saved)
-    assert _table_parts(repeated) == parts
+    parts = table_parts(saved)
+    assert table_parts(repeated) == parts
     definition = ElementTree.fromstring(parts["xl/tables/table1.xml"])
     assert definition.get("ref") == expected
     assert definition.find(f"{{*}}autoFilter[@ref='{expected}']") is not None
@@ -14856,7 +14933,7 @@ def test_template_moves_tables_across_multiple_blocks(
     )
     sheet.write_column("A8", ["{{#fees}}", "{{item.fee}}", "{{/fees}}"])
     sheet.write_matrix("C11", [[3], ["Total"]], table=ruxcel.TableSpec(name="Fees", headers=["V"]))
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(),
         "xl/tables/table2.xml",
         lambda xml: xml.replace('<autoFilter ref="B6:B7"/>', filter_xml).replace(
@@ -14864,16 +14941,18 @@ def test_template_moves_tables_across_multiple_blocks(
         ),
     )
     # The source has a totals label without a formula below the repeated rows.
-    data = _replace_zip_part(
+    data = replace_zip_part(
         data,
         "xl/tables/table3.xml",
-        lambda xml: xml.replace(' totalsRowShown="0"', "")
-        .replace('totalsRowCount="0"', totals_xml)
-        .replace('<autoFilter ref="C11:C13"/>', '<autoFilter ref="C11:C12"/>')
-        .replace('name="V"', 'name="V" totalsRowLabel="Total"'),
+        lambda xml: (
+            xml.replace(' totalsRowShown="0"', "")
+            .replace('totalsRowCount="0"', totals_xml)
+            .replace('<autoFilter ref="C11:C13"/>', '<autoFilter ref="C11:C12"/>')
+            .replace('name="V"', 'name="V" totalsRowLabel="Total"')
+        ),
     )
     template = ruxcel.Workbook.open_template_bytes(data)
-    original = _table_parts(data)
+    original = table_parts(data)
 
     # Act
     moved = template.render({"items": [{"name": "Ada"}], "fees": [{"fee": 4}] * 4})
@@ -14886,7 +14965,7 @@ def test_template_moves_tables_across_multiple_blocks(
     second = balanced.to_bytes()
 
     # Assert
-    parts = _table_parts(saved)
+    parts = table_parts(saved)
     assert parts["xl/tables/table1.xml"] == original["xl/tables/table1.xml"]
     items = ElementTree.fromstring(parts["xl/tables/table2.xml"])
     assert items.get("ref") == "B4:B5"
@@ -14905,7 +14984,7 @@ def test_template_moves_tables_across_multiple_blocks(
         assert report.table("Fees").spec.range == "C10:C12"
         assert report.table("Fees").spec.totals == {}
         assert report.cell("C12").value == "Total"
-    assert _table_parts(second)["xl/tables/table3.xml"] == original["xl/tables/table3.xml"]
+    assert table_parts(second)["xl/tables/table3.xml"] == original["xl/tables/table3.xml"]
     edited = ruxcel.Workbook.open_read_bytes(second).worksheet("Report").table("Items")
     assert edited.spec.range == "B7:B8"
     assert edited.spec.style == "TableStyleLight3"
@@ -14920,14 +14999,14 @@ def test_template_rejects_table_inside_repeating_rows(opened: bool) -> None:
     sheet.write_matrix("A2", [[11]], table=ruxcel.TableSpec(name="Items", headers=["V"]))
     sheet.write("A4", text="{{/items}}")
     template = _report_template(source, opened)
-    before = None if opened else _table_parts(source.to_bytes())
+    before = None if opened else table_parts(source.to_bytes())
 
     # Act / Assert
     for _ in range(2):
-        with pytest.raises(ValueError, match="repeating rows cannot intersect .*table"):
+        with pytest.raises(ValueError, match=r"repeating rows cannot intersect .*table"):
             template.render({"items": []})
     if before is not None:
-        assert _table_parts(source.to_bytes()) == before
+        assert table_parts(source.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -15145,12 +15224,14 @@ def _template_with_formula_groups() -> bytes:
     sheet.write("E2", number=2)
     sheet.write("F1", link="https://example.com")
 
-    return _replace_sheet_xml(
+    return replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace("<f>C1:C2", '<f t="array" ref="A1:A2" ca="1">C1:C2')
-        .replace("<f>C1+1", '<f t="shared" ref="D1:D2" si="7">C1+1')
-        .replace("<f>C2+1</f>", '<f t="shared" si="7"/>')
-        .replace('ref="E1"', 'ref="E1:E2"'),
+        lambda xml: (
+            xml.replace("<f>C1:C2", '<f t="array" ref="A1:A2" ca="1">C1:C2')
+            .replace("<f>C1+1", '<f t="shared" ref="D1:D2" si="7">C1+1')
+            .replace("<f>C2+1</f>", '<f t="shared" si="7"/>')
+            .replace('ref="E1"', 'ref="E1:E2"')
+        ),
     )
 
 
@@ -15224,10 +15305,10 @@ def test_template_preserves_formula_groups_above_repeating_rows(origin: str) -> 
     # Assert
     for saved in (first, second):
         xml = ElementTree.fromstring(_checked_sheet_xml(saved))
-        _assert_formula_xml(xml, "A1", "C1:C2", "n", "3")
-        _assert_formula_xml(xml, "D1", "C1+1", "n", "4")
-        _assert_formula_xml(xml, "D2", "", "n", "2")
-        _assert_formula_xml(xml, "E1", "_xlfn.SEQUENCE(2)", "n", "1")
+        assert_formula_xml(xml, "A1", "C1:C2", "n", "3")
+        assert_formula_xml(xml, "D1", "C1+1", "n", "4")
+        assert_formula_xml(xml, "D2", "", "n", "2")
+        assert_formula_xml(xml, "E1", "_xlfn.SEQUENCE(2)", "n", "1")
         assert xml.find(".//{*}c[@r='A1']/{*}f[@t='array'][@ref='A1:A2'][@ca='1']") is not None
         assert xml.find(".//{*}c[@r='D1']/{*}f[@t='shared'][@ref='D1:D2'][@si='7']") is not None
         assert xml.find(".//{*}c[@r='D2']/{*}f[@t='shared'][@si='7']") is not None
@@ -15253,7 +15334,7 @@ def test_template_preserves_formula_groups_above_repeating_rows(origin: str) -> 
 @pytest.mark.parametrize("column", ["A", "D", "E"], ids=["array", "shared", "spill"])
 def test_template_rejects_empty_formula_group_member_at_marker(origin: str, column: str) -> None:
     # Arrange
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         _template_with_formula_groups(),
         lambda xml: xml.replace(f'ref="{column}1:{column}2"', f'ref="{column}1:{column}3"'),
     )
@@ -15311,14 +15392,18 @@ def test_template_repeats_direct_font_with_range_patch(opened: bool, commit: boo
         xml_font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
         assert xml_font.find("{*}name[@val='Arial']") is not None
         assert xml_font.find("{*}sz[@val='13']") is not None
-        assert xml_font.find("{*}b") is not None and xml_font.find("{*}i") is not None
+        assert xml_font.find("{*}b") is not None
+        assert xml_font.find("{*}i") is not None
         for result in rendered, restored:
             current = result.worksheet("Report").cell(address)
             assert current.value == name
             assert current.style.number_format == "0.00"
             direct = current.style.font
-            assert direct is not None and direct.name == "Arial" and direct.size == 13
-            assert direct.bold is True and direct.italic is True
+            assert direct is not None
+            assert direct.name == "Arial"
+            assert direct.size == 13
+            assert direct.bold is True
+            assert direct.italic is True
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -15356,7 +15441,8 @@ def test_template_repeats_patched_styles_without_inheriting_markers(
             for column, code in (("A", "0.00"), ("B", "General")):
                 style = report.cell(f"{column}{row}").style
                 assert style.number_format == code
-                assert style.font is not None and style.font.bold is True
+                assert style.font is not None
+                assert style.font.bold is True
             assert report.cell(f"C{row}").style.number_format == "0.000"
     assert_package_relationships(output)
     cells = _xml_values_formats_and_bold(output)
@@ -15441,7 +15527,7 @@ def test_template_moves_row_heights(
     sheet.write("B7", number=4, style=ruxcel.Style(number_format="0.000"))
     source.add_worksheet("Other").set_row_height(8, 33)
     if opened:
-        data = _replace_sheet_xml(
+        data = replace_sheet_xml(
             source.to_bytes(),
             lambda xml: _prefixed_sheet(
                 xml.replace('<row r="7"', '<row r="6" hidden="1"/><row r="7"').replace(
@@ -15524,7 +15610,7 @@ def test_template_preserves_height_with_whitespace_above_block() -> None:
     sheet = source.add_worksheet("Report")
     sheet.set_row_height(1, 23)
     sheet.write_column("A2", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(), lambda xml: xml.replace('ht="23"', 'ht=" 23 " hidden="1"')
     )
     edited = ruxcel.Workbook.open_edit_bytes(data)
@@ -15604,7 +15690,8 @@ def test_template_repeats_style_applied_after_clear(commit: bool) -> None:
             assert cell.type is ruxcel.CellType.EMPTY
             assert cell.style.number_format == "General"
             font = cell.style.font
-            assert font is not None and font.bold is True
+            assert font is not None
+            assert font.bold is True
     assert_package_relationships(output)
     cells = _xml_values_formats_and_bold(output)
     assert cells["B1"] == cells["B2"] == (None, None, True)
@@ -15632,7 +15719,7 @@ def test_template_moves_empty_last_row_height(
         f'<sheetData><row r="{last - 1}" s="1" customFormat="1" hidden="1" ht="23" '
         f'customHeight="1"/><row r="{last}" outlineLevel="1" ht="27" customHeight="1"/></sheetData>'
     )
-    sparse = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", content))
+    sparse = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", content))
     edited = ruxcel.Workbook.open_edit_bytes(sparse)
     sheet = edited.worksheet("Report")
     if early_insert:
@@ -15652,14 +15739,18 @@ def test_template_moves_empty_last_row_height(
     for data in outputs:
         rows = _rows_with_heights(data, {final_row - 1: 23, final_row: 27})
         styled = rows[final_row - 1]
-        assert (styled.get("s"), styled.get("customFormat"), styled.get("hidden")) == ("1", "1", "1")
+        assert (styled.get("s"), styled.get("customFormat"), styled.get("hidden")) == (
+            "1",
+            "1",
+            "1",
+        )
         assert rows[final_row].get("outlineLevel") == "1"
 
 
 def _workbook_with_hidden_last_row() -> ruxcel.Workbook:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report")
-    sparse = _replace_sheet_xml(
+    sparse = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace(
             "<sheetData/>", '<sheetData><row r="1048576" hidden="1"/></sheetData>'
@@ -15677,9 +15768,9 @@ def test_clear_after_repeat_and_insert_preserves_unmapped_neighbor(prefixed: boo
         '<sheetData><row r="2"><c r="B2" t="d"><v>2026-12-17</v></c></row>'
         '<row r="5"><c r="B5" t="n"><v/></c></row></sheetData>'
     )
-    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    data = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
     if prefixed:
-        data = _replace_sheet_xml(data, _prefixed_sheet)
+        data = replace_sheet_xml(data, _prefixed_sheet)
     edited = ruxcel.Workbook.open_edit_bytes(data)
     edited.worksheet("Report").write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
     workbook = ruxcel.Template.compile(edited).render({"items": [{"name": "X"}, {"name": "Y"}]})
@@ -15715,7 +15806,7 @@ def test_clear_after_repeat_preserves_row_namespaces(cell: str, value: str | Non
         f'<sheetData><row r="2" xmlns:q="{main}" xmlns:m="{main}">'
         f'{cell}<c r="C2"><v>5</v></c></row></sheetData>'
     )
-    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    data = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
     edited = ruxcel.Workbook.open_edit_bytes(data)
     sheet = edited.worksheet("Report")
     sheet.write_column("A1", ["{{#items}}", "{{ item.name }}", "{{/items}}"])
@@ -15827,7 +15918,9 @@ def test_template_shrinking_rows_frees_space_at_last_row(final_row: int) -> None
     (link,) = xml.findall(".//{*}hyperlink")
     assert link.get("ref") == f"C{final_row}"
     id_attribute = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
-    (relationship,) = [item for item in relationships if item.get("Id") == link.attrib[id_attribute]]
+    (relationship,) = [
+        item for item in relationships if item.get("Id") == link.attrib[id_attribute]
+    ]
     assert relationship.attrib["Type"].endswith("/hyperlink")
     assert relationship.get("TargetMode") == "External"
     assert relationship.get("Target") == "https://example.com"
@@ -15859,13 +15952,14 @@ def test_opened_template_repeats_rows_in_package() -> None:
     assert_package_relationships(rendered.to_bytes())
 
     # Act
-    empty = ruxcel.Workbook.open_template_bytes(source.to_bytes()).render(
-        {"items": [], "total": 0}
-    )
+    empty = ruxcel.Workbook.open_template_bytes(source.to_bytes()).render({"items": [], "total": 0})
     empty_bytes = empty.to_bytes()
 
     # Assert
-    assert ruxcel.Workbook.open_read_bytes(empty_bytes).worksheet("Report").cell("A1").value == "Total: 0"
+    assert (
+        ruxcel.Workbook.open_read_bytes(empty_bytes).worksheet("Report").cell("A1").value
+        == "Total: 0"
+    )
     assert_package_relationships(empty_bytes)
 
 
@@ -15887,6 +15981,16 @@ def _link_xml(data: bytes) -> dict[str, tuple[str | None, str | None]]:
     }
 
 
+_LINK_WRITES: list[tuple[Callable[[ruxcel.Worksheet, ruxcel.Link], None], str]] = [
+    (lambda sheet, link: sheet.write("B1", link=link), "write: Report!B1"),
+    (lambda sheet, link: sheet.write("B1", link=link.url), "write: Report!B1"),
+    (
+        lambda sheet, link: sheet.write_matrix("A1", [["changed", link]]),
+        "write_matrix: Report!A1",
+    ),
+]
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
 @pytest.mark.parametrize(
     ("url", "problem"),
@@ -15902,14 +16006,7 @@ def _link_xml(data: bytes) -> dict[str, tuple[str | None, str | None]]:
 )
 @pytest.mark.parametrize(
     ("write", "context"),
-    [
-        (lambda sheet, link: sheet.write("B1", link=link), "write: Report!B1"),
-        (lambda sheet, link: sheet.write("B1", link=link.url), "write: Report!B1"),
-        (
-            lambda sheet, link: sheet.write_matrix("A1", [["changed", link]]),
-            "write_matrix: Report!A1",
-        ),
-    ],
+    _LINK_WRITES,
     ids=["link", "string", "matrix"],
 )
 def test_invalid_external_link_preserves_cells(
@@ -15956,9 +16053,9 @@ def test_new_workbook_rejects_empty_file_link_target(tmp_path: Path, url: str) -
     report.write("B1", link=ruxcel.Link(url, "Jump"))
 
     # Act / Assert
-    with pytest.raises(OSError, match="^to_bytes:.*empty hyperlink target"):
+    with pytest.raises(OSError, match=r"^to_bytes:.*empty hyperlink target"):
         workbook.to_bytes()
-    with pytest.raises(OSError, match="^save:.*empty hyperlink target"):
+    with pytest.raises(OSError, match=r"^save:.*empty hyperlink target"):
         workbook.save(path)
 
     # Assert
@@ -16040,8 +16137,8 @@ def test_link_round_trip(tmp_path: Path, edited: bool, url: str, label: str | No
         ruxcel.Workbook.open_edit_bytes(data),
     )
     repeated = opened[-1].to_bytes()
-    linked = []
-    plain = []
+    linked: list[ruxcel.BatchCell] = []
+    plain: list[ruxcel.BatchCell] = []
     for source in (path, data):
         with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
             linked.append(next(batches).rows[0][0])
@@ -16151,7 +16248,8 @@ def test_internal_link_round_trip(opened: bool, url: str, label: str | None, enc
             assert hyperlink.attrib["display"] == encoded
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
         cell = restored.cell("B2")
-        assert cell.style.font is not None and cell.style.font.bold
+        assert cell.style.font is not None
+        assert cell.style.font.bold
         assert cell.style.number_format == "@"
         assert restored.cell("C2").link.url == neighbor
         config = ruxcel.BatchConfig(start_row=2, start_column="B", end_column="B", metadata=True)
@@ -16169,7 +16267,7 @@ def test_internal_link_round_trip(opened: bool, url: str, label: str | None, enc
 
 
 def _report_without_location_hash(source: ruxcel.Workbook) -> bytes:
-    return _replace_sheet_xml(
+    return replace_sheet_xml(
         source.to_bytes(), lambda xml: xml.replace('location="#Report!A1"', 'location="Report!A1"')
     )
 
@@ -16305,12 +16403,15 @@ def test_link_distinguishes_empty_and_missing_labels(opened: bool, metadata: boo
         for (address, label), streamed in zip(labels.items(), row, strict=True):
             cell = restored.cell(address)
             assert cell.type is ruxcel.CellType.LINK
-            assert cell.value == url and cell.link.display_text == label
+            assert cell.value == url
+            assert cell.link.display_text == label
             font = cell.style.font
-            assert font is not None and font.underline == default_font.underline
+            assert font is not None
+            assert font.underline == default_font.underline
             if metadata:
                 assert streamed.type is ruxcel.CellType.LINK
-                assert streamed.value == url and streamed.link.display_text == label
+                assert streamed.value == url
+                assert streamed.link.display_text == label
             else:
                 assert streamed.type is ruxcel.CellType.TEXT
                 assert streamed.value == (url if label is None else label)
@@ -16322,9 +16423,9 @@ def test_link_with_prefixed_shared_strings(metadata: bool) -> None:
     workbook = ruxcel.Workbook.new()
     url = "https://example.com/doc#abc"
     workbook.add_worksheet("Report").write("A1", link=ruxcel.Link(url, " A & B "))
-    data = _replace_sheet_xml(workbook.to_bytes(), _prefixed_sheet)
-    data = _replace_zip_part(data, "xl/worksheets/_rels/sheet1.xml.rels", _prefixed_sheet)
-    data = _replace_zip_part(data, "xl/sharedStrings.xml", _prefixed_sheet)
+    data = replace_sheet_xml(workbook.to_bytes(), _prefixed_sheet)
+    data = replace_zip_part(data, "xl/worksheets/_rels/sheet1.xml.rels", _prefixed_sheet)
+    data = replace_zip_part(data, "xl/sharedStrings.xml", _prefixed_sheet)
     config = ruxcel.BatchConfig(end_column="A", metadata=metadata)
 
     # Act
@@ -16360,7 +16461,7 @@ def test_shared_string_preserves_next_link_index(item: str, expected: str) -> No
     report = workbook.add_worksheet("Report")
     report.write("A1", text="before")
     report.write("B1", link=ruxcel.Link("https://example.com/doc#section", "label"))
-    data = _replace_zip_part(
+    data = replace_zip_part(
         workbook.to_bytes(),
         "xl/sharedStrings.xml",
         lambda xml: xml.replace("<si><t>before</t></si>", item),
@@ -16410,9 +16511,9 @@ def _rich_shared_strings(prefixed: bool) -> bytes:
             "content", "&#x41;<![CDATA[ & <B>]]>&#32;"
         )
 
-    data = _replace_zip_part(workbook.to_bytes(), "xl/sharedStrings.xml", rich_text)
+    data = replace_zip_part(workbook.to_bytes(), "xl/sharedStrings.xml", rich_text)
     if prefixed:
-        data = _replace_sheet_xml(data, _prefixed_sheet)
+        data = replace_sheet_xml(data, _prefixed_sheet)
     return data
 
 
@@ -16432,8 +16533,8 @@ def test_read_rich_link_label_and_empty_shared_strings(tmp_path: Path, prefixed:
         ruxcel.Workbook.open_edit(path),
         ruxcel.Workbook.open_edit_bytes(data),
     )
-    linked = []
-    plain = []
+    linked: list[tuple[ruxcel.BatchCell, ...]] = []
+    plain: list[tuple[ruxcel.BatchCell, ...]] = []
     for source in (path, data):
         with ruxcel.scan_batches(source, sheet="Report", config=config) as batches:
             linked.append(next(batches).rows[0])
@@ -16531,7 +16632,7 @@ def test_invalid_shared_string_index_rejects_open_and_scan(
     report = workbook.add_worksheet("Report")
     report.write("C2", text="first")
     report.write("D2", text="second")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(), lambda xml: xml.replace('<c r="C2" t="s"><v>0</v></c>', cell)
     )
     path = tmp_path / "report.xlsx"
@@ -16586,13 +16687,13 @@ def test_invalid_shared_strings_xml_rejected_before_edit(xml: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write("A1", text="first")
-    data = _replace_zip_part(workbook.to_bytes(), "xl/sharedStrings.xml", lambda _: xml)
+    data = replace_zip_part(workbook.to_bytes(), "xl/sharedStrings.xml", lambda _: xml)
     config = ruxcel.BatchConfig(end_column="A")
 
     # Act / Assert
-    with pytest.raises(OSError, match="open_edit: .*sharedStrings"):
+    with pytest.raises(OSError, match=r"open_edit: .*sharedStrings"):
         ruxcel.Workbook.open_edit_bytes(data)
-    with pytest.raises(OSError, match="open_read: .*sharedStrings"):
+    with pytest.raises(OSError, match=r"open_read: .*sharedStrings"):
         ruxcel.Workbook.open_read_bytes(data)
     with (
         ruxcel.scan_batches(data, sheet="Report", config=config) as batches,
@@ -16605,7 +16706,7 @@ def test_missing_shared_strings_part_rejects_referenced_index() -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write("C2", number=1)
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: _prefixed_sheet(xml.replace('<c r="C2"', '<c r="C2" t="s"')),
     )
@@ -16696,7 +16797,7 @@ def test_shared_string_index_uses_xml_character_data(index: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write("A1", text="first")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(), lambda xml: xml.replace("<v>0</v>", f"<v>{index}</v>")
     )
     config = ruxcel.BatchConfig(end_column="A")
@@ -16734,7 +16835,7 @@ def test_shared_strings_ignore_row_extension(extension: str) -> None:
     report = workbook.add_worksheet("Report")
     report.write("A1", text="first")
     report.write("A2", text="second")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(), lambda xml: xml.replace("</row>", extension + "</row>", 1)
     )
     config = ruxcel.BatchConfig(end_column="C")
@@ -16766,15 +16867,15 @@ def test_shared_string_index_validated_after_row_extension(value: str) -> None:
     report.write("A1", text="first")
     report.write("A2", text="second")
     extension = '<extLst><ext uri="abc"><x:sheetData xmlns:x="urn:other"/></ext></extLst>'
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: xml.replace("</row>", extension + "</row>", 1).replace("<v>1</v>", value),
     )
 
     # Act / Assert
-    with pytest.raises(OSError, match="Report!A2.*shared string index"):
+    with pytest.raises(OSError, match=r"Report!A2.*shared string index"):
         ruxcel.Workbook.open_read_bytes(data)
-    with pytest.raises(OSError, match="Report!A2.*shared string index"):
+    with pytest.raises(OSError, match=r"Report!A2.*shared string index"):
         ruxcel.Workbook.open_edit_bytes(data)
 
 
@@ -16787,7 +16888,7 @@ def test_shared_strings_ignore_unrelated_worksheet_extension() -> None:
         '<x:sheetData><x:row><x:c r="C2" t="s"><x:v>22</x:v></x:c></x:row></x:sheetData>'
         "</ext></extLst>"
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(), lambda xml: xml.replace("</worksheet>", extension + "</worksheet>")
     )
 
@@ -16811,7 +16912,7 @@ def test_scan_batches_resolves_sparse_link_range_inside_selected_columns() -> No
     report.write("B2", formula="=1+2")
     report.write("B4", text="Fourth")
     report.write("D6", link="https://example.com/other")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: _prefixed_sheet(
             xml.replace('ref="A2" r:id', 'ref="A2:B5" r:id').replace(
@@ -16874,7 +16975,7 @@ def test_prefixed_links_move_with_inserted_rows(target: str, location: str) -> N
     report.write("A1", link=ruxcel.Link("https://example.com/doc", "First"))
     report.write("B1", text="Second")
     report.write("C1", text="Jump")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: _prefixed_sheet(
             xml.replace(
@@ -16885,7 +16986,7 @@ def test_prefixed_links_move_with_inserted_rows(target: str, location: str) -> N
         ),
     )
     relations = "xl/worksheets/_rels/sheet1.xml.rels"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         data,
         relations,
         lambda xml: _prefixed_sheet(xml.replace("https://example.com/doc", target)),
@@ -17019,7 +17120,7 @@ def test_open_edit_clear_then_write_on_empty_sheet(prefixed: bool) -> None:
     source.add_worksheet("Report").set_column_width("A", 20)
     data = source.to_bytes()
     if prefixed:
-        data = _replace_sheet_xml(data, _prefixed_sheet)
+        data = replace_sheet_xml(data, _prefixed_sheet)
     workbook = ruxcel.Workbook.open_edit_bytes(data)
 
     # Act
@@ -17044,7 +17145,7 @@ def test_open_edit_clear_then_write_on_empty_sheet(prefixed: bool) -> None:
 def _workbook_with_link_ref(reference: str) -> ruxcel.Workbook:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").write("B2", link="https://old.example.com")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace('ref="B2" r:id', f'ref="{reference}" r:id'),
     )
@@ -17144,7 +17245,10 @@ def test_clear_range_hyperlink_after_template_repeat() -> None:
     with ZipFile(BytesIO(output)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         links = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
-    assert sorted(link.attrib["ref"] for link in xml.findall(".//{*}hyperlink")) == ["B1:G1", "D2:G2"]
+    assert sorted(link.attrib["ref"] for link in xml.findall(".//{*}hyperlink")) == [
+        "B1:G1",
+        "D2:G2",
+    ]
     assert [rel.get("Target") for rel in links] == ["https://old.example.com"]
 
 
@@ -17161,14 +17265,14 @@ def test_open_edit_removes_cell_hyperlink(clear: bool, variant: str, neighbor: b
     rels = "xl/worksheets/_rels/sheet1.xml.rels"
     data = source.to_bytes()
     if variant == "prefixed":
-        data = _replace_sheet_xml(data, _prefixed_sheet)
+        data = replace_sheet_xml(data, _prefixed_sheet)
         reordered = BytesIO()
         with ZipFile(BytesIO(data)) as original, ZipFile(reordered, "w") as result:
             for name in sorted(original.namelist(), key=lambda name: name != rels):
                 result.writestr(name, original.read(name))
         data = reordered.getvalue()
     else:
-        data = _replace_sheet_xml(
+        data = replace_sheet_xml(
             data,
             lambda xml: xml.replace('r:id="rId1"/>', 'r:id="rId1"></hyperlink>'),
         )
@@ -17206,7 +17310,9 @@ def test_open_edit_removes_cell_hyperlink(clear: bool, variant: str, neighbor: b
         assert xml.find("{*}hyperlinks") is None
 
 
-_HYPERLINK_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+_HYPERLINK_REL_TYPE = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+)
 
 
 @pytest.mark.parametrize(
@@ -17265,7 +17371,7 @@ def test_open_rejects_broken_hyperlink_relationship_with_location(reference: str
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Data").write("A1", link="https://old.example/")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: xml.replace(
             '<hyperlink ref="A1" r:id="rId1"/>',
@@ -17296,7 +17402,7 @@ def test_broken_hyperlink_relationship_is_checked_only_when_reading_links(
     workbook = ruxcel.Workbook.new()
     link = ruxcel.Link("https://old.example/#section", "Keep me")
     workbook.add_worksheet("Data").write("A1", link=link)
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(), lambda xml: xml.replace('r:id="rId1"', f'r:id="{identifier}"')
     )
     duplicate = ""
@@ -17305,12 +17411,14 @@ def test_broken_hyperlink_relationship_is_checked_only_when_reading_links(
             f'<Relationship Id="rId1" Type="{duplicate_kind}" '
             'Target="https://other.example/" TargetMode="External"/>'
         )
-    data = _replace_zip_part(
+    data = replace_zip_part(
         data,
         _REPORT_RELS,
-        lambda xml: xml.replace('Id="rId1"', f'Id="{identifier}"')
-        .replace(_HYPERLINK_REL_TYPE, kind)
-        .replace("</Relationships>", f"{duplicate}</Relationships>"),
+        lambda xml: (
+            xml.replace('Id="rId1"', f'Id="{identifier}"')
+            .replace(_HYPERLINK_REL_TYPE, kind)
+            .replace("</Relationships>", f"{duplicate}</Relationships>")
+        ),
     )
     plain = ruxcel.BatchConfig(end_column="A")
     metadata = ruxcel.BatchConfig(end_column="A", metadata=True)
@@ -17342,7 +17450,7 @@ def test_open_edit_adds_link_beside_shared_hyperlink_relationship() -> None:
     old, new = "https://old.example/", "https://new.example/"
     sheet.write("A1", link=ruxcel.Link(old, "Keep me"))
     sheet.write_row("C1", ["Section", "Jump"])
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: xml.replace(
             "</hyperlinks>",
@@ -17383,11 +17491,9 @@ def test_open_edit_keeps_hyperlink_relationship_shared_with_neighbor() -> None:
     report = source.add_worksheet("Report")
     report.write("A1", link="https://shared.example.com")
     report.write("B1", text="neighbor")
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace(
-            "</hyperlinks>", '<hyperlink ref="B1" r:id="rId1"/></hyperlinks>'
-        ),
+        lambda xml: xml.replace("</hyperlinks>", '<hyperlink ref="B1" r:id="rId1"/></hyperlinks>'),
     )
     edited = ruxcel.Workbook.open_edit_bytes(data)
 
@@ -17437,9 +17543,9 @@ def test_open_edit_clear_removes_only_source_hyperlink_relationships(variant: st
             return _prefixed_sheet(xml)
         return xml
 
-    data = _replace_zip_part(source.to_bytes(), part, vary_relationships)
+    data = replace_zip_part(source.to_bytes(), part, vary_relationships)
     if variant == "prefixed-sheet":
-        data = _replace_sheet_xml(data, _prefixed_sheet)
+        data = replace_sheet_xml(data, _prefixed_sheet)
     edited = ruxcel.Workbook.open_edit_bytes(data)
     sheet = edited.worksheet("Report")
 
@@ -17517,9 +17623,9 @@ def test_column_width_rejects_invalid_name_without_changes(
     get_width: Callable[..., float | None] = report.column_width
 
     # Act / Assert
-    with pytest.raises(error, match="^set_column_width: column.*Report"):
+    with pytest.raises(error, match=r"^set_column_width: column.*Report"):
         set_width(invalid, 35)
-    with pytest.raises(error, match="^column_width: column.*Report"):
+    with pytest.raises(error, match=r"^column_width: column.*Report"):
         get_width(invalid)
     assert (report.column_width("A"), report.column_width("XFD")) == widths
     assert report.cell("A1").value == "Keep"
@@ -17542,7 +17648,7 @@ def test_open_edit_writes_column_width_on_prefixed_sheet(clear: bool) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").set_column_width("A", 20)
-    data = _replace_sheet_xml(source.to_bytes(), _prefixed_sheet)
+    data = replace_sheet_xml(source.to_bytes(), _prefixed_sheet)
     main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     with ZipFile(BytesIO(data)) as archive:
         original = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
@@ -17584,7 +17690,7 @@ def test_open_edit_width_preserves_hidden_and_styled_columns(last: int) -> None:
     source.add_worksheet("Report")
     source.add_worksheet("Other").write("A1", number=7, style=ruxcel.Style(number_format="0.000"))
     columns = f'<cols><col min="1" max="{last}" width="20" hidden="1" style="1"/></cols>'
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: _prefixed_sheet(xml.replace("<sheetData/>", f"{columns}<sheetData/>")),
     )
@@ -17634,9 +17740,7 @@ def test_open_edit_writes_first_cell_in_empty_sheet(self_closing: bool, prefixed
     declaration = f' xmlns:m="{namespace}"' if prefixed else ""
     ending = "/>" if self_closing else f"></{name}>"
     sheet_data = f"<{name}{declaration}{ending}"
-    data = _replace_sheet_xml(
-        source.to_bytes(), lambda xml: xml.replace("<sheetData/>", sheet_data)
-    )
+    data = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", sheet_data))
     with ZipFile(BytesIO(data)) as archive:
         xml_data = archive.read("xl/worksheets/sheet1.xml")
         original = ElementTree.fromstring(xml_data)
@@ -17686,12 +17790,11 @@ def test_open_edit_preserves_empty_sheet_layout_attributes(layout: str) -> None:
     source.add_worksheet("Report").set_column_width("A", 20)
     source.add_worksheet("Other").write("A1", number=7, style=ruxcel.Style(number_format="0.000"))
     namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace("<col ", '<col style="1" hidden="1" ').replace(
             "<sheetData/>",
-            f'<sheetData><m:row xmlns:m="{namespace}" r="1" ht="23" customHeight="0"/>'
-            "</sheetData>",
+            f'<sheetData><m:row xmlns:m="{namespace}" r="1" ht="23" customHeight="0"/></sheetData>',
         ),
     )
     with ZipFile(BytesIO(data)) as archive:
@@ -17726,10 +17829,10 @@ def test_open_edit_writes_first_link_in_empty_sheet(variant: str) -> None:
     data = source.to_bytes()
     if variant == "prefixed":
         xml = f'<m:worksheet xmlns:m="{main}" xmlns:r="{rel}"><m:sheetData/></m:worksheet>'
-        data = _replace_sheet_xml(data, lambda _: xml)
+        data = replace_sheet_xml(data, lambda _: xml)
     elif variant == "without-r":
         xml = f'<worksheet xmlns="{main}"><sheetData/></worksheet>'
-        data = _replace_sheet_xml(data, lambda _: xml)
+        data = replace_sheet_xml(data, lambda _: xml)
     edited = ruxcel.Workbook.open_edit_bytes(data)
 
     # Act
@@ -17791,9 +17894,7 @@ def test_open_edit_adds_missing_cells_for_all_value_types() -> None:
     assert reopened.cell("E2").error is ruxcel.ExcelError.NA
     with ZipFile(BytesIO(result)) as archive:
         sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-        relationships = ElementTree.fromstring(
-            archive.read("xl/worksheets/_rels/sheet1.xml.rels")
-        )
+        relationships = ElementTree.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
     cells = {cell.attrib["r"]: cell for cell in sheet.iter() if cell.tag.endswith("c")}
     assert {"B1", "A2"}.issubset(cells)
     assert [row.attrib["r"] for row in sheet if row.tag.endswith("sheetData") for row in row] == [
@@ -17801,9 +17902,7 @@ def test_open_edit_adds_missing_cells_for_all_value_types() -> None:
         "2",
         "3",
     ]
-    assert any(
-        item.attrib.get("Target") == "https://example.com" for item in relationships
-    )
+    assert any(item.attrib.get("Target") == "https://example.com" for item in relationships)
 
 
 _CONNECTIONS_REL_TYPE = (
@@ -17823,7 +17922,7 @@ def _warning_workbook() -> bytes:
 def _with_connections(data: bytes, target: str, *, part: str | None = None) -> bytes:
     if part is None:
         part = f"xl/{target}"
-    data = _replace_zip_part(
+    data = replace_zip_part(
         data,
         "[Content_Types].xml",
         lambda xml: xml.replace(
@@ -17831,7 +17930,7 @@ def _with_connections(data: bytes, target: str, *, part: str | None = None) -> b
             f'<Override PartName="/{part}" ContentType="{_CONNECTIONS_CONTENT_TYPE}"/></Types>',
         ),
     )
-    data = _replace_zip_part(
+    data = replace_zip_part(
         data,
         "xl/_rels/workbook.xml.rels",
         lambda xml: xml.replace(
@@ -17862,9 +17961,7 @@ def _with_connections(data: bytes, target: str, *, part: str | None = None) -> b
         pytest.param(("CUSTOM/refs.xml",), False, id="mixed-case-connections"),
         pytest.param(("connections.xml",), True, id="connections-disabled"),
         pytest.param(("custom/refs.xml",), True, id="custom-connections-disabled"),
-        pytest.param(
-            ("custom/refs.xml", "chart", "drawing"), False, id="connections-and-drawings"
-        ),
+        pytest.param(("custom/refs.xml", "chart", "drawing"), False, id="connections-and-drawings"),
         pytest.param(("chart",), False, id="chart"),
         pytest.param(("drawing",), False, id="drawing"),
         pytest.param(("slicer",), False, id="slicer"),
@@ -17945,7 +18042,7 @@ def test_connections_warning_requires_internal_workbook_relationship(
     warns: bool,
 ) -> None:
     # Arrange
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _with_connections(_warning_workbook(), "connections.xml"),
         "xl/_rels/workbook.xml.rels",
         lambda xml: xml.replace(
@@ -17965,7 +18062,7 @@ def test_connections_warning_requires_internal_workbook_relationship(
 
 def test_ignore_nested_connections_relationship() -> None:
     # Arrange
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _with_connections(_warning_workbook(), "connections.xml"),
         "xl/_rels/workbook.xml.rels",
         lambda xml: xml.replace(
@@ -18074,7 +18171,7 @@ def test_open_sparse_worksheet_under_address_space_limit(
         sheet.write("B2", text="first")
         sheet.write("C3", text="last")
 
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: xml.replace("C3", "XFD2049").replace('<row r="3"', '<row r="2049"'),
     )
@@ -18181,18 +18278,15 @@ def test_open_sparse_worksheet_rejects_invalid_cell(cell: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report")
-    rows = (
-        '<sheetData><row r="2"><c r="B2"><v>1</v></c></row>'
-        f'<row r="31">{cell}</row></sheetData>'
-    )
-    data = _replace_sheet_xml(workbook.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    rows = f'<sheetData><row r="2"><c r="B2"><v>1</v></c></row><row r="31">{cell}</row></sheetData>'
+    data = replace_sheet_xml(workbook.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
 
     # Act / Assert
-    with pytest.raises(OSError, match="^open_read:"):
+    with pytest.raises(OSError, match=r"^open_read:"):
         ruxcel.Workbook.open_read_bytes(data)
-    with pytest.raises(OSError, match="^open_edit:"):
+    with pytest.raises(OSError, match=r"^open_edit:"):
         ruxcel.Workbook.open_edit_bytes(data)
-    with pytest.raises(OSError, match="^open_template:"):
+    with pytest.raises(OSError, match=r"^open_template:"):
         ruxcel.Workbook.open_template_bytes(data)
 
 
@@ -18206,7 +18300,7 @@ def _depth_17_extension(leaf: str = "<c/>") -> str:
     )
 
 
-def _load_limit_package(
+def load_limit_package(
     *, extension: str = "xml", leaf: str = "<c/>", ratio: int = 10, extra_byte: bool = False
 ) -> bytes:
     source = ruxcel.Workbook.new()
@@ -18246,7 +18340,7 @@ def test_open_load_limits(
     operation: str, as_path: bool, extension: str, leaf: str, tmp_path: Path
 ) -> None:
     # Arrange
-    data = _load_limit_package(extension=extension, leaf=leaf)
+    data = load_limit_package(extension=extension, leaf=leaf)
     with ZipFile(BytesIO(data)) as archive:
         total = sum(len(archive.read(name)) for name in archive.namelist())
         payload = archive.getinfo("payload.bin")
@@ -18325,9 +18419,9 @@ def test_load_limits_keep_default_ratio_and_xml_depth() -> None:
     # Arrange
     extra_levels = 128 - 17  # The fixture places its leaf at depth 17.
     leaf = "<c>" * extra_levels + "<c/>" + "</c>" * extra_levels
-    data = _load_limit_package(leaf=leaf, ratio=100)
-    deeper = _load_limit_package(leaf=f"<c>{leaf}</c>", ratio=100)
-    higher_ratio = _load_limit_package(leaf=leaf, ratio=100, extra_byte=True)
+    data = load_limit_package(leaf=leaf, ratio=100)
+    deeper = load_limit_package(leaf=f"<c>{leaf}</c>", ratio=100)
+    higher_ratio = load_limit_package(leaf=leaf, ratio=100, extra_byte=True)
     options = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_compressed_bytes=65_536))
 
     # Act
@@ -18340,15 +18434,15 @@ def test_load_limits_keep_default_ratio_and_xml_depth() -> None:
     assert opened.worksheet("Sales").cell("B2").value == "Original"
 
     # Act / Assert
-    with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
+    with pytest.raises(OSError, match=r"^open_read: XML exceeds nesting depth limit$"):
         ruxcel.Workbook.open_read_bytes(deeper, options)
-    with pytest.raises(OSError, match="^open_read: XLSX exceeds compression ratio limit$"):
+    with pytest.raises(OSError, match=r"^open_read: XLSX exceeds compression ratio limit$"):
         ruxcel.Workbook.open_read_bytes(higher_ratio, options)
 
 
 def test_open_load_limits_count_actual_part_bytes() -> None:
     # Arrange
-    data = bytearray(_load_limit_package(extra_byte=True))
+    data = bytearray(load_limit_package(extra_byte=True))
     with ZipFile(BytesIO(data)) as archive:
         total = sum(len(archive.read(name)) for name in archive.namelist())
         payload = archive.getinfo("payload.bin")
@@ -18361,16 +18455,16 @@ def test_open_load_limits_count_actual_part_bytes() -> None:
     ratio = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_compression_ratio=10))
 
     # Act / Assert
-    with pytest.raises(OSError, match="^open_read: XLSX exceeds uncompressed size limit$"):
+    with pytest.raises(OSError, match=r"^open_read: XLSX exceeds uncompressed size limit$"):
         ruxcel.Workbook.open_read_bytes(package, size)
-    with pytest.raises(OSError, match="^open_read: XLSX exceeds compression ratio limit$"):
+    with pytest.raises(OSError, match=r"^open_read: XLSX exceeds compression ratio limit$"):
         ruxcel.Workbook.open_read_bytes(package, ratio)
 
 
 @pytest.mark.parametrize("operation", ["open_read", "open_edit", "open_template"])
 def test_load_limits_reject_inflated_compressed_size(operation: str) -> None:
     # Arrange
-    data = bytearray(_load_limit_package(extra_byte=True))
+    data = bytearray(load_limit_package(extra_byte=True))
     with ZipFile(BytesIO(data)) as archive:
         payload = archive.getinfo("payload.bin")
         assert payload.file_size == 10 * payload.compress_size + 1
@@ -18387,27 +18481,29 @@ def test_load_limits_reject_inflated_compressed_size(operation: str) -> None:
 
 def test_load_limits_check_deflate_crc() -> None:
     # Arrange
-    data = bytearray(_load_limit_package())
+    data = bytearray(load_limit_package())
     with ZipFile(BytesIO(data)) as archive:
         payload = archive.getinfo("payload.bin")
     for offset in (payload.header_offset + 14, data.rindex(b"PK\x01\x02") + 16):
         data[offset] ^= 1
 
     # Act / Assert
-    with pytest.raises(OSError, match="^open_read: invalid XLSX: .*CRC"):
+    with pytest.raises(OSError, match=r"^open_read: invalid XLSX: .*CRC"):
         ruxcel.Workbook.open_read_bytes(bytes(data))
 
 
 def test_load_limits_accept_deflate_with_data_descriptors() -> None:
     # Arrange
     class NonSeekableOutput(BytesIO):
+        @override
         def seek(self, offset: int, whence: int = 0, /) -> int:
             raise OSError("not seekable")
 
     output = NonSeekableOutput()
-    with ZipFile(BytesIO(_load_limit_package())) as source, ZipFile(
-        output, "w", compression=ZIP_DEFLATED
-    ) as archive:
+    with (
+        ZipFile(BytesIO(load_limit_package())) as source,
+        ZipFile(output, "w", compression=ZIP_DEFLATED) as archive,
+    ):
         for name in source.namelist():
             archive.writestr(name, source.read(name))
     data = output.getvalue()
@@ -18434,7 +18530,7 @@ def test_depth_limit_follows_xml_content_type(declaration: str) -> None:
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Sales").write("B2", text="Original")
     binary = '<Override PartName="/raw.dat" ContentType="application/octet-stream"/>'
-    data = _replace_zip_part(
+    data = replace_zip_part(
         workbook.to_bytes(),
         "[Content_Types].xml",
         lambda xml: xml.replace("</Types>", declaration + binary + "</Types>"),
@@ -18453,7 +18549,7 @@ def test_depth_limit_follows_xml_content_type(declaration: str) -> None:
     assert opened.worksheet("Sales").cell("B2").value == "Original"
 
     # Act / Assert
-    with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
+    with pytest.raises(OSError, match=r"^open_read: XML exceeds nesting depth limit$"):
         ruxcel.Workbook.open_read_bytes(output.getvalue(), lower)
 
 
@@ -18487,12 +18583,12 @@ def test_vml_depth_limit(operation: str, drawing: str, extension: str) -> None:
         declaration = (
             f'<Override PartName="/xl/drawings/{drawing}" ContentType="application/octet-stream"/>'
         )
-    data = _replace_zip_part(
+    data = replace_zip_part(
         workbook.to_bytes(),
         "[Content_Types].xml",
         lambda xml: xml.replace("</Types>", declaration + "</Types>"),
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         data, lambda xml: xml.replace("</worksheet>", '<legacyDrawing r:id="rId1"/></worksheet>')
     )
     output = BytesIO(data)
@@ -18601,7 +18697,7 @@ def test_depth_limit_follows_nested_pivot_relationship(valid_mime: bool) -> None
     lower = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_xml_depth=16))
 
     # Act / Assert
-    with pytest.raises(OSError, match="^open_read: XML exceeds nesting depth limit$"):
+    with pytest.raises(OSError, match=r"^open_read: XML exceeds nesting depth limit$"):
         ruxcel.Workbook.open_read_bytes(data, lower)
 
     if not valid_mime:
@@ -18620,16 +18716,14 @@ def _with_binary_override(part: str, contents: bytes, relationship_type: str | N
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Sales").write("A1", number=1)
     declaration = f'<Override PartName="/{part}" ContentType="application/octet-stream"/>'
-    data = _replace_zip_part(
+    data = replace_zip_part(
         workbook.to_bytes(),
         "[Content_Types].xml",
         lambda xml: xml.replace("</Types>", declaration + "</Types>"),
     )
     if relationship_type:
-        relationship = (
-            f'<Relationship Id="rIdCustom" Target="/{part}" Type="{relationship_type}"/>'
-        )
-        data = _replace_zip_part(
+        relationship = f'<Relationship Id="rIdCustom" Target="/{part}" Type="{relationship_type}"/>'
+        data = replace_zip_part(
             data,
             "xl/_rels/workbook.xml.rels",
             lambda xml: xml.replace("</Relationships>", relationship + "</Relationships>"),
@@ -18671,14 +18765,14 @@ def test_depth_limit_ignores_binary_part_with_xml_extension(
 )
 def test_load_limits_reject_duplicate_content_types(duplicate: str) -> None:
     # Arrange
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _with_binary_override("custom.dat", b"<a/>", None),
         "[Content_Types].xml",
         lambda xml: xml.replace("</Types>", duplicate + "</Types>"),
     )
 
     # Act / Assert
-    with pytest.raises(OSError, match="^open_read: .*duplicate content type"):
+    with pytest.raises(OSError, match=r"^open_read: .*duplicate content type"):
         ruxcel.Workbook.open_read_bytes(data)
 
 
@@ -18691,7 +18785,7 @@ def test_shared_strings_depth_limit_overrides_binary_type(operation: str, target
         ("<sst>" + _depth_17_extension() + "</sst>").encode(),
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings",
     )
-    data = _replace_zip_part(
+    data = replace_zip_part(
         data, "xl/_rels/workbook.xml.rels", lambda xml: xml.replace("foo.dat", target)
     )
     open_workbook = getattr(ruxcel.Workbook, f"{operation}_bytes")
@@ -18736,7 +18830,7 @@ def test_table_depth_limit_follows_relationship_despite_binary_content_type() ->
     assert opened.worksheet("Report").table("Orders").spec.headers == ["Qty"]
 
     # Act / Assert
-    with pytest.raises(OSError, match="^open_edit: XML exceeds nesting depth limit$"):
+    with pytest.raises(OSError, match=r"^open_edit: XML exceeds nesting depth limit$"):
         ruxcel.Workbook.open_edit_bytes(data, lower)
 
 
@@ -18766,7 +18860,7 @@ def test_worksheet_depth_limit_follows_relationship(part: str) -> None:
         + "</q:x>" * 20
         + "</ext></extLst>"
     )
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _rename_worksheet_part(source.to_bytes(), target=f"/{part}", part=part),
         part,
         lambda xml: xml.replace("</worksheet>", extension + "</worksheet>"),
@@ -18805,7 +18899,7 @@ def _desktop_report() -> ruxcel.Workbook:
     return workbook
 
 
-def _desktop_pivot(data: bytes) -> bytes:
+def desktop_pivot(data: bytes) -> bytes:
     package = _with_pivot_package(data, source='name="Sales"', output_sheet=2)
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -18816,7 +18910,7 @@ def _desktop_pivot(data: bytes) -> bytes:
         '<cacheFields count="1"><cacheField name="Amount" numFmtId="0">'
         '<sharedItems containsSemiMixedTypes="0" containsString="0" containsNumber="1" '
         'containsInteger="1" minValue="10" maxValue="20"/>'
-        '</cacheField></cacheFields></pivotCacheDefinition>'
+        "</cacheField></cacheFields></pivotCacheDefinition>"
     )
     records = (
         f'<pivotCacheRecords xmlns="{main}" count="2">'
@@ -18829,38 +18923,34 @@ def _desktop_pivot(data: bytes) -> bytes:
         '<pivotFields count="1"><pivotField dataField="1" showAll="0"/></pivotFields>'
         '<rowItems count="1"><i><x/></i></rowItems><colItems count="1"><i><x/></i></colItems>'
         '<dataFields count="1"><dataField name="Total" fld="0" subtotal="sum"/></dataFields>'
-        '</pivotTableDefinition>'
+        "</pivotTableDefinition>"
     )
     rule = (
         '<conditionalFormatting sqref="A2:A3"><cfRule type="colorScale" priority="1">'
         '<colorScale><cfvo type="num" val="10"/><cfvo type="num" val="40"/>'
         '<color rgb="FFFF0000"/><color rgb="FF00FF00"/></colorScale>'
-        '</cfRule></conditionalFormatting>'
+        "</cfRule></conditionalFormatting>"
     )
     sort = '<sortState ref="A2:A3"><sortCondition ref="A2:A3" descending="1"/></sortState>'
-    package = _replace_zip_part(
-        package, "xl/pivotCache/pivotCacheDefinition1.xml", lambda _: cache
-    )
-    package = _replace_zip_part(
-        package, "xl/pivotCache/pivotCacheRecords1.xml", lambda _: records
-    )
-    package = _replace_zip_part(package, "xl/pivotTables/pivotTable1.xml", lambda _: definition)
-    package = _replace_zip_part(
+    package = replace_zip_part(package, "xl/pivotCache/pivotCacheDefinition1.xml", lambda _: cache)
+    package = replace_zip_part(package, "xl/pivotCache/pivotCacheRecords1.xml", lambda _: records)
+    package = replace_zip_part(package, "xl/pivotTables/pivotTable1.xml", lambda _: definition)
+    package = replace_zip_part(
         package, "xl/worksheets/sheet2.xml", lambda xml: xml.replace(_PIVOT_PARTS, "")
     )
-    package = _replace_zip_part(
+    package = replace_zip_part(
         package,
         "xl/tables/table1.xml",
         lambda xml: xml.replace(
             '<autoFilter ref="A1:A3"/>', f'<autoFilter ref="A1:A3">{sort}</autoFilter>'
         ),
     )
-    return _replace_sheet_xml(
+    return replace_sheet_xml(
         package, lambda xml: xml.replace("</mergeCells>", f"</mergeCells>{rule}")
     )
 
 
-def _assert_desktop_bindings(
+def assert_desktop_bindings(
     archive: ZipFile,
     sheets: tuple[str, ...],
     *,
@@ -18914,7 +19004,9 @@ def _assert_desktop_bindings(
             sheet = ElementTree.fromstring(archive.read(f"xl/worksheets/sheet{idx}.xml"))
             (table,) = sheet.findall("{*}tableParts/{*}tablePart")
             assert table.get(key) == link(
-                f"xl/worksheets/_rels/sheet{idx}.xml.rels", "table", f"../tables/table{table_id}.xml"
+                f"xl/worksheets/_rels/sheet{idx}.xml.rels",
+                "table",
+                f"../tables/table{table_id}.xml",
             )
     if pivot:
         (entry,) = workbook.findall("{*}pivotCaches/{*}pivotCache[@cacheId='1']")
@@ -18959,7 +19051,7 @@ def test_desktop_sales_report(tmp_path: Path, mode: str, amount: int) -> None:
     # Arrange
     workbook = _desktop_report()
     if mode != "created":
-        workbook = ruxcel.Workbook.open_edit_bytes(_desktop_pivot(workbook.to_bytes()))
+        workbook = ruxcel.Workbook.open_edit_bytes(desktop_pivot(workbook.to_bytes()))
     path = tmp_path / f"{mode}.xlsx"
 
     # Act
@@ -18987,22 +19079,21 @@ def test_desktop_sales_report(tmp_path: Path, mode: str, amount: int) -> None:
         assert restored.worksheet("Summary").cell("A2").number == 30
         assert_package_relationships(data)
         with ZipFile(BytesIO(data)) as archive:
-            _assert_desktop_bindings(
+            assert_desktop_bindings(
                 archive, ("Report", "Summary"), tables=1, pivot=mode != "created"
             )
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
             assert sheet.find("{*}mergeCells/{*}mergeCell[@ref='C1:D1']") is not None
             (column,) = sheet.findall("{*}cols/{*}col[@min='1'][@max='1']")
             assert 18 <= float(column.attrib["width"]) < 19
-            _assert_formula_xml(sheet, "C2", "SUM(A2:A3)", "n", "30")
+            assert_formula_xml(sheet, "C2", "SUM(A2:A3)", "n", "30")
             table = ElementTree.fromstring(archive.read("xl/tables/table1.xml"))
-            assert table.get("displayName") == "Sales" and table.get("ref") == "A1:A3"
+            assert table.get("displayName") == "Sales"
+            assert table.get("ref") == "A1:A3"
             assert table.find("{*}tableStyleInfo[@name='TableStyleMedium2']") is not None
             if mode != "created":
                 _assert_desktop_pivot(archive, sheet)
-                (sort,) = table.findall(
-                    "{*}autoFilter/{*}sortState[@ref='A2:A3']/{*}sortCondition"
-                )
+                (sort,) = table.findall("{*}autoFilter/{*}sortState[@ref='A2:A3']/{*}sortCondition")
                 assert (sort.get("ref"), sort.get("descending")) == ("A2:A3", "1")
 
 
@@ -19068,16 +19159,16 @@ def test_excel_acceptance_totals(tmp_path: Path, mode: str) -> None:
             assert [fields.cell(f"{col}{row}").number for col in "ABCDEFGHI"] == values
         assert_package_relationships(data)
         with ZipFile(BytesIO(data)) as archive:
-            _assert_desktop_bindings(archive, ("Report", "Fields"), tables=2)
+            assert_desktop_bindings(archive, ("Report", "Fields"), tables=2)
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-            _assert_formula_xml(sheet, "A3", expected[0], "n", None)
+            assert_formula_xml(sheet, "A3", expected[0], "n", None)
             metrics = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
             assert sheet.find("{*}dimension[@ref='A1:A3']") is not None
             assert metrics.find("{*}dimension[@ref='A1:I4']") is not None
             assert metrics.find(".//{*}f[@t='array']") is None
             for col, expression in zip("ABCDEFGHI", expected, strict=True):
                 assert fields.cell(f"{col}4").formula.expression == f"={expression}"
-                _assert_formula_xml(metrics, f"{col}4", expression, "n", None)
+                assert_formula_xml(metrics, f"{col}4", expression, "n", None)
             for index, ref, filtered in [(1, "A1:A3", "A1:A2"), (2, "A1:I4", "A1:I3")]:
                 table = ElementTree.fromstring(archive.read(f"xl/tables/table{index}.xml"))
                 assert table.get("ref") == ref
@@ -19102,7 +19193,7 @@ def _desktop_insertion_source(*, merged: bool) -> bytes:
     summary.write(
         "A2", formula=ruxcel.Formula("='Sales Data'!B3+'Sales Data'!$B4+'Sales Data'!B$5", 60)
     )
-    return _replace_sheet_xml(
+    return replace_sheet_xml(
         workbook.to_bytes(),
         lambda xml: xml.replace('<hyperlink ref="D3"', '<hyperlink ref="D3:D5"'),
     )
@@ -19147,7 +19238,7 @@ def test_desktop_insert_rows(
     original_sales = ruxcel.Workbook.open_read_bytes(source).worksheet("Sales Data")
     assert original_sales.cell("B7").value == "End"
     with ZipFile(BytesIO(source)) as archive:
-        _assert_desktop_bindings(archive, ("Sales Data", "Summary"), tables=0)
+        assert_desktop_bindings(archive, ("Sales Data", "Summary"), tables=0)
         original = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
     assert original.find(".//{*}pane[@topLeftCell='B6']") is not None
     assert (original.find("{*}mergeCells/{*}mergeCell[@ref='C3:C5']") is not None) == (row != 4)
@@ -19161,7 +19252,7 @@ def test_desktop_insert_rows(
         assert restored.worksheet("Summary").cell("A1").formula.expression == expected
         assert restored.worksheet("Summary").cell("A2").formula.expression == mixed
         with ZipFile(BytesIO(data)) as archive:
-            _assert_desktop_bindings(archive, ("Sales Data", "Summary"), tables=0)
+            assert_desktop_bindings(archive, ("Sales Data", "Summary"), tables=0)
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
             summary = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml"))
         dimension = "B2:D8" if row == 1 else "B1:D8"
@@ -19230,7 +19321,7 @@ def _set_style_indices(data: bytes, index: str | None) -> bytes:
                 cell.attrib.pop("s", None)
         return ElementTree.tostring(root, encoding="unicode")
 
-    return _replace_sheet_xml(data, set_style_indices)
+    return replace_sheet_xml(data, set_style_indices)
 
 
 @pytest.mark.parametrize("stale_index", [False, True])
@@ -19255,7 +19346,8 @@ def test_workbook_without_styles_part(stale_index: bool) -> None:
         cell = book.worksheet("Sales").cell("B2")
         assert cell.number == streamed.number == 24
         assert cell.style.number_format == "General"
-        assert cell.style.font is not None and cell.style.font.bold is False
+        assert cell.style.font is not None
+        assert cell.style.font.bold is False
     assert ruxcel.Workbook.open_read_bytes(updated).worksheet("Sales").cell("D4").number == 25
     for package in unchanged, template, updated:
         assert_package_relationships(package)
@@ -19314,7 +19406,7 @@ def _minimal_styles_part(contents: str, index: str | None = None) -> bytes:
     ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     original = f'\ufeff<styleSheet xmlns="{ns}" xmlns:x="urn:custom" x:keep="yes"{contents}'
     plain = _set_style_indices(workbook.to_bytes(), index)
-    return _replace_zip_part(plain, "xl/styles.xml", lambda _: original)
+    return replace_zip_part(plain, "xl/styles.xml", lambda _: original)
 
 
 def test_scan_batches_reads_styles_part_index_with_whitespace() -> None:
@@ -19425,9 +19517,13 @@ def test_minimal_styles_part_keeps_unused_components_out_of_default_style(
     assert _number_and_format(restored.cell("C2")) == (13, "General")
     for address in "B2", "C2":
         style = restored.cell(address).style
-        assert style.font is not None and style.font.bold is False
-        assert style.fill is not None and style.fill.pattern is None and style.fill.color is None
-        assert style.border is not None and style.border.left is not None
+        assert style.font is not None
+        assert style.font.bold is False
+        assert style.fill is not None
+        assert style.fill.pattern is None
+        assert style.fill.color is None
+        assert style.border is not None
+        assert style.border.left is not None
         assert style.border.left.style is None
     styles, xf = _xml_direct_style(saved, "B2")
     with ZipFile(BytesIO(saved)) as archive:
@@ -19466,9 +19562,12 @@ def test_minimal_styles_part_reserves_unbound_xf_references(field: str, index: i
     # Assert
     neighbor = restored.cell("C2")
     assert _number_and_format(neighbor) == (13, "General")
-    assert neighbor.style.font is not None and neighbor.style.font.bold is False
-    assert neighbor.style.fill is not None and neighbor.style.fill.pattern is None
-    assert neighbor.style.border is not None and neighbor.style.border.left is not None
+    assert neighbor.style.font is not None
+    assert neighbor.style.font.bold is False
+    assert neighbor.style.fill is not None
+    assert neighbor.style.fill.pattern is None
+    assert neighbor.style.border is not None
+    assert neighbor.style.border.left is not None
     assert neighbor.style.border.left.style is None
     assert restored.cell("B2").style.number_format == "yyyy-mm-dd"
     styles, original = _xml_direct_style(saved, "C2")
@@ -19508,7 +19607,7 @@ def test_minimal_styles_part_preserves_only_bound_worksheet_styles(
             cell.set("s", cell_index)
         return ElementTree.tostring(root, encoding="unicode")
 
-    edited = ruxcel.Workbook.open_edit_bytes(_replace_sheet_xml(data, set_style_references))
+    edited = ruxcel.Workbook.open_edit_bytes(replace_sheet_xml(data, set_style_references))
 
     # Act
     edited.worksheet("Sales").cell("B2").set_style(ruxcel.Style(number_format="0.0000"))
@@ -19576,7 +19675,7 @@ def test_styles_part_depth_limit_follows_relationship(part: str) -> None:
         + "</c>" * 16
         + "</a></ext></extLst>"
     )
-    data = _replace_zip_part(
+    data = replace_zip_part(
         _rename_styles_part(workbook.to_bytes(), part),
         part,
         lambda xml: xml.replace("</styleSheet>", extension + "</styleSheet>"),
@@ -19615,7 +19714,8 @@ def test_styles_part_follows_workbook_relationship() -> None:
             assert "xl/styles.xml" not in archive.namelist()
         cell = ruxcel.Workbook.open_read_bytes(package).worksheet("Sales").cell("A1")
         assert cell.date == day
-        assert cell.style.font is not None and cell.style.font.bold is bold
+        assert cell.style.font is not None
+        assert cell.style.font.bold is bold
         with ruxcel.scan_batches(package, sheet="Sales", config=config) as batches:
             assert next(batches).rows[0][0].date == day
 
@@ -19653,7 +19753,7 @@ def test_reject_invalid_styles_part_relationship(target: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Sales").write("A1", number=24)
-    data = _replace_zip_part(
+    data = replace_zip_part(
         workbook.to_bytes(),
         "xl/_rels/workbook.xml.rels",
         lambda xml: xml.replace('Target="styles.xml"', target),
@@ -19679,9 +19779,7 @@ def test_styles_part_requires_relationship_attributes(attribute: str, value: str
             relationship.set(attribute, value)
         return ElementTree.tostring(root, encoding="unicode")
 
-    data = _replace_zip_part(
-        workbook.to_bytes(), "xl/_rels/workbook.xml.rels", damage_relationship
-    )
+    data = replace_zip_part(workbook.to_bytes(), "xl/_rels/workbook.xml.rels", damage_relationship)
 
     # Act / Assert
     _assert_invalid_styles_package(data, f"relationship {attribute}")
@@ -19710,7 +19808,7 @@ def test_styles_part_accepts_effective_content_type(override: bool) -> None:
         return "\ufeff" + ElementTree.tostring(root, encoding="unicode", short_empty_elements=False)
 
     original = _rename_styles_part(workbook.to_bytes(), path)
-    data = _replace_zip_part(original, "[Content_Types].xml", declare_type)
+    data = replace_zip_part(original, "[Content_Types].xml", declare_type)
 
     # Act
     edited = ruxcel.Workbook.open_edit_bytes(data)
@@ -19720,7 +19818,8 @@ def test_styles_part_accepts_effective_content_type(override: bool) -> None:
 
     # Assert
     assert restored.date == day
-    assert restored.style.font is not None and restored.style.font.bold is True
+    assert restored.style.font is not None
+    assert restored.style.font.bold is True
     with ZipFile(BytesIO(saved)) as archive, ZipFile(BytesIO(data)) as original_archive:
         assert archive.read("[Content_Types].xml") == original_archive.read("[Content_Types].xml")
 
@@ -19748,7 +19847,7 @@ def test_styles_part_rejects_wrong_content_type(damage: str) -> None:
                 )
         return ElementTree.tostring(root, encoding="unicode")
 
-    data = _replace_zip_part(workbook.to_bytes(), "[Content_Types].xml", damage_type)
+    data = replace_zip_part(workbook.to_bytes(), "[Content_Types].xml", damage_type)
 
     # Act / Assert
     _assert_invalid_styles_package(data, "styles content type")
@@ -19762,7 +19861,7 @@ def test_workbook_without_styles_part_rejects_duplicate_default() -> None:
         ElementTree.SubElement(root, default.tag, Extension="XML", ContentType="application/xml")
         return ElementTree.tostring(root, encoding="unicode")
 
-    data = _replace_zip_part(_without_styles_part(), "[Content_Types].xml", duplicate_default)
+    data = replace_zip_part(_without_styles_part(), "[Content_Types].xml", duplicate_default)
 
     # Act / Assert
     _assert_invalid_styles_package(data, "duplicate styles content type default")
@@ -19780,7 +19879,7 @@ def test_styles_part_rejects_dangling_override(moved: bool) -> None:
         source = _unlink_styles(original, keep_part=False)
     with ZipFile(BytesIO(original)) as archive:
         original_types = archive.read("[Content_Types].xml").decode()
-    data = _replace_zip_part(source, "[Content_Types].xml", lambda _: original_types)
+    data = replace_zip_part(source, "[Content_Types].xml", lambda _: original_types)
 
     # Act / Assert
     _assert_invalid_styles_package(data, "missing styles part xl/styles.xml")
@@ -19876,7 +19975,8 @@ def test_worksheet_serializes_direct_style_for_created_and_edited_cells() -> Non
             font = fonts[int(cell_format.attrib["fontId"])]
             assert any(element.tag.endswith("b") for element in font)
             assert any(
-                element.tag.endswith("color") and element.attrib.get("rgb", "").upper() == "FF8C0671"
+                element.tag.endswith("color")
+                and element.attrib.get("rgb", "").upper() == "FF8C0671"
                 for element in font
             )
 
@@ -19969,7 +20069,8 @@ def test_worksheet_named_style_replaces_pending_style(insert_row: bool, read_fir
     for cell in immediate, restored.cell("A2"):
         assert cell.type is ruxcel.CellType.EMPTY
         assert cell.style.number_format == "0.00000"
-        assert cell.style.font is not None and cell.style.font.bold is False
+        assert cell.style.font is not None
+        assert cell.style.font.bold is False
     assert_package_relationships(output)
     assert _xml_values_formats_and_bold(output) == {
         "A1": ("7", "0.0000", True),
@@ -20047,14 +20148,17 @@ def test_style_apply_keeps_original_and_uses_recursive_patch_rules() -> None:
     # Assert
     assert_package_relationships(saved)
     assert base.font is not None
-    assert base.font.italic is True and base.font.bold is False
+    assert base.font.italic is True
+    assert base.font.bold is False
     for report in sheet, restored:
         original = _cell_font(report.cell("A1"))
-        assert original.italic is True and original.bold is False
+        assert original.italic is True
+        assert original.bold is False
         for address in "B1", "C1":
             current = report.cell(address)
             changed = _cell_font(current)
-            assert changed.italic is False and changed.bold is True
+            assert changed.italic is False
+            assert changed.bold is True
             assert str(changed.color) == "#112233"
             assert current.style.number_format == "0.000"
 
@@ -20076,7 +20180,7 @@ def test_invalid_style_properties_raise_value_error(
     ],
 ) -> None:
     # Act / Assert
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"^(Color|Font|BorderSide|Alignment|Style):"):
         construct()
 
 
@@ -20148,14 +20252,15 @@ def test_styled_blanks_survive_save(opened: bool, commit: bool) -> None:
     restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
 
     # Assert
-    expected = {address: (None, "0.00", True) for address in ("A1", "C2", "B3")}
+    expected = dict.fromkeys(("A1", "C2", "B3"), (None, "0.00", True))
     assert _xml_values_formats_and_bold(data) == expected
     for current in sheet, restored:
         for address in expected:
             cell = current.cell(address)
             assert cell.type is ruxcel.CellType.EMPTY
             assert cell.style.number_format == "0.00"
-            assert cell.style.font is not None and cell.style.font.bold is True
+            assert cell.style.font is not None
+            assert cell.style.font.bold is True
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -20186,7 +20291,8 @@ def test_range_clear_sparse_values_styles_and_links(opened: bool, area: str) -> 
         cell = sheet.cell(address)
         assert cell.type is ruxcel.CellType.EMPTY
         assert cell.style.number_format == "General"
-        assert cell.style.font is not None and cell.style.font.bold is False
+        assert cell.style.font is not None
+        assert cell.style.font.bold is False
 
     # Act
     sheet.write("B5", formula="=3")
@@ -20225,7 +20331,7 @@ def test_range_clear_removes_explicit_blank_cells_from_source_xml(by_range: bool
         '<c r="D2" t="d"><v>2026-12-17</v></c><c r="E2"><v>5</v></c>'
         '<c r="F2"></c></row></sheetData>'
     )
-    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    data = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     sheet = workbook.worksheet("Report")
 
@@ -20297,7 +20403,8 @@ def test_open_edit_restyles_cleared_cells(clear_range: bool, commit: bool) -> No
                 cell = current.cell(address)
                 assert cell.type is ruxcel.CellType.EMPTY
                 assert cell.style.number_format == code
-                assert cell.style.font is not None and cell.style.font.bold is False
+                assert cell.style.font is not None
+                assert cell.style.font.bold is False
         assert cells["A2"] == cells["B2"] == (None, None, True)
 
 
@@ -20333,10 +20440,13 @@ def test_open_edit_write_after_clear_does_not_restore_style(clear_range: bool) -
         for address in ("A1", "B1", "C1"):
             style = current.cell(address).style
             assert style.number_format == "General"
-            assert style.font is not None and style.font.name == "Calibri"
+            assert style.font is not None
+            assert style.font.name == "Calibri"
         kept = current.cell("D1")
-        assert kept.type is ruxcel.CellType.EMPTY and kept.style.number_format == "0.000"
-        assert kept.style.font is not None and kept.style.font.name == "Arial"
+        assert kept.type is ruxcel.CellType.EMPTY
+        assert kept.style.number_format == "0.000"
+        assert kept.style.font is not None
+        assert kept.style.font.name == "Arial"
     cells = _xml_values_formats_and_bold(data)
     for address in ("A1", "B1", "C1"):
         assert cells[address][1] is None
@@ -20367,13 +20477,16 @@ def test_styled_dynamic_formula_keeps_array_metadata_and_cache(suffix: str) -> N
             xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
             assert "xl/metadata.xml" in archive.namelist()
         cell = xml.find(".//{*}c[@r='A1']")
-        assert cell is not None and cell.get("cm") == "1" and cell.get("t") == "str"
+        assert cell is not None
+        assert cell.get("cm") == "1"
+        assert cell.get("t") == "str"
         assert cell.findtext("{*}f[@t='array'][@ref='A1']") == f"_xlfn.SEQUENCE(2){suffix}"
         assert _xml_values_formats_and_bold(data)["A1"] == ("001", "0.000", bold)
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1")
         assert restored.formula.cached_value == "001"
         assert restored.style.number_format == "0.000"
-        assert restored.style.font is not None and restored.style.font.bold is bold
+        assert restored.style.font is not None
+        assert restored.style.font.bold is bold
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -20406,7 +20519,8 @@ def test_direct_styles_on_table_header_and_totals(opened: bool) -> None:
     with ZipFile(BytesIO(data)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         table = ElementTree.fromstring(archive.read("xl/tables/table1.xml"))
-    assert table.get("ref") == "B2:C4" and table.get("totalsRowCount") == "1"
+    assert table.get("ref") == "B2:C4"
+    assert table.get("totalsRowCount") == "1"
     assert table.find(".//{*}tableColumn[@name='Sum'][@totalsRowFunction='sum']") is not None
     assert xml.findtext(".//{*}c[@r='C4']/{*}f") == "SUBTOTAL(109,[Sum])"
     assert restored.table("Items").spec.totals == {"Sum": "sum"}
@@ -20420,7 +20534,8 @@ def test_direct_styles_on_table_header_and_totals(opened: bool) -> None:
         assert cells[address][1:] == (code, True)
         for style in pending[address], sheet.cell(address).style, restored.cell(address).style:
             assert style.number_format == code
-            assert style.font is not None and style.font.bold is True
+            assert style.font is not None
+            assert style.font.bold is True
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -20445,11 +20560,16 @@ def test_reset_direct_style_keeps_default_colors(opened: bool) -> None:
     # Assert
     for current in sheet, restored:
         reset = current.cell("A1").style
-        assert reset.font is not None and reset.font.color is None
-        assert reset.fill is not None and reset.fill.pattern is None and reset.fill.color is None
+        assert reset.font is not None
+        assert reset.font.color is None
+        assert reset.fill is not None
+        assert reset.fill.pattern is None
+        assert reset.fill.color is None
         patched = current.cell("A2").style
-        assert patched.font is not None and str(patched.font.color) == "#112233"
-        assert patched.fill is not None and patched.fill.pattern == "solid"
+        assert patched.font is not None
+        assert str(patched.font.color) == "#112233"
+        assert patched.fill is not None
+        assert patched.fill.pattern == "solid"
         assert patched.fill.color is None
 
 
@@ -20473,13 +20593,13 @@ def test_direct_alignment_rotation(rotation: int, encoded: str) -> None:
         assert xf.find(f"{{*}}alignment[@textRotation='{encoded}']") is not None
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1")
         direct = restored.style.alignment
-        assert direct is not None and direct.rotation == rotation
-        assert direct.vertical == "top" and direct.shrink is True
+        assert direct is not None
+        assert direct.rotation == rotation
+        assert direct.vertical == "top"
+        assert direct.shrink is True
 
 
-def _xml_direct_style(
-    data: bytes, address: str
-) -> tuple[ElementTree.Element, ElementTree.Element]:
+def _xml_direct_style(data: bytes, address: str) -> tuple[ElementTree.Element, ElementTree.Element]:
     with ZipFile(BytesIO(data)) as archive:
         xml = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         styles = ElementTree.fromstring(archive.read("xl/styles.xml"))
@@ -20491,7 +20611,8 @@ def _xml_direct_style(
 def _assert_full_direct_style_xml(data: bytes, address: str, code: str) -> None:
     styles, xf = _xml_direct_style(data, address)
     num_format = styles.find(f"{{*}}numFmts/{{*}}numFmt[@numFmtId='{xf.attrib['numFmtId']}']")
-    assert num_format is not None and num_format.get("formatCode") == code
+    assert num_format is not None
+    assert num_format.get("formatCode") == code
     font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
     assert font.find("{*}name[@val='Arial']") is not None
     assert font.find("{*}sz[@val='12']") is not None
@@ -20595,7 +20716,7 @@ def test_worksheet_round_trips_full_direct_style_and_formula_cache() -> None:
     # Act / Assert
     make_fill: Callable[..., ruxcel.Fill] = ruxcel.Fill
     with pytest.raises(TypeError):
-        make_fill(colro=color)
+        make_fill(colro=color)  # pyright: ignore[reportCallIssue]  # intentional invalid call
 
 
 @pytest.mark.parametrize(
@@ -20609,7 +20730,7 @@ def test_open_edit_keeps_style_number_format_ids_unique(source_tag: str) -> None
     sheet = workbook.add_worksheet("Report")
     sheet.write("A1", number=4, style=ruxcel.Style(number_format="0.0000"))
     sheet.write("B2", number=3)
-    fixture = _replace_zip_part(
+    fixture = replace_zip_part(
         workbook.to_bytes(),
         "xl/styles.xml",
         lambda xml: xml.replace('<numFmt numFmtId="164"', source_tag),
@@ -20659,7 +20780,7 @@ def test_open_edit_preserves_source_xf_flags_on_patch(prefixed: bool) -> None:
             return ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode")
         return xml
 
-    fixture = _replace_zip_part(workbook.to_bytes(), "xl/styles.xml", add_flags)
+    fixture = replace_zip_part(workbook.to_bytes(), "xl/styles.xml", add_flags)
     edited = ruxcel.Workbook.open_edit_bytes(fixture)
     report = edited.worksheet("Report")
     before = report.cell("A1").style
@@ -20678,7 +20799,8 @@ def test_open_edit_preserves_source_xf_flags_on_patch(prefixed: bool) -> None:
 
     # Assert
     assert before.number_format == "0.00"
-    assert before.font is not None and before.font.italic is True
+    assert before.font is not None
+    assert before.font.italic is True
     source_id = _xml_style_ids(fixture)["A1"]
     _, original = _xml_direct_style(fixture, "A1")
     for data in fixture, no_op, first, second, reopened.to_bytes():
@@ -20695,7 +20817,8 @@ def test_open_edit_preserves_source_xf_flags_on_patch(prefixed: bool) -> None:
         assert _number_and_format(current.cell("C1")) == (7, "0.000")
         for address in "A1", "B1", "C1", "D1":
             font = current.cell(address).style.font
-            assert font is not None and font.italic is True
+            assert font is not None
+            assert font.italic is True
             assert font.bold is (address != "B1")
 
 
@@ -20714,7 +20837,7 @@ def test_open_rejects_source_xf_id_outside_actual_base_styles() -> None:
         styles.findall("{*}cellXfs/{*}xf")[source_id].set("xfId", "12")
         return ElementTree.tostring(styles, encoding="unicode")
 
-    fixture = _replace_zip_part(created, "xl/styles.xml", dangling_reference)
+    fixture = replace_zip_part(created, "xl/styles.xml", dangling_reference)
 
     # Act / Assert
     with pytest.raises(OSError, match=r"^open_edit: .*xfId"):
@@ -20740,7 +20863,7 @@ def test_open_edit_accepts_source_xf_without_base_style_reference(with_bases: bo
                 styles.remove(part)
         return ElementTree.tostring(styles, encoding="unicode")
 
-    fixture = _replace_zip_part(workbook.to_bytes(), "xl/styles.xml", omit_reference)
+    fixture = replace_zip_part(workbook.to_bytes(), "xl/styles.xml", omit_reference)
     edited = ruxcel.Workbook.open_edit_bytes(fixture)
     report = edited.worksheet("Report")
 
@@ -20757,7 +20880,8 @@ def test_open_edit_accepts_source_xf_without_base_style_reference(with_bases: bo
             assert xf.get("xfId") is None
         style = restored.cell(address).style
         assert style.number_format == "0.00"
-        assert style.font is not None and style.font.italic is True
+        assert style.font is not None
+        assert style.font.italic is True
 
 
 def test_open_edit_preserves_untouched_source_xf_parts() -> None:
@@ -20787,12 +20911,13 @@ def test_open_edit_preserves_untouched_source_xf_parts() -> None:
         fill = styles.findall("{*}fills/{*}fill")[int(xf.attrib["fillId"])]
         pattern = fill.find("{*}patternFill")
         background = fill.find("{*}patternFill/{*}bgColor")
-        assert pattern is not None and background is not None
+        assert pattern is not None
+        assert background is not None
         pattern.set("patternType", "darkGrid")
         background.attrib = {"theme": "4", "tint": "-0.5"}
         return ElementTree.tostring(styles, encoding="unicode")
 
-    fixture = _replace_zip_part(created, "xl/styles.xml", decorate)
+    fixture = replace_zip_part(created, "xl/styles.xml", decorate)
     _, original = _xml_direct_style(fixture, "A1")
     edited = ruxcel.Workbook.open_edit_bytes(fixture)
     report = edited.worksheet("Report")
@@ -20830,7 +20955,8 @@ def test_open_edit_preserves_untouched_source_xf_parts() -> None:
         assert updated.find("{*}alignment[@wrapText='1'][@readingOrder='2']") is not None
         fill = styles.findall("{*}fills/{*}fill")[int(updated.attrib["fillId"])]
         background = fill.find("{*}patternFill[@patternType='darkGrid']/{*}bgColor")
-        assert background is not None and background.attrib == {"theme": "4", "tint": "-0.5"}
+        assert background is not None
+        assert background.attrib == {"theme": "4", "tint": "-0.5"}
         assert _xml_style_ids(data)["B1"] == source_id
         _, neighbor = _xml_direct_style(data, "B1")
         assert neighbor.attrib == original.attrib
@@ -20847,13 +20973,17 @@ def test_open_edit_preserves_untouched_source_xf_parts() -> None:
             assert patched.get(flag) == "1"
         restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
         font = restored.cell("A1").style.font
-        assert font is not None and font.italic is True
+        assert font is not None
+        assert font.italic is True
         direct = restored.cell("C1").style
         assert direct.number_format == "0.000"
-        assert direct.fill is not None and str(direct.fill.color) == "#ABCDEF"
-        assert direct.border is not None and direct.border.right is not None
+        assert direct.fill is not None
+        assert str(direct.fill.color) == "#ABCDEF"
+        assert direct.border is not None
+        assert direct.border.right is not None
         assert direct.border.right.style == "double"
-        assert direct.alignment is not None and direct.alignment.indent == 3
+        assert direct.alignment is not None
+        assert direct.alignment.indent == 3
 
 
 def test_open_edit_keeps_protection_and_flags_local_to_source_style() -> None:
@@ -20878,7 +21008,7 @@ def test_open_edit_keeps_protection_and_flags_local_to_source_style() -> None:
         ElementTree.SubElement(xf, protection, locked="0", hidden="1")
         return ElementTree.tostring(styles, encoding="unicode")
 
-    fixture = _replace_zip_part(created, "xl/styles.xml", protect)
+    fixture = replace_zip_part(created, "xl/styles.xml", protect)
     edited = ruxcel.Workbook.open_edit_bytes(fixture)
     report = edited.worksheet("Report")
 
@@ -20911,8 +21041,10 @@ def test_open_edit_keeps_protection_and_flags_local_to_source_style() -> None:
         for address in "A1", "B1", "D1":
             current = restored.cell(address).style
             assert current.number_format == "0.00"
-            assert current.font is not None and current.font.italic is True
-            assert current.alignment is not None and current.alignment.wrap is True
+            assert current.font is not None
+            assert current.font.italic is True
+            assert current.alignment is not None
+            assert current.alignment.wrap is True
 
 
 @pytest.mark.parametrize(
@@ -20926,7 +21058,7 @@ def test_open_edit_ignores_style_records_in_comments(section: str, comment: str)
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write("A1", number=4)
-    fixture = _replace_zip_part(
+    fixture = replace_zip_part(
         workbook.to_bytes(),
         "xl/styles.xml",
         lambda xml: xml.replace(f'<{section} count="2">', f"<{section}>").replace(
@@ -20946,9 +21078,11 @@ def test_open_edit_ignores_style_records_in_comments(section: str, comment: str)
     font = styles.findall("{*}fonts/{*}font")[int(xf.attrib["fontId"])]
     assert font.find("{*}name[@val='Arial']") is not None
     number_format = styles.find(f"{{*}}numFmts/{{*}}numFmt[@numFmtId='{xf.attrib['numFmtId']}']")
-    assert number_format is not None and number_format.get("formatCode") == "0.000"
+    assert number_format is not None
+    assert number_format.get("formatCode") == "0.000"
     assert _number_and_format(restored) == (8, "0.000")
-    assert restored.style.font is not None and restored.style.font.name == "Arial"
+    assert restored.style.font is not None
+    assert restored.style.font.name == "Arial"
 
 
 @pytest.mark.parametrize("existing", [False, True], ids=["add-numFmts", "append-numFmt"])
@@ -20959,7 +21093,7 @@ def test_open_edit_adds_style_records_in_prefixed_stylesheet(existing: bool) -> 
     if existing:
         sheet.write("A1", number=4, style=ruxcel.Style(number_format="0.000"))
     sheet.write("B2", number=3)
-    fixture = _replace_zip_part(
+    fixture = replace_zip_part(
         workbook.to_bytes(),
         "xl/styles.xml",
         lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
@@ -20993,13 +21127,12 @@ def test_open_edit_indexes_style_records_with_stale_counts_and_max_format_id() -
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write("A1", number=4)
-    fixture = _replace_zip_part(
+    fixture = replace_zip_part(
         workbook.to_bytes(),
         "xl/styles.xml",
         lambda xml: xml.replace(
             '<fonts count="2">',
-            '<numFmts count="0"><numFmt numFmtId="4294967295" formatCode="0.0"/></numFmts>'
-            "<fonts>",
+            '<numFmts count="0"><numFmt numFmtId="4294967295" formatCode="0.0"/></numFmts><fonts>',
         ).replace('<cellXfs count="2">', "<cellXfs count='0'>"),
     )
     edited = ruxcel.Workbook.open_edit_bytes(fixture)
@@ -21022,7 +21155,8 @@ def test_open_edit_indexes_style_records_with_stale_counts_and_max_format_id() -
     }
     assert _number_and_format(restored) == (4, "0.0000")
     font = restored.style.font
-    assert font is not None and font.italic is True
+    assert font is not None
+    assert font.italic is True
 
 
 @pytest.mark.parametrize(
@@ -21040,7 +21174,7 @@ def test_open_edit_appends_style_to_empty_number_formats(section: str) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
     workbook.add_worksheet("Report").write("A1", number=7)
-    fixture = _replace_zip_part(
+    fixture = replace_zip_part(
         workbook.to_bytes(),
         "xl/styles.xml",
         lambda xml: "\ufeff" + xml.replace("<fonts ", section + "<fonts "),
@@ -21087,13 +21221,15 @@ def test_open_edit_reuses_paired_style_colors(money: bool) -> None:
         ),
     )
     sheet.write("A1", number=7, style=style)
-    fixture = _replace_zip_part(
+    fixture = replace_zip_part(
         workbook.to_bytes(),
         "xl/styles.xml",
-        lambda xml: xml.replace('<color rgb="FF112233"/>', '<color rgb="FF112233"></color>')
-        .replace('<color rgb="FF334455"/>', '<color theme="4" tint="-0.5"></color>')
-        .replace('<fgColor rgb="FF002244"/>', '<fgColor rgb="FF002244"></fgColor>')
-        .replace('<patternFill patternType="solid">', "<patternFill>"),
+        lambda xml: (
+            xml.replace('<color rgb="FF112233"/>', '<color rgb="FF112233"></color>')
+            .replace('<color rgb="FF334455"/>', '<color theme="4" tint="-0.5"></color>')
+            .replace('<fgColor rgb="FF002244"/>', '<fgColor rgb="FF002244"></fgColor>')
+            .replace('<patternFill patternType="solid">', "<patternFill>")
+        ),
     )
     edited = ruxcel.Workbook.open_edit_bytes(fixture)
     report = edited.worksheet("Report")
@@ -21113,8 +21249,10 @@ def test_open_edit_reuses_paired_style_colors(money: bool) -> None:
     restored = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1")
     assert restored.number == (3 if money else 7)
     assert restored.style.number_format == ("$#,##0.00" if money else "0.0000")
-    assert restored.style.font is not None and str(restored.style.font.color) == "#112233"
-    assert restored.style.fill is not None and str(restored.style.fill.color) == "#002244"
+    assert restored.style.font is not None
+    assert str(restored.style.font.color) == "#112233"
+    assert restored.style.fill is not None
+    assert str(restored.style.fill.color) == "#002244"
 
 
 @pytest.mark.parametrize(
@@ -21145,12 +21283,12 @@ def test_worksheet_normalizes_and_preserves_source_style_colors(
     )
     worksheet.write("A1", number=1, style=style)
     attributes = " ".join(f'{name}="{value}"' for name, value in source.items())
-    fixture = _replace_zip_part(
+    fixture = replace_zip_part(
         workbook.to_bytes(), "xl/styles.xml", lambda xml: xml.replace('rgb="FF112233"', attributes)
     )
     if prefixed:
         for part in "xl/styles.xml", "xl/theme/theme1.xml":
-            fixture = _replace_zip_part(
+            fixture = replace_zip_part(
                 fixture,
                 part,
                 lambda xml: ElementTree.tostring(ElementTree.fromstring(xml), encoding="unicode"),
@@ -21179,12 +21317,16 @@ def test_worksheet_normalizes_and_preserves_source_style_colors(
             fill.find("{*}patternFill/{*}fgColor"),
             border.find("{*}left/{*}color"),
         ):
-            assert field is not None and field.attrib == wanted
+            assert field is not None
+            assert field.attrib == wanted
             assert field.tag.startswith(namespace)
         direct = ruxcel.Workbook.open_read_bytes(data).worksheet("Report").cell("A1").style
-        assert direct.font is not None and str(direct.font.color) == expected
-        assert direct.fill is not None and str(direct.fill.color) == expected
-        assert direct.border is not None and direct.border.left is not None
+        assert direct.font is not None
+        assert str(direct.font.color) == expected
+        assert direct.fill is not None
+        assert str(direct.fill.color) == expected
+        assert direct.border is not None
+        assert direct.border.left is not None
         assert str(direct.border.left.color) == expected
         assert direct.font.bold is bold
 
@@ -21194,7 +21336,7 @@ def _source_font_color(attributes: str) -> bytes:
     sheet = workbook.add_worksheet("Report")
     style = ruxcel.Style(font=ruxcel.Font(color=ruxcel.Color.hex("#112233")))
     sheet.write("A1", number=7, style=style)
-    return _replace_zip_part(
+    return replace_zip_part(
         workbook.to_bytes(), "xl/styles.xml", lambda xml: xml.replace('rgb="FF112233"', attributes)
     )
 
@@ -21202,9 +21344,11 @@ def _source_font_color(attributes: str) -> bytes:
 def _assert_materialized_font_color(saved: bytes, expected: str) -> None:
     font, _, _ = _xml_style_parts(saved, "A1")
     color = font.find("{*}color")
-    assert color is not None and color.attrib == {"rgb": "FF" + expected[1:]}
+    assert color is not None
+    assert color.attrib == {"rgb": "FF" + expected[1:]}
     restored = ruxcel.Workbook.open_read_bytes(saved).worksheet("Report").cell("A1")
-    assert restored.style.font is not None and str(restored.style.font.color) == expected
+    assert restored.style.font is not None
+    assert str(restored.style.font.color) == expected
 
 
 def test_style_resolves_indexed_color_in_workbook_palette() -> None:
@@ -21213,7 +21357,7 @@ def test_style_resolves_indexed_color_in_workbook_palette() -> None:
     palette[10] = "FF00FF00"
     entries = "".join(f'<rgbColor rgb="{value}"/>' for value in palette)
     override = f"<colors><indexedColors>{entries}</indexedColors></colors>"
-    fixture = _replace_zip_part(
+    fixture = replace_zip_part(
         _source_font_color('indexed="10" tint="-0.5"'),
         "xl/styles.xml",
         lambda xml: xml.replace("</styleSheet>", override + "</styleSheet>"),
@@ -21227,7 +21371,8 @@ def test_style_resolves_indexed_color_in_workbook_palette() -> None:
     saved = edited.to_bytes()
 
     # Assert
-    assert direct.font is not None and str(direct.font.color) == "#008000"
+    assert direct.font is not None
+    assert str(direct.font.color) == "#008000"
     _assert_materialized_font_color(saved, "#008000")
 
 
@@ -21241,7 +21386,7 @@ def test_style_resolves_indexed_color_in_workbook_palette() -> None:
 )
 def test_style_resolves_theme_color_independently_of_other_roles(before: str, after: str) -> None:
     # Arrange
-    fixture = _replace_zip_part(
+    fixture = replace_zip_part(
         _source_font_color('theme="4" tint="-0.5"'),
         "xl/theme/theme1.xml",
         lambda xml: xml.replace(before, after),
@@ -21255,7 +21400,8 @@ def test_style_resolves_theme_color_independently_of_other_roles(before: str, af
     saved = edited.to_bytes()
 
     # Assert
-    assert direct.font is not None and str(direct.font.color) == "#254061"
+    assert direct.font is not None
+    assert str(direct.font.color) == "#254061"
     _assert_materialized_font_color(saved, "#254061")
 
 
@@ -21282,13 +21428,13 @@ def test_load_limits_reject_invalid_integer(
 
     # Act / Assert
     with pytest.raises(error, match=rf"^LoadLimits: {parameter} "):
-        make_limits(**{parameter: invalid})
+        make_limits(**{parameter: invalid})  # pyright: ignore[reportArgumentType]  # intentional invalid call
 
 
 def test_open_with_maximum_load_limits(tmp_path: Path) -> None:
     # Arrange
     path = tmp_path / "source.xlsx"
-    path.write_bytes(_load_limit_package())
+    path.write_bytes(load_limit_package())
     limits = ruxcel.LoadLimits(
         max_compressed_bytes=2**64 - 1,
         max_uncompressed_bytes=2**64 - 1,
@@ -21315,7 +21461,9 @@ def test_open_with_maximum_load_limits(tmp_path: Path) -> None:
         ("freeze_panes", "columns", {"rows": 0}),
     ],
 )
-@pytest.mark.parametrize(("invalid", "error"), [*INVALID_INTEGER_ARGUMENTS, (1_048_577, ValueError)])
+@pytest.mark.parametrize(
+    ("invalid", "error"), [*INVALID_INTEGER_ARGUMENTS, (1_048_577, ValueError)]
+)
 def test_worksheet_rejects_invalid_integer_without_changes(
     opened: bool,
     operation: str,
@@ -21365,13 +21513,13 @@ def test_worksheet_rejects_zero_row_and_count() -> None:
     workbook.commit()
 
     # Act / Assert
-    with pytest.raises(ValueError, match="set_row_height.*Report!0"):
+    with pytest.raises(ValueError, match=r"set_row_height.*Report!0"):
         report.set_row_height(0, 20)
-    with pytest.raises(ValueError, match="row_height.*Report!0"):
+    with pytest.raises(ValueError, match=r"row_height.*Report!0"):
         report.row_height(0)
-    with pytest.raises(ValueError, match="insert_rows.*Report!0"):
+    with pytest.raises(ValueError, match=r"insert_rows.*Report!0"):
         report.insert_rows(0)
-    with pytest.raises(ValueError, match="insert_rows.*count.*Report!1"):
+    with pytest.raises(ValueError, match=r"insert_rows.*count.*Report!1"):
         report.insert_rows(1, count=0)
     assert report.cell("A1").value == "Keep"
     saved = workbook.to_bytes()
@@ -21439,7 +21587,7 @@ def _prefixed_sheet(xml: str) -> str:
 
 
 def _with_second_workbook_view(data: bytes) -> bytes:
-    return _replace_zip_part(
+    return replace_zip_part(
         data,
         "xl/workbook.xml",
         lambda xml: xml.replace("</bookViews>", "<workbookView/></bookViews>"),
@@ -21456,7 +21604,7 @@ def test_open_edit_freezes_split_at_same_coordinates_only_on_request(
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").freeze_panes(1, 1)
     ending = "></pane>" if paired else "/>"
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace(
             'topLeftCell="B2" activePane="bottomRight" state="frozen"/>',
@@ -21531,7 +21679,7 @@ def test_open_edit_places_freeze_panes_inside_sheet_view(
     source.add_worksheet("Other").freeze_panes(*counts)
     data = source.to_bytes()
     if prefixed:
-        data = _replace_sheet_xml(data, _prefixed_sheet)
+        data = replace_sheet_xml(data, _prefixed_sheet)
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     sheet = workbook.worksheet("Report")
     expected = {**splits, "topLeftCell": top_left, "activePane": active, "state": "frozen"}
@@ -21580,16 +21728,18 @@ def test_freeze_panes_preserves_other_workbook_view(prefixed: bool, view_id: str
         '<sheetView workbookViewId="1"><pane state="frozen" ySplit="5" topLeftCell="A6"/>'
         '<selection pane="bottomLeft" activeCell="B9" sqref="B9"/></sheetView>'
     )
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         data,
-        lambda xml: xml.replace("<sheetViews>", f"<sheetViews>{secondary}")
-        .replace('workbookViewId="0"', f'workbookViewId="{view_id}"')
-        .replace('xSplit="1" ySplit="1"', 'xSplit=" 1 " ySplit=" 1 "')
-        .replace('topLeftCell="B2"', 'topLeftCell="D7"')
-        .replace('activePane="bottomRight"', 'activePane="topRight"'),
+        lambda xml: (
+            xml.replace("<sheetViews>", f"<sheetViews>{secondary}")
+            .replace('workbookViewId="0"', f'workbookViewId="{view_id}"')
+            .replace('xSplit="1" ySplit="1"', 'xSplit=" 1 " ySplit=" 1 "')
+            .replace('topLeftCell="B2"', 'topLeftCell="D7"')
+            .replace('activePane="bottomRight"', 'activePane="topRight"')
+        ),
     )
     if prefixed:
-        data = _replace_sheet_xml(data, _prefixed_sheet)
+        data = replace_sheet_xml(data, _prefixed_sheet)
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     report = workbook.worksheet("Report")
     original = _sheet_views(data)
@@ -21642,7 +21792,7 @@ def test_freeze_panes_inserts_before_selection_and_sheet_format(variant: str) ->
             ElementTree.SubElement(views[0], name, activeCell="B1", sqref="B1")
         return ElementTree.tostring(root, encoding="unicode")
 
-    workbook = ruxcel.Workbook.open_edit_bytes(_replace_sheet_xml(data, prepare_views))
+    workbook = ruxcel.Workbook.open_edit_bytes(replace_sheet_xml(data, prepare_views))
 
     # Act
     workbook.worksheet("Report").freeze_panes(1, 0)
@@ -21679,7 +21829,7 @@ def test_freeze_panes_uses_worksheet_namespace_for_missing_views(prefixed: bool)
         f'<m:sheetFormatPr xmlns:m="{main}" {declaration}="{shadow}" defaultRowHeight="15"/>'
         f"<{prefix}sheetData/></{prefix}worksheet>"
     )
-    data = _replace_sheet_xml(source.to_bytes(), lambda _: sheet)
+    data = replace_sheet_xml(source.to_bytes(), lambda _: sheet)
     workbook = ruxcel.Workbook.open_edit_bytes(data)
 
     # Act
@@ -21826,11 +21976,11 @@ def test_merge_materializes_surviving_shared_formula(
     report.write_column("A1", [1, 2])
     report.write("B1", formula=ruxcel.Formula("=C1+1", 11))
     report.write("B2", formula=ruxcel.Formula("=C2+1", 22))
-    shared = _replace_sheet_xml(
+    shared = replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace(
-            "<f>C1+1</f>", '<f t="shared" ref="B1:B2" si="0">C1+1</f>'
-        ).replace("<f>C2+1</f>", '<f t="shared" si="0"/>'),
+        lambda xml: xml.replace("<f>C1+1</f>", '<f t="shared" ref="B1:B2" si="0">C1+1</f>').replace(
+            "<f>C2+1</f>", '<f t="shared" si="0"/>'
+        ),
     )
     workbook = ruxcel.Workbook.open_edit_bytes(shared)
     sheet = workbook.worksheet("Report")
@@ -21852,7 +22002,7 @@ def test_merge_materializes_surviving_shared_formula(
         assert xml.find(f".//{{*}}mergeCell[@ref='{merged}']") is not None
         assert xml.find(f".//{{*}}c[@r='{removed}']") is None
         assert xml.find(".//{*}f[@t='shared']") is None
-        _assert_formula_xml(xml, kept, expression[1:], "n", str(cache))
+        assert_formula_xml(xml, kept, expression[1:], "n", str(cache))
         reopened = ruxcel.Workbook.open_read_bytes(data).worksheet("Report")
         formula = reopened.cell(kept).formula
         assert (formula.expression, formula.cached_value) == (expression, cache)
@@ -21868,7 +22018,7 @@ def test_merge_keeps_shared_formula_under_hyperlink(reference: str) -> None:
     report.write("B1", formula=ruxcel.Formula("=C1+1", 11))
     url = "https://example.com/report"
     report.write("B2", link=url)
-    shared = _replace_sheet_xml(
+    shared = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: (
             xml.replace("<f>C1+1</f>", '<f t="shared" ref="B1:B2" si="0">C1+1</f>')
@@ -21888,7 +22038,7 @@ def test_merge_keeps_shared_formula_under_hyperlink(reference: str) -> None:
     assert _link_xml(data) == {reference: (url, None)}
     xml = ElementTree.fromstring(_checked_sheet_xml(data))
     assert xml.find(".//{*}f[@t='shared']") is None
-    _assert_formula_xml(xml, "B2", "C2+1", "n", "22")
+    assert_formula_xml(xml, "B2", "C2+1", "n", "22")
     for current in sheet, restored:
         assert current.cell("B2").link.url == url
 
@@ -21908,7 +22058,7 @@ def test_merge_reports_array_without_range() -> None:
     before = _checked_sheet_xml(workbook.to_bytes())
 
     # Act
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=r"array formula has no range") as error:
         sheet.range("A2:B2").merge()
 
     # Assert
@@ -21925,7 +22075,7 @@ def test_merge_clears_iso_date_spill_results_and_keeps_style() -> None:
     report = source.add_worksheet("Report")
     report.write("B1", formula="=SEQUENCE(3)")
     report.write("B3", number=3, style=ruxcel.Style(number_format="yyyy-mm-dd"))
-    data = _replace_sheet_xml(
+    data = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: (
             xml.replace('ref="B1"', 'ref="B1:B3"')
@@ -21963,7 +22113,7 @@ def test_merge_validates_only_surviving_shared_formula_lengths() -> None:
     expression = "1+" * 4095 + "C9"
     report.write("B1", formula=ruxcel.Formula("=" + expression, 11))
     report.write("B2", formula=ruxcel.Formula("=0", 22))
-    shared = _replace_sheet_xml(
+    shared = replace_sheet_xml(
         source.to_bytes(),
         lambda xml: xml.replace("<f>", '<f t="shared" ref="B1:B2" si="0">', 1).replace(
             "<f>0</f>", '<f t="shared" si="0"/>'
@@ -21975,7 +22125,7 @@ def test_merge_validates_only_surviving_shared_formula_lengths() -> None:
     before = _checked_sheet_xml(workbook.to_bytes())
 
     # Act / Assert
-    with pytest.raises(ValueError, match="merge: Report!A1:B1: Report!B2: formula.*8192"):
+    with pytest.raises(ValueError, match=r"merge: Report!A1:B1: Report!B2: formula.*8192"):
         sheet.merge("A1:B1")
 
     # Assert
@@ -22013,7 +22163,7 @@ def _report_with_merge_formula_groups(kind: str) -> ruxcel.Workbook:
             .replace("<f>D4+1</f>", '<f t="shared" si="0"/>')
         )
 
-    return ruxcel.Workbook.open_edit_bytes(_replace_sheet_xml(source.to_bytes(), group_formulas))
+    return ruxcel.Workbook.open_edit_bytes(replace_sheet_xml(source.to_bytes(), group_formulas))
 
 
 @pytest.mark.parametrize(
@@ -22142,11 +22292,8 @@ def test_merge_then_clear_frees_last_row(interior: str) -> None:
     # Arrange
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report")
-    rows = (
-        '<sheetData><row r="1048576"><c r="A1048576"><v>5</v></c>'
-        f"{interior}</row></sheetData>"
-    )
-    data = _replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
+    rows = f'<sheetData><row r="1048576"><c r="A1048576"><v>5</v></c>{interior}</row></sheetData>'
+    data = replace_sheet_xml(source.to_bytes(), lambda xml: xml.replace("<sheetData/>", rows))
     workbook = ruxcel.Workbook.open_edit_bytes(data)
     sheet = workbook.worksheet("Report")
 
@@ -22246,7 +22393,8 @@ def test_merge_keeps_style_applied_to_interior_blanks(opened: bool, style_range:
             interior = current.cell("B1")
             assert interior.type is ruxcel.CellType.EMPTY
             assert interior.style.number_format == "0.000"
-            assert interior.style.font is not None and interior.style.font.name == "Arial"
+            assert interior.style.font is not None
+            assert interior.style.font.name == "Arial"
 
 
 def test_open_edit_unmerge_keeps_only_style_applied_after_merge() -> None:
@@ -22387,8 +22535,8 @@ def test_worksheet_writes_two_dimensional_memoryview() -> None:
 
 def _native_size_matrix(code: Literal["n", "N"], first: int) -> memoryview:
     source = memoryview(bytearray(pack(f"4{code}", first, 1, 2, 3)))
-    view: memoryview = source.cast(code, (2, 2))  # type: ignore[call-overload]  # typeshed omits n/N
-    return view
+    view: object = source.cast(code, (2, 2))  # type: ignore[call-overload]  # typeshed omits n/N
+    return cast(memoryview, view)
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "opened"])
@@ -22672,7 +22820,8 @@ def test_dataframe_timestamp_uses_workbook_timezone(
         assert cell.type is ruxcel.CellType.DATETIME
         assert cell.datetime == expected
         value, code, _ = xml[address]
-        assert value is not None and float(value) == serial
+        assert value is not None
+        assert float(value) == serial
         assert code == "yyyy-mm-dd hh:mm:ss"
 
 
@@ -22799,16 +22948,17 @@ def test_datetime_out_of_range_after_shift_is_atomic(
     sheet = workbook.add_worksheet("Report")
     sheet.write_column("B2", ["Keep", "Old", "Last"])
     valid = datetime(2026, 1, 1, tzinfo=moment.tzinfo)
-    if operation == "write_dataframe":
-        frame = pytest.importorskip("pyarrow").table({"New": [valid, moment]})
 
     # Act / Assert
-    with pytest.raises(ValueError, match=rf"^{operation}: Report!B2: .*out of range"):
-        if operation == "write":
+    if operation == "write":
+        with pytest.raises(ValueError, match=rf"^{operation}: Report!B2: .*out of range"):
             sheet.write("B2", datetime=moment)
-        elif operation == "write_matrix":
+    elif operation == "write_matrix":
+        with pytest.raises(ValueError, match=rf"^{operation}: Report!B2: .*out of range"):
             sheet.write_matrix("B2", [[valid], [moment]])
-        else:
+    else:
+        frame = pytest.importorskip("pyarrow").table({"New": [valid, moment]})
+        with pytest.raises(ValueError, match=rf"^{operation}: Report!B2: .*out of range"):
             sheet.write_dataframe("B2", frame)
 
     for current in sheet, ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report"):
@@ -23159,9 +23309,7 @@ def test_pandas_object_timestamp_with_duplicate_labels_and_missing_values() -> N
     pandas = pytest.importorskip("pandas")
     pytest.importorskip("pyarrow")
     moment = pandas.Timestamp("2026-01-01 22:00:00+00:00")
-    frame = pandas.DataFrame(
-        {"name": ["Ada", "Lin"], "ts": [pandas.NaT, moment]}, dtype=object
-    )
+    frame = pandas.DataFrame({"name": ["Ada", "Lin"], "ts": [pandas.NaT, moment]}, dtype=object)
     frame.columns = ["ts", "ts"]
     workbook = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(timezone="Europe/Moscow"))
     sheet = workbook.add_worksheet("Report")
@@ -23284,9 +23432,7 @@ def test_table_sort_key_selects_rank(source: str, key: str | int) -> None:
     if source == "dataframe":
         pyarrow = pytest.importorskip("pyarrow")
         frame = pyarrow.table({"name": ["Ada", "Lin"], "rank": [2, 1]})
-
-    # Act
-    if source == "dataframe":
+        # Act
         worksheet.write_dataframe("A1", frame, table=table)
     else:
         worksheet.write_matrix("A1", [["name", "rank"], ["Ada", 2], ["Lin", 1]], table=table)
@@ -23326,7 +23472,7 @@ def test_worksheet_reports_missing_dataframe_extra(
 
     # Act / Assert
     with pytest.raises(ImportError, match=rf"write_dataframe: install ruxcel\[{extra}\]"):
-        worksheet.write_dataframe("A1", dataframe_type())
+        worksheet.write_dataframe("A1", dataframe_type())  # pyright: ignore[reportArgumentType]  # intentional invalid call
 
 
 @pytest.mark.parametrize("axis", ["index", "columns", "duplicate_columns"])
@@ -23334,7 +23480,7 @@ def test_worksheet_rejects_pandas_multiindex(axis: str) -> None:
     # Arrange
     pytest.importorskip("pyarrow")
     pandas = pytest.importorskip("pandas")
-    workbook = _table_workbook(opened=False)
+    workbook = table_workbook(opened=False)
     sheet = workbook.worksheet("Report")
     frame = pandas.DataFrame([[2, 3]], columns=["A", "B"])
     if axis == "index":
@@ -23342,14 +23488,14 @@ def test_worksheet_rejects_pandas_multiindex(axis: str) -> None:
     else:
         second = "A" if axis == "duplicate_columns" else "B"
         frame.columns = pandas.MultiIndex.from_tuples([("Sales", "A"), ("Sales", second)])
-    before = _table_parts(workbook.to_bytes())
+    before = table_parts(workbook.to_bytes())
 
     # Act
     with pytest.raises(ValueError, match="write_dataframe: Report!A1: pandas MultiIndex"):
         sheet.write_dataframe("A1", frame)
 
     # Assert
-    assert _table_parts(workbook.to_bytes()) == before
+    assert table_parts(workbook.to_bytes()) == before
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["new", "open_edit"])
@@ -23357,7 +23503,7 @@ def test_worksheet_rejects_pandas_multiindex(axis: str) -> None:
 def test_worksheet_writes_duplicate_dataframe_columns(opened: bool, source: str) -> None:
     # Arrange
     pyarrow = pytest.importorskip("pyarrow")
-    workbook = _table_workbook(opened)
+    workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
     names = ["Name", "Name"]
     if source == "pandas":
@@ -23382,7 +23528,7 @@ def test_worksheet_writes_duplicate_dataframe_columns(opened: bool, source: str)
         assert restored.cell(f"B{row}").number == 42
     assert sorted(table.name for table in restored.tables()) == ["Sales", "Stock"]
     assert restored.table("Sales").spec.headers == ["Name", "Count"]
-    definition = ElementTree.fromstring(_table_parts(saved)["xl/tables/table2.xml"])
+    definition = ElementTree.fromstring(table_parts(saved)["xl/tables/table2.xml"])
     assert definition.attrib["ref"] == "A4:B5"
     columns = definition.findall("{*}tableColumns/{*}tableColumn")
     assert [column.attrib["name"] for column in columns] == ["Name", "Count"]
@@ -23420,7 +23566,7 @@ def test_worksheet_rejects_unsupported_arrow_schema(schema: str) -> None:
         values = pyarrow.table({"items": [["nested"]]})
 
     # Act / Assert
-    with pytest.raises(ValueError, match="^write_dataframe: Report!B2: unsupported Arrow type"):
+    with pytest.raises(ValueError, match=r"^write_dataframe: Report!B2: unsupported Arrow type"):
         worksheet.write_dataframe("B2", values)
 
 
@@ -23613,7 +23759,7 @@ def test_worksheet_rejects_dataframe_values_that_lose_excel_precision() -> None:
 
     # Act / Assert
     for dataframe in values:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"write_dataframe:"):
             worksheet.write_dataframe("A1", dataframe)
 
 
@@ -23626,9 +23772,9 @@ def test_batch_config_rejects_invalid_column_name(
 
     # Act / Assert
     with pytest.raises(error, match="BatchConfig: start_column"):
-        make_config(start_column=invalid, end_column="XFD")
+        make_config(start_column=invalid, end_column="XFD")  # pyright: ignore[reportArgumentType]  # intentional invalid call
     with pytest.raises(error, match="BatchConfig: end_column"):
-        make_config(end_column=invalid)
+        make_config(end_column=invalid)  # pyright: ignore[reportArgumentType]  # intentional invalid call
 
 
 @pytest.mark.parametrize(
@@ -23665,12 +23811,12 @@ def test_batch_config_rejects_invalid_integer(
 
     # Act / Assert
     with pytest.raises(error, match=rf"BatchConfig.*{parameter}"):
-        make_config(end_column="A", **{parameter: invalid})
+        make_config(end_column="A", **{parameter: invalid})  # pyright: ignore[reportArgumentType]  # intentional invalid call
 
 
 def test_batch_config_rejects_start_row_after_last_row() -> None:
     # Act / Assert
-    with pytest.raises(ValueError, match="BatchConfig.*start_row"):
+    with pytest.raises(ValueError, match=r"BatchConfig.*start_row"):
         ruxcel.BatchConfig(start_row=1_048_577, end_column="A")
 
 
@@ -23745,11 +23891,11 @@ def test_scan_batches_resolves_shared_anchor_outside_selected_columns() -> None:
     worksheet.write("A1", formula="=C1")
     worksheet.write("B1", formula="=D1")
     worksheet.write("B2", text="tail")
-    shared = _replace_sheet_xml(
+    shared = replace_sheet_xml(
         source.to_bytes(),
-        lambda xml: xml.replace(
-            "<f>C1</f>", '<f t="shared" ref="A1:B1" si="0">C1</f>'
-        ).replace("<f>D1</f>", '<f t="shared" si="0"/>'),
+        lambda xml: xml.replace("<f>C1</f>", '<f t="shared" ref="A1:B1" si="0">C1</f>').replace(
+            "<f>D1</f>", '<f t="shared" si="0"/>'
+        ),
     )
 
     with ruxcel.scan_batches(
@@ -23796,7 +23942,7 @@ def test_scan_batches_distinguishes_empty_formula_cache(
         '<c r="I1"><f>1+2</f><v></v></c>'
         "</row></sheetData></worksheet>"
     )
-    data = _replace_sheet_xml(workbook.to_bytes(), lambda _: xml)
+    data = replace_sheet_xml(workbook.to_bytes(), lambda _: xml)
     path = tmp_path / "report.xlsx"
     if from_path:
         path.write_bytes(data)
@@ -23868,7 +24014,7 @@ def two_batch_sources(
     sheet.write("A2", text="second")
     data = workbook.to_bytes()
     assert_package_relationships(data)
-    invalid = _replace_sheet_xml(
+    invalid = replace_sheet_xml(
         data,
         lambda xml: xml.replace('<c r="A2" t="s"><v>1</v></c>', '<c r="A2" t="s"><v>99</v></c>'),
     )
@@ -23955,7 +24101,7 @@ def test_scan_batches_reads_date_systems() -> None:
 
     default_system = ruxcel.Workbook.new()
     default_system.add_worksheet("Report").write("A1", date=date(1900, 3, 1))
-    serial_60 = _replace_sheet_xml(
+    serial_60 = replace_sheet_xml(
         default_system.to_bytes(), lambda xml: xml.replace("<v>61</v>", "<v>60</v>")
     )
     with ruxcel.scan_batches(
@@ -23990,9 +24136,7 @@ def test_worksheet_writes_numpy_matrix_scalars(
     # Act
     worksheet.write_matrix("A1", values)
     actual_cell = (
-        ruxcel.Workbook.open_read_bytes(workbook.to_bytes())
-        .worksheet("Report")
-        .cell("A1")
+        ruxcel.Workbook.open_read_bytes(workbook.to_bytes()).worksheet("Report").cell("A1")
     )
 
     # Assert
@@ -24027,7 +24171,7 @@ def test_worksheet_rejects_unsupported_numpy_buffers(values: Any) -> None:
     worksheet = ruxcel.Workbook.new().add_worksheet("Report")
 
     # Act / Assert
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"buffer"):
         worksheet.write_matrix("A1", values)
 
 
@@ -24067,7 +24211,7 @@ def _xml_values_formats_and_bold(
     }
     formats = styles.findall("{*}cellXfs/{*}xf")
     fonts = styles.findall("{*}fonts/{*}font")
-    cells = {}
+    cells: dict[str, tuple[str | None, str | None, bool]] = {}
     for cell in xml.findall(".//{*}c"):
         style = formats[int(cell.get("s", "0"))]
         font = fonts[int(style.get("fontId", "0"))]
@@ -24310,7 +24454,7 @@ def test_workbook_save_rejects_wrong_path_type() -> None:
     workbook.add_worksheet("Report")
 
     # Act / Assert
-    with pytest.raises(TypeError, match="save.*path"):
+    with pytest.raises(TypeError, match=r"save.*path"):
         workbook.save(42)  # type: ignore[arg-type]  # intentional invalid path
 
 
@@ -24321,7 +24465,7 @@ def test_workbook_save_rejects_invalid_path(path: str) -> None:
     workbook.add_worksheet("Report")
 
     # Act / Assert
-    with pytest.raises(ValueError, match="save.*path"):
+    with pytest.raises(ValueError, match=r"save.*path"):
         workbook.save(path)
 
 
@@ -24338,7 +24482,7 @@ def test_workbook_save_reports_path_conversion_errors(
     workbook.add_worksheet("Report")
 
     # Act / Assert
-    with pytest.raises(error, match="^save:.*path.*unavailable") as failure:
+    with pytest.raises(error, match=r"^save:.*path.*unavailable") as failure:
         workbook.save(UnavailablePath())
 
     # Assert
@@ -24369,7 +24513,9 @@ def test_workbook_save_invalid_cell_preserves_target(
 ) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
-    workbook.add_worksheet("Source" if mode == "appended" else "Report").write("B2", text="original")
+    workbook.add_worksheet("Source" if mode == "appended" else "Report").write(
+        "B2", text="original"
+    )
     path = tmp_path / "report.xlsx"
     original = workbook.to_bytes()
     path.write_bytes(original)
@@ -24384,9 +24530,9 @@ def test_workbook_save_invalid_cell_preserves_target(
         sheet.write("B2", link=value)
 
     # Act / Assert
-    with pytest.raises(ValueError, match="^to_bytes:.*Report!B2"):
+    with pytest.raises(ValueError, match=r"^to_bytes:.*Report!B2"):
         workbook.to_bytes()
-    with pytest.raises(ValueError, match="^save:.*Report!B2") as error:
+    with pytest.raises(ValueError, match=r"^save:.*Report!B2") as error:
         workbook.save(path)
 
     # Assert
@@ -24464,7 +24610,7 @@ def test_workbook_save_preserves_unchanged_source_text() -> None:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").write("B2", text="original")
     original = _long_cell_text(32_768)
-    data = _replace_zip_part(
+    data = replace_zip_part(
         source.to_bytes(), "xl/sharedStrings.xml", lambda xml: xml.replace("original", original)
     )
     workbook = ruxcel.Workbook.open_edit_bytes(data)
@@ -24485,7 +24631,7 @@ def test_workbook_save_missing_parent(tmp_path: Path) -> None:
     path = tmp_path / "missing" / "report.xlsx"
 
     # Act / Assert
-    with pytest.raises(OSError, match="^save:") as error:
+    with pytest.raises(OSError, match=r"^save:") as error:
         workbook.save(path)
 
     # Assert
@@ -24502,7 +24648,7 @@ def test_workbook_save_distinguishes_non_utf8_paths(tmp_path: Path, filename: by
     path = tmp_path / "missing" / os.fsdecode(filename)
 
     # Act / Assert
-    with pytest.raises(OSError, match="^save:") as error:
+    with pytest.raises(OSError, match=r"^save:") as error:
         workbook.save(path)
 
     # Assert
@@ -24558,7 +24704,7 @@ def test_workbook_save_cleans_up_after_failed_replacement(tmp_path: Path) -> Non
     target.mkdir()
 
     # Act / Assert
-    with pytest.raises(OSError, match="^save:") as error:
+    with pytest.raises(OSError, match=r"^save:") as error:
         workbook.save(target)
 
     # Assert
@@ -24590,3 +24736,34 @@ def test_workbook_saves_to_path(tmp_path: Path) -> None:
             assert archive.testzip() is None
             sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         assert sheet.findtext(".//{*}c[@r='C3']/{*}v") == "42"
+
+
+@pytest.mark.parametrize(
+    ("axis", "value"),
+    [
+        (axis, value)
+        for axis, limit in (("xSplit", "16384"), ("ySplit", "1048576"))
+        for value in ("invalid", "NaN", "-1", "1.5", "1e80", limit)
+    ],
+)
+@pytest.mark.parametrize("state", ["frozen", "frozenSplit"])
+def test_invalid_frozen_split(axis: str, value: str, state: str) -> None:
+    book = ruxcel.Workbook.new()
+    book.add_worksheet("Report").freeze_panes(1, 1)
+    data = replace_sheet_xml(
+        book.to_bytes(),
+        lambda xml: xml.replace(f'{axis}="1"', f'{axis}="{value}"').replace(
+            'state="frozen"', f'state="{state}"'
+        ),
+    )
+    with pytest.raises(OSError, match=f"invalid frozen pane {axis}"):
+        ruxcel.Workbook.open_edit_bytes(data)
+
+
+def test_integral_frozen_split() -> None:
+    book = ruxcel.Workbook.new()
+    book.add_worksheet("Report").freeze_panes(1, 0)
+    data = replace_sheet_xml(
+        book.to_bytes(), lambda xml: xml.replace('ySplit="1"', 'ySplit=" 1.0 "')
+    )
+    assert ruxcel.Workbook.open_read_bytes(data).worksheet("Report").frozen_panes() == (1, 0)

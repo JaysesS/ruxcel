@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.check_release import _check_targets
+from scripts.check_release import check_targets
 
 
 def test_release_matrix_counts_manylinux_aliases_once() -> None:
@@ -19,10 +19,10 @@ def test_release_matrix_counts_manylinux_aliases_once() -> None:
     sdist = Path("ruxcel-0.1.0.tar.gz")
 
     # Act
-    _check_targets([sdist, *wheels])
+    check_targets([sdist, *wheels])
 
     # Assert
     for target in ("manylinux_2_17_x86_64.win_amd64", "linux_x86_64", "win_amd64"):
         replacement = Path(f"ruxcel-0.1.0-cp312-cp312-{target}.whl")
-        with pytest.raises(ValueError):
-            _check_targets([sdist, replacement, *wheels[1:]])
+        with pytest.raises(ValueError, match=r"too many values to unpack|Expected one sdist"):
+            check_targets([sdist, replacement, *wheels[1:]])

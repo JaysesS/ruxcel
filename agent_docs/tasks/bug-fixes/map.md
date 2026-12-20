@@ -7,6 +7,18 @@
 зависимость от записанного ответа; ready-for-agent допускает технические
 зависимости, поэтому перед работой нужно проверить их завершение.
 
+## Проверки типов и линтеры
+
+- [113. Сигнатуры Python API](issues/113-python-signatures.md) — resolved. [Сверка установленного API](issues/113-python-signatures.md#answer).
+- [114. Замер памяти последнего блока](issues/114-partial-chunk-metric.md) — resolved. [Регрессия на 1001 строке](issues/114-partial-chunk-metric.md#answer).
+- [115. Проверять числа в исходной закреплённой панели](issues/115-frozen-pane-input.md) — resolved. [Проверка обеих осей](issues/115-frozen-pane-input.md#answer).
+- [116. Проверять внутренние crates и весь Python-код из hooks](issues/116-lint-coverage.md) — resolved. [Проверка маршрутизации и отказов](issues/116-lint-coverage.md#answer).
+- [117. Ограничить анализ собственными исходниками](issues/117-analysis-scope.md) — resolved. [Проверка состава файлов](issues/117-analysis-scope.md#answer).
+- [118. Уточнить проверки исключений в тестах](issues/118-test-exceptions.md) — resolved. [Проверенные отказы](issues/118-test-exceptions.md#answer).
+- [119. Проверять разбиение строк в O20](issues/119-o20-chunk-coverage.md) — resolved. [Разбиение без потерянных строк](issues/119-o20-chunk-coverage.md#answer).
+- [120. Исключить исследовательские материалы из sdist](issues/120-sdist-handoff.md) — resolved. [Состав двух архивов](issues/120-sdist-handoff.md#answer).
+- [121. Согласовать импорт xml_digest в новых скриптах O20](issues/121-o20-xml-import.md) — resolved. [Проверка импорта](issues/121-o20-xml-import.md#answer).
+
 ## Аудит 2026-12-17
 
 Случаи 27–38 проверены через установленный API. Результаты и команды приведены

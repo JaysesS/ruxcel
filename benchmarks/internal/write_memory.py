@@ -30,8 +30,8 @@ _DATA = "xl/worksheets/sheet1.xml"
 _PAD = "xl/worksheets/sheet2.xml"
 _STYLES = "xl/styles.xml"
 _SST = "xl/sharedStrings.xml"
-_MAIN = validate._MAIN
-_RID = f"{{{validate._OFFICE_NS}}}id"
+_MAIN = validate.MAIN
+_RID = f"{{{validate.OFFICE_NS}}}id"
 
 
 def _input(profile: str, rows: int) -> tuple[list[list[object]], list[str], str]:
@@ -66,8 +66,7 @@ def jobs(cache: Path) -> list[Record]:
         )
     for padding in (0, 12):
         info = prepare(cache, "numbers", _ROWS, padding)
-        for mode in ("unchanged", "edit"):
-            inputs.append({**info, "mode": mode})
+        inputs.extend({**info, "mode": mode} for mode in ("unchanged", "edit"))
     return [
         {
             **info,
@@ -95,9 +94,7 @@ def _build(values: list[list[object]], texts: list[str]) -> ruxcel.Workbook:
     return book
 
 
-def _write(
-    job: Record, original: Path | None, output: Path
-) -> tuple[Record, bytes | None]:
+def _write(job: Record, original: Path | None, output: Path) -> tuple[Record, bytes | None]:
     values: list[list[object]] = []
     texts: list[str] = []
     if original is None:
@@ -109,10 +106,7 @@ def _write(
 
     before = rss_kib()
     start = perf_counter_ns()
-    if original is None:
-        book = _build(values, texts)
-    else:
-        book = ruxcel.Workbook.open_edit(original)
+    book = _build(values, texts) if original is None else ruxcel.Workbook.open_edit(original)
     built = perf_counter_ns()
     if job["mode"] == "edit":
         book.worksheet("Data").write("A3", number=-1)
@@ -146,7 +140,7 @@ def _write(
 
 def _links(archive: ZipFile, path: str, targets: dict[str, str]) -> dict[str, str]:
     root = ET.fromstring(archive.read(path))
-    namespace = f"{{{validate._REL}}}"
+    namespace = f"{{{validate.REL}}}"
     if root.tag != namespace + "Relationships" or len(root) != len(targets):
         raise ValueError(f"{path}: unexpected relationships")
     ids: dict[str, str] = {}
@@ -169,10 +163,10 @@ def _links(archive: ZipFile, path: str, targets: dict[str, str]) -> dict[str, st
 
 def _package(archive: ZipFile, new: bool) -> str | None:
     """Check Ruxcel's two-sheet package, including the single external link."""
-    office = validate._OFFICE
+    office = validate.OFFICE
     package = {
         "xl/workbook.xml": office + "officeDocument",
-        "docProps/core.xml": validate._REL + "/metadata/core-properties",
+        "docProps/core.xml": validate.REL + "/metadata/core-properties",
         "docProps/app.xml": office + "extended-properties",
     }
     workbook = {
@@ -193,15 +187,15 @@ def _package(archive: ZipFile, new: bool) -> str | None:
     if set(archive.namelist()) != names or len(archive.infolist()) != len(names):
         raise ValueError("O14 package parts differ")
     types = ET.fromstring(archive.read("[Content_Types].xml"))
-    expected = {"/" + name: validate._CONTENT[kind] for name, kind in parts.items()}
-    expected["rels"] = validate._MIME + "package.relationships+xml"
+    expected = {"/" + name: validate.CONTENT[kind] for name, kind in parts.items()}
+    expected["rels"] = validate.MIME + "package.relationships+xml"
     expected["xml"] = "application/xml"
-    if types.tag != validate._TYPES + "Types":
+    if types.tag != validate.TYPES + "Types":
         raise ValueError("Invalid content types")
     for element in types:
-        if element.tag == validate._TYPES + "Default":
+        if element.tag == validate.TYPES + "Default":
             key = "Extension"
-        elif element.tag == validate._TYPES + "Override":
+        elif element.tag == validate.TYPES + "Override":
             key = "PartName"
         else:
             raise ValueError(f"Unknown content type element {element.tag}")
@@ -235,23 +229,21 @@ def _check_pad(
     texts: list[str],
     link: str | None,
 ) -> None:
-    formats = validate._styles(styles)
+    formats = validate.read_styles(styles)
     cells = pad.findall(f"{_MAIN}sheetData/{_MAIN}row/{_MAIN}c")
     addresses = ["A1"]
     if link:
         addresses.extend(["B1", "C1", *(f"A{i}" for i in range(2, len(texts) + 2))])
     if pad.tag != _MAIN + "worksheet" or [c.get("r") for c in cells] != addresses:
         raise ValueError("Unexpected Pad cells")
-    if not validate._matches(cells[0], 1, strings, formats, False):
+    if not validate.cell_matches(cells[0], 1, strings, formats, False):
         raise ValueError("Invalid Pad!A1")
     if not link:
         return
     style = ET.fromstring(styles)
     xf = style.findall(f"{_MAIN}cellXfs/{_MAIN}xf")[int(cells[0].attrib["s"])]
     font = style.findall(f"{_MAIN}fonts/{_MAIN}font")[int(xf.attrib["fontId"])]
-    number = style.find(
-        f"{_MAIN}numFmts/{_MAIN}numFmt[@numFmtId='{xf.attrib['numFmtId']}']"
-    )
+    number = style.find(f"{_MAIN}numFmts/{_MAIN}numFmt[@numFmtId='{xf.attrib['numFmtId']}']")
     bold = font.find(_MAIN + "b")
     if (
         bold is None
@@ -272,7 +264,7 @@ def _check_pad(
     if [(item.get("ref"), item.get(_RID)) for item in links] != [("C1", link)]:
         raise ValueError("Invalid Pad!C1 relationship")
     for cell, text in zip(cells[2:], chain([_LABEL], texts), strict=True):
-        if not validate._matches(cell, text, strings, formats, False):
+        if not validate.cell_matches(cell, text, strings, formats, False):
             raise ValueError(f"Unexpected Pad!{cell.get('r')} text")
 
 
@@ -290,8 +282,7 @@ def _preserved(original: Path, archive: ZipFile, edit: bool) -> None:
                 for group in old:
                     current = new.find(group.tag)
                     if current is None or any(
-                        ET.tostring(item) != ET.tostring(current[i])
-                        for i, item in enumerate(group)
+                        ET.tostring(item) != ET.tostring(current[i]) for i, item in enumerate(group)
                     ):
                         raise ValueError("An existing style changed")
             elif source.read(name) != archive.read(name):
@@ -318,9 +309,9 @@ def _validate(data: bytes, job: Record, original: Path | None, output: Path) -> 
                 raise ValueError(f"Unexpected ZIP entry {part.filename}")
         link = _package(archive, new)
         styles = archive.read(_STYLES)
-        strings = validate._strings(archive, _SST) if new else []
-        validate._worksheet(
-            archive, _DATA, values, strings, validate._styles(styles), False
+        strings = validate.read_strings(archive, _SST) if new else []
+        validate.validate_worksheet(
+            archive, _DATA, values, strings, validate.read_styles(styles), False
         )
         _check_pad(ET.fromstring(archive.read(_PAD)), styles, strings, texts, link)
         if original is not None:
@@ -331,9 +322,7 @@ def _validate(data: bytes, job: Record, original: Path | None, output: Path) -> 
     raised = bool(job.get("padding_mib")) and pad_method == ZIP_DEFLATED
     options = None
     if raised:
-        options = ruxcel.OpenOptions(
-            load_limits=ruxcel.LoadLimits(max_compression_ratio=2048)
-        )
+        options = ruxcel.OpenOptions(load_limits=ruxcel.LoadLimits(max_compression_ratio=2048))
     book = (
         ruxcel.Workbook.open_read(output, options)
         if job["source"] == "path"

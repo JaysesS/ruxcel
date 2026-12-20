@@ -9,6 +9,8 @@
 
 ## Документация и локальные проверки
 
+- [30. Усилить проверки Rust и Python](issues/30-strict-lint.md) — resolved. [Результаты проверок](issues/30-strict-lint.md#answer).
+
 - [29. Исключить локальные файлы из будущего коммита](issues/29-local-git-files.md) — resolved. [Проверены исключения и прототип](issues/29-local-git-files.md#answer).
 
 - [10: Написать пользовательскую документацию и исполнимые примеры](issues/10-write-user-docs-and-examples.md) — resolved. Подготовлены английские руководства и Concepts, пять примеров выполняются при сборке, проверены ссылки на API (`0f7a5c7`).

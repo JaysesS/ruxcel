@@ -13,9 +13,7 @@ _RELS = "xl/_rels/workbook.xml.rels"
 _EMPTY = b'<c r="T2" t="inlineStr"><is><t></t></is></c>'
 
 
-def _repack(
-    source: bytes, part: str | None = None, old: bytes = b"", new: bytes = b""
-) -> bytes:
+def _repack(source: bytes, part: str | None = None, old: bytes = b"", new: bytes = b"") -> bytes:
     output = BytesIO()
     with ZipFile(BytesIO(source)) as archive, ZipFile(output, "w", ZIP_STORED) as copy:
         if part is not None:
@@ -175,17 +173,17 @@ def test_repeated_zip_uses_only_fully_validated_xml_for_same_input() -> None:
 
 
 @pytest.mark.parametrize(
-    ("part", "old", "new"),
+    ("part", "old", "new", "reason"),
     [
-        (_SHEET, _EMPTY, b""),
-        (_SHEET, b'<c r="Q1" s="3">', b'<c r="Q1" s="2">'),
-        (_RELS, b"worksheets/sheet1.xml", b"worksheets/wrong.xml"),
-        ("xl/styles.xml", b'yyyy-mm-dd"', b'General"'),
-        ("docProps/core.xml", b"<?xml", b"<broken"),
+        (_SHEET, _EMPTY, b"", "Data!T2: missing cell"),
+        (_SHEET, b'<c r="Q1" s="3">', b'<c r="Q1" s="2">', "Data!Q1: expected"),
+        (_RELS, b"worksheets/sheet1.xml", b"worksheets/wrong.xml", "missing target"),
+        ("xl/styles.xml", b'yyyy-mm-dd"', b'General"', "Data!O1: expected"),
+        ("docProps/core.xml", b"<?xml", b"<broken", "Invalid XLSX:"),
     ],
 )
 def test_repeated_input_rejects_bad_last_cell_style_relation_or_xml(
-    part: str, old: bytes, new: bytes
+    part: str, old: bytes, new: bytes, reason: str
 ) -> None:
     # Arrange
     from common.data import matrix_hash
@@ -200,7 +198,7 @@ def test_repeated_input_rejects_bad_last_cell_style_relation_or_xml(
     changed = _repack(data, part, old, new)
 
     # Assert
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=reason):
         verify(changed, rows, expected, reference, reopen=False)
     with pytest.raises(ValueError, match="mutated"):
         verify(data, rows[:-1], expected, reference, reopen=False)
@@ -212,9 +210,7 @@ def test_datetime_format_requires_month_as_well_as_minutes() -> None:
     original = prepare_ruxcel("matrix")(expected)
 
     # Act
-    changed = _repack(
-        original, "xl/styles.xml", b"yyyy-mm-dd hh:mm:ss", b"yyyy-dd hh:mm:ss"
-    )
+    changed = _repack(original, "xl/styles.xml", b"yyyy-mm-dd hh:mm:ss", b"yyyy-dd hh:mm:ss")
 
     # Assert
     with pytest.raises(ValueError, match="Data!Q1:"):

@@ -43,20 +43,18 @@ def jobs(cache: Path, source: str) -> list[Record]:
         path = cache / f"i4-v1-rx{ruxcel.__version__}-empty.xlsx"
         if not path.is_file() or path.read_bytes() != payload:
             path.write_bytes(payload)
-        data.update(
-            fixture=path.name, input_sha256=sha256(path), input_bytes=len(payload)
-        )
+        data.update(fixture=path.name, input_sha256=sha256(path), input_bytes=len(payload))
     return [{**data, "mode": mode} for mode in ("scalar", "column", "matrix")]
 
 
 def _validate(payload: bytes, expected: list[str]) -> str:
-    from common.validate import _relationships, _strings, _text
+    from common.validate import cell_text, read_relationships, read_strings
 
     digest = hashlib.sha256()
     with ZipFile(BytesIO(payload)) as archive:
-        _relationships(archive)
+        read_relationships(archive)
         name = "xl/sharedStrings.xml"
-        strings = _strings(archive, name) if name in archive.namelist() else []
+        strings = read_strings(archive, name) if name in archive.namelist() else []
         xml = None
         for part in archive.namelist():
             root = ET.fromstring(archive.read(part))
@@ -77,7 +75,7 @@ def _validate(payload: bytes, expected: list[str]) -> str:
                 index = int(cell.findtext("{*}v", "-1"))
                 actual = strings[index] if 0 <= index < len(strings) else None
             elif cell.get("t") == "inlineStr" and cell[0].tag.endswith("}is"):
-                actual = _text(cell[0])
+                actual = cell_text(cell[0])
             else:
                 actual = None
             if actual != text:

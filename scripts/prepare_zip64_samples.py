@@ -29,7 +29,8 @@ def _controls(directory: Path) -> None:
 
 def _check_directory(data: bytes, count: int, extended: bool) -> None:
     end = len(data) - 22
-    assert data[end : end + 4] == b"PK\x05\x06" and data[-2:] == b"\0\0"
+    assert data[end : end + 4] == b"PK\x05\x06"
+    assert data[-2:] == b"\0\0"
     local, total, size, offset = unpack_from("<HHII", data, end + 8)
     if extended:
         assert local == total == 0xFFFF
@@ -56,7 +57,8 @@ def _parts(data: bytes, variant: str) -> dict[str, bytes]:
             offset = entry.header_offset
             assert data[offset : offset + 4] == b"PK\x03\x04"
             version, flags = unpack_from("<HH", data, offset + 4)
-            assert version == entry.extract_version and flags == entry.flag_bits
+            assert version == entry.extract_version
+            assert flags == entry.flag_bits
             crc, compressed, size, length, extra = unpack_from("<IIIHH", data, offset + 14)
             assert crc == entry.CRC
             start = offset + 30
@@ -64,10 +66,12 @@ def _parts(data: bytes, variant: str) -> dict[str, bytes]:
             start += length
             assert data[start : start + extra] == entry.extra
             if name == SHEET and variant != "zip32":
-                assert version == 45 and size == compressed == 0xFFFFFFFF
+                assert version == 45
+                assert size == compressed == 0xFFFFFFFF
                 assert entry.extra == pack("<HHQQ", 1, 16, entry.file_size, entry.compress_size)
             else:
-                assert version < 45 and extra == 0
+                assert version < 45
+                assert extra == 0
                 assert (size, compressed) == (entry.file_size, entry.compress_size)
             result[name] = archive.read(entry)
             ElementTree.fromstring(result[name])
@@ -85,7 +89,8 @@ def _verify(directory: Path, branch: str, amount: int) -> None:
     assert font.find("{*}b") is not None
     number_format = xf.attrib["numFmtId"]
     code = styles.find(f"{{*}}numFmts/{{*}}numFmt[@numFmtId='{number_format}']")
-    assert code is not None and code.attrib["formatCode"] == "0.00"
+    assert code is not None
+    assert code.attrib["formatCode"] == "0.00"
     assert sheet_xml.findtext(".//{*}c[@r='A1']/{*}v") == str(amount)
     assert sheet_xml.findtext(".//{*}c[@r='B1']/{*}f") == "A1*2"
     assert sheet_xml.findtext(".//{*}c[@r='B1']/{*}v") == str(amount * 2)
@@ -98,7 +103,8 @@ def _verify(directory: Path, branch: str, amount: int) -> None:
             sheet = book.worksheet("Data")
             assert sheet.cell("A1").number == amount
             style = sheet.cell("A1").style
-            assert style.font is not None and style.font.bold
+            assert style.font is not None
+            assert style.font.bold
             assert style.number_format == "0.00"
             assert sheet.cell("B1").formula.expression == "=A1*2"
             assert sheet.cell("B1").formula.cached_value == amount * 2

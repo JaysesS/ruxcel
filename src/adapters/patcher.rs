@@ -64,7 +64,7 @@ fn xml_for_patch(mut bytes: Vec<u8>) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
-pub fn patch_xlsx(
+pub(crate) fn patch_xlsx(
     origin: &[u8],
     workbook: &WorkbookState,
     metadata: &OoxmlMetadata,
@@ -421,7 +421,7 @@ pub fn patch_xlsx(
                     &cell_reference(row, column),
                     *style_ids
                         .get(&(worksheet, row, column))
-                        .expect("changed style has an id"),
+                        .ok_or("missing id for changed cell style")?,
                     state.date_1904,
                 )?;
             }
@@ -819,7 +819,7 @@ fn add_workbook_sheets(
                         xml_escape_attribute(sheet.name), sheet.id, sheet.relationship_id
                     ));
                 }
-                xml.insert_str(content.end as usize, &entries);
+                xml.insert_str(xml_offset(content.end), &entries);
                 return Ok(());
             }
             Event::Eof => return Err("missing workbook sheets".to_owned()),
@@ -1044,7 +1044,7 @@ fn patch_table_parts<'a>(
     let mut contents = String::new();
     let mut count = 0;
     if let Event::Start(parent) = &event {
-        let mut copied = reader.buffer_position() as usize;
+        let mut copied = xml_offset(reader.buffer_position());
         let close = visit_worksheet_parts(&mut reader, parent, b"tablePart", |range, _, id| {
             if deleted.zip(id).is_some_and(|(ids, id)| ids.contains(&id)) {
                 contents.push_str(&xml[copied..range.start]);
@@ -1064,7 +1064,7 @@ fn patch_table_parts<'a>(
         count += 1;
     }
     let end = match &event {
-        Event::Start(_) | Event::Empty(_) => reader.buffer_position() as usize,
+        Event::Start(_) | Event::Empty(_) => xml_offset(reader.buffer_position()),
         _ => start,
     };
     if count == 0 {
@@ -1123,7 +1123,7 @@ fn patch_content_types(
                             .read_to_end(tag.name())
                             .map_err(|error| error.to_string())?;
                     }
-                    removed.push(start..reader.buffer_position() as usize);
+                    removed.push(start..xml_offset(reader.buffer_position()));
                 } else {
                     check_part_reference(parts, "[Content_Types].xml", &part)?;
                 }
@@ -1217,7 +1217,7 @@ fn remove_relationships(
                 .map_err(|error| error.to_string())?;
         }
         if clear_part || event_attribute(tag, b"Id").is_some_and(|id| ids.contains(&id)) {
-            removed.push(start..reader.buffer_position() as usize);
+            removed.push(start..xml_offset(reader.buffer_position()));
         }
     }
     for range in removed.into_iter().rev() {
@@ -1252,7 +1252,7 @@ fn remove_pivot_cache_entries(xml: &mut String, ids: &HashSet<String>) -> Result
             xml.replace_range(range, "");
         }
     } else {
-        xml.replace_range(start..reader.buffer_position() as usize, "");
+        xml.replace_range(start..xml_offset(reader.buffer_position()), "");
     }
     Ok(())
 }
@@ -1326,13 +1326,13 @@ fn append_relationship(xml: &mut String, attributes: &str) -> Result<(), String>
     let namespace = namespace_attribute(&reader, tag)?;
     let child = format!("<Relationship {attributes}{namespace}/>");
     if matches!(root, Event::Empty(_)) {
-        let end = reader.buffer_position() as usize;
+        let end = xml_offset(reader.buffer_position());
         xml.replace_range(end - 2..end, &expand_empty(tag, &child));
     } else {
         let content = reader
             .read_to_end(tag.name())
             .map_err(|error| error.to_string())?;
-        xml.insert_str(content.end as usize, &child);
+        xml.insert_str(xml_offset(content.end), &child);
     }
     Ok(())
 }
@@ -1809,7 +1809,7 @@ fn xml_append_to_section(
     let namespace = namespace_attribute(&reader, tag)?;
     let new_section = || format!(r#"<{section}{namespace} count="1">{child}</{section}>"#);
     if matches!(root, Event::Empty(_)) {
-        let end = reader.buffer_position() as usize;
+        let end = xml_offset(reader.buffer_position());
         xml.replace_range(end - 2..end, &expand_empty(tag, &new_section()));
         return Ok(0);
     }
@@ -1836,7 +1836,7 @@ fn xml_append_to_section(
         let namespace = namespace_attribute(&reader, &tag)?;
         child.insert_str(1 + record.len(), &namespace);
     }
-    let open = start..reader.buffer_position() as usize;
+    let open = start..xml_offset(reader.buffer_position());
     if empty {
         let tag_text = tag_with_attributes(&tag, &[("count", "1")])?;
         let expanded = expand_empty(&tag, &child);
@@ -1922,7 +1922,7 @@ fn patch_array_formula(
     let start = cell.range.start;
     let mut reader = Reader::from_str(&xml[cell.range]);
     loop {
-        let tag = start + reader.buffer_position() as usize;
+        let tag = start + xml_offset(reader.buffer_position());
         match reader.read_event().map_err(|error| error.to_string())? {
             Event::Start(event) if event.local_name().as_ref() == b"f" => {
                 let range = if first == last {
@@ -1938,7 +1938,7 @@ fn patch_array_formula(
                     tag_with_attributes(&event, &[("ref", &range)])?,
                     formula_expression_xml(expression)
                 );
-                xml.replace_range(tag..start + text.end as usize, &replacement);
+                xml.replace_range(tag..start + xml_offset(text.end), &replacement);
                 return Ok(());
             }
             Event::Eof => return Err(invalid()),
@@ -2010,7 +2010,7 @@ fn append_position(xml: &str, first_row: usize) -> Option<(usize, String, Option
                 }
                 row_namespace = Some(namespace_attribute(&reader, tag).ok()?);
                 if matches!(event, Event::Empty(_)) {
-                    offset = Some(reader.buffer_position() as usize);
+                    offset = Some(xml_offset(reader.buffer_position()));
                     expansion = Some(expand_empty(tag, ""));
                 }
             }
@@ -2118,7 +2118,9 @@ fn replace_existing_cells(
         let (reference, cell) =
             next_matching_cell(&mut reader, namespace, |r| changes.contains_key(r))?
                 .ok_or("missing source XML cell")?;
-        let (pos, value) = changes.remove(&reference).unwrap();
+        let (pos, value) = changes
+            .remove(&reference)
+            .ok_or("missing source XML cell")?;
         let attributes =
             replacement_attributes(&reference, style_ids.get(&pos).copied(), Some(&cell))?;
         output.push_str(&xml[copied..cell.range.start]);
@@ -2272,7 +2274,7 @@ fn next_matching_cell<'a>(
         return Ok(Some((
             reference,
             XmlCell {
-                range: start..reader.buffer_position() as usize,
+                range: start..xml_offset(reader.buffer_position()),
                 tag,
                 namespace,
             },
@@ -2330,7 +2332,7 @@ fn patch_row(xml: &mut String, row: usize, edit: RowEdit<'_>) -> Result<(), Stri
             _ => continue,
         };
         let empty = matches!(event, Event::Empty(_));
-        let end = reader.buffer_position() as usize;
+        let end = xml_offset(reader.buffer_position());
         if tag.local_name().as_ref() == b"sheetData" {
             let namespace = namespace_attribute(&reader, tag)?;
             row_xml = match edit {
@@ -2480,7 +2482,7 @@ fn insert_xml_rows(xml: &mut String, row: usize, count: usize) -> Result<(), Str
             _ => continue,
         };
         if let Some(reference) = update {
-            let end = reader.buffer_position() as usize;
+            let end = xml_offset(reader.buffer_position());
             let updated = tag_with_attributes(&tag, &[("r", &reference)])?;
             let close = if empty { "/>" } else { ">" };
             replacements.push((start, end, format!("<{updated}{close}")));
@@ -2488,7 +2490,7 @@ fn insert_xml_rows(xml: &mut String, row: usize, count: usize) -> Result<(), Str
             if !empty {
                 skip_xml_element(&mut reader)?;
             }
-            replacements.push((start, reader.buffer_position() as usize, String::new()));
+            replacements.push((start, xml_offset(reader.buffer_position()), String::new()));
         }
     }
     for (start, end, replacement) in replacements.into_iter().rev() {
@@ -2602,7 +2604,7 @@ fn patch_hyperlink(xml: &mut String, reference: &str, link: &str) -> Result<(), 
             }
             Event::Empty(tag) if tag.local_name().as_ref() == b"hyperlinks" => {
                 let child = hyperlink(&namespace_attribute(&reader, &tag)?);
-                let end = reader.buffer_position() as usize;
+                let end = xml_offset(reader.buffer_position());
                 xml.replace_range(end - 2..end, &expand_empty(&tag, &child));
                 return Ok(());
             }
@@ -2615,7 +2617,7 @@ fn patch_hyperlink(xml: &mut String, reference: &str, link: &str) -> Result<(), 
                         .read_to_end(tag.name())
                         .map_err(|error| error.to_string())?;
                 }
-                let end = reader.buffer_position() as usize;
+                let end = xml_offset(reader.buffer_position());
                 xml.replace_range(start..end, &hyperlink(&namespace));
                 return Ok(());
             }
@@ -2669,7 +2671,7 @@ fn edit_hyperlinks(
             }
             Event::End(tag) if tag.local_name().as_ref() == b"hyperlinks" => {
                 if let Some(start) = container.filter(|_| !kept) {
-                    xml.replace_range(start..reader.buffer_position() as usize, "");
+                    xml.replace_range(start..xml_offset(reader.buffer_position()), "");
                     return Ok(());
                 }
                 break;
@@ -2687,7 +2689,7 @@ fn edit_hyperlinks(
                 .read_to_end(tag.name())
                 .map_err(|error| error.to_string())?;
         }
-        changes.push((start..reader.buffer_position() as usize, replacement));
+        changes.push((start..xml_offset(reader.buffer_position()), replacement));
     }
     for (range, replacement) in changes.into_iter().rev() {
         xml.replace_range(range, &replacement);
@@ -2796,7 +2798,7 @@ fn patch_column(xml: &mut String, column: usize, width: f64) -> Result<(), Strin
             b"cols" => {
                 namespace = namespace_attribute(&reader, tag)?;
                 if empty {
-                    let end = reader.buffer_position() as usize;
+                    let end = xml_offset(reader.buffer_position());
                     xml.replace_range(end - 2..end, &expand_empty(tag, &new_column(&namespace)));
                     return Ok(());
                 }
@@ -2822,7 +2824,7 @@ fn patch_column(xml: &mut String, column: usize, width: f64) -> Result<(), Strin
                             .read_to_end(tag.name())
                             .map_err(|error| error.to_string())?;
                     }
-                    xml.replace_range(start..reader.buffer_position() as usize, &replacement);
+                    xml.replace_range(start..xml_offset(reader.buffer_position()), &replacement);
                     return Ok(());
                 }
             }
@@ -2921,7 +2923,7 @@ fn patch_freeze_panes(
                 _ => continue,
             };
             let remove = if tag.local_name().as_ref() == b"pane" {
-                if !replace_pane && frozen_pane_counts(tag) == panes {
+                if !replace_pane && frozen_pane_counts(tag)? == panes {
                     return Ok(());
                 }
                 true
@@ -2938,7 +2940,7 @@ fn patch_freeze_panes(
                     .map_err(|error| error.to_string())?;
             }
             if remove {
-                removed.push(start..reader.buffer_position() as usize);
+                removed.push(start..xml_offset(reader.buffer_position()));
             }
         }
     }
@@ -2983,7 +2985,7 @@ fn clear_sheet_data(xml: &mut String) -> Result<(), String> {
                 removed.push(contents);
             }
         } else {
-            removed.push(start..reader.buffer_position() as usize);
+            removed.push(start..xml_offset(reader.buffer_position()));
         }
     }
     if !has_data {

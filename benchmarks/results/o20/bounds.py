@@ -9,17 +9,18 @@ import sys
 import time
 import tracemalloc
 import zlib
+from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
 from statistics import median
-from typing import Any, Callable
 from time import perf_counter_ns as now
+from typing import Any
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from common.data import PROFILES, matrix, matrix_hash
 from common.measure import peak_kib, rss_kib
-from common.recheck import _xml_digest
+from common.recheck import xml_digest
 from common.series import CACHE, ENV, Record, directory, load, record, save, sha256, start
 from common.validate import validate_sheet
 
@@ -39,7 +40,7 @@ def retention(export: Callable[[], bytes]) -> Record:
         samples.append((tracemalloc.get_traced_memory()[0], rss_kib()))
     _, high = tracemalloc.get_traced_memory()
     tracemalloc.stop()
-    return dict(python_peak=high, python_rss=samples)
+    return {"python_peak": high, "python_rss": samples}
 
 
 def compress(xml: bytes, level: int) -> bytes:
@@ -51,16 +52,18 @@ def replay(data: bytes) -> Record:
     with ZipFile(BytesIO(data)) as archive:
         sheet = archive.getinfo("xl/worksheets/sheet1.xml")
         xml = archive.read(sheet)
-    variants = []
+    variants: list[Record] = []
     for level in (1, 4, 6, 9):
-        times = []
+        times: list[int] = []
+        coded = None
         for _ in range(3):
             start_ns = now()
             coded = compress(xml, level)
             times.append(now() - start_ns)
             assert zlib.decompress(coded, wbits=-15) == xml
-        variants.append(dict(level=level, size=len(coded), times_ns=times))
-    return dict(xml_bytes=len(xml), original=sheet.compress_size, variants=variants)
+        assert coded is not None
+        variants.append({"level": level, "size": len(coded), "times_ns": times})
+    return {"xml_bytes": len(xml), "original": sheet.compress_size, "variants": variants}
 
 
 def worker(job: Record) -> Record:
@@ -82,47 +85,92 @@ def worker(job: Record) -> Record:
         points = replay(data)
     elapsed, cpu, peak = now() - wall, time.process_time_ns() - cpu, peak_kib()
     assert matrix_hash(rows) == job["input_sha256"]
-    xml = _xml_digest(data, job["input_sha256"])
+    xml = xml_digest(data, job["input_sha256"])
     validate_sheet(rx.Workbook.open_read_bytes(data).worksheet("Data"), rows)
     module = sys.modules["ruxcel.ruxcel"].__file__
     assert module
-    return dict(status="ok", validation="passed", extension_sha256=sha256(Path(module)),
-                elapsed_ns=elapsed, cpu_ns=cpu, size_bytes=len(data), rss_kib=before,
-                peak_kib=peak, xml_sha256=xml, **points)
+    return dict(
+        status="ok",
+        validation="passed",
+        extension_sha256=sha256(Path(module)),
+        elapsed_ns=elapsed,
+        cpu_ns=cpu,
+        size_bytes=len(data),
+        rss_kib=before,
+        peak_kib=peak,
+        xml_sha256=xml,
+        **points,
+    )
 
 
 def summary(series: str) -> str:
     meta, rows = load(series)
-    out = ["# O20 · " + series, "", "[Процессы](raw.jsonl) · [Манифест](manifest.json)", "",
-           "Сжатая часть sheet1.xml, байты. Для zlib медиана трёх вызовов в мс.",
-           "Диагностика одного XML без упаковки ZIP, не сравнение готовых XLSX.", "",
-           "| Вход | Строк | XML | Исходный | zlib 1 | zlib 4 | zlib 6 | zlib 9 |",
-           "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    out = [
+        "# O20 · " + series,
+        "",
+        "[Процессы](raw.jsonl) · [Манифест](manifest.json)",
+        "",
+        "Сжатая часть sheet1.xml, байты. Для zlib медиана трёх вызовов в мс.",
+        "Диагностика одного XML без упаковки ZIP, не сравнение готовых XLSX.",
+        "",
+        "| Вход | Строк | XML | Исходный | zlib 1 | zlib 4 | zlib 6 | zlib 9 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
     for row in rows:
         if row["mode"] == "replay":
             sizes = [f"{v['size']} / {median(v['times_ns']) / 1e6:.2f}" for v in row["variants"]]
-            out.append(f"| {row['profile']} | {row['rows']} | {row['xml_bytes']} | {row['original']} | "
-                       + " | ".join(sizes) + " |")
+            out.append(
+                f"| {row['profile']} | {row['rows']} | {row['xml_bytes']} | {row['original']} | "
+                + " | ".join(sizes)
+                + " |"
+            )
     for row in rows:
         if row["mode"] == "retention":
-            out += ["", "После 16, 32, 48 и 64 выдач в одной книге, с проверкой CRC и GC.",
-                    "Пары живых байтов tracemalloc и RSS в КиБ.", "", str(row["python_rss"])]
-    out += ["", "```bash", meta["command"],
-            f"python benchmarks/results/o20/bounds.py --summary {series}", "```"]
+            out += [
+                "",
+                "После 16, 32, 48 и 64 выдач в одной книге, с проверкой CRC и GC.",
+                "Пары живых байтов tracemalloc и RSS в КиБ.",
+                "",
+                str(row["python_rss"]),
+            ]
+    out += [
+        "",
+        "```bash",
+        meta["command"],
+        f"python benchmarks/results/o20/bounds.py --summary {series}",
+        "```",
+    ]
     return "\n".join(out) + "\n"
 
 
 def measure(args: argparse.Namespace) -> None:
     meta = start(args.series, args.wheel)
-    jobs = [dict(mode="replay", profile=p, rows=n, input_sha256=matrix_hash(matrix(p, n)))
-            for p in PROFILES for n in (1024, 10240)]
-    jobs.append(dict(mode="retention", profile="mixed", rows=1024, input_sha256=matrix_hash(matrix("mixed", 1024))))
-    meta.update(jobs=jobs, warmups=0, repetitions=1, rss_limit_kib=None, zlib=zlib.ZLIB_RUNTIME_VERSION)
+    jobs = [
+        {"mode": "replay", "profile": p, "rows": n, "input_sha256": matrix_hash(matrix(p, n))}
+        for p in PROFILES
+        for n in (1024, 10240)
+    ]
+    jobs.append(
+        {
+            "mode": "retention",
+            "profile": "mixed",
+            "rows": 1024,
+            "input_sha256": matrix_hash(matrix("mixed", 1024)),
+        }
+    )
+    meta.update(
+        jobs=jobs, warmups=0, repetitions=1, rss_limit_kib=None, zlib=zlib.ZLIB_RUNTIME_VERSION
+    )
     save(meta)
     for i, job in enumerate(jobs):
-        proc = subprocess.run([sys.executable, __file__, "--worker", json.dumps(job)],
-                              capture_output=True, check=True, env={**os.environ, **ENV, "TMPDIR": str(CACHE)},
-                              text=True, timeout=meta["timeout_s"])
+        proc = subprocess.run(
+            [sys.executable, __file__, "--worker", json.dumps(job)],
+            capture_output=True,
+            check=True,
+            env={**os.environ, **ENV, "TMPDIR": str(CACHE)},
+            text=True,
+            timeout=meta["timeout_s"],
+        )
         record(args.series, dict(**job, job=i, repeat=0, phase="measure"), json.loads(proc.stdout))
         save(meta)
     (directory(args.series) / "summary.md").write_text(summary(args.series))

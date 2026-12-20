@@ -33,8 +33,19 @@ def record(label: str, raw: bytes, digest: str, logical: str) -> None:
         size = len(raw) - archive.getinfo("docProps/core.xml").compress_size
     module = sys.modules["ruxcel.ruxcel"].__file__
     assert module
-    print(json.dumps(dict(case=label, input_sha256=digest, logical=logical, xml=xml.hexdigest(),
-                          size_without_core=size, extension_sha256=file_digest(Path(module))), sort_keys=True))
+    print(
+        json.dumps(
+            {
+                "case": label,
+                "input_sha256": digest,
+                "logical": logical,
+                "xml": xml.hexdigest(),
+                "size_without_core": size,
+                "extension_sha256": file_digest(Path(module)),
+            },
+            sort_keys=True,
+        )
+    )
 
 
 def layout(profile: str, width: int) -> None:
@@ -51,7 +62,7 @@ def layout(profile: str, width: int) -> None:
     logical = sha256()
     for i in range(n):
         for j in range(width):
-            addr = f"{chr(65+j)}{i+1}"
+            addr = f"{chr(65 + j)}{i + 1}"
             before = cell_snapshot(sheet.cell(addr))
             after = cell_snapshot(view.cell(addr))
             assert before == after, (addr, before, after)
@@ -77,6 +88,8 @@ if __name__ == "__main__":
     wb.add_worksheet("Data").write_matrix("A1", rows)
     output = wb.to_bytes()
     opened = rx.Workbook.open_read_bytes(output).worksheet("Data")
-    restored_rows: list[list[object]] = [[opened.cell(f"{c}{i}").date for c in "ABCDEFGHIJKLMNOPQRST"] for i in range(1, 1025)]
+    restored_rows: list[list[object]] = [
+        [opened.cell(f"{c}{i}").date for c in "ABCDEFGHIJKLMNOPQRST"] for i in range(1, 1025)
+    ]
     assert restored_rows == rows
     record("date-8", output, matrix_hash(rows), matrix_hash(restored_rows))

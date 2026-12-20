@@ -5,7 +5,7 @@ from pathlib import Path
 from statistics import median
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from common.series import load
+from common.series import Record, load
 
 
 def compare(ids: list[str]) -> str:
@@ -13,16 +13,21 @@ def compare(ids: list[str]) -> str:
     earlier = [load(s) for s in ids[5:]]
     ids = ids[:5]
     series = [load(s) for s in ids]
-    out = ["# O20 · Повтор внутренних операций", "",
-           " · ".join(f"[{s}](../{s}/summary.md)" for s in ids), "",
-           "Время в мс, память в МиБ, размер в байтах. Номера из A. D до округления.", "",
-           "| Вход | Метрика | A | B | D₀ | C1 | Контроль | C2 | D | Δ1 | Δ2 | Итог |",
-           "|---|---|"+"---:|"*10]
+    out = [
+        "# O20 · Повтор внутренних операций",
+        "",
+        " · ".join(f"[{s}](../{s}/summary.md)" for s in ids),
+        "",
+        "Время в мс, память в МиБ, размер в байтах. Номера из A. D до округления.",
+        "",
+        "| Вход | Метрика | A | B | D₀ | C1 | Контроль | C2 | D | Δ1 | Δ2 | Итог |",
+        "|---|---|" + "---:|" * 10,
+    ]
     if earlier:
         links = [f"[{m['series']}](../{m['series']}/summary.md)" for m, _ in earlier]
         out[4:4] = ["В размах D включены и предыдущие контроли " + ", ".join(links) + ".", ""]
     for index in series[-1][0]["reference_jobs"]:
-        groups = []
+        groups: list[list[Record]] = []
         job = series[0][0]["jobs"][index]
         for j, (meta, data) in enumerate(series):
             n = meta["jobs"].index(job) if j else index
@@ -38,8 +43,13 @@ def compare(ids: list[str]) -> str:
             values = [[r[key] for r in group] for group in groups]
             med = [median(v) for v in values]
             a, b = med[:2]
-            noise = max(abs(a - b), *(median(abs(x - m) for x in group)
-                                     for group, m in zip(values[:2], med[:2], strict=True)))
+            noise = max(
+                abs(a - b),
+                *(
+                    median(abs(x - m) for x in group)
+                    for group, m in zip(values[:2], med[:2], strict=True)
+                ),
+            )
             cells = [a, b, noise]
             flag = "·"
             if len(med) == 5:
@@ -51,7 +61,8 @@ def compare(ids: list[str]) -> str:
                     assert meta["wheel_sha256"] == series[0][0]["wheel_sha256"]
                     previous_job = meta["jobs"].index(job)
                     prev = [r for r in records if r["job"] == previous_job and r["repeat"] > 0]
-                    assert len(prev) == 5 and all(r["validation"] == "passed" for r in prev)
+                    assert len(prev) == 5
+                    assert all(r["validation"] == "passed" for r in prev)
                     controls.append(median(r[key] for r in prev))
                 limit = max(noise, max(controls) - min(controls))
                 one, two = first - b, second - control
@@ -61,8 +72,12 @@ def compare(ids: list[str]) -> str:
                     flag = "↓"
                 cells.extend([first, control, second, limit, one, two])
             scale = 1e6 if key.endswith("_ns") else 1024 if key.endswith("_kib") else 1
-            fields = [f"{value/scale:.6f}" for value in cells] + ["—"] * (9-len(cells))
-            out.append(f"| {job['case']} {index} {job['mode']} | {key} | " + " | ".join(fields) + f" | {flag} |")
+            fields = [f"{value / scale:.6f}" for value in cells] + ["—"] * (9 - len(cells))
+            out.append(
+                f"| {job['case']} {index} {job['mode']} | {key} | "
+                + " | ".join(fields)
+                + f" | {flag} |"
+            )
     return "\n".join(out) + "\n"
 
 

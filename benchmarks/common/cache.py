@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import date, datetime
 from pathlib import Path
+from typing import TypeGuard
 
 from common import data
 
@@ -40,15 +41,17 @@ def _store(path: Path, values: list[list[object]]) -> None:
     digest = hashlib.sha256()
     with path.open("wb") as stream:
         for row in values:
-            line = json.dumps(
-                row, ensure_ascii=False, separators=(",", ":"), default=str
-            )
+            line = json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str)
             raw = (line + "\n").encode()
             digest.update(raw)
             stream.write(raw)
     path.with_suffix(".sha256").write_bytes(
         _checksums(path, digest.hexdigest(), data.matrix_hash(values))
     )
+
+
+def _is_row(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
 
 
 def read_verified(
@@ -65,12 +68,8 @@ def read_verified(
     with path.open("rb") as stream:
         for raw in stream:
             digest.update(raw)
-            row = json.loads(raw)
-            if (
-                len(values) >= rows
-                or not isinstance(row, list)
-                or len(row) != data.WIDTH
-            ):
+            row: object = json.loads(raw)
+            if len(values) >= rows or not _is_row(row) or len(row) != data.WIDTH:
                 raise ValueError(f"Invalid dimensions in {path.name}")
             if profile in ("repeated", "mixed"):
                 for column in repeated:
@@ -100,9 +99,7 @@ def read_verified(
     }
 
 
-def prepare(
-    cache: Path, profile: str, rows: int, *, control: bool = False
-) -> dict[str, object]:
+def prepare(cache: Path, profile: str, rows: int, *, control: bool = False) -> dict[str, object]:
     """Verify a cache hit, or regenerate and verify the freshly written file."""
     try:
         _, info = read_verified(cache, profile, rows, control=control)

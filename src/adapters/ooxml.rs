@@ -389,6 +389,20 @@ struct SharedFormulaXml {
     members: Vec<(usize, usize)>,
 }
 
+// Only for positions returned by quick-xml while parsing an in-memory slice.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the source slice already fits in usize"
+)]
+pub(crate) fn xml_offset(offset: u64) -> usize {
+    offset as usize
+}
+
+fn sheet_delta(position: usize, anchor: usize) -> Result<isize, String> {
+    let coordinate = |n| isize::try_from(n).map_err(|_| "invalid worksheet coordinate");
+    Ok(coordinate(position)? - coordinate(anchor)?)
+}
+
 impl SharedFormulaXml {
     fn expression_at(
         &self,
@@ -398,8 +412,8 @@ impl SharedFormulaXml {
         let (anchor_row, anchor_column) = self.anchor;
         translate_relative(
             &self.expression,
-            row as isize - anchor_row as isize,
-            column as isize - anchor_column as isize,
+            sheet_delta(row, anchor_row)?,
+            sheet_delta(column, anchor_column)?,
             worksheets,
         )
         .map_err(|error| error.to_string())
@@ -615,7 +629,7 @@ pub fn xml_escape_attribute(value: &str) -> String {
 pub(crate) struct TableDxfIds(pub HashMap<String, Vec<Option<usize>>>);
 
 impl TableDxfIds {
-    pub fn columns(&self, table: &TableData) -> &[Option<usize>] {
+    pub(crate) fn columns(&self, table: &TableData) -> &[Option<usize>] {
         self.0.get(&table.name).map_or(&[], Vec::as_slice)
     }
 }
@@ -890,7 +904,7 @@ fn writer_strings_retain_deflate_bytes_and_check_crc_and_size() {
     let index = source.index_for_name(SHARED_STRINGS_PART).unwrap();
     let mut original = Vec::new();
     let mut part = source.by_index_raw(index).unwrap();
-    let header = part.central_header_start() as usize;
+    let header = usize::try_from(part.central_header_start()).unwrap();
     part.read_to_end(&mut original).unwrap();
     drop(part);
 
@@ -929,7 +943,7 @@ fn preserve_sheet_name_whitespace(xml: &str) -> Result<String, String> {
             Event::Empty(tag) if tag.local_name().as_ref() == b"sheet" => {
                 let name = event_attribute(&tag, b"name").ok_or("missing worksheet name")?;
                 if name.contains(['\t', '\r']) {
-                    let end = reader.buffer_position() as usize;
+                    let end = xml_offset(reader.buffer_position());
                     output.push_str(&xml[copied..start]);
                     output.push_str(&replace_xml_attribute(
                         &xml[start..end],
@@ -1129,7 +1143,7 @@ pub(crate) fn visit_worksheet_parts(
                 .map_err(|error| error.to_string())?;
         }
         if direct {
-            visit(start..reader.buffer_position() as usize, tag, id)?;
+            visit(start..xml_offset(reader.buffer_position()), tag, id)?;
         }
     }
 }
@@ -1246,9 +1260,9 @@ pub fn patch_merges(
             reader
                 .read_to_end(tag.name())
                 .map_err(|error| error.to_string())?;
-            reader.buffer_position() as usize
+            xml_offset(reader.buffer_position())
         }
-        Event::Empty(_) => reader.buffer_position() as usize,
+        Event::Empty(_) => xml_offset(reader.buffer_position()),
         _ => start,
     };
     let mut cells = String::new();
@@ -1323,7 +1337,7 @@ pub fn parse_merges(
 type Layout = (Vec<(usize, f64)>, Vec<(usize, f64)>, Option<(usize, usize)>);
 
 pub fn read_layout(bytes: &[u8], sheet_part: &str) -> Result<Layout, String> {
-    Ok(parse_layout(&layout_xml(bytes, sheet_part)?))
+    parse_layout(&layout_xml(bytes, sheet_part)?)
 }
 
 fn layout_xml(bytes: &[u8], sheet_part: &str) -> Result<String, String> {
@@ -1567,7 +1581,7 @@ pub(crate) fn row_height(tag: &BytesStart<'_>) -> Option<f64> {
     event_attribute(tag, b"ht")?.trim().parse().ok()
 }
 
-pub fn parse_layout(xml: &str) -> Layout {
+pub fn parse_layout(xml: &str) -> Result<Layout, String> {
     parse_layout_rows(xml, |_| {})
 }
 
@@ -1579,13 +1593,13 @@ pub(crate) fn has_row_attributes(tag: &BytesStart<'_>) -> bool {
     })
 }
 
-fn parse_layout_rows(xml: &str, mut formatted_row: impl FnMut(usize)) -> Layout {
+fn parse_layout_rows(xml: &str, mut formatted_row: impl FnMut(usize)) -> Result<Layout, String> {
     let columns = parse_column_widths(xml);
     let mut rows = Vec::new();
     let mut previous = 0;
     let mut reader = NsReader::from_str(xml);
     let Ok(namespace) = worksheet_namespace(&mut reader, "worksheet") else {
-        return (columns, rows, None);
+        return Ok((columns, rows, None));
     };
     while let Ok((_, event)) = next_worksheet_tag(&mut reader, namespace) {
         let tag = match event {
@@ -1603,21 +1617,18 @@ fn parse_layout_rows(xml: &str, mut formatted_row: impl FnMut(usize)) -> Layout 
             }
         }
     }
-    (columns, rows, read_frozen_panes(xml))
+    Ok((columns, rows, read_frozen_panes(xml)?))
 }
 
-fn read_frozen_panes(xml: &str) -> Option<(usize, usize)> {
+fn read_frozen_panes(xml: &str) -> Result<Option<(usize, usize)>, String> {
     let mut reader = NsReader::from_str(xml);
-    let view = primary_sheet_view(&mut reader).ok()?;
+    let view = primary_sheet_view(&mut reader)?;
     if view.empty || view.tag.local_name().as_ref() != b"sheetView" {
-        return None;
+        return Ok(None);
     }
-    match next_spreadsheet_tag(&mut reader, |name| name == b"pane")
-        .ok()?
-        .1
-    {
+    match next_spreadsheet_tag(&mut reader, |name| name == b"pane")?.1 {
         Event::Start(tag) | Event::Empty(tag) => frozen_pane_counts(&tag),
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -1653,7 +1664,7 @@ pub(crate) fn primary_sheet_view<'a>(
         };
         let location = SheetViewLocation {
             tag,
-            offset: reader.buffer_position() as usize,
+            offset: xml_offset(reader.buffer_position()),
             empty,
         };
         match location.tag.local_name().as_ref() {
@@ -1689,20 +1700,37 @@ pub(crate) fn primary_sheet_view<'a>(
     parent.ok_or_else(|| "missing worksheet".to_owned())
 }
 
-pub(crate) fn frozen_pane_counts(tag: &BytesStart<'_>) -> Option<(usize, usize)> {
+pub(crate) fn frozen_pane_counts(tag: &BytesStart<'_>) -> Result<Option<(usize, usize)>, String> {
     // A split window uses distances, not frozen row and column counts.
     if !matches!(
         event_attribute(tag, b"state").as_deref(),
         Some("frozen" | "frozenSplit")
     ) {
-        return None;
+        return Ok(None);
     }
-    let split = |name| {
-        event_attribute(tag, name)
-            .and_then(|value| value.trim().parse::<f64>().ok())
-            .unwrap_or_default() as usize
+    let split = |name: &str, limit: usize| -> Result<usize, String> {
+        let Some(value) = event_attribute(tag, name.as_bytes()) else {
+            // OOXML defaults the omitted axis to zero.
+            return Ok(0);
+        };
+        let invalid = || format!("invalid frozen pane {name}: {value}");
+        let count = value.trim().parse::<f64>().map_err(|_| invalid())?;
+        let bound = u32::try_from(limit).map_err(|_| invalid())?;
+        if !(0.0..f64::from(bound)).contains(&count) || count.fract() != 0.0 {
+            return Err(invalid());
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "validated whole, nonnegative count below the Excel axis limit"
+        )]
+        let cells = count as usize;
+        Ok(cells)
     };
-    Some((split(b"ySplit"), split(b"xSplit")))
+    Ok(Some((
+        split("ySplit", ruxcel_domain::limits::MAX_ROWS)?,
+        split("xSplit", ruxcel_domain::limits::MAX_COLUMNS)?,
+    )))
 }
 
 pub(crate) fn worksheet_namespace(
@@ -1811,10 +1839,10 @@ fn matches_namespace<R: std::io::BufRead>(
 pub(crate) fn skip_xml_element(
     reader: &mut NsReader<&[u8]>,
 ) -> Result<std::ops::Range<usize>, String> {
-    let start = reader.buffer_position() as usize;
+    let start = xml_offset(reader.buffer_position());
     let mut depth = 0usize;
     loop {
-        let end = reader.buffer_position() as usize;
+        let end = xml_offset(reader.buffer_position());
         match reader.read_event().map_err(|error| error.to_string())? {
             Event::Start(_) => depth += 1,
             Event::End(_) if depth == 0 => return Ok(start..end),
@@ -1831,7 +1859,7 @@ fn next_xml_tag<'a>(
     include: impl Fn(&[u8]) -> bool,
 ) -> Result<(usize, Event<'a>), String> {
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = xml_offset(reader.buffer_position());
         let event = reader.read_event().map_err(|error| error.to_string())?;
         match &event {
             Event::Start(tag) | Event::Empty(tag) => {
@@ -1993,17 +2021,19 @@ fn read_sheet_formulas(
                     .ok_or_else(|| "formula group: formula is outside a cell".to_owned())?;
                 record(cell, formula_xml(&event))?;
             }
-            Event::Text(event) if formula.is_some() => {
+            Event::Text(event) => {
+                let Some(formula) = &mut formula else {
+                    continue;
+                };
                 formula
-                    .as_mut()
-                    .expect("formula is checked")
                     .expression
                     .push_str(&xml_unescape(&String::from_utf8_lossy(event.as_ref())));
             }
-            Event::CData(event) if formula.is_some() => {
+            Event::CData(event) => {
+                let Some(formula) = &mut formula else {
+                    continue;
+                };
                 formula
-                    .as_mut()
-                    .expect("formula is checked")
                     .expression
                     .push_str(&String::from_utf8_lossy(event.as_ref()));
             }
@@ -3508,7 +3538,7 @@ fn read_color(
             .unwrap_or_else(|| indexed_color(*index)),
     };
     if let Some(tint) = tint {
-        color = color.map(|rgb| tint_color(&rgb, tint));
+        color = color.and_then(|rgb| tint_color(&rgb, tint));
     }
     (color, Some(SourceColor { value, tint }))
 }
@@ -3527,10 +3557,10 @@ fn indexed_color(index: usize) -> Option<String> {
     COLORS.get(index).map(|color| format!("#{color}"))
 }
 
-fn tint_color(color: &str, tint: f64) -> String {
+fn tint_color(color: &str, tint: f64) -> Option<String> {
     let tint = tint.clamp(-1.0, 1.0);
-    let channels = [1, 3, 5]
-        .map(|index| u8::from_str_radix(&color[index..index + 2], 16).unwrap() as f64 / 255.0);
+    let channel = |i| Some(f64::from(u8::from_str_radix(color.get(i..i + 2)?, 16).ok()?) / 255.0);
+    let channels = [channel(1)?, channel(3)?, channel(5)?];
     let max = channels.iter().copied().fold(0.0, f64::max);
     let min = channels.iter().copied().fold(1.0, f64::min);
     let mut lightness = (max + min) / 2.0;
@@ -3574,12 +3604,18 @@ fn tint_color(color: &str, tint: f64) -> String {
             p
         }
     };
-    format!(
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "RGB channels are rounded and saturated to bytes"
+    )]
+    let byte = |offset| (component(offset) * 255.0).round() as u8;
+    Some(format!(
         "#{:02X}{:02X}{:02X}",
-        (component(1.0 / 3.0) * 255.0).round() as u8,
-        (component(0.0) * 255.0).round() as u8,
-        (component(-1.0 / 3.0) * 255.0).round() as u8,
-    )
+        byte(1.0 / 3.0),
+        byte(0.0),
+        byte(-1.0 / 3.0)
+    ))
 }
 
 pub(crate) fn table_relationship_target(tag: &BytesStart<'_>) -> Option<String> {
@@ -3787,7 +3823,8 @@ mod tests {
             <pane ySplit="1" xSplit="2" state="frozen"/></sheetView></sheetViews>
             <cols><col min="1" max="2" width="12"/></cols>
             <sheetData><row r="3" ht="20"/></sheetData></worksheet>"#,
-        );
+        )
+        .unwrap();
         assert_eq!(columns, vec![(0, 12.0), (1, 12.0)]);
         assert_eq!(rows, vec![(2, 20.0)]);
         assert_eq!(panes, Some((1, 2)));
@@ -3797,7 +3834,7 @@ mod tests {
     fn ignores_zero_row_height_index() {
         let (_, rows, _) = parse_layout(
             r#"<m:row xmlns:m="http://schemas.openxmlformats.org/spreadsheetml/2006/main" r="0" ht="23"/>"#,
-        );
+        ).unwrap();
         assert!(rows.is_empty());
     }
 
@@ -4026,7 +4063,7 @@ fn next_pivot_document_event<'a>(
     reader: &mut NsReader<&'a [u8]>,
 ) -> Result<(usize, Event<'a>), String> {
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = xml_offset(reader.buffer_position());
         match reader.read_event().map_err(|error| error.to_string())? {
             Event::Decl(_) if start == 0 => {}
             Event::Comment(_) | Event::PI(_) => {}
@@ -4744,7 +4781,7 @@ fn read_shared_index<R: std::io::BufRead>(
     }
     let mut text = String::new();
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = xml_offset(reader.buffer_position());
         match depth.next(reader, buffer)? {
             Event::Text(event) => {
                 text.push_str(&event.unescape().map_err(|error| error.to_string())?)
@@ -4831,13 +4868,13 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
     let mut has_index = false;
     let mut buffer = Vec::new();
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = xml_offset(reader.buffer_position());
         let event = reader.read_event().map_err(|error| error.to_string())?;
         if let Event::Start(tag) = &event {
             if path.skip_element(&reader, tag, shared_cell.is_some()) {
                 skip_xml_element(&mut reader)?;
                 output.push_str(&xml[copied..start]);
-                copied = reader.buffer_position() as usize;
+                copied = xml_offset(reader.buffer_position());
                 continue;
             }
             if path.depth == 4 && path.matched == 4 && tag.local_name().as_ref() == b"is" {
@@ -4848,13 +4885,13 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
                     output.push_str("<is>");
                     output.push_str(&inline_text(&inline.value));
                     output.push_str("</is>");
-                    copied = reader.buffer_position() as usize;
+                    copied = xml_offset(reader.buffer_position());
                 }
                 continue;
             }
             if let Some(cell) = &shared_cell {
                 if path.depth == 4 && tag.local_name().as_ref() == b"v" {
-                    let start = reader.buffer_position() as usize;
+                    let start = xml_offset(reader.buffer_position());
                     let failure = |error: &str| {
                         let address = event_attribute(cell, b"r").unwrap_or_default();
                         format!("{sheet}!{address}: {error}")
@@ -4893,7 +4930,7 @@ fn calamine_worksheet(xml: &str, sheet: &str, count: usize) -> Result<Option<Str
             Event::CData(text) => {
                 output.push_str(&xml[copied..start]);
                 output.push_str(&xml_escape(&String::from_utf8_lossy(text.as_ref())));
-                copied = reader.buffer_position() as usize;
+                copied = xml_offset(reader.buffer_position());
             }
             Event::Eof => break,
             _ => {}
@@ -5019,6 +5056,10 @@ fn calamine_cell_value(
     // Calamine can expose the same serial as a float or a datetime depending
     // on how the number format was encoded in styles.xml.
     let serial = match cell {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Excel numeric cells and serial dates use double precision"
+        )]
         DataRef::Int(value) => *value as f64,
         DataRef::Float(value) => *value,
         DataRef::DateTime(value) => value.as_f64(),
@@ -5200,7 +5241,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
         }
         let (columns, rows, panes) = parse_layout_rows(&xml, |row| {
             row_attribute_sources.insert((worksheet, row), row);
-        });
+        })?;
         column_widths.extend(
             columns
                 .into_iter()
@@ -5328,11 +5369,19 @@ fn serial_to_datetime(serial: f64, date_1904: bool) -> Option<DateTimeValue> {
     if !serial.is_finite() {
         return None;
     }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "floor separates days from time, the supported date range is checked below"
+    )]
     let whole_days = serial.floor() as i64;
     if (!date_1904 && (whole_days == 60 || whole_days < 1)) || (date_1904 && whole_days < 0) {
         return None;
     }
-    let microseconds = ((serial - whole_days as f64) * 86_400_000_000.0).round() as i64;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a rounded fraction of a day fits in i64 microseconds"
+    )]
+    let microseconds = ((serial - serial.floor()) * 86_400_000_000.0).round() as i64;
     let days = if date_1904 {
         days_from_civil(1904, 1, 1).checked_add(whole_days)
     } else {
@@ -5346,7 +5395,7 @@ fn serial_to_datetime(serial: f64, date_1904: bool) -> Option<DateTimeValue> {
     let microseconds = microseconds.rem_euclid(86_400_000_000) as u64;
     Some(DateTimeValue {
         date: DateValue { year, month, day },
-        hour: (microseconds / 3_600_000_000) as u8,
+        hour: u8::try_from(microseconds / 3_600_000_000).ok()?,
         minute: ((microseconds % 3_600_000_000) / 60_000_000) as u8,
         second: ((microseconds % 60_000_000) / 1_000_000) as u8,
         microsecond: (microseconds % 1_000_000) as u32,
@@ -5364,6 +5413,11 @@ fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "bounded day counts give i32 years, months 1..12 and days 1..31"
+)]
 fn civil_from_days(days: i64) -> (i32, u8, u8) {
     let days = days + 719_468;
     let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
@@ -5557,6 +5611,14 @@ fn writer_formula(value: &str) -> Formula {
     }
 }
 
+fn xlsx_column(column: usize) -> Result<u16, DomainError> {
+    u16::try_from(column).map_err(|_| DomainError::new("column exceeds worksheet bounds"))
+}
+
+fn xlsx_row(row: usize) -> Result<u32, DomainError> {
+    u32::try_from(row).map_err(|_| DomainError::new("row exceeds worksheet bounds"))
+}
+
 fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
     let mut workbook = XlsxWorkbook::new();
 
@@ -5570,20 +5632,20 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
         for (&(sheet, column), &width) in &state.column_widths {
             if sheet == index {
                 worksheet
-                    .set_column_width(column as u16, width)
+                    .set_column_width(xlsx_column(column)?, width)
                     .map_err(sheet_error)?;
             }
         }
         for (&(sheet, row), &height) in &state.row_heights {
             if sheet == index {
                 worksheet
-                    .set_row_height(row as u32, height)
+                    .set_row_height(xlsx_row(row)?, height)
                     .map_err(sheet_error)?;
             }
         }
         if let Some(&(rows, columns)) = state.freeze_panes.get(&index) {
             worksheet
-                .set_freeze_panes(rows as u32, columns as u16)
+                .set_freeze_panes(xlsx_row(rows)?, xlsx_column(columns)?)
                 .map_err(sheet_error)?;
         }
         // The writer omits blanks with Format::new(). Give them an explicit
@@ -5598,7 +5660,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                 )
             {
                 worksheet
-                    .write_blank(row as u32, column as u16, &blank_format)
+                    .write_blank(xlsx_row(row)?, xlsx_column(column)?, &blank_format)
                     .map_err(|error| cell_error(row, column, error))?;
             }
         }
@@ -5606,7 +5668,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
             if worksheet_index == index {
                 let styled = state.styles.contains_key(&(index, row, column));
                 let invalid_cell = |error| cell_error(row, column, error);
-                let (row, column) = (row as u32, column as u16);
+                let (row, column) = (xlsx_row(row)?, xlsx_column(column)?);
                 match value {
                     CellValue::Text(value) => worksheet.write_string(row, column, value),
                     CellValue::Number(value) => worksheet.write_number(row, column, *value),
@@ -5679,10 +5741,10 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
                 .set_columns(&columns);
             worksheet
                 .add_table(
-                    table_data.first_row as u32,
-                    table_data.first_column as u16,
-                    table_data.last_row as u32,
-                    table_data.last_column as u16,
+                    xlsx_row(table_data.first_row)?,
+                    xlsx_column(table_data.first_column)?,
+                    xlsx_row(table_data.last_row)?,
+                    xlsx_column(table_data.last_column)?,
                     &table,
                 )
                 .map_err(|error| {
@@ -5695,7 +5757,7 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
         // add_table writes its own headers after the ordinary cells.
         for ((row, column), _) in inline_headers(state, index) {
             worksheet
-                .write_blank(row as u32, column as u16, &blank_format)
+                .write_blank(xlsx_row(row)?, xlsx_column(column)?, &blank_format)
                 .map_err(|error| cell_error(row, column, error))?;
         }
     }
@@ -5703,6 +5765,10 @@ fn build_xlsx(state: &WorkbookState) -> Result<XlsxWorkbook, DomainError> {
     Ok(workbook)
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "day counts over the entire i32 year range fit in the f64 significand"
+)]
 pub(crate) fn date_to_serial(date: &DateValue, date_1904: bool) -> f64 {
     if date_1904 {
         return (days_from_civil(date.year, date.month, date.day) - days_from_civil(1904, 1, 1))
@@ -5931,7 +5997,7 @@ fn write_worksheet_metadata(
                 };
                 if row_height(tag) != Some(height) {
                     let empty = matches!(event, Event::Empty(_));
-                    let end = reader.buffer_position() as usize - if empty { 2 } else { 1 };
+                    let end = xml_offset(reader.buffer_position()) - if empty { 2 } else { 1 };
                     output.push_str(&xml[copied..end - tag.len()]);
                     output.push_str(&tag_with_attributes(
                         tag,
@@ -5944,7 +6010,7 @@ fn write_worksheet_metadata(
                 let reference = event_attribute(tag, b"r").ok_or("missing cell address")?;
                 let (row, column) = cell_position(&reference).map_err(|error| error.to_string())?;
                 let empty = matches!(event, Event::Empty(_));
-                let tag_end = reader.buffer_position() as usize - if empty { 2 } else { 1 };
+                let tag_end = xml_offset(reader.buffer_position()) - if empty { 2 } else { 1 };
                 let position = (sheet, row, column);
                 let inline = if empty {
                     headers
@@ -5971,7 +6037,7 @@ fn write_worksheet_metadata(
                     output.push_str(" t=\"inlineStr\"><is>");
                     output.push_str(&inline_text(text));
                     output.push_str("</is></c>");
-                    copied = reader.buffer_position() as usize;
+                    copied = xml_offset(reader.buffer_position());
                     continue;
                 }
                 cell = Some((row, column, tag_end));
@@ -5986,7 +6052,7 @@ fn write_worksheet_metadata(
                     continue;
                 };
                 if link.internal {
-                    let end = reader.buffer_position() as usize;
+                    let end = xml_offset(reader.buffer_position());
                     output.push_str(&xml[copied..end - tag.len() - 3]);
                     output.push_str(&format!(
                         r#"<hyperlink ref="{reference}" location="{}"/>"#,
@@ -6011,9 +6077,9 @@ fn write_worksheet_metadata(
                 // added function prefixes such as _xlfn. to the expression.
                 match state.values.get(&(sheet, row, column)) {
                     Some(CellValue::Formula(value)) if value.contains('\r') => {
-                        output.push_str(&xml[cell_tag_end..expression.start as usize]);
+                        output.push_str(&xml[cell_tag_end..xml_offset(expression.start)]);
                         let mut generated =
-                            &xml[expression.start as usize..expression.end as usize];
+                            &xml[xml_offset(expression.start)..xml_offset(expression.end)];
                         for (_, line_break) in value.match_indices(['\r', '\n']) {
                             let (line, rest) = generated
                                 .split_once('\n')
@@ -6023,12 +6089,12 @@ fn write_worksheet_metadata(
                             generated = rest;
                         }
                         output.push_str(generated);
-                        output.push_str(&xml[expression.end as usize..result.start as usize]);
+                        output.push_str(&xml[xml_offset(expression.end)..xml_offset(result.start)]);
                     }
-                    _ => output.push_str(&xml[cell_tag_end..result.start as usize]),
+                    _ => output.push_str(&xml[cell_tag_end..xml_offset(result.start)]),
                 }
                 output.push_str(&cache);
-                copied = result.end as usize;
+                copied = xml_offset(result.end);
             }
             Event::Eof => break,
             _ => {}

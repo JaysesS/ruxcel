@@ -106,9 +106,7 @@ def baselines(cases: list[str], variant: str | None) -> list[Record]:
         from internal.preparation import jobs as cache_jobs
 
         jobs.extend(cache_jobs())
-    for case, profile in itertools.product(
-        [c for c in cases if c in ("I1", "I2", "I3")], PROFILES
-    ):
+    for case, profile in itertools.product([c for c in cases if c in ("I1", "I2", "I3")], PROFILES):
         common: Record = {
             "pair": None,
             "participant": "ruxcel",
@@ -140,8 +138,8 @@ def baselines(cases: list[str], variant: str | None) -> list[Record]:
                 )
         else:
             digest = matrix_hash(matrix(profile, common["rows"]))
-            for mode in ("commit", "inside", "outside") if case == "I1" else ("write",):
-                jobs.append({**common, "mode": mode, "input_sha256": digest})
+            modes = ("commit", "inside", "outside") if case == "I1" else ("write",)
+            jobs.extend({**common, "mode": mode, "input_sha256": digest} for mode in modes)
     return jobs
 
 
@@ -218,7 +216,7 @@ def summary(series: str) -> None:
             ),
             "",
         ]
-    extra = {}
+    extra: dict[str, tuple[str, int]] = {}
     if "I4" in meta.get("cases", []):
         lines[6:10] = [
             (
@@ -338,11 +336,7 @@ def summary(series: str) -> None:
     for index, job in enumerate(meta["jobs"]):
         group = [r for r in rows if r["job"] == index]
         valid = [r for r in group if r["status"] == "ok" and r["phase"] == "measure"]
-        good = (
-            len(valid) == 5
-            and len(group) == 6
-            and all(r["status"] == "ok" for r in group)
-        )
+        good = len(valid) == 5 and len(group) == 6 and all(r["status"] == "ok" for r in group)
         label = [
             job["case"],
             job["profile"],
@@ -354,9 +348,7 @@ def summary(series: str) -> None:
         ]
         measures = [
             metric(valid, key, scale)
-            if good
-            and valid[0].get(key) is not None
-            and (key != "peak_kib" or reliable_peak)
+            if good and valid[0].get(key) is not None and (key != "peak_kib" or reliable_peak)
             else "—"
             for key, scale in (
                 ("elapsed_ns", 10**6),
@@ -365,22 +357,18 @@ def summary(series: str) -> None:
                 ("peak_kib", 1024),
             )
         ]
-        size = (
-            metric(valid, "size_bytes", 1) if good and valid[0]["size_bytes"] else "—"
-        )
+        size = metric(valid, "size_bytes", 1) if good and valid[0]["size_bytes"] else "—"
         measures.append(size)
         for key, (_, scale) in extra.items():
             measures.append(
-                metric(valid, key, scale)
-                if good and valid[0].get(key) is not None
-                else "—"
+                metric(valid, key, scale) if good and valid[0].get(key) is not None else "—"
             )
         lines.append("| " + " | ".join([*label, *measures]) + " |")
-    for row in rows:
-        if row["status"] != "ok":
-            lines.append(
-                f"\n- Процесс {row['order']} · {row['status']} · {row['reason']}"
-            )
+    lines.extend(
+        f"\n- Процесс {row['order']} · {row['status']} · {row['reason']}"
+        for row in rows
+        if row["status"] != "ok"
+    )
     lines.extend(
         [
             "",
@@ -416,9 +404,7 @@ def run_internal(job: Record, repetition: int) -> Record:
         and job["case"] == "I6"
         and result["digest"] != result["xlsx_digest"]
     ):
-        result.update(
-            status="incorrect", reason="I6 XLSX digest mismatch", validation="failed"
-        )
+        result.update(status="incorrect", reason="I6 XLSX digest mismatch", validation="failed")
     return result
 
 
@@ -502,18 +488,11 @@ def run_baselines(
                 if "fixture" in job and sha256(CACHE / job["fixture"]) != job.get(
                     "cache_sha256", job["input_sha256"]
                 ):
-                    raise ValueError(
-                        f"Input changed during measurement: {job['fixture']}"
-                    )
+                    raise ValueError(f"Input changed during measurement: {job['fixture']}")
                 result = run_internal(job, repetition)
                 if job["case"] in ("I4", "I6") and result["status"] == "ok":
-                    fingerprint = result[
-                        "digest" if job["case"] == "I6" else "styles_sha256"
-                    ]
-                    if (
-                        fingerprints.setdefault(job["input_sha256"], fingerprint)
-                        != fingerprint
-                    ):
+                    fingerprint = result["digest" if job["case"] == "I6" else "styles_sha256"]
+                    if fingerprints.setdefault(job["input_sha256"], fingerprint) != fingerprint:
                         result.update(
                             status="incorrect",
                             reason="Different results across modes",
@@ -526,9 +505,7 @@ def run_baselines(
                     print(result, flush=True)
                     failed = True
                     if result["status"] == "incorrect":
-                        raise ValueError(
-                            "Check correctness before measuring this case again"
-                        )
+                        raise ValueError("Check correctness before measuring this case again")
                     break
     finally:
         save(meta)
@@ -577,19 +554,13 @@ def main() -> None:
         metavar=("OPENPYXL", "XLSXWRITER"),
         help="Rebuild the combined W1 Markdown on stdout",
     )
-    parser.add_argument(
-        "--reference", help="Prior internal series ID with the same inputs"
-    )
-    parser.add_argument(
-        "--jobs", nargs="+", type=int, help="Zero-based job indices in that series"
-    )
+    parser.add_argument("--reference", help="Prior internal series ID with the same inputs")
+    parser.add_argument("--jobs", nargs="+", type=int, help="Zero-based job indices in that series")
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.jobs and not args.reference:
         parser.error("--jobs needs --reference")
-    if args.reference and (
-        not args.case or "W1" in args.case or args.summary or args.worker
-    ):
+    if args.reference and (not args.case or "W1" in args.case or args.summary or args.worker):
         parser.error("--reference is only for internal samples")
     if args.worker:
         job = json.loads(args.worker)
@@ -601,8 +572,7 @@ def main() -> None:
                 result["extension_sha256"] = sha256(Path(extension.__file__))
             if (
                 "input_sha256" in job
-                and result.get("input_sha256", job["input_sha256"])
-                != job["input_sha256"]
+                and result.get("input_sha256", job["input_sha256"]) != job["input_sha256"]
             ):
                 raise ValueError("Worker input digest mismatch")
             print(json.dumps({"status": "ok", "validation": "passed", **result}))
@@ -627,7 +597,7 @@ def main() -> None:
     elif args.case == ["W1"] and args.series and args.wheel and args.all_pairs:
         from common.pairs import INCORRECT_RUXCEL, python_for
 
-        failures = []
+        failures: list[str] = []
         for pair in ("openpyxl", "xlsxwriter"):
             if not python_for(pair).is_file():
                 parser.error(f"Missing environment for {pair}")
@@ -691,9 +661,7 @@ def main() -> None:
             parser.error("Use separate series for distinct workloads")
         if args.variant not in allowed:
             parser.error(f"Expected --variant from {allowed}")
-        run_baselines(
-            args.series, args.case, args.wheel, args.variant, args.reference, args.jobs
-        )
+        run_baselines(args.series, args.case, args.wheel, args.variant, args.reference, args.jobs)
     else:
         parser.error("Provide --summary ID or --series ID --wheel PATH --case I1 I2 I3")
 

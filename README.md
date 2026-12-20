@@ -38,13 +38,19 @@ Rust 1.83+ и [uv](https://docs.astral.sh/uv/).
 
 ### Подготовка
 
+Для проверок нужны компоненты rustfmt и Clippy, а также Node.js для Pyright.
+В CI используются Rust 1.88.0, Python 3.14, Node.js 24 и uv 0.8.14.
+
 ```bash
-uv sync
+rustup component add rustfmt clippy
+uv sync --locked --group docs
+uv run --no-sync pre-commit install
 ```
 
-Команда устанавливает сам проект в editable-режиме и зависимости из группы
-`dev`. Для адаптеров DataFrame установите нужный extra, например
-`uv sync --extra pandas`; доступны `arrow`, `pandas` и `polars`.
+Устанавливаются оба Git hooks, для commit и push. Ruff, mypy, Pyright,
+stubs и библиотеки для проверки DataFrame входят в группу `dev`.
+При установке Ruxcel пользователям по-прежнему доступны отдельные extras
+`arrow`, `pandas` и `polars`.
 
 ### Локальная сборка и установка
 
@@ -121,11 +127,51 @@ make docs
 статический сайт в `site/`. Код на страницах берётся из тех же файлов.
 Для локального просмотра используйте `uv run --no-sync mkdocs serve`.
 
-### Полезные локальные действия
+### Статические проверки
 
 ```bash
+uv run --no-sync pre-commit validate-config
+uv run --no-sync pre-commit run --files src/domain/limits.rs
+uv run --no-sync pre-commit run --all-files --show-diff-on-failure
 make lint
 ```
+
+При commit Ruff проверяет код и форматирование `.py` и `.pyi`, mypy
+проверяет типы в строгом режиме. Для Rust запускаются rustfmt и Clippy
+с `--locked --all-targets -- -D warnings` для затронутого crate и зависящих
+от него crates. У каждого собственный манифест и lock-файл.
+Для проверки одного crate выполните, например,
+`make lint-rust MANIFEST=src/adapters/Cargo.toml`.
+
+Перед push и в GitHub Actions выполняется полная проверка. Локальный
+эквивалент — `make lint`. Она включает все четыре crates, Pyright strict
+и `make lint-api`. Последняя команда принудительно пересобирает и устанавливает
+расширение, сверяет установленный stub с исходником, запускает mypy.stubtest
+из `tests/e2e` вне каталога исходного stub и проверяет поведение значений
+по умолчанию. Единственная запись allowlist относится к внутреннему бинарному
+модулю maturin `ruxcel.ruxcel`. Его экспорты проверяются через пакет `ruxcel`.
+В публичном stub Ruff сохраняет docstrings и явные значения по умолчанию
+для генерации справочника (PYI021 и PYI054).
+
+В `tests/e2e/typecheck` каждый отдельный вызов в `invalid.py` должен дать
+ошибку на своей строке у обоих анализаторов. В `valid.py` ошибок быть
+не должно. Эту пару проверяем на установленном пакете в отдельном каталоге.
+Для запуска unit-тестов скриптов и проверок данных без измерений используйте
+`PYTHONPATH=benchmarks uv run --no-sync python -m pytest benchmarks/tests scripts/test_check_release.py`.
+
+### Редактор
+
+Для VS Code выберите интерпретатор из `.venv` и расширения Ruff, Pylance и
+rust-analyzer. Pyright и Ruff читают `pyproject.toml`. Локальные настройки
+`.vscode/settings.json` исключены из Git. Включите `editor.formatOnSave` для
+Python и Rust, выберите форматтеры `charliermarsh.ruff` и `rust-lang.rust-analyzer`.
+Для диагностики при вводе задайте `ruff.lint.run` равным `onType`. В
+`rust-analyzer.linkedProjects` перечислите `Cargo.toml`, `src/domain/Cargo.toml`,
+`src/application/Cargo.toml` и `src/adapters/Cargo.toml`. Для проверки при
+сохранении задайте `rust-analyzer.check.command` равным `clippy`,
+`rust-analyzer.check.allTargets` равным `true` и
+`rust-analyzer.check.extraArgs` равным `["--locked", "--", "-D", "warnings"]`.
+Исключите из фонового анализа `**/target`, `**/.venv`, `site`, `dist` и `_docs_stubs`.
 
 ## Краткая документация
 

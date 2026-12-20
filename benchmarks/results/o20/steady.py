@@ -16,7 +16,7 @@ from zipfile import ZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from common.data import matrix, matrix_hash
 from common.measure import peak_kib, rss_kib
-from common.recheck import _xml_digest
+from common.recheck import xml_digest
 from common.series import CACHE, ENV, Record, directory, load, record, save, sha256, start
 from common.validate import validate_sheet
 
@@ -41,7 +41,7 @@ def worker(check: bool, group: int) -> Record:
         cycle()
     gc.collect()
     tracemalloc.start()
-    points = []
+    points: list[tuple[int, int]] = []
     cpu = time.process_time_ns()
     wall = time.perf_counter_ns()
     for _ in range(8):
@@ -49,45 +49,74 @@ def worker(check: bool, group: int) -> Record:
             cycle()
         gc.collect()
         points.append((tracemalloc.get_traced_memory()[0], rss_kib()))
-    elapsed, cpu, peak = time.perf_counter_ns()-wall, time.process_time_ns()-cpu, peak_kib()
+    elapsed, cpu, peak = time.perf_counter_ns() - wall, time.process_time_ns() - cpu, peak_kib()
     snapshot = tracemalloc.take_snapshot()
     tracemalloc.stop()
-    top = [(Path(s.traceback[0].filename).name, s.traceback[0].lineno, s.size, s.count)
-           for s in snapshot.statistics("lineno")[:8]]
+    top = [
+        (Path(s.traceback[0].filename).name, s.traceback[0].lineno, s.size, s.count)
+        for s in snapshot.statistics("lineno")[:8]
+    ]
     raw = wb.to_bytes()
-    xml = _xml_digest(raw, digest)
+    xml = xml_digest(raw, digest)
     validate_sheet(rx.Workbook.open_read_bytes(raw).worksheet("Data"), rows)
     module = sys.modules["ruxcel.ruxcel"].__file__
     assert module
-    return dict(status="ok", validation="passed", extension_sha256=sha256(Path(module)),
-                input_sha256=digest, elapsed_ns=elapsed, cpu_ns=cpu, size_bytes=len(raw),
-                rss_kib=before, peak_kib=peak, xml_sha256=xml, retained=points, top=top)
+    return {
+        "status": "ok",
+        "validation": "passed",
+        "extension_sha256": sha256(Path(module)),
+        "input_sha256": digest,
+        "elapsed_ns": elapsed,
+        "cpu_ns": cpu,
+        "size_bytes": len(raw),
+        "rss_kib": before,
+        "peak_kib": peak,
+        "xml_sha256": xml,
+        "retained": points,
+        "top": top,
+    }
 
 
 def summary(series: str) -> str:
     meta, rows = load(series)
-    out = ["# O20 · " + series, "", "[Процессы](raw.jsonl) · [Манифест](manifest.json)", "",
-           f"Смешанная матрица 128 × 20, 64 прогрева, затем восемь групп по {meta.get('group', 64)} выдачи.",
-           "Пары живых байтов Python и RSS в КиБ после GC. У crc ZIP проверяется",
-           "на каждой итерации. В обоих процессах проверяем итоговый архив и все ячейки.", "",
-           "| Режим | Точки после прогрева |", "|---|---|"]
-    for row in rows:
-        out.append(f"| {row['mode']} | {row['retained']} |")
-    out += ["", "```bash", meta["command"],
-            f"python benchmarks/results/o20/steady.py --summary {series}", "```"]
+    out = [
+        "# O20 · " + series,
+        "",
+        "[Процессы](raw.jsonl) · [Манифест](manifest.json)",
+        "",
+        f"Смешанная матрица 128 × 20, 64 прогрева, затем восемь групп по {meta.get('group', 64)} выдачи.",
+        "Пары живых байтов Python и RSS в КиБ после GC. У crc ZIP проверяется",
+        "на каждой итерации. В обоих процессах проверяем итоговый архив и все ячейки.",
+        "",
+        "| Режим | Точки после прогрева |",
+        "|---|---|",
+    ]
+    out.extend(f"| {row['mode']} | {row['retained']} |" for row in rows)
+    out += [
+        "",
+        "```bash",
+        meta["command"],
+        f"python benchmarks/results/o20/steady.py --summary {series}",
+        "```",
+    ]
     return "\n".join(out) + "\n"
 
 
 def measure(args: argparse.Namespace) -> None:
     meta = start(args.series, args.wheel)
     digest = matrix_hash(matrix("mixed", 128))
-    jobs = [dict(mode=name, input_sha256=digest) for name in ("bytes", "crc")]
+    jobs = [{"mode": name, "input_sha256": digest} for name in ("bytes", "crc")]
     meta.update(group=args.group, jobs=jobs, warmups=0, repetitions=1, rss_limit_kib=None)
     save(meta)
     for i, job in enumerate(jobs):
-        proc = subprocess.run([sys.executable, __file__, "--worker", job["mode"], "--group", str(args.group)],
-                              capture_output=True, check=True, env={**os.environ, **ENV, "TMPDIR": str(CACHE)},
-                              text=True, timeout=meta["timeout_s"])
+        proc = subprocess.run(
+            [sys.executable, __file__, "--worker", job["mode"], "--group", str(args.group)],
+            capture_output=True,
+            check=True,
+            env={**os.environ, **ENV, "TMPDIR": str(CACHE)},
+            text=True,
+            timeout=meta["timeout_s"],
+        )
         result = json.loads(proc.stdout)
         assert result["input_sha256"] == digest
         record(args.series, dict(**job, job=i, repeat=0, phase="measure"), result)

@@ -9,23 +9,23 @@ from common.series import CACHE, Record
 
 
 def jobs() -> list[Record]:
-    result = []
+    result: list[Record] = []
     for profile in PROFILES:
         rows = 10_000
         info = prepare(CACHE, profile, rows)
-        for mode in ("generate", "reload"):
-            result.append(
-                {
-                    "case": "cache",
-                    "pair": None,
-                    "profile": profile,
-                    "mode": mode,
-                    "rows": rows,
-                    "columns": WIDTH,
-                    "participant": "generator",
-                    **info,
-                }
-            )
+        result.extend(
+            {
+                "case": "cache",
+                "pair": None,
+                "profile": profile,
+                "mode": mode,
+                "rows": rows,
+                "columns": WIDTH,
+                "participant": "generator",
+                **info,
+            }
+            for mode in ("generate", "reload")
+        )
     return result
 
 

@@ -85,9 +85,7 @@ def run(profile: str, mode: str) -> dict[str, object]:
         kind = ruxcel.CellType.NUMBER if mode == "inside" else ruxcel.CellType.EMPTY
         value = str(expected[0][0]) if mode == "inside" else ""
         if first.type is not kind or observed != value:
-            raise ValueError(
-                f"Unexpected first read at Data!{address}: {first.type} {observed!r}"
-            )
+            raise ValueError(f"Unexpected first read at Data!{address}: {first.type} {observed!r}")
     validate_sheet(sheet, expected)
     if first is not None:
         workbook.commit()

@@ -955,7 +955,10 @@ impl LoadLimits {
 #[pymethods]
 impl WorkbookDefaults {
     #[new]
-    #[pyo3(signature = (timezone=None, number=None, money=None, percent=None, date=None, datetime=None, time=None))]
+    #[pyo3(
+        signature = (timezone=None, number=None, money=None, percent=None, date=None, datetime=None, time=None),
+        text_signature = "(timezone='UTC', number='General', money='$#,##0.00', percent='0.00%', date='yyyy-mm-dd', datetime='yyyy-mm-dd hh:mm:ss', time='hh:mm:ss')"
+    )]
     fn new(
         timezone: Option<String>,
         number: Option<String>,
@@ -1019,7 +1022,10 @@ fn table_totals(totals: Option<&Bound<'_, PyAny>>) -> PyResult<Option<HashMap<St
 #[pymethods]
 impl TableSpec {
     #[new]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the constructor mirrors the public TableSpec signature"
+    )]
     #[pyo3(signature = (headers=None, header_first_row=false, name=None, style=None, totals=None, range=None, column_formats=None, sort_by=None))]
     fn new(
         headers: Option<Vec<String>>,
@@ -1196,11 +1202,11 @@ impl SortKey {
     }
 
     #[getter]
-    fn column(&self, py: Python<'_>) -> Py<PyAny> {
-        match &self.data.column {
-            SortColumn::Header(column) => column.into_pyobject(py).unwrap().into_any().unbind(),
-            SortColumn::Index(column) => column.into_pyobject(py).unwrap().into_any().unbind(),
-        }
+    fn column(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(match &self.data.column {
+            SortColumn::Header(column) => column.into_pyobject(py)?.into_any().unbind(),
+            SortColumn::Index(column) => column.into_pyobject(py)?.into_any().unbind(),
+        })
     }
 
     #[getter]
@@ -1464,7 +1470,12 @@ impl ExcelTable {
             .remove(&table_key(&current))
             .unwrap_or_default();
         metadata.dirty = true;
-        metadata.resize_row_delta += updated.first_row as isize - current.first_row as isize;
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "both row numbers have been validated against the Excel row limit"
+        )]
+        let delta = updated.first_row as isize - current.first_row as isize;
+        metadata.resize_row_delta += delta;
         state.ooxml.tables.insert(table_key(&updated), metadata);
         state.tables[index] = updated;
         Ok(())
@@ -1723,9 +1734,11 @@ fn render_template_formula(
         } else if remaining.starts_with("}}") {
             return Err(PyValueError::new_err("Template: malformed placeholder"));
         } else {
-            let length = remaining.chars().next().unwrap().len_utf8();
-            output.push_str(&remaining[..length]);
-            remaining = &remaining[length..];
+            let Some(ch) = remaining.chars().next() else {
+                break;
+            };
+            output.push(ch);
+            remaining = &remaining[ch.len_utf8()..];
         }
     }
     Ok(output)
@@ -3454,7 +3467,7 @@ impl Worksheet {
 
     #[pyo3(
         signature = (row, count=IntegerArgument::Value(1), format_from="above".to_owned()),
-        text_signature = "($self, row, count=1, format_from=...)"
+        text_signature = "($self, row, count=1, format_from='above')"
     )]
     fn insert_rows(
         &self,
@@ -4444,10 +4457,11 @@ fn arrow_number(value: impl ToString, context: &str) -> PyResult<CellValue> {
 fn arrow_decimal(unscaled: &str, scale: i8, context: &str) -> PyResult<CellValue> {
     let negative = unscaled.starts_with('-');
     let digits = unscaled.trim_start_matches('-');
+    let places = usize::from(scale.unsigned_abs());
     let value = if scale <= 0 {
-        format!("{unscaled}{}", "0".repeat(scale.unsigned_abs() as usize))
-    } else if digits.len() > scale as usize {
-        let split = digits.len() - scale as usize;
+        format!("{unscaled}{}", "0".repeat(places))
+    } else if digits.len() > places {
+        let split = digits.len() - places;
         format!(
             "{}{}.{}",
             if negative { "-" } else { "" },
@@ -4458,7 +4472,7 @@ fn arrow_decimal(unscaled: &str, scale: i8, context: &str) -> PyResult<CellValue
         format!(
             "{}0.{}{}",
             if negative { "-" } else { "" },
-            "0".repeat(scale as usize - digits.len()),
+            "0".repeat(places - digits.len()),
             digits
         )
     };
@@ -4503,6 +4517,11 @@ fn datetime_from_arrow_timestamp(
     let time = micros.rem_euclid(86_400_000_000);
     let (year, month, day) = civil_from_days(days_from_civil(1970, 1, 1) + days);
     checked_datetime_year(year, context)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rem_euclid confines time to a single nonnegative day"
+    )]
     let utc = DateTimeValue {
         date: DateValue { year, month, day },
         hour: (time / 3_600_000_000) as u8,
@@ -4703,7 +4722,12 @@ fn batch_cell_value_from_python(
         if let Ok(number) = value.extract::<i64>() {
             // Every integer up to 15 digits can be represented exactly as f64.
             if number.unsigned_abs() < 1_000_000_000_000_000 {
-                return Ok((CellValue::Number(number as f64), None));
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "the magnitude is below 10^15 and therefore below 2^53"
+                )]
+                let exact = number as f64;
+                return Ok((CellValue::Number(exact), None));
             }
         }
         return Ok((CellValue::Number(number_from_python(value, context)?), None));
@@ -5733,9 +5757,8 @@ fn number_from_text(value: &str, operation: &str) -> PyResult<f64> {
         .parse::<f64>()
         .map_err(|_| PyTypeError::new_err(format!("{operation}: number is invalid")))?;
     let digits = value
-        .split(['e', 'E'])
-        .next()
-        .unwrap()
+        .split_once(['e', 'E'])
+        .map_or(value, |(mantissa, _)| mantissa)
         .chars()
         .filter(char::is_ascii_digit)
         .collect::<String>();
@@ -5959,6 +5982,11 @@ fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "bounded day counts give i32 years, months 1..12 and days 1..31"
+)]
 fn civil_from_days(days: i64) -> (i32, u8, u8) {
     let days = days + 719_468;
     let era = if days >= 0 { days } else { days - 146_096 } / 146_097;

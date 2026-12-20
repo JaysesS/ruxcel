@@ -40,9 +40,7 @@ def test_p3_mixed_keeps_distinct_vocabularies_and_exact_types() -> None:
     )
     for index, row in enumerate(values):
         assert [type(v) for v in row] == (
-            [int] * 4
-            + [str] * 8
-            + [bool, bool, date, date, datetime, datetime, type(None), str]
+            [int] * 4 + [str] * 8 + [bool, bool, date, date, datetime, datetime, type(None), str]
         )
         assert row[12:14] == [index % 2 == 0, index % 2 == 1]
         assert row[18:] == [None, ""]
@@ -136,9 +134,7 @@ def test_keys_separate_control_size_profile_and_versions(
 
 
 @pytest.mark.parametrize("damage", ["json", "bytes", "typed", "missing", "no-digest"])
-def test_worker_rejects_damaged_input_and_prepare_repairs_it(
-    tmp_path: Path, damage: str
-) -> None:
+def test_worker_rejects_damaged_input_and_prepare_repairs_it(tmp_path: Path, damage: str) -> None:
     # Arrange
     first = cache.prepare(tmp_path, "mixed", 16)
     fixture = tmp_path / str(first["fixture"])

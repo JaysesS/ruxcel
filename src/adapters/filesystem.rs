@@ -50,10 +50,18 @@ impl WorkbookStorage for FileSystemStorage {
         let write_result = file.write_all(bytes);
         drop(file);
         if let Err(error) = write_result {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup must preserve the original I/O error"
+            )]
             let _ = std::fs::remove_file(&temporary_path);
             return Err(error.to_string());
         }
         std::fs::rename(&temporary_path, path).map_err(|error| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup must preserve the original I/O error"
+            )]
             let _ = std::fs::remove_file(&temporary_path);
             error.to_string()
         })
@@ -69,11 +77,11 @@ struct BatchFile {
 
 impl Read for BatchFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let len = self
-            .length
-            .saturating_sub(self.position)
-            .min(buf.len() as u64);
-        let read = self.file.read(&mut buf[..len as usize])?;
+        let remaining = self.length.saturating_sub(self.position);
+        let len = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        let read = self.file.read(&mut buf[..len])?;
         self.position += read as u64;
         Ok(read)
     }

@@ -52,10 +52,12 @@ def inflate_cost(rows: list[list[Any]], order: list[int]) -> Record:
             return b"d" + day
         return b"n" + pack("<d", v)
 
-    raw = [b"".join(encode(v) for row in rows[i:i+256] for v in row)
-           for i in range(0, len(rows), 256)]
+    raw = [
+        b"".join(encode(v) for row in rows[i : i + 256] for v in row)
+        for i in range(0, len(rows), 256)
+    ]
     packed = [zlib.compress(data, 1, wbits=-15) for data in raw]
-    assert all(zlib.decompress(b, -15) == a for a, b in zip(raw, packed))
+    assert all(zlib.decompress(b, -15) == a for a, b in zip(raw, packed, strict=True))
     start_ns = now()
     for i in order:
         zlib.decompress(packed[i // 256], -15)
@@ -117,9 +119,9 @@ def worker(job: Record) -> Record:
     elapsed = now() - t
     peak = peak_kib()
     assert matrix_hash(rows) == job["input_sha256"]
-    from common.recheck import _xml_digest
+    from common.recheck import xml_digest
 
-    xml = _xml_digest(data, job["input_sha256"])
+    xml = xml_digest(data, job["input_sha256"])
     with ZipFile(BytesIO(data)) as archive:
         assert archive.testzip() is None
     read = ruxcel.Workbook.open_read_bytes(data).worksheet("Data")
@@ -128,9 +130,10 @@ def worker(job: Record) -> Record:
             assert read.cell(f"Q{r}").value == str(v)
     elif case in ("long", "late"):
         for i, row in enumerate(rows):
-            assert read.cell(f"A{i+1}").value == row[0]
+            assert read.cell(f"A{i + 1}").value == row[0]
     else:
         from common.validate import validate_sheet
+
         if case == "edit":
             extra.update(inflate_cost(rows, order))
             for i in order:
@@ -140,18 +143,33 @@ def worker(job: Record) -> Record:
         validate_sheet(read, rows)
     extension = sys.modules["ruxcel.ruxcel"].__file__
     assert extension is not None
-    return dict(status="ok", validation="passed", elapsed_ns=elapsed, xml_sha256=xml,
-                size_bytes=len(data), peak_kib=peak, rss_kib=before, committed_kib=committed,
-                changed_kib=changed, extension_sha256=sha256(Path(extension)),
-                **extra)
+    return dict(
+        status="ok",
+        validation="passed",
+        elapsed_ns=elapsed,
+        xml_sha256=xml,
+        size_bytes=len(data),
+        peak_kib=peak,
+        rss_kib=before,
+        committed_kib=committed,
+        changed_kib=changed,
+        extension_sha256=sha256(Path(extension)),
+        **extra,
+    )
 
 
 def summary(series: str) -> None:
     meta, rows = load(series)
-    lines = [f"# O18 · {series}", "", "[Среда](manifest.json) · [Процессы](raw.jsonl)",
-             "", "Разовые проверки без прогрева. Время от создания книги до bytes с контрольными чтениями. RSS в МиБ до проверки ZIP/XML и открытия.",
-             "", "| Сценарий | мс | Вход | Commit | После операции | Пик | XLSX, байт |",
-             "|---|---:|---:|---:|---:|---:|---:|"]
+    lines = [
+        f"# O18 · {series}",
+        "",
+        "[Среда](manifest.json) · [Процессы](raw.jsonl)",
+        "",
+        "Разовые проверки без прогрева. Время от создания книги до bytes с контрольными чтениями. RSS в МиБ до проверки ZIP/XML и открытия.",
+        "",
+        "| Сценарий | мс | Вход | Commit | После операции | Пик | XLSX, байт |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
     if meta["warmups"]:
         lines[4] = "Путь до bytes. Один прогрев и пять процессов, медиана и диапазон. RSS в МиБ."
     for i, job in enumerate(meta["jobs"]):
@@ -162,7 +180,14 @@ def summary(series: str) -> None:
             lines.append(f"| {job['mode']} | Ошибка | — | — | — | — | — |")
             continue
         row = [job["mode"]]
-        for field in ("elapsed_ns", "rss_kib", "committed_kib", "changed_kib", "peak_kib", "size_bytes"):
+        for field in (
+            "elapsed_ns",
+            "rss_kib",
+            "committed_kib",
+            "changed_kib",
+            "peak_kib",
+            "size_bytes",
+        ):
             scale = 1e6 if field == "elapsed_ns" else 1 if field == "size_bytes" else 1024
             values = [r[field] / scale for r in group if r["phase"] == "measure"]
             cell = f"{median(values):.3f}" if scale != 1 else str(int(median(values)))
@@ -172,22 +197,33 @@ def summary(series: str) -> None:
         lines.append("| " + " | ".join(row) + " |")
     for r in rows:
         if "inflate_ns" in r:
-            lines += ["", f"Случайный порядок, {r['blocks']} блоков. Чтения {r['reads_ns']/1e6:.3f} мс, правки с commit {r['edits_ns']/1e6:.3f} мс.",
-                      f"Отдельная модель O17, raw Deflate 1, {r['plain_bytes']} → {r['deflated_bytes']} байт. Только распаковка по одному разу на блок {r['inflate_ns']/1e6:.3f} мс. Время модели исключено из полного пути."]
-    lines += ["", "```bash", meta["command"], f"python benchmarks/results/o18/probe.py --summary {series}", "```"]
-    (directory(series) / "summary.md").write_text("\n".join(lines)+"\n")
+            lines += [
+                "",
+                f"Случайный порядок, {r['blocks']} блоков. Чтения {r['reads_ns'] / 1e6:.3f} мс, правки с commit {r['edits_ns'] / 1e6:.3f} мс.",
+                f"Отдельная модель O17, raw Deflate 1, {r['plain_bytes']} → {r['deflated_bytes']} байт. Только распаковка по одному разу на блок {r['inflate_ns'] / 1e6:.3f} мс. Время модели исключено из полного пути.",
+            ]
+    lines += [
+        "",
+        "```bash",
+        meta["command"],
+        f"python benchmarks/results/o18/probe.py --summary {series}",
+        "```",
+    ]
+    (directory(series) / "summary.md").write_text("\n".join(lines) + "\n")
 
 
 def measure(args: argparse.Namespace) -> None:
     jobs: list[Record] = []
     for case in ("edit", "long", "late", "sparse", "insert", "template"):
         rows = inputs(case)
-        jobs.append({
-            "mode": case,
-            "rows": len(rows),
-            "columns": len(rows[0]),
-            "input_sha256": matrix_hash(rows),
-        })
+        jobs.append(
+            {
+                "mode": case,
+                "rows": len(rows),
+                "columns": len(rows[0]),
+                "input_sha256": matrix_hash(rows),
+            }
+        )
     if args.neighbors:
         original, _ = load("o18-probe-base")
         assert original["jobs"] == jobs
@@ -199,8 +235,12 @@ def measure(args: argparse.Namespace) -> None:
     else:
         base, _ = load("o18-a")
         assert meta["wheel_sha256"] == base["wheel_sha256"]
-        meta.update(working_sources_sha256=meta["sources_sha256"], sources_sha256=base["sources_sha256"],
-                    commit=base["commit"], wheel_reference="o18-a")
+        meta.update(
+            working_sources_sha256=meta["sources_sha256"],
+            sources_sha256=base["sources_sha256"],
+            commit=base["commit"],
+            wheel_reference="o18-a",
+        )
     meta.update(jobs=jobs, zlib=zlib.ZLIB_RUNTIME_VERSION)
     if not args.neighbors:
         meta.update(warmups=0, repetitions=1)
@@ -211,11 +251,19 @@ def measure(args: argparse.Namespace) -> None:
             proc = subprocess.run(
                 [sys.executable, __file__, "--worker", json.dumps(job)],
                 env={**os.environ, **ENV, "TMPDIR": str(CACHE)},
-                timeout=meta["timeout_s"], capture_output=True, text=True, check=False,
+                timeout=meta["timeout_s"],
+                capture_output=True,
+                text=True,
+                check=False,
             )
-            result = json.loads(proc.stdout) if not proc.returncode else {
-                "status": "error", "reason": proc.stderr[-500:],
-            }
+            result = (
+                json.loads(proc.stdout)
+                if not proc.returncode
+                else {
+                    "status": "error",
+                    "reason": proc.stderr[-500:],
+                }
+            )
             record(args.series, dict(**job, job=i, phase=phase, repeat=rep), result)
             save(meta)
             print(job["mode"], result, flush=True)

@@ -481,24 +481,20 @@ fn flush_batch(
     Ok(())
 }
 
-pub fn send_batch(
+pub(crate) fn send_batch(
     sender: &SyncSender<Result<BatchRowsData, BatchScanError>>,
     closed: &AtomicBool,
     value: Result<BatchRowsData, BatchScanError>,
 ) -> bool {
-    let mut value = Some(value);
+    let mut value = value;
     loop {
         if closed.load(Ordering::Relaxed) {
             return false;
         }
-        match sender.try_send(
-            value
-                .take()
-                .expect("batch is retained after a full channel"),
-        ) {
+        match sender.try_send(value) {
             Ok(()) => return true,
             Err(TrySendError::Full(item)) => {
-                value = Some(item);
+                value = item;
                 std::thread::sleep(Duration::from_millis(1));
             }
             Err(TrySendError::Disconnected(_)) => return false,

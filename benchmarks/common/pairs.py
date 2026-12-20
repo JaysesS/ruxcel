@@ -99,14 +99,10 @@ def alternating(first: str, second: str, repetition: int) -> tuple[str, str]:
 
 
 def choose(rows: list[Record], participant: str) -> str | None:
-    candidates = [
-        r for r in rows if r["participant"] == participant and r["phase"] == "pilot"
-    ]
+    candidates = [r for r in rows if r["participant"] == participant and r["phase"] == "pilot"]
     if sorted(r["mode"] for r in candidates) != sorted(MODES[participant]):
         raise ValueError("Pilot does not cover the expected modes")
-    passed = [
-        r for r in candidates if r["status"] == "ok" and r["validation"] == "passed"
-    ]
+    passed = [r for r in candidates if r["status"] == "ok" and r["validation"] == "passed"]
     if not passed:
         return None
     return str(min(passed, key=lambda r: r["elapsed_ns"])["mode"])
@@ -132,7 +128,7 @@ def ratio(rows: list[Record], pair: str, modes: Record) -> float | None:
     schedule = [p for i in range(6) for p in alternating("ruxcel", pair, i)]
     if [r["participant"] for r in rows] != schedule:
         return None
-    times = {}
+    times: dict[str, float] = {}
     for p in (pair, "ruxcel"):
         group = [r for r in rows if r["participant"] == p]
         if not complete(group, modes[p]):
@@ -148,7 +144,7 @@ def _range(group: list[Record], key: str, scale: int) -> str:
 
 def result_cells(group: list[Record], pair: str, modes: Record) -> list[str]:
     value = ratio(group, pair, modes)
-    cells = []
+    cells: list[str] = []
     for p in ("ruxcel", pair):
         processes = [r for r in group if r["participant"] == p]
         if modes.get(p) and complete(processes, modes[p]):
@@ -163,9 +159,7 @@ def result_cells(group: list[Record], pair: str, modes: Record) -> list[str]:
             )
         else:
             passed = sum(
-                r["phase"] == "measure"
-                and r["status"] == "ok"
-                and r["validation"] == "passed"
+                r["phase"] == "measure" and r["status"] == "ok" and r["validation"] == "passed"
                 for r in processes
             )
             cells.extend([modes.get(p) or "—", f"{passed}/5", "—", "—"])
@@ -173,9 +167,7 @@ def result_cells(group: list[Record], pair: str, modes: Record) -> list[str]:
     return cells
 
 
-def combinations(
-    meta: Record, rows: list[Record]
-) -> Iterator[tuple[Record, list[Record]]]:
+def combinations(meta: Record, rows: list[Record]) -> Iterator[tuple[Record, list[Record]]]:
     pair = meta["pair"]
     plan = meta["selected"]
     if meta["inputs"] != plan[: len(meta["inputs"])]:
@@ -185,10 +177,7 @@ def combinations(
         if (
             assignment["job"] != i
             or assignment["pair"] != pair
-            or any(
-                any(r[k] != v for k, v in assignment.items() if k != "modes")
-                for r in current
-            )
+            or any(any(r[k] != v for k, v in assignment.items() if k != "modes") for r in current)
         ):
             raise ValueError("W1 input does not match the manifest")
         yield assignment, current
@@ -463,10 +452,7 @@ def run(series: str, pair: str, wheel: Path, stage: str, pilots: str | None) -> 
             if data["status"] != "ok":
                 raise ValueError(f"Cache preparation failed: {data}")
             base.update(
-                {
-                    k: data[k]
-                    for k in ("fixture", "input_sha256", "cache_sha256", "input_bytes")
-                }
+                {k: data[k] for k in ("fixture", "input_sha256", "cache_sha256", "input_bytes")}
             )
             modes: Record = {}
             if pilots:

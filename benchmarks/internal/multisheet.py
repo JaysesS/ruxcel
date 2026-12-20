@@ -36,12 +36,9 @@ def _sheet_path(index: int) -> str:
 
 
 def _metadata(edited: bool) -> dict[str, bytes]:
-    sheets = "".join(
-        f'<sheet name="Data{s}" sheetId="{s}" r:id="rId{s}"/>' for s in _SHEETS
-    )
+    sheets = "".join(f'<sheet name="Data{s}" sheetId="{s}" r:id="rId{s}"/>' for s in _SHEETS)
     targets = "".join(
-        f'<Relationship Id="rId{s}" Type="{_OFFICE}/worksheet" '
-        f'Target="worksheets/sheet{s}.xml"/>'
+        f'<Relationship Id="rId{s}" Type="{_OFFICE}/worksheet" Target="worksheets/sheet{s}.xml"/>'
         for s in _SHEETS
     )
     overrides = "".join(
@@ -69,9 +66,7 @@ def _metadata(edited: bool) -> dict[str, bytes]:
             f'<workbook xmlns="{_MAIN}" xmlns:r="{_OFFICE}">'
             f"<sheets>{sheets}</sheets>{calc}</workbook>"
         ),
-        "xl/_rels/workbook.xml.rels": (
-            f'<Relationships xmlns="{_RELS}">{targets}</Relationships>'
-        ),
+        "xl/_rels/workbook.xml.rels": (f'<Relationships xmlns="{_RELS}">{targets}</Relationships>'),
     }
     for s in _SHEETS:
         parts[f"xl/worksheets/_rels/sheet{s}.xml.rels"] = (
@@ -130,7 +125,7 @@ def _create(path: Path, rows: int) -> None:
 
 def _reference(rows: int) -> dict[str, str]:
     """Calculate expected XML independently of Ruxcel, including the edited A3."""
-    result = {}
+    result: dict[str, str] = {}
     edited = hashlib.sha256()
     for index in _SHEETS:
         original = hashlib.sha256()
@@ -242,17 +237,11 @@ def jobs(cache: Path, size: str) -> list[Record]:
     return [{**common, "mode": mode} for mode in _MODES]
 
 
-def _check_cells(
-    book: ruxcel.ReadWorkbook | ruxcel.Workbook, rows: int, edited: bool
-) -> None:
+def _check_cells(book: ruxcel.ReadWorkbook | ruxcel.Workbook, rows: int, edited: bool) -> None:
     for index in _SHEETS:
         name = f"Data{index}"
         sheet = book.worksheet(name)
-        if (
-            sheet.name != name
-            or sheet.column_width("C") != 18
-            or sheet.row_height(2) != 24
-        ):
+        if sheet.name != name or sheet.column_width("C") != 18 or sheet.row_height(2) != 24:
             raise ValueError(f"Unexpected layout in {name}")
         for row in range(1, rows + 1):
             for col, letter in enumerate(_COLUMNS, 1):
@@ -265,9 +254,7 @@ def _check_cells(
                 elif row == 2 and col == 3:
                     url = f"https://example.com/sheet-{index}"
                     valid = (
-                        kind == ruxcel.CellType.LINK
-                        and cell.value == url
-                        and cell.link.url == url
+                        kind == ruxcel.CellType.LINK and cell.value == url and cell.link.url == url
                     )
                 elif col % 2 == 0:
                     valid = kind == ruxcel.CellType.TEXT and cell.value == f"item-{n}"
@@ -275,9 +262,7 @@ def _check_cells(
                     expected = -1 if edited and index == 2 and address == "A3" else n
                     valid = kind == ruxcel.CellType.NUMBER and cell.number == expected
                 if not valid:
-                    raise ValueError(
-                        f"Unexpected {name}!{address}: {kind} {cell.value!r}"
-                    )
+                    raise ValueError(f"Unexpected {name}!{address}: {kind} {cell.value!r}")
 
 
 def run(job: Record, cache: Path) -> dict[str, object]:
@@ -293,11 +278,7 @@ def run(job: Record, cache: Path) -> dict[str, object]:
     result: Record = {"input_sha256": job["input_sha256"], "reopened": False}
     try:
         if mode in ("open_read", "open_edit"):
-            opener = (
-                ruxcel.Workbook.open_read
-                if mode == "open_read"
-                else ruxcel.Workbook.open_edit
-            )
+            opener = ruxcel.Workbook.open_read if mode == "open_read" else ruxcel.Workbook.open_edit
             rss = rss_kib()
             start = perf_counter_ns()
             opened = opener(path)
