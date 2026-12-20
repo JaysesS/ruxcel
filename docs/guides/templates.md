@@ -1,30 +1,17 @@
-# Templates
+---
+title: Render a template
+intro: "Compile a workbook once, then fill its placeholders with values from a Python dictionary."
+result: "The two placeholders become “Off by one” and 24. Render the template again with a different context to reuse the layout."
+api: [Template.compile, Template.render]
+---
 
-Turn a single order layout into a workbook with one row per item.
-Save the example as `templates.py` and run `python templates.py` in an empty
-directory.
+## Reuse the layout
 
-```python
---8<-- "templates.py"
-```
+Each render creates an independent workbook from the snapshot. A placeholder
+occupying the whole cell preserves the value type. Surround it with text to
+make a label. Missing keys raise `ValueError`. Extra keys are ignored.
 
-In `order.xlsx`, **A1** reads **Order for Ada**. Rows **3** and **4** contain
-the two products. Here is how the template produces those rows.
-
-- `root.customer` looks up a value in the context passed to `render`.
-  The surrounding words make the result a text label.
-- `{{#items}}` and `{{/items}}` each occupy a row of their own. The markers
-  disappear, and the rows between them repeat once per item. An empty list
-  removes the whole block.
-- `item.quantity` refers to the current item. Its placeholder fills the
-  entire cell, so the quantity remains a number.
-
-Compile the layout once. Each call to `render` creates an independent workbook.
-Omitting a required key raises `ValueError`. Keep repeating rows clear of
-merged cells and Excel tables. If the order needs a total, compute it in
-Python and pass it in the context.
-
-## API Reference
-
-- [Template.compile](../api.md#ruxcel.Template.compile)
-- [Template.render](../api.md#ruxcel.Template.render)
+To repeat rows, put `{{#items}}` and `{{/items}}` on their own rows around
+the block. Refer to a field as `{{ item.quantity }}` and use `root` for
+shared values. An empty list removes the block. Keep blocks clear of merged
+cells and Excel tables. Formula rendering is off by default.

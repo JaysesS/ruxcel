@@ -1,24 +1,97 @@
-# Create
+---
+title: Create a workbook
+intro: "Track bug reports and the cups of coffee it took to fix them. Write a Python list to a worksheet and save it as an XLSX file."
+result: "All four rows are written in one call. The top-left cell is A1."
+api: [Workbook.new, Worksheet.write_matrix, Workbook.save]
+---
 
-Build a stock list with a bold header and prices that show two decimal
-places. Keep prices numeric so you can use them in calculations.
+## Choose a workbook
 
-Save this example as `create.py` and run `python create.py` in an empty directory.
+- To **create** a workbook, call [Workbook.new](../api.md#ruxcel.Workbook.new).
+  It starts empty. Add a worksheet and keep the object returned by
+  `add_worksheet`.
+- To **read** an existing XLSX, use `Workbook.open_read` for a path or
+  `Workbook.open_read_bytes` for bytes. The resulting
+  [ReadWorkbook](../api.md#ruxcel.ReadWorkbook) only supports reading.
+- To **edit**, use `Workbook.open_edit` or `Workbook.open_edit_bytes`. Both
+  return a mutable [Workbook](../api.md#ruxcel.Workbook).
+- To **reuse a layout**, [compile a template](templates.md).
+  Compilation takes a snapshot. Later changes to the source workbook leave
+  the template intact, and each render produces a separate workbook.
 
-```python
---8<-- "create.py"
-```
+Select an existing worksheet by name with `workbook.worksheet("Bugs")`.
+Ruxcel has no implicit active sheet. On a worksheet, `cell("B2")` selects
+one cell and `range("B2:C4")` selects a rectangle including both corners.
 
-In `inventory.xlsx`, the header fills **A1:C1**. The first product starts at
-**A2**, the upper-left corner of the matrix. Each input row must have the
-same number of values.
+## Write speed and memory use
 
-The number format changes how Excel displays the price in **C2** to **0.50**.
-The stored number remains **0.5**. Use `patch_style` to change just the fields
-you specify, such as the font weight or number format.
+Ruxcel prioritizes fast XLSX creation while keeping the workbook editable.
+After `write_matrix`, you can read or change an earlier row, even after
+calling `to_bytes()`. A later edit leaves the bytes you already received
+intact.
 
-## API Reference
+Writing in batches lets you prepare fewer input rows at a time. Ruxcel
+still keeps the workbook in memory, so memory use grows with the data.
+For large worksheets, peak memory can exceed that of a streaming writer
+that discards earlier rows. When estimating how much memory you need,
+include any Python input you keep, the workbook and the output bytes.
 
-- [Worksheet.write_row](../api.md#ruxcel.Worksheet.write_row)
-- [Worksheet.write_matrix](../api.md#ruxcel.Worksheet.write_matrix)
-- [Range.patch_style](../api.md#ruxcel.Range.patch_style)
+## Cell values
+
+[Worksheet.write](../api.md#ruxcel.Worksheet.write) takes exactly one value
+keyword. For example, use `text="0012"` for a product code and `number=12`
+for a quantity. Keep identifiers with leading zeros or more than 15
+significant digits as text.
+
+When [reading](read.md), `cell.value` always gives you a string.
+Check `cell.type` before using a typed property such as `cell.number`,
+`cell.boolean` or `cell.date`. A mismatched property raises `TypeError`.
+
+- **Blank cells** have type `CellType.EMPTY`. Both a blank and an empty text
+  cell return `""` from `value`. Write `blank=True` to remove a value and
+  keep its formatting. Use `cell.clear()` to remove the direct style too.
+  Clearing a cell in a merged range also unmerges it.
+- **Dates and times** use Excel numbers and number formats. Use `date=` or
+  `datetime=` when writing them. Ruxcel treats naive datetimes as UTC and
+  converts timestamps to the workbook timezone (UTC by default). Excel
+  stores the result without timezone information.
+- **Formulas** expose their expression through `cell.formula.expression`.
+  Ruxcel does not evaluate formulas. A cached result may be absent or out
+  of date, so recalculate in Excel before relying on it.
+
+### DataFrame values
+
+[Worksheet.write_dataframe](../api.md#ruxcel.Worksheet.write_dataframe) raises
+`ValueError` for numeric `NaN`. When pandas builds a column from `[1, None]`,
+it may turn `None` into `NaN` in a `float64` column. Values that reach
+Ruxcel as `None`, `pd.NA` or `pd.NaT` become blank cells. For a numeric
+column with a blank, use `pd.Series([1, pd.NA], dtype="Float64")`.
+
+For Arrow decimal columns, use `Decimal128` or `Decimal256` with values up
+to 15 significant digits. In `Decimal32` and `Decimal64` columns, any
+non-null value, including zero, raises `ValueError`. When writing without
+an Excel table, a column with no rows produces just a header. A column of
+nulls produces a header and blank cells.
+
+Requesting a table for a frame with no rows raises `ValueError` before any
+headers are written. To keep the headers, omit `table` when the frame is
+empty. Check the row count before choosing a table specification.
+
+## Save changes
+
+Writes are visible immediately. Call `save(path)` to write the current
+workbook to disk or `to_bytes()` to get an XLSX in memory. Both include
+pending writes.
+
+Ruxcel writes classic ZIP packages. If a part or the central directory
+requires ZIP64, both methods raise `OSError`. The existing file and workbook
+contents remain intact. You can reduce the output and save again. The
+compressed size of the whole XLSX alone cannot predict whether it fits.
+
+[Workbook.commit](../api.md#ruxcel.Workbook.commit) applies pending changes in
+memory without creating a file. After writing to any sheet, call it before
+inserting rows or using [Worksheet.add_table](../api.md#ruxcel.Worksheet.add_table)
+to insert a header row or sort existing rows. Also call it before sorting
+with [ExcelTable.apply_spec](../api.md#ruxcel.ExcelTable.apply_spec). This
+includes reapplying a table specification that still has `sort_by` keys,
+even if you changed only the totals.

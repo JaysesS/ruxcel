@@ -63,25 +63,25 @@
 
 | Задача | Blocked by | Status | Наблюдаемый результат |
 | --- | --- | --- | --- |
-| [07. Связать первый исполнимый рецепт с листом](issues/07-recipe.md) | 32, [tech-debt/10](../issues/10-write-user-docs-and-examples.md) | ready-for-agent | Выполненный код создаёт bugs.xlsx, все 12 значений совпадают с листом Bugs |
-| [33. Найти достоверную сигнатуру в API Reference](issues/33-api-reference.md) | 30, [tech-debt/09](../issues/09-build-generated-api-docs.md) | ready-for-agent | Сгенерированный API проверен на установленном пакете, включая перегрузки |
-| [34. Открыть Benchmarks до появления результатов W1](issues/34-benchmark-status.md) | 30 | ready-for-agent | Статус и методика W1 без тестовых чисел |
-| [35. Пройти от Home до первого XLSX](issues/35-first-workbook.md) | 07, 34 | ready-for-agent | Домашняя страница и Getting Started используют исполнимый пример Create |
-| [36. Найти руководство и метод через меню и поиск](issues/36-navigation-search.md) | 33, 35 | ready-for-agent | Четыре раздела, клавиатура и переход к найденному методу или примеру |
-| [37. Прочитать число и текст из отчёта Bugs](issues/37-read-workbook.md) | 07 | ready-for-agent | Read возвращает 24.0 и CSS gremlin из исходной книги |
-| [38. Исправить ошибку на единицу в копии книги](issues/38-edit-workbook.md) | 07 | ready-for-agent | В копии 25 заявок, в исходной книге 24 |
-| [39. Получить новый отчёт из Template](issues/39-render-template.md) | 07 | ready-for-agent | Подстановка контекста в report.xlsx и независимый повторный render |
-| [13. Создать Workbook и Worksheet](issues/13-create.md) | 07 | ready-for-agent | Один пустой лист Bugs |
-| [14. Записать отдельные ячейки](issues/14-cells.md) | 07 | ready-for-agent | Число 24 в B2 и CSS gremlin в A3 |
-| [15. Записать формулу](issues/15-formula.md) | 07 | ready-for-agent | Формула суммы Reports и отдельная проверка кеша |
-| [16. Оформить заголовок и числа](issues/16-style.md) | 07 | ready-for-agent | Заголовок и числовой формат Coffees |
-| [19. Создать Excel Table](issues/19-table.md) | 07 | ready-for-agent | Excel Table BugStats и её автофильтр |
-| [20. Настроить разметку листа](issues/20-layout.md) | 07 | ready-for-agent | Объединённый заголовок, ширина колонки и закрепление строк |
-| [21. Получить XLSX в памяти](issues/21-memory.md) | 07 | ready-for-agent | Повторное открытие XLSX bytes без файла |
-| [22. Показать экспорт pandas DataFrame](issues/22-pandas.md) | 07 | ready-for-agent | Проверены заголовки, индекс, пропуск C3 и типы |
-| [23. Показать экспорт Apache Arrow](issues/23-arrow.md) | 07 | ready-for-agent | Совпадают результаты Table и RecordBatch |
-| [24. Показать экспорт Polars DataFrame](issues/24-polars.md) | 07 | ready-for-agent | Сохранены порядок колонок, типы и пропуски |
-| [25. Показать запись NumPy и memoryview](issues/25-buffers.md) | 07 | ready-for-agent | Оба буфера заполняют B2:C4 без заголовков |
+| [07. Связать первый исполнимый рецепт с листом](issues/07-recipe.md) | 32, [tech-debt/10](../issues/10-write-user-docs-and-examples.md) | resolved | Выполненный код создаёт bugs.xlsx, все 12 значений совпадают с листом Bugs · [Проверка](issues/07-recipe.md#answer) |
+| [33. Найти достоверную сигнатуру в API Reference](issues/33-api-reference.md) | 30, [tech-debt/09](../issues/09-build-generated-api-docs.md) | resolved | Сгенерированный API проверен на установленном пакете, включая перегрузки · [Проверка](issues/33-api-reference.md#answer) |
+| [34. Открыть Benchmarks до появления результатов W1](issues/34-benchmark-status.md) | 30 | resolved | Статус и методика W1 без тестовых чисел · [Проверка](issues/34-benchmark-status.md#answer) |
+| [35. Пройти от Home до первого XLSX](issues/35-first-workbook.md) | 07, 34 | resolved | Домашняя страница и Getting Started используют исполнимый пример Create · [Проверка](issues/35-first-workbook.md#answer) |
+| [36. Найти руководство и метод через меню и поиск](issues/36-navigation-search.md) | 33, 35 | resolved | Четыре раздела, клавиатура и переход к найденному методу или примеру · [Проверка](issues/36-navigation-search.md#answer) |
+| [37. Прочитать число и текст из отчёта Bugs](issues/37-read-workbook.md) | 07 | resolved | Read возвращает 24.0 и CSS gremlin из исходной книги · [Проверка](issues/37-read-workbook.md#answer) |
+| [38. Исправить ошибку на единицу в копии книги](issues/38-edit-workbook.md) | 07 | resolved | В копии 25 заявок, в исходной книге 24 · [Проверка](issues/38-edit-workbook.md#answer) |
+| [39. Получить новый отчёт из Template](issues/39-render-template.md) | 07 | resolved | Подстановка контекста в report.xlsx и независимый повторный render · [Проверка](issues/39-render-template.md#answer) |
+| [13. Создать Workbook и Worksheet](issues/13-create.md) | 07 | resolved | Один пустой лист Bugs · [Проверка](issues/13-create.md#answer) |
+| [14. Записать отдельные ячейки](issues/14-cells.md) | 07 | resolved | Число 24 в B2 и CSS gremlin в A3 · [Проверка](issues/14-cells.md#answer) |
+| [15. Записать формулу](issues/15-formula.md) | 07 | resolved | Формула суммы Reports и отдельная проверка кеша · [Проверка](issues/15-formula.md#answer) |
+| [16. Оформить заголовок и числа](issues/16-style.md) | 07 | resolved | Заголовок и числовой формат Coffees · [Проверка](issues/16-style.md#answer) |
+| [19. Создать Excel Table](issues/19-table.md) | 07 | resolved | Excel Table BugStats и её автофильтр · [Проверка](issues/19-table.md#answer) |
+| [20. Настроить разметку листа](issues/20-layout.md) | 07 | resolved | Объединённый заголовок, ширина колонки и закрепление строк · [Проверка](issues/20-layout.md#answer) |
+| [21. Получить XLSX в памяти](issues/21-memory.md) | 07 | resolved | Повторное открытие XLSX bytes без файла · [Проверка](issues/21-memory.md#answer) |
+| [22. Показать экспорт pandas DataFrame](issues/22-pandas.md) | 07 | resolved | Проверены заголовки, индекс, пропуск C3 и типы · [Проверка](issues/22-pandas.md#answer) |
+| [23. Показать экспорт Apache Arrow](issues/23-arrow.md) | 07 | resolved | Совпадают результаты Table и RecordBatch · [Проверка](issues/23-arrow.md#answer) |
+| [24. Показать экспорт Polars DataFrame](issues/24-polars.md) | 07 | resolved | Сохранены порядок колонок, типы и пропуски · [Проверка](issues/24-polars.md#answer) |
+| [25. Показать запись NumPy и memoryview](issues/25-buffers.md) | 07 | resolved | Оба буфера заполняют B2:C4 без заголовков · [Проверка](issues/25-buffers.md#answer) |
 | [40. Принять первую сборку документации](issues/40-first-acceptance.md) | 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 37, 38, 39, 43 | ready-for-agent | Проверки пакета, 17 скриптов, навигации по версиям и однократное сравнение с эталоном |
 | [11. Показать результаты W1 в разделе Benchmarks](issues/11-w1.md) | 34, [benchmarks/08](../../benchmarks/issues/08-write-report.md) | ready-for-agent | Overview и Scaling на одной странице после допуска публичных пар W1 |
 
@@ -97,7 +97,7 @@
 
 | Задача | Blocked by | Status | Наблюдаемый результат |
 | --- | --- | --- | --- |
-| [42. Проверять документацию в GitHub Actions](issues/42-docs-actions-check.md) | 31 | ready-for-agent | PR и обе ветки проходят проверки MkDocs, API и примеров без доступа PR к публикации |
+| [42. Проверять документацию в GitHub Actions](issues/42-docs-actions-check.md) | 31 | claimed | PR и обе ветки проходят проверки MkDocs, API и примеров без доступа PR к публикации |
 | [43. Выбрать версию сайта и сохранить контекст](issues/43-version-navigation.md) | 36 | ready-for-agent | Переключатель сохраняет доступную страницу и якорь, поиск ограничен выбранной версией |
 | [44. Подготовить документацию подтверждённого релиза PyPI](issues/44-pypi-release-docs.md) | 42 | ready-for-agent | Сверка после обновления main и по расписанию обнаруживает релиз и проверяет его wheel |
 | [45. Автоматически обновлять dev, latest и архив в GitHub Pages](issues/45-pages-deploy.md) | 43, 44 | ready-for-agent | Сборка сохраняет старые версии, повторный запуск и восстановление проверены |

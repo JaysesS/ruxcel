@@ -1,6 +1,9 @@
 """Present the extension stub as a package readable by mkdocstrings."""
 
 import ast
+import os
+import subprocess
+import tomllib
 from copy import deepcopy
 from pathlib import Path
 
@@ -65,7 +68,64 @@ def _include_stub_only_overloads(module: ast.Module) -> None:
 
 def on_pre_build(**_kwargs: object) -> None:
     module = ast.parse((ROOT / "ruxcel.pyi").read_text(encoding="utf-8"))
+    PAGE_DATA.update(_page_data())
     _include_stub_only_overloads(module)
+    for cls in (node for node in module.body if isinstance(node, ast.ClassDef)):
+        methods = [node for node in cls.body if isinstance(node, ast.FunctionDef)]
+        setters = {
+            node.name
+            for node in methods
+            if any(isinstance(d, ast.Attribute) and d.attr == "setter" for d in node.decorator_list)
+        }
+        for node in methods:
+            if any(isinstance(d, ast.Name) and d.id == "property" for d in node.decorator_list):
+                access = "Read and write." if node.name in setters else "Read only."
+                node.body[0] = ast.Expr(
+                    value=ast.Constant(value=f"{ast.get_docstring(node)}\n\n{access}")
+                )
     stub_package = ROOT / "_docs_stubs" / "ruxcel"
     stub_package.mkdir(parents=True, exist_ok=True)
     (stub_package / "__init__.pyi").write_text(ast.unparse(module) + "\n", encoding="utf-8")
+
+
+def _page_data() -> dict[str, object]:
+    """Render plain HTML first, with optional enhancements in the browser."""
+    module = ast.parse((ROOT / "ruxcel.pyi").read_text(encoding="utf-8"))
+    api = [
+        item.name
+        for item in module.body
+        if isinstance(item, ast.ClassDef) and not item.name.startswith("_")
+    ]
+    version: str = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+    release = os.environ.get("RUXCEL_DOCS_RELEASE")
+    if release and release != version:
+        raise ValueError(f"Documentation version {release} differs from package {version}")
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    context: dict[str, object] = {}
+    context.update(
+        scripts={
+            p.stem: p.read_text(encoding="utf-8").rstrip() for p in (ROOT / "examples").glob("*.py")
+        },
+        package_version=version,
+        release=release,
+        revision=revision,
+        classes=[
+            "Workbook",
+            "Worksheet",
+            "Cell",
+            "Template",
+            "ReadWorkbook",
+            *sorted(set(api) - {"Workbook", "Worksheet", "Cell", "Template", "ReadWorkbook"}),
+        ],
+    )
+    return context
+
+
+PAGE_DATA: dict[str, object] = {}
+
+
+def on_page_context(context: dict[str, object], **_kwargs: object) -> dict[str, object]:
+    context.update(PAGE_DATA)
+    return context

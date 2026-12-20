@@ -1,0 +1,156 @@
+{% set route = page.url.split('/')[0] %}
+{% set recipe = page.file.name if route == 'guides' else 'create' %}
+{% set guides = nav.items[2].children %}
+{% macro icon(name) %}<i data-icon="{{ name }}"></i>{% endmacro %}
+{% macro link(path, label, style='text-link', symbol='right') %}
+<a class="{{ style }}" href="{{ path|url }}">{{ label }}{{ icon(symbol) }}</a>
+{% endmacro %}
+{% macro code(id, source) %}
+<section class="snippet" data-label="{{ id }}">
+  <div class="panel-top"><span>{{ icon('code') }}{{ id }}</span></div>
+  <pre tabindex="0"><code>{{ source|e }}</code></pre>
+</section>
+{% endmacro %}
+{% macro split(id) %}
+{% set frame = id in ['polars','pandas','arrow','batch'] %}
+{% set buffer = id in ['numpy','buffer'] %}
+{% set rows = [['Bug','Reports'],['Off by one',24]] if id == 'templates' else
+  [['','',''],['',24,48],['',18,36],['',32,96]] if buffer else
+  [['Bug','Reports','Coffees'],['Off by one',25 if id=='edit' else 24,48],['CSS gremlin',18,'' if frame else 36],['Haunted CI',32,96]] %}
+<div class="split" data-preview="{{ id }}">
+  {{ code(id ~ '.py',scripts[id]) }}
+  <section class="sheet-view" data-initial="{{ 'C3' if frame else 'B2' }}">
+    <div class="panel-top"><span>{{ icon('sheet') }}{{ {'templates':'report','edit':'revised'}.get(id,'bugs') }}.xlsx</span><small>Preview</small></div>
+    <div class="paper">
+      <div class="sheet-name">{{ icon('grid') }} Bugs<small class="enhanced">Select a cell or code value</small></div>
+      <table class="worksheet" aria-label="Bugs worksheet">
+        <thead><tr><th></th>{% for field in rows[0] %}<th scope="col">{{ 'ABC'[loop.index0] }}</th>{% endfor %}</tr></thead>
+        <tbody>
+        {% for row in rows %}
+          {% set n = loop.index %}
+          <tr><th scope="row">{{ n }}</th>{% for value in row %}<td class="{{ 'number' if value is number else 'string' }}">{% if value != '' or not buffer %}<span data-cell="{{ 'ABC'[loop.index0] }}{{ n }}">{{ value }}</span>{% endif %}</td>{% endfor %}</tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <div class="cell-result enhanced"><strong></strong><span></span><button class="source-link">{{ icon('code') }}<span></span></button></div>
+    </div>
+  </section>
+</div>
+{% endmacro %}
+{% macro install(extra='base') %}
+{% if not release %}<p>Development build. From the repository root, use Python 3.12+ and Rust in an active virtual environment.</p>{% endif %}
+{% set pkg = 'ruxcel' if release else '.' %}
+{% set suffix = '[' ~ extra ~ ']' if extra not in ['base','numpy'] else '' %}
+{% set requirement = pkg ~ suffix ~ ('==' ~ release if release else '') %}
+{{ code('Terminal','python -m pip install ' ~ ('"' ~ requirement ~ '"' if suffix else requirement) ~ (' numpy' if extra=='numpy' else '')) }}
+{% endmacro %}
+{% macro heading(group,title,description,symbol='book') %}
+<div class="heading"><div class="label kicker">{{ icon(symbol) }}{{ group }}</div>
+<h1>{{ title }}<span>.</span></h1><p>{{ description }}</p></div>
+{% endmacro %}
+<!doctype html>
+<html lang="en" data-root="{{ base_url }}/">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page.title }} · Ruxcel</title>
+  <link rel="icon" href="{{ 'assets/mark.svg'|url }}">
+  {% for name in ['common','site','benchmarks','docs'] %}<link rel="stylesheet" href="{{ ('assets/' ~ name ~ '.css')|url }}">{% endfor %}
+  <script defer src="{{ 'assets/docs.js'|url }}"></script>
+</head>
+<body class="dark">
+<a class="skip" href="#content">Skip navigation</a>
+<header><div class="top">
+  <a class="brand" href="{{ base_url }}/" aria-label="Ruxcel home"><img class="logo" src="{{ 'assets/mark.svg'|url }}" alt="">Ruxcel</a>
+  <select id="version" aria-label="Documentation version"><option>{{ release or 'dev · ' ~ revision }}</option></select>
+  <nav id="sections" aria-label="Documentation">
+    {% for item in nav.items[1:] %}
+    <a href="{{ (item.children[0].url if item.children else item.url)|url }}" {% if item.active %}aria-current="page"{% endif %}>{{ item.title }}</a>
+    {% endfor %}
+  </nav>
+  <button class="enhanced" id="search" aria-label="Search documentation" aria-keyshortcuts="/">{{ icon('search') }}<span>Search docs</span><kbd>/</kbd></button>
+  <button class="enhanced" id="menu" aria-label="Navigation" aria-expanded="false" aria-controls="sections">{{ icon('grid') }}</button>
+</div></header>
+<main id="content" tabindex="-1">
+{% if page.is_homepage %}
+<div class="welcome">
+  <div><div class="label kicker">{{ icon('layers') }}Ruxcel for Python</div>
+    <h1>Excel files, <br><span>from Python.</span></h1>
+    <p>Create, read and edit XLSX workbooks. See your Python code and the resulting worksheet side by side.</p>
+    <div class="buttons">{{ link('getting-started/','Get started','primary') }}{{ link('benchmarks/','Benchmarks','secondary','chart') }}</div>
+  </div>
+  <div class="drawing" aria-hidden="true">{% include 'art.html' %}</div>
+</div>
+<div class="home-sample">
+  <div class="section-title"><h2>Write your first bug report</h2>{{ link('guides/create/','Open guide') }}</div>
+  {{ split('create') }}
+</div>
+<div class="tiles">
+  {% for path,symbol,title,desc in [('guides/pandas/','grid','Data integrations','Export frames and numeric buffers to a worksheet.'),('api/','code','API Reference','Look up a signature, return type or exception.')] %}
+  <a class="tile" href="{{ path|url }}"><div>{{ icon(symbol) }}{{ icon('right') }}</div><h2>{{ title }}</h2><p>{{ desc }}</p></a>
+  {% endfor %}
+</div>
+{% elif route == 'benchmarks' %}
+<div class="bench-page">
+  <div class="bench-eyebrow"><div class="label kicker">{{ icon('chart') }}XLSX export</div><span>Results pending verification</span></div>
+  <div class="prose">{{ page.content }}</div>
+</div>
+{% elif route == 'api' %}
+<div class="docs">
+  <aside><h2 class="label">API Reference</h2>{% for name in classes+['Module'] %}<a href="#{{ 'module' if name=='Module' else 'ruxcel.' ~ name }}">{{ name }}</a>{% endfor %}</aside>
+  <article>
+    <label class="mobile-select">API Reference<select>{% for name in classes+['Module'] %}<option value="#{{ 'module' if name=='Module' else 'ruxcel.' ~ name }}">{{ name }}</option>{% endfor %}</select></label>
+    <p class="meta">Python · ruxcel {{ package_version }}</p>
+    <div class="reference prose">{{ page.content }}</div>
+  </article>
+</div>
+{% else %}
+<div class="docs">
+  <aside><h2 class="label">Learn</h2>
+  {% for item in [nav.items[1]] + guides %}
+    {% if loop.index == 2 %}<h2 class="label">Guides</h2>{% elif loop.index == 7 %}<h2 class="label">Integrations</h2>{% endif %}
+    <a href="{{ item.url|url }}" {% if item.active %}aria-current="page"{% endif %}>{% if loop.index <= 6 %}{{ icon(['play','sheet','book','edit','layers','code'][loop.index0]) }}{% endif %}{{ item.title }}</a>
+  {% endfor %}</aside>
+  <article>
+    <label class="mobile-select">Browse guides<select>{% for item in [nav.items[1]] + guides %}<option value="{{ item.url|url }}" {% if item.active %}selected{% endif %}>{{ item.title }}</option>{% endfor %}</select></label>
+    {% if route == 'getting-started' %}
+      {{ heading('Getting Started','Your first XLSX','Install the Python package, run a small script and check the saved workbook. Allow about five minutes.','play') }}
+      <h2 class="step"><b>1</b>Install Ruxcel</h2>{{ install() }}
+      <h2 class="step"><b>2</b>Save a bug report</h2><p>Run the script in an empty writable directory. It creates <code>bugs.xlsx</code> in that directory.</p>
+      {{ split('create') }}
+      <h2 class="step"><b>3</b>Check the result</h2><p>Open the Bugs sheet. B2 shows 24 reports for “Off by one”. A3 reads “CSS gremlin”. Keep this file for the reading and editing examples.</p>
+      <div class="buttons">{{ link('guides/create/','Open the guide','primary') }}</div>
+    {% elif recipe == 'examples' %}
+      {{ heading('Guides','More examples',page.content|striptags,'code') }}
+      {% for id,info in page.meta.recipes.items() %}
+      <details class="example-detail" id="example-{{ id }}"><summary>{{ info[0] }}</summary><p>{{ info[1] }}</p>
+        {{ code(id ~ '.py', scripts[id]) }}{{ link('api/#ruxcel.' ~ info[2], info[2]) }}
+      </details>
+      {% endfor %}
+    {% else %}
+      <div class="guide-head">{{ heading('Guides / Integrations' if page.meta.extra else 'Python guides',page.meta.title,page.meta.intro) }}{% include 'art.html' %}</div>
+      {% if recipe in ['read','edit'] %}<p class="notice">First run <a href="{{ 'guides/create/'|url }}">Create a workbook</a> and keep bugs.xlsx in the same folder.</p>{% endif %}
+      {% if page.meta.extra %}{{ install(page.meta.extra) }}{% endif %}
+      {{ split(recipe) }}
+      <div class="under"><p>{{ page.meta.result }}</p>{% if recipe == 'templates' %}{{ link('api/#ruxcel.Template','Template API','secondary') }}{% endif %}</div>
+      <div class="related"><h2>API Reference</h2>{% for method in page.meta.api %}{{ link('api/#ruxcel.' ~ method,method,'row-link','next') }}{% endfor %}</div>
+      {% set next = {'create':('read','Read the workbook'),'read':('edit','Edit the workbook'),'edit':('templates','Render a template')}.get(recipe) %}
+      {% if next %}<div class="buttons">{{ link('guides/' ~ next[0] ~ '/',next[1]) }}</div>{% endif %}
+      <div class="prose">{{ page.content }}</div>
+    {% endif %}
+  </article>
+</div>
+{% endif %}
+</main>
+<footer><span>Ruxcel · Python documentation</span><a href="{{ 'api/'|url }}">API Reference</a></footer>
+<div hidden id="index">
+  {% for item in nav.pages %}
+  <a href="{{ item.url|url }}" data-section="{{ 'Guides' if item.parent else 'Docs' }}" data-keywords="{{ item.meta.intro|default('')|e }} {{ item.meta.api|default([])|join(' ') }}">{{ item.title }}</a>
+  {% if item.meta.recipes %}{% for name, info in item.meta.recipes.items() %}<a href="{{ item.url|url }}#example-{{ name }}" data-section="Examples" data-keywords="{{ info[2] }}">{{ info[0] }}</a>{% endfor %}{% endif %}
+  {% endfor %}
+</div>
+<dialog aria-label="Search documentation">
+  <form method="dialog">{{ icon('search') }}<input type="search" autofocus placeholder="Search guides and methods" aria-label="Search docs"><button aria-label="Close search">{{ icon('close') }}</button></form>
+  <div id="results"></div>
+</dialog>
+</body></html>

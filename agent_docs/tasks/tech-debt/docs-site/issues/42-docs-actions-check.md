@@ -1,7 +1,7 @@
 # 42. Проверять документацию в GitHub Actions
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 31
 
 ## What to build
