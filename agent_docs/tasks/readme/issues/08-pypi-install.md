@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 07, excel-engine/42
+Blocked by: excel-engine/42
 
 ## What to build
 

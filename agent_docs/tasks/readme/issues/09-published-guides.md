@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-agent
-Blocked by: 07, tech-debt/docs-site/46
+Blocked by: tech-debt/docs-site/46
 
 ## What to build
 

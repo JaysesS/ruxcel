@@ -1,16 +1,18 @@
-![Excel files, from Python. A stack of Excel sheets with 24 in B2.](agent_docs/tasks/readme/variants/assets/cover.svg)
+![Excel files, from Python. A stack of Excel sheets with 24 in B2.](https://raw.githubusercontent.com/JaysesS/ruxcel/main/agent_docs/tasks/readme/variants/assets/cover.svg)
 
 # Ruxcel
 
 Create, read and edit XLSX workbooks in Python with a Rust engine.
 
-<img src="agent_docs/tasks/readme/variants/assets/status.svg" width="282" alt="Python 3.12+ · MIT · PyPI pending">
+![Python 3.12+ · MIT · PyPI pending](https://raw.githubusercontent.com/JaysesS/ruxcel/main/agent_docs/tasks/readme/variants/assets/status.svg)
 
 [Quickstart](#quickstart) · [Guides](#guides) · [API Reference](#api-reference)
 
 ## Quickstart
 
-PyPI pending. With Python 3.12+ and Rust (tested with 1.88) installed, run this from the repository root in an active virtual environment.
+To install from source, clone the [Ruxcel repository](https://github.com/JaysesS/ruxcel).
+You'll need Python 3.12+ and Rust (tested with Rust 1.88).
+Activate a virtual environment and run this from the repository root.
 
 ```sh
 python -m pip install .
@@ -47,11 +49,11 @@ Open the **Bugs** sheet. Cell **B2** contains 24 reports of an off-by-one error.
 
 ## Guides
 
-- [**Read a workbook.**](docs/guides/read.md) Open a report with `Workbook.open_read()` to inspect cells without editing the file.
-- [**Edit a copy.**](docs/guides/edit.md) Use `Workbook.open_edit()` and save to a new path. Editing is best-effort. Review warnings for unsupported Excel features.
-- [**Render a template.**](docs/guides/templates.md) Compile a workbook once with `Template.compile()` and render a fresh report for each team.
+- [**Read a workbook.**](https://github.com/JaysesS/ruxcel/blob/main/docs/guides/read.md) Open a report with `Workbook.open_read()` to inspect cells without editing the file.
+- [**Edit a copy.**](https://github.com/JaysesS/ruxcel/blob/main/docs/guides/edit.md) Use `Workbook.open_edit()` and save to a new path. Editing is best-effort. Review warnings for unsupported Excel features.
+- [**Render a template.**](https://github.com/JaysesS/ruxcel/blob/main/docs/guides/templates.md) Compile a workbook once with `Template.compile()` and render a fresh report for each team.
 
-Ruxcel prioritizes fast XLSX creation. It keeps workbook data in memory so you can return to earlier rows, edit them and save again, even after writing in batches. Large sheets can use more memory than streaming writers. See [Benchmarks](benchmarks/README.md) for the measurement protocol and results.
+Ruxcel prioritizes fast XLSX creation. It keeps workbook data in memory so you can return to earlier rows, edit them and save again, even after writing in batches. Large sheets can use more memory than streaming writers. See [Benchmarks](https://github.com/JaysesS/ruxcel/blob/main/benchmarks/README.md) for the measurement protocol and results.
 
 ### Data integrations
 
@@ -65,7 +67,7 @@ Pass a table to `sheet.write_dataframe("A1", frame)`. Choose the extra for your 
 
 ## API Reference
 
-Explore the [Python signatures](ruxcel.pyi) and [runnable examples](examples/). Hosted docs pending.
+Explore the [Python signatures](https://github.com/JaysesS/ruxcel/blob/main/ruxcel.pyi) and [runnable examples](https://github.com/JaysesS/ruxcel/tree/main/examples). Hosted docs pending.
 
 ## Contributing
 
@@ -78,4 +80,4 @@ make docs
 uv build
 ```
 
-See the [contributor guide](.github/CONTRIBUTING.md) for setup and packaging, the [Makefile](Makefile) for checks and the [build configuration](pyproject.toml) for dependencies. Ruxcel is available under the [MIT license](LICENSE).
+See the [contributor guide](https://github.com/JaysesS/ruxcel/blob/main/.github/CONTRIBUTING.md) for setup and packaging, the [Makefile](https://github.com/JaysesS/ruxcel/blob/main/Makefile) for checks and the [build configuration](https://github.com/JaysesS/ruxcel/blob/main/pyproject.toml) for dependencies. Ruxcel is available under the [MIT license](https://github.com/JaysesS/ruxcel/blob/main/LICENSE).
