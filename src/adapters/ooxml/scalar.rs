@@ -8,7 +8,25 @@ use std::io::{self, BufWriter, Seek};
 
 type Cell<'a> = (&'a Position, &'a CellValue);
 
+// With formulas the general writer can compress numeric and repetitive
+// data better. Switch only if there is enough distinct dense text to
+// benefit from inline strings. Bound the scratch set and borrow its keys.
+fn has_distinct_text(state: &WorkbookState) -> bool {
+    const MIN_DISTINCT: usize = 1024;
+    if state.dense.stored_text_count() < MIN_DISTINCT {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    state.dense.cells().any(|(pos, value)| {
+        matches!(value, Scalar::Text(s) if !s.is_empty()
+            && !state.values.contains_key(&pos)
+            && seen.insert(s)
+            && seen.len() >= MIN_DISTINCT)
+    })
+}
+
 pub(super) fn supports(state: &WorkbookState) -> bool {
+    let mut has_formula = false;
     (!state.dense.is_empty() || state.values.len() >= 1024)
         && simple_layout(state)
         && (!state.dense.is_empty()
@@ -21,12 +39,12 @@ pub(super) fn supports(state: &WorkbookState) -> bool {
             // Functions, arrays and structured expressions may require extra
             // metadata, prefixes or line break repair by the general writer.
             CellValue::Formula(s) => {
-                !state.dense.is_empty()
-                    && !s.contains(['(', '{', '}', '\r', '#', '@', '['])
-                    && !s.contains("_x")
+                has_formula = true;
+                !s.contains(['(', '{', '}', '\r', '#', '@', '[']) && !s.contains("_x")
             }
             _ => Scalar::from_cell(value).is_some(),
         })
+        && (!has_formula || has_distinct_text(state))
 }
 
 #[derive(Default)]

@@ -218,10 +218,35 @@ def test_export_results_are_independent_across_failures_and_release(tmp_path: Pa
         assert archive.testzip() is None
 
 
+@pytest.mark.parametrize("kind", ["numeric", "repeated", "unique"])
+@pytest.mark.parametrize("insert", [True, False])
+def test_formula_export_layout_and_cache(kind: str, insert: bool) -> None:
+    book = ruxcel.Workbook.new()
+    data = book.add_worksheet("Dense")
+    if kind == "numeric":
+        data.write_matrix("A1", [[i] for i in range(2048)])
+    else:
+        data.write_matrix("A1", [[str(i if kind == "unique" else i % 64)] for i in range(2048)])
+    target = book.add_worksheet("Target")
+    target.write("A1", formula=ruxcel.Formula("=1+1", cached_value=2))
+    book.commit()
+    if insert:
+        target.insert_rows(1, count=2)
+    raw = book.to_bytes()
+    with ZipFile(BytesIO(raw)) as archive:
+        assert archive.testzip() is None
+        assert (b' spans=' in archive.read("xl/worksheets/sheet1.xml")) == (kind != "unique")
+        assert b"<f>1+1</f><v>2</v>" in archive.read("xl/worksheets/sheet2.xml")
+    opened = ruxcel.Workbook.open_edit_bytes(raw)
+    assert opened.worksheet("Dense").cell("A2048").value == ("63" if kind == "repeated" else "2047")
+    assert opened.worksheet("Target").cell("A3" if insert else "A1").value == "=1+1"
+
+
 def test_dense_with_formulas_preserves_cache_and_array_metadata() -> None:
     book = ruxcel.Workbook.new()
     sheet = book.add_worksheet("Data")
     sheet.write_matrix("A1", [[i, "界", str(i)] for i in range(512)])
+    book.add_worksheet("Text").write_matrix("A1", [[f"id-{i}"] for i in range(1024)])
     sheet.write("C256", formula=ruxcel.Formula('=A256&"yes"', cached_value="yes"))
     sheet.write("D512", formula=ruxcel.Formula("=A512+1", cached_value=512))
     sheet.write("D511", formula="=A511+1")
