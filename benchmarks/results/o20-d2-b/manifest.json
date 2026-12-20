@@ -1,0 +1,79 @@
+{
+  "series": "o20-d2-b",
+  "started_utc": "2026-12-20T03:07:47.022498+00:00",
+  "commit": "fd6f10901d1fbce9ec9df67cbfcc8de541c3b17b",
+  "sources_sha256": "a3c7910325d8e7b9430f956273c80f300ea730a6f57ebcaf8d00c9bd3e05c16b",
+  "runner_sha256": "dc83a9fafb0faa0431719cf244b2ce2b4bba57c528ef1e11a568104b17825c75",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "05cc070cd88ae407170689745cae2b27e48db05b09e7d99b8e6e061e13b89b29",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34435936,
+    "free_disk_bytes": 5881356288,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": null,
+  "command": "python benchmarks/results/o20/probe.py --series o20-d2-b --wheel target/o20/d1-clean/wheels/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --modes aware datetime zoned mixed --sizes 8 32 --paired",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 1,
+  "repetitions": 5,
+  "order": "raw.jsonl order, one process at a time",
+  "jobs": [
+    {
+      "mode": "aware",
+      "k": 8,
+      "input_sha256": "d85d2d43aeb06eb580ebccc49c6c075933dfc3ce71fef0c212103ad55a59cf7c"
+    },
+    {
+      "mode": "aware",
+      "k": 32,
+      "input_sha256": "6bbdd37c6cd058d550e551992f61840c82409aee034d4d04e7432a575880d643"
+    },
+    {
+      "mode": "datetime",
+      "k": 8,
+      "input_sha256": "b7a22c6bc2e9fc168239738a1d3c80697b068c684ec2ece7171797c92ab1278b"
+    },
+    {
+      "mode": "datetime",
+      "k": 32,
+      "input_sha256": "5b1bd72972b56b6b6c1d21fde378a83e810f09970c7d6a840cc9da5094db1c9a"
+    },
+    {
+      "mode": "zoned",
+      "k": 8,
+      "input_sha256": "b7a22c6bc2e9fc168239738a1d3c80697b068c684ec2ece7171797c92ab1278b"
+    },
+    {
+      "mode": "zoned",
+      "k": 32,
+      "input_sha256": "5b1bd72972b56b6b6c1d21fde378a83e810f09970c7d6a840cc9da5094db1c9a"
+    },
+    {
+      "mode": "mixed",
+      "k": 8,
+      "input_sha256": "b88ca2a9bef29feb982a0c947ce3e51cc5b2e23f328ee4e74defbf8e6af9b06c"
+    },
+    {
+      "mode": "mixed",
+      "k": 32,
+      "input_sha256": "bbc75392514aed4c116a253307d0ac79f349747a906ef49d8b9f93b4ac415765"
+    }
+  ],
+  "profile": "O20 public API v1",
+  "raw_sha256": "a0938db8d093103bd9c062cd451f9726c81283b40493059f8eb5278cb441329e"
+}

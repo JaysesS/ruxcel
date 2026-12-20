@@ -190,6 +190,14 @@ def summary(series: str) -> str:
            "У lifetime включён tracemalloc. Для serial и threads результатом являются две книги.", "",
            "| Вход | k | Wall | CPU | Пик | Прирост | Ввод | Вывод | Передача |",
            "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    if meta["warmups"]:
+        from statistics import median
+
+        out[3] = "Медианы пяти процессов после одного прогрева, мс и МиБ. Прирост от готового входа."
+        groups = [[row for row in rows if row["phase"] == "measure" and row["job"] == i]
+                  for i in range(len(meta["jobs"]))]
+        rows = [dict(g[0], **{key: median(r[key] for r in g) for key in g[0]
+                              if key.endswith(("_ns", "_kib"))}) for g in groups]
     for row in rows:
         fields = [row["elapsed_ns"]/1e6, row["cpu_ns"]/1e6, row["peak_kib"]/1024,
                   (row["peak_kib"]-row["rss_kib"])/1024, row["write_ns"]/1e6,
@@ -204,21 +212,24 @@ def measure(args: argparse.Namespace) -> None:
     meta = start(args.series, args.wheel)
     jobs = [dict(mode=name, k=k, input_sha256=matrix_hash(matrix("numbers" if name in WRITES else "mixed", k*128)))
             for name in args.modes for k in args.sizes]
-    meta.update(jobs=jobs, warmups=0, repetitions=1, rss_limit_kib=None, profile="O20 diagnostics v1")
+    meta.update(jobs=jobs, warmups=int(args.paired), repetitions=5 if args.paired else 1,
+                rss_limit_kib=None, profile="O20 diagnostics v1")
     save(meta)
     for i, job in enumerate(jobs):
-        proc = subprocess.run([sys.executable, __file__, "--worker", str(job["mode"]), str(job["k"])],
-                              capture_output=True, check=True, env={**os.environ, **ENV, "TMPDIR": str(CACHE)},
-                              text=True, timeout=meta["timeout_s"])
-        result = json.loads(proc.stdout)
-        assert result["input_sha256"] == job["input_sha256"]
-        record(args.series, dict(**job, job=i, repeat=0, phase="measure"), result)
-        save(meta)
+        for rep in range(meta["warmups"] + meta["repetitions"]):
+            proc = subprocess.run([sys.executable, __file__, "--worker", str(job["mode"]), str(job["k"])],
+                                  capture_output=True, check=True, env={**os.environ, **ENV, "TMPDIR": str(CACHE)},
+                                  text=True, timeout=meta["timeout_s"])
+            result = json.loads(proc.stdout)
+            assert result["input_sha256"] == job["input_sha256"]
+            record(args.series, dict(**job, job=i, repeat=rep, phase="warmup" if rep < meta["warmups"] else "measure"), result)
+            save(meta)
     (directory(args.series)/"summary.md").write_text(summary(args.series))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--paired", action="store_true")
     parser.add_argument("--series")
     parser.add_argument("--wheel", type=Path)
     parser.add_argument("--modes", nargs="+", choices=EXTRA, default=EXTRA)

@@ -87,3 +87,16 @@ def test_inline_escaping_and_column_boundaries() -> None:
         assert view.cell(start+"1").type == ruxcel.CellType.TEXT
         assert view.cell(next_col+"1").value == "simple!"
         assert view.cell(end+"150").value == "j-149"
+
+
+def test_exact_utc_and_non_utc_datetimes_use_the_workbook_zone() -> None:
+    utc = datetime(2026, 8, 15, 23, 45, 59, 654321, tzinfo=UTC, fold=1)
+    local = utc.astimezone(ZoneInfo("Asia/Kolkata"))
+    for zone in ("UTC", "Asia/Kolkata"):
+        book = ruxcel.Workbook.new(defaults=ruxcel.WorkbookDefaults(timezone=zone))
+        view = book.add_worksheet("Dates")
+        view.write_matrix("A1", [[utc, local, utc.replace(tzinfo=None)] for _ in range(512)])
+        book.commit()
+        expected = utc.astimezone(ZoneInfo(zone)).replace(tzinfo=None)
+        assert [view.cell(f"{col}512").datetime for col in "ABC"] == [expected] * 3
+        assert ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Dates").cell("B1").datetime == expected

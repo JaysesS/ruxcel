@@ -1,0 +1,17 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index cd752c9..0d21319 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4669,2 +4669,2 @@ fn batch_cell_value_from_python(
+-    // Naive inputs are UTC instants. Keep the two timezone conversions for
+-    // aware values (including fold and gaps) and non-UTC workbooks.
++    // Naive inputs are UTC instants. Only the exact UTC singleton is
++    // equivalent here. Other zones still need both conversions for DST.
+@@ -4675 +4675,6 @@ fn batch_cell_value_from_python(
+-        let local = if timezone == "UTC" && stamp.get_tzinfo().is_none() {
++        let utc = timezone == "UTC"
++            && match stamp.get_tzinfo() {
++                None => true,
++                Some(tz) => tz.is(&PyModule::import(value.py(), "datetime")?.getattr("UTC")?),
++            };
++        let local = if utc {

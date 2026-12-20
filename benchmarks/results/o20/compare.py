@@ -41,7 +41,8 @@ def compare(ids: list[str]) -> str:
             assert len({verified[digest] for digest in xml}) == 1, job
             out.append(f"| {job['mode']} | {job['k']} | [XML](equivalence.jsonl) |" + " — |" * 12)
         for key in ("elapsed_ns", "peak_kib", "size_bytes", "write_ns", "change_ns", "export_ns",
-                    "render_ns", "compile_ns", "open_ns", "edit_ns", "patch_ns", "path_ns"):
+                    "render_ns", "compile_ns", "open_ns", "edit_ns", "patch_ns", "path_ns",
+                    "unchanged_ns", "one_ns", "first_save_ns", "many_ns", "second_save_ns"):
             if key not in groups[0][0]:
                 continue
             values = [[r[key] for r in g] for g in groups]

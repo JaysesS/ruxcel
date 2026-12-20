@@ -4666,13 +4666,18 @@ fn batch_cell_value_from_python(
         return Ok((CellValue::Blank, None));
     }
     // Exact builtins have no overridden fields or pandas missing sentinels.
-    // Naive inputs are UTC instants. Keep the two timezone conversions for
-    // aware values (including fold and gaps) and non-UTC workbooks.
+    // Naive inputs are UTC instants. Only the exact UTC singleton is
+    // equivalent here. Other zones still need both conversions for DST.
     if let Ok(day) = value.cast_exact::<PyDate>() {
         return Ok((CellValue::Date(calendar_day(day)), None));
     }
     if let Ok(stamp) = value.cast_exact::<PyDateTime>() {
-        let local = if timezone == "UTC" && stamp.get_tzinfo().is_none() {
+        let utc = timezone == "UTC"
+            && match stamp.get_tzinfo() {
+                None => true,
+                Some(tz) => tz.is(&PyModule::import(value.py(), "datetime")?.getattr("UTC")?),
+            };
+        let local = if utc {
             DateTimeValue {
                 date: calendar_day(stamp),
                 hour: stamp.get_hour(),
