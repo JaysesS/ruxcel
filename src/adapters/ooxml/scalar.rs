@@ -184,6 +184,14 @@ fn write_rows<'a>(
             Scalar::Text(text) => {
                 if let Some(id) = strings.ids.get(text) {
                     write!(out, r#" t="s"><v>{id}</v></c>"#)?;
+                } else if !text.starts_with(' ')
+                    && !text.ends_with(' ')
+                    && text.bytes().all(|b| {
+                        (b' '..=b'~').contains(&b) && !matches!(b, b'&' | b'<' | b'>' | b'_')
+                    })
+                {
+                    // Plain ASCII needs neither XString escapes nor xml:space.
+                    write!(out, r#" t="inlineStr"><is><t>{text}</t></is></c>"#)?;
                 } else {
                     write!(out, r#" t="inlineStr"><is>{}</is></c>"#, inline_text(text))?;
                 }

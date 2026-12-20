@@ -75,7 +75,47 @@ struct Block {
     dates: Vec<DateValue>,
     times: Vec<DateTimeValue>,
     text: String,
-    offsets: Vec<u32>,
+    offsets: TextOffsets,
+}
+
+// Index physical strings only. Slots keep their original indices even
+// when H5 reuses text, or an edit removes one occurrence from the block.
+#[derive(Clone)]
+enum TextOffsets {
+    Fixed {
+        count: usize,
+        step: usize,
+        hint: usize,
+    },
+    Variable(Vec<u32>),
+}
+
+impl TextOffsets {
+    fn count(&self) -> usize {
+        match self {
+            Self::Fixed { count, .. } => *count,
+            Self::Variable(offsets) => offsets.len() - 1,
+        }
+    }
+
+    fn append(&mut self, width: usize, end: usize) {
+        match self {
+            Self::Fixed { count, step, hint } => {
+                if *count == 0 || *step == width {
+                    *step = width;
+                    *count += 1;
+                    return;
+                }
+                // A width change is possible only inside the bounded arena.
+                // Reconstruct the fixed prefix once, never on a read or clear.
+                let mut offsets = Vec::with_capacity((*hint).max(*count + 2));
+                offsets.extend((0..=*count).map(|i| (i * *step) as u32));
+                offsets.push(end as u32);
+                *self = Self::Variable(offsets);
+            }
+            Self::Variable(offsets) => offsets.push(end as u32),
+        }
+    }
 }
 
 impl Block {
@@ -93,7 +133,11 @@ impl Block {
             dates: Vec::new(),
             times: Vec::new(),
             text: String::new(),
-            offsets: Vec::new(),
+            offsets: TextOffsets::Fixed {
+                count: 0,
+                step: 0,
+                hint: 0,
+            },
         };
         // Full blocks of the same matrix usually have a similar type mix.
         // Use occupied lengths, never propagate slack or a single oversized row.
@@ -105,9 +149,10 @@ impl Block {
             block.dates.reserve_exact(prev.dates.len());
             block.times.reserve_exact(prev.times.len());
             block.text.reserve_exact(prev.text.len());
-            block.offsets.reserve_exact(prev.offsets.len());
+            if let TextOffsets::Fixed { hint, .. } = &mut block.offsets {
+                *hint = prev.offsets.count() + 1;
+            }
         }
-        block.offsets.push(0);
         block
     }
 
@@ -126,11 +171,16 @@ impl Block {
     }
 
     fn text_at(&self, index: usize) -> &str {
-        &self.text[self.offsets[index] as usize..self.offsets[index + 1] as usize]
+        match &self.offsets {
+            TextOffsets::Fixed { step, .. } => &self.text[index * step..(index + 1) * step],
+            TextOffsets::Variable(offsets) => {
+                &self.text[offsets[index] as usize..offsets[index + 1] as usize]
+            }
+        }
     }
 
     fn push_text(&mut self, text: &str) -> u16 {
-        let count = self.offsets.len() - 1;
+        let count = self.offsets.count();
         // Only predict within a continuous run of text. Try the next
         // stored string, wrapping at the end of the arena.
         if let Some(Slot::Text(id)) = self.slots.last() {
@@ -141,7 +191,7 @@ impl Block {
             }
         }
         self.text.push_str(text);
-        self.offsets.push(self.text.len() as u32);
+        self.offsets.append(text.len(), self.text.len());
         count as u16
     }
 
@@ -213,7 +263,7 @@ impl Dense {
     /// Physical strings for sizing the SST prefilter. The exact pass
     /// iterates cells, including every reference to a reused string.
     pub fn stored_text_count(&self) -> usize {
-        self.blocks.iter().map(|b| b.offsets.len() - 1).sum()
+        self.blocks.iter().map(|b| b.offsets.count()).sum()
     }
 
     pub fn get(&self, pos: Position) -> Option<Scalar<'_>> {
