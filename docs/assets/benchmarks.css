@@ -10,7 +10,6 @@
 .bench-page h1 {margin:12px 0}
 .bench-eyebrow {gap:16px}
 .bench-eyebrow>span {font:12px var(--mono);letter-spacing:0;color:#ffca91;border-left:1px solid #49534b;padding-left:16px}
-.bench-intro {max-width:none;padding-bottom:24px;border-bottom:1px solid var(--edge)}
 .bench-heading {gap:28px;margin:22px 0 18px}
 .bench-heading h2 {margin-right:auto;font-size:26px}
 .bench-heading label,.bench-rows {gap:12px;font-size:14px;color:var(--muted)}
@@ -79,7 +78,6 @@
 @media (max-width:835px) {
   #timing-ranges>div {grid-template-columns:1fr}
   #timing-ranges span {display:flex;justify-content:space-between}
-  .bench-intro {font-size:14px;padding-bottom:18px}
   .bench-heading {margin:18px 0 14px;flex-wrap:wrap}
   .bench-heading h2 {font-size:23px}
   #overview-title {width:100%}

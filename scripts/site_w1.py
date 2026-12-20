@@ -162,7 +162,7 @@ def standalone(content: str) -> str:
     charts = (assets / "benchmarks.js").read_text(encoding="utf-8")
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ruxcel · W1 export benchmarks</title><style>{css}</style></head>
+<title>Ruxcel · XLSX export benchmarks</title><style>{css}</style></head>
 <body class="dark"><main class="bench-page">{content}
 <p class="bench-note">Timing starts with workbook creation and ends with XLSX bytes in memory.
 Preparing the input and validating the output are outside the timer. Results apply only to these profiles and modes.

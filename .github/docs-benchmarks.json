@@ -9,7 +9,6 @@
     "openpyxl": "pre001-main-openpyxl",
     "openpyxl_sha256": "eebc4f9d57812b2ec5cda01e64152cf63c0f42b2cdc9fd91c01f6ad3995ff6ba",
     "xlsxwriter": "pre001-main-xlsxwriter",
-    "xlsxwriter_sha256": "f478ac4be127b81bc75d4d16818bbefa5153b830b975c1e1fd9b858c7934cfbb",
-    "verified_on": "2026-12-21"
+    "xlsxwriter_sha256": "f478ac4be127b81bc75d4d16818bbefa5153b830b975c1e1fd9b858c7934cfbb"
   }
 ]
