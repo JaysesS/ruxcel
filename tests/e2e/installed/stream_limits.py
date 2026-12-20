@@ -1,4 +1,5 @@
 import inspect
+import sys
 from io import BytesIO
 from math import ceil
 from pathlib import Path
@@ -49,6 +50,9 @@ def test_scan_keeps_original_file_after_replace(
     # Act
     with ruxcel.scan_batches(source, sheet="Data", config=config) as scan:
         first = next(scan)
+        if sys.platform == "win32":
+            # Windows may reject replacing an open destination. Move it aside first.
+            source.rename(tmp_path / "original.xlsx")
         replacement.replace(source)
         values = [row[0].number for batch in scan for row in batch.rows]
     with ruxcel.scan_batches(source, sheet="Data", config=config) as reopened:
