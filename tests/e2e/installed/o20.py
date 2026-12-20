@@ -241,3 +241,44 @@ def test_dense_with_formulas_preserves_cache_and_array_metadata() -> None:
         reopened = ruxcel.Workbook.open_edit_bytes(out)
         assert reopened.worksheet("Data").cell("D512").value == "=A512+1"
         assert reopened.worksheet("Data").cell("C257").value == "256"
+
+
+def test_patch_existing_cells_preserves_xml_attributes_and_fallback() -> None:
+    initial = ruxcel.Workbook.new()
+    data = initial.add_worksheet("Data")
+    data.write_matrix("A1", [[i, i + 1, i + 2] for i in range(32)])
+    initial.add_worksheet("Other").write("A1", text="other")
+    source = BytesIO()
+    with ZipFile(BytesIO(initial.to_bytes())) as prev, ZipFile(source, "w") as new:
+        for info in prev.infolist():
+            part = prev.read(info)
+            if info.filename == "xl/worksheets/sheet1.xml":
+                assert b'<c r="B2"' in part
+                part = part.replace(b'<c r="B2"', b'<c r="B2" xmlns:q="urn:test" q:keep="a&amp;b"')
+            new.writestr(info, part)
+    book = ruxcel.Workbook.open_edit_bytes(source.getvalue())
+    sheet = book.worksheet("Data")
+    for row in (32, 2, 15, 1, 23):
+        sheet.write(f"B{row}", text=f"row <{row}>")
+    sheet.write("A1", formula=ruxcel.Formula("=1+1", cached_value=2))
+    sheet.write("A15", number=87, style=ruxcel.Style(number_format="0.00"))
+    sheet.write("C15", blank=True)
+    for added in (False, True):
+        if added:
+            sheet.write("B65", number=44)
+        result = book.to_bytes()
+        with ZipFile(BytesIO(result)) as z:
+            assert z.testzip() is None
+            xml = z.read("xl/worksheets/sheet1.xml")
+            assert b'xmlns:q="urn:test"' in xml and b'q:keep="a&amp;b"' in xml
+            assert b"<f>1+1</f><v>2</v>" in xml
+        restored = ruxcel.Workbook.open_read_bytes(result)
+        assert restored.worksheet("Other").cell("A1").value == "other"
+        view = restored.worksheet("Data")
+        for row in range(1, 33):
+            expected = f"row <{row}>" if row in (32, 2, 15, 1, 23) else str(row)
+            assert view.cell(f"B{row}").value == expected
+        assert view.cell("C15").type == ruxcel.CellType.EMPTY
+        assert view.cell("A15").style.number_format == "0.00"
+        if added:
+            assert view.cell("B65").number == 44

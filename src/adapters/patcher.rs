@@ -8,6 +8,7 @@ use std::ops::{Deref, Range};
 use zip::{ZipArchive, ZipWriter};
 
 use ruxcel_domain::limits::{cell_position, cell_range_or_cell, MAX_COLUMNS, MAX_ROWS};
+use ruxcel_domain::operations::Position;
 use ruxcel_domain::styles::{
     AlignmentData, BorderData, BorderSideData, ColorValue, FillData, FontData, SourceColor,
 };
@@ -346,7 +347,7 @@ pub fn patch_xlsx(
             for (row, column, cell) in repeated_cells {
                 patch_row(&mut xml, row + 1, RowEdit::SourceCell(column, &cell))?;
             }
-            let appended = append_patch_rows(&mut xml, worksheet, workbook, metadata, &style_ids);
+            let batched = batch_patch_cells(&mut xml, worksheet, workbook, metadata, &style_ids);
             for (&(_, row, column), value) in state
                 .ooxml
                 .patches
@@ -364,7 +365,7 @@ pub fn patch_xlsx(
                         continue;
                     }
                 }
-                if !appended {
+                if !batched {
                     patch_cell(
                         &mut xml,
                         &cell_reference(row, column),
@@ -402,6 +403,15 @@ pub fn patch_xlsx(
                 .filter(|((index, ..), _)| styles_xml.is_some() && *index == worksheet)
             {
                 cells_changed = true;
+                // Batched replacements already contain the final style id.
+                // A subsequent clear can still require a styled blank.
+                let pos = (worksheet, row, column);
+                if batched
+                    && state.ooxml.patches.contains_key(&pos)
+                    && !state.ooxml.clears.contains(&pos)
+                {
+                    continue;
+                }
                 set_or_insert_cell_style(
                     &mut xml,
                     &cell_reference(row, column),
@@ -2009,7 +2019,7 @@ fn append_position(xml: &str, first_row: usize) -> Option<(usize, String, Option
     }
 }
 
-fn append_patch_rows(
+fn batch_patch_cells(
     xml: &mut String,
     worksheet: usize,
     workbook: &WorkbookState,
@@ -2040,7 +2050,10 @@ fn append_patch_rows(
         return false;
     }
     let Some((mut offset, namespace, expansion)) = append_position(xml, first) else {
-        return false;
+        let changes = patches
+            .map(|(row, col, value)| (cell_reference(row, col), ((worksheet, row, col), value)))
+            .collect();
+        return replace_existing_cells(xml, changes, workbook, style_ids).is_ok();
     };
     let mut cells = patches
         .filter(|&(row, column, value)| {
@@ -2082,6 +2095,39 @@ fn append_patch_rows(
     true
 }
 
+// Keep the original intact until every reference has been found. Missing
+// positions, ambiguous XML and errors fall back to the individual edits.
+fn replace_existing_cells(
+    xml: &mut String,
+    mut changes: HashMap<String, (Position, &CellValue)>,
+    workbook: &WorkbookState,
+    style_ids: &CellStyleIds,
+) -> Result<(), String> {
+    let mut reader = NsReader::from_str(xml);
+    let namespace = worksheet_namespace(&mut reader, "worksheet")?;
+    let mut output = String::with_capacity(xml.len());
+    let mut copied = 0;
+    while !changes.is_empty() {
+        let (reference, cell) =
+            next_matching_cell(&mut reader, namespace, |r| changes.contains_key(r))?
+                .ok_or("missing source XML cell")?;
+        let (pos, value) = changes.remove(&reference).unwrap();
+        let attributes =
+            replacement_attributes(&reference, style_ids.get(&pos).copied(), Some(&cell))?;
+        output.push_str(&xml[copied..cell.range.start]);
+        output.push_str(&cell_xml(
+            &attributes,
+            value,
+            workbook.date_1904,
+            workbook.formula_caches.get(&pos),
+        ));
+        copied = cell.range.end;
+    }
+    output.push_str(&xml[copied..]);
+    *xml = output;
+    Ok(())
+}
+
 fn cell_attributes(reference: &str, style_id: Option<usize>) -> String {
     let mut attributes = format!("r=\"{reference}\"");
     if let Some(style) = style_id {
@@ -2090,17 +2136,13 @@ fn cell_attributes(reference: &str, style_id: Option<usize>) -> String {
     attributes
 }
 
-fn patch_cell(
-    xml: &mut String,
+fn replacement_attributes(
     reference: &str,
-    value: &CellValue,
     style_id: Option<usize>,
-    date_1904: bool,
-    formula_cache: Option<&CachedValue>,
-) -> Result<(), String> {
-    let existing = find_cell(xml, reference)?;
+    existing: Option<&XmlCell<'_>>,
+) -> Result<String, String> {
     let mut attributes = cell_attributes(reference, style_id);
-    if let Some(cell) = &existing {
+    if let Some(cell) = existing {
         attributes.push_str(&cell.namespace);
         // Keep extension attributes and their local xmlns:prefix declarations.
         // The raw values already contain XML entities, but may be single-quoted.
@@ -2113,6 +2155,19 @@ fn patch_cell(
             }
         }
     }
+    Ok(attributes)
+}
+
+fn patch_cell(
+    xml: &mut String,
+    reference: &str,
+    value: &CellValue,
+    style_id: Option<usize>,
+    date_1904: bool,
+    formula_cache: Option<&CachedValue>,
+) -> Result<(), String> {
+    let existing = find_cell(xml, reference)?;
+    let attributes = replacement_attributes(reference, style_id, existing.as_ref())?;
     let replacement = cell_xml(&attributes, value, date_1904, formula_cache);
     if let Some(cell) = existing {
         xml.replace_range(cell.range, &replacement);
@@ -2179,6 +2234,14 @@ fn find_cell_in<'a>(
     reference: &str,
 ) -> Result<Option<XmlCell<'a>>, String> {
     let namespace = worksheet_namespace(reader, "worksheet")?;
+    Ok(next_matching_cell(reader, namespace, |name| name == reference)?.map(|(_, cell)| cell))
+}
+
+fn next_matching_cell<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+    namespace: Option<&[u8]>,
+    matches: impl Fn(&str) -> bool,
+) -> Result<Option<(String, XmlCell<'a>)>, String> {
     loop {
         let (start, event) = next_worksheet_tag(reader, namespace)?;
         let (tag, empty) = match event {
@@ -2187,22 +2250,26 @@ fn find_cell_in<'a>(
             Event::Eof => return Ok(None),
             _ => continue,
         };
-        if tag.local_name().as_ref() != b"c"
-            || event_attribute(&tag, b"r").as_deref() != Some(reference)
-        {
+        if tag.local_name().as_ref() != b"c" {
             continue;
         }
+        let Some(reference) = event_attribute(&tag, b"r").filter(|name| matches(name)) else {
+            continue;
+        };
         let namespace = namespace_attribute(reader, &tag)?;
         if !empty {
             reader
                 .read_to_end(tag.name())
                 .map_err(|error| error.to_string())?;
         }
-        return Ok(Some(XmlCell {
-            range: start..reader.buffer_position() as usize,
-            tag,
-            namespace,
-        }));
+        return Ok(Some((
+            reference,
+            XmlCell {
+                range: start..reader.buffer_position() as usize,
+                tag,
+                namespace,
+            },
+        )));
     }
 }
 
@@ -2974,7 +3041,7 @@ mod tests {
                 }
             }
 
-            assert!(append_patch_rows(
+            assert!(batch_patch_cells(
                 &mut xml, 0, &workbook, &metadata, &styles
             ));
             assert_eq!(xml, expected);
@@ -3031,7 +3098,7 @@ mod tests {
                 r#"<m:worksheet xmlns:m="{namespace}" xmlns="urn:other"><m:sheetData custom="keep"/></m:worksheet>"#
             );
 
-            assert!(append_patch_rows(
+            assert!(batch_patch_cells(
                 &mut xml,
                 0,
                 &workbook,
@@ -3062,7 +3129,7 @@ mod tests {
             let source = format!("<worksheet>{data}</worksheet>");
             let mut xml = source.clone();
 
-            assert!(!append_patch_rows(
+            assert!(!batch_patch_cells(
                 &mut xml,
                 0,
                 &workbook,
