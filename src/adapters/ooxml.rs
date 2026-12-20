@@ -58,6 +58,22 @@ use zip::{ZipArchive, ZipWriter};
 
 pub struct OoxmlCodec;
 
+impl OoxmlCodec {
+    /// Stream a new scalar package to a private, initially empty buffer.
+    /// A general workbook still needs intermediate parts or its source archive.
+    pub fn write_scalar_to<W: Write + Read + std::io::Seek>(
+        state: &WorkbookState,
+        metadata: &OoxmlMetadata,
+        sink: W,
+    ) -> Result<Option<W>, ApplicationError> {
+        if metadata.origin.is_some() || !scalar::supports(state) {
+            return Ok(None);
+        }
+        validate_cell_values(state, metadata)?;
+        scalar::write(state, sink).map(Some)
+    }
+}
+
 impl WorkbookCodec for OoxmlCodec {
     type Metadata = OoxmlMetadata;
 
@@ -88,7 +104,7 @@ impl WorkbookCodec for OoxmlCodec {
             return patch_xlsx(origin, state, metadata).map_err(ApplicationError::External);
         }
         if scalar {
-            return scalar::write(state);
+            return scalar::write(state, Cursor::new(Vec::new())).map(Cursor::into_inner);
         }
         let mut output = ZipBuffer::default();
         build_xlsx(state)?

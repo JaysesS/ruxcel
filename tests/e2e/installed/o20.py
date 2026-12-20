@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime, time
 from io import BytesIO
+from pathlib import Path
 from typing import Literal
 from zipfile import ZipFile
 from zoneinfo import ZoneInfo
@@ -189,3 +190,29 @@ def test_dense_insert_checks_bounds_after_partial_clear() -> None:
     book.commit()
     sheet.insert_rows(3)
     assert sheet.cell("B1048576").value == "598"
+
+
+def test_export_results_are_independent_across_failures_and_release(tmp_path: Path) -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    sheet.write_matrix("A1", [[i, str(i)] for i in range(4096)])
+    original = book.to_bytes()
+    assert type(original) is bytes
+    frozen = memoryview(original).tobytes()
+    sheet.write("A1", text="a" * 32768)
+    with pytest.raises(ValueError, match="32,767"):
+        book.to_bytes()
+    sheet.write("A1", number=12)
+    path = tmp_path / "direct.xlsx"
+    book.save(path)
+    assert ruxcel.Workbook.open_read(path).worksheet("Data").cell("A1").number == 12
+    for i in range(3):
+        sheet.write("A1", number=i + 1)
+        result = book.to_bytes()
+        assert ruxcel.Workbook.open_read_bytes(result).worksheet("Data").cell("A1").number == i + 1
+        del result
+    del sheet, book
+    assert original == frozen
+    assert ruxcel.Workbook.open_read_bytes(original).worksheet("Data").cell("A1").number == 0
+    with ZipFile(BytesIO(original)) as archive:
+        assert archive.testzip() is None

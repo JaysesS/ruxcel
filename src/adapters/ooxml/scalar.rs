@@ -4,7 +4,7 @@ use super::*;
 use ruxcel_domain::dense::Scalar;
 use ruxcel_domain::operations::style_with_number_format;
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Seek};
 
 type Cell<'a> = (&'a Position, &'a CellValue);
 
@@ -213,7 +213,10 @@ fn write_rows<'a>(
 // Let rust_xlsxwriter supply the workbook, sheet envelopes, dimensions and
 // relationships. Only the two corner markers enter its cell table. Replace
 // the complete sheetData and (when needed) SST while deflating each once.
-pub(super) fn write(state: &WorkbookState) -> Result<Vec<u8>, ApplicationError> {
+pub(super) fn write<W: Write + Read + Seek>(
+    state: &WorkbookState,
+    sink: W,
+) -> Result<W, ApplicationError> {
     let mut sheets: Vec<_> = state.worksheets.iter().map(|_| Sheet::default()).collect();
     for (pos, v) in &state.values {
         sheets[pos.0].sparse.push((pos, v));
@@ -247,16 +250,17 @@ pub(super) fn write(state: &WorkbookState) -> Result<Vec<u8>, ApplicationError> 
     book.save_to_writer(&mut buffer)
         .map_err(|e| ApplicationError::External(format!("classic ZIP: {e}")))?;
     let shell = buffer.into_bytes().map_err(ApplicationError::External)?;
-    assemble(shell, &sheets, state, &strings, &samples).map_err(ApplicationError::External)
+    assemble(sink, shell, &sheets, state, &strings, &samples).map_err(ApplicationError::External)
 }
 
-fn assemble(
+fn assemble<W: Write + Read + Seek>(
+    sink: W,
     shell: Vec<u8>,
     sheets: &[Sheet<'_>],
     state: &WorkbookState,
     strings: &Strings<'_>,
     samples: &HashMap<&str, Position>,
-) -> Result<Vec<u8>, String> {
+) -> Result<W, String> {
     let implicit: Vec<_> = samples
         .iter()
         .map(|(&code, &pos)| {
@@ -269,7 +273,7 @@ fn assemble(
     let (styles, style_xml, _) =
         patch_xlsx_styles(&shell, state, CellStyleIds::new(), None, &implicit)?;
     let mut package = ZipArchive::new(Cursor::new(shell)).map_err(|e| e.to_string())?;
-    let mut output = ZipWriter::new(ZipBuffer::default());
+    let mut output = ZipWriter::new(ZipBuffer(sink));
     for i in 0..package.len() {
         let mut file = package.by_index(i).map_err(|e| e.to_string())?;
         let mut contents = Vec::new();
@@ -316,5 +320,5 @@ fn assemble(
             classic_zip::write_part(&mut output, name, &[&contents])?;
         }
     }
-    classic_zip::finish(output)
+    classic_zip::finish_to(output)
 }

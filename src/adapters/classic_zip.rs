@@ -8,9 +8,9 @@ const DIRECTORY_OVERFLOW: &str = "classic ZIP directory limit exceeded, ZIP64 re
 // Both rust_xlsxwriter and our repackers use zip 2.x without large_file.
 // It rejects oversized parts but silently upgrades the directory to ZIP64.
 #[derive(Default)]
-pub(crate) struct ZipBuffer(Cursor<Vec<u8>>);
+pub(crate) struct ZipBuffer<W = Cursor<Vec<u8>>>(pub(crate) W);
 
-impl Write for ZipBuffer {
+impl<W: Write> Write for ZipBuffer<W> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.0.write(data)
     }
@@ -20,16 +20,17 @@ impl Write for ZipBuffer {
     }
 }
 
-impl Seek for ZipBuffer {
+impl<W: Seek> Seek for ZipBuffer<W> {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         // zip seeks back to patch each local header before writing the directory.
         // Reject an unrepresentable payload end *before* that seek. On compressed
         // size overflow zip 2.4.2 otherwise retries finish_file in Drop from the
         // middle of the header, which can underflow the size calculation.
-        if matches!(position, SeekFrom::Start(offset) if offset < self.0.position())
-            && self.0.position() > zip::ZIP64_BYTES_THR
-        {
-            return Err(io::Error::other(DIRECTORY_OVERFLOW));
+        if let SeekFrom::Start(offset) = position {
+            let end = self.0.stream_position()?;
+            if offset < end && end > zip::ZIP64_BYTES_THR {
+                return Err(io::Error::other(DIRECTORY_OVERFLOW));
+            }
         }
         self.0.seek(position)
     }
@@ -127,7 +128,10 @@ pub(crate) fn copy_unchanged_deflate(
     Ok(true)
 }
 
-pub(crate) fn start_part(output: &mut ZipWriter<ZipBuffer>, name: &str) -> Result<(), String> {
+pub(crate) fn start_part<W: Write + Seek>(
+    output: &mut ZipWriter<W>,
+    name: &str,
+) -> Result<(), String> {
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .compression_level(Some(6));
@@ -136,8 +140,8 @@ pub(crate) fn start_part(output: &mut ZipWriter<ZipBuffer>, name: &str) -> Resul
         .map_err(|error| format!("classic ZIP: {error}"))
 }
 
-pub(crate) fn write_part(
-    output: &mut ZipWriter<ZipBuffer>,
+pub(crate) fn write_part<W: Write + Seek>(
+    output: &mut ZipWriter<W>,
     name: &str,
     chunks: &[&[u8]],
 ) -> Result<(), String> {
@@ -149,6 +153,20 @@ pub(crate) fn write_part(
             .map_err(|error| format!("{name}: {error}"))?;
     }
     Ok(())
+}
+
+pub(crate) fn finish_to<W: Write + Read + Seek>(
+    output: ZipWriter<ZipBuffer<W>>,
+) -> Result<W, String> {
+    let mut sink = output
+        .finish()
+        .map_err(|error| format!("classic ZIP: {error}"))?
+        .0;
+    let mut footer = [0; 22];
+    let end = sink.seek(SeekFrom::End(-22)).map_err(|e| e.to_string())?;
+    sink.read_exact(&mut footer).map_err(|e| e.to_string())?;
+    check_directory(&footer, end)?;
+    Ok(sink)
 }
 
 pub(crate) fn finish(output: ZipWriter<ZipBuffer>) -> Result<Vec<u8>, String> {
@@ -173,7 +191,7 @@ mod tests {
         for size in [max - 1, max, max + 1] {
             assert_eq!(check_part_size("sheet.xml", size).is_ok(), size <= max);
 
-            let mut buffer = ZipBuffer::default();
+            let mut buffer: ZipBuffer = ZipBuffer::default();
             buffer.0.set_position(size);
             assert_eq!(buffer.seek(SeekFrom::Start(14)).is_ok(), size <= max);
 

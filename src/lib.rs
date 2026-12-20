@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -755,6 +756,15 @@ impl Workbook {
     ///     OSError: Package I/O fails or the output requires ZIP64.
     fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         materialize_write_blocks(&mut self.state.borrow_mut());
+        let buffer = PythonZip(PyModule::import(py, "_io")?.getattr("BytesIO")?.call0()?);
+        let streamed = {
+            let session = self.state.borrow();
+            OoxmlCodec::write_scalar_to(&session.state, &session.ooxml, buffer)
+                .map_err(|error| serialization_error("to_bytes", error))?
+        };
+        if let Some(buffer) = streamed {
+            return Ok(buffer.0.call_method0("getvalue")?.cast_into::<PyBytes>()?);
+        }
         let bytes = self
             .to_xlsx_bytes()
             .map_err(|error| serialization_error("to_bytes", error))?;
@@ -788,6 +798,45 @@ fn serialization_error(context: &str, error: ApplicationError) -> PyErr {
     match error {
         ApplicationError::Domain(_) => PyValueError::new_err(message),
         ApplicationError::External(_) => PyOSError::new_err(message),
+    }
+}
+
+// Keep the growing archive private until all local headers and the
+// central directory have been checked. BytesIO owns its storage throughout.
+struct PythonZip<'py>(Bound<'py, PyAny>);
+
+impl Write for PythonZip<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0
+            .call_method1("write", (PyBytes::new(self.0.py(), data),))
+            .and_then(|n| n.extract())
+            .map_err(io::Error::other)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for PythonZip<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let result = match pos {
+            SeekFrom::Start(offset) => self.0.call_method1("seek", (offset, 0)),
+            SeekFrom::Current(offset) => self.0.call_method1("seek", (offset, 1)),
+            SeekFrom::End(offset) => self.0.call_method1("seek", (offset, 2)),
+        };
+        result.and_then(|n| n.extract()).map_err(io::Error::other)
+    }
+}
+
+impl Read for PythonZip<'_> {
+    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        let bytes = self
+            .0
+            .call_method1("read", (data.len(),))
+            .and_then(|s| s.extract::<Vec<u8>>())
+            .map_err(io::Error::other)?;
+        bytes.as_slice().read(data)
     }
 }
 
