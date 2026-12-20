@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime, time
 from io import BytesIO
+from typing import Literal
 from zipfile import ZipFile
 from zoneinfo import ZoneInfo
 
@@ -119,3 +120,72 @@ def test_empty_text_and_reuse_across_edits() -> None:
         assert view.cell("G600").type == ruxcel.CellType.EMPTY
         assert view.cell("E257").value == "new"
         assert view.cell("C600").value == "界"
+
+
+def test_formula_scan_decision_is_per_sheet() -> None:
+    book = ruxcel.Workbook.new()
+    book.add_worksheet("Plain").write_matrix("A1", [[i] for i in range(1100)])
+    sheet = book.add_worksheet("Expressions")
+    sheet.write_matrix("A1", [[i] for i in range(1100)])
+    sheet.write("A1101", formula=ruxcel.Formula("=A1+1", cached_value=1))
+    payload = book.to_bytes()
+    for opened in (ruxcel.Workbook.open_read_bytes(payload), ruxcel.Workbook.open_edit_bytes(payload)):
+        assert opened.worksheet("Plain").cell("A1100").number == 1099
+        assert opened.worksheet("Expressions").cell("A1101").type == ruxcel.CellType.FORMULA
+        assert opened.worksheet("Expressions").cell("A1101").value == "=A1+1"
+
+
+def test_repeated_rows_shift_dense_suffix_and_leave_other_copies_alone() -> None:
+    book = ruxcel.Workbook.new()
+    data = book.add_worksheet("Data")
+    data.write_matrix("A1", [[i, "界"] for i in range(600)])
+    report = book.add_worksheet("Report")
+    report.write_matrix("A4", [[i, str(i)] for i in range(600)])
+    report.write_matrix("A1", [["{{#items}}"], ["{{ item.name }}"], ["{{/items}}"]])
+    text = book.add_worksheet("Text")
+    text.write_matrix("A1", [["{{ root.title }}", "tail"] for _ in range(600)])
+    template = ruxcel.Template.compile(book)
+    first = template.render({"items": [{"name": "a"}], "title": "first"})
+    second = template.render({"items": [], "title": "second"})
+    first.worksheet("Data").range("A256:B257").clear()
+    assert book.worksheet("Data").cell("B257").value == "界"
+    for result, end, title in ((first, 601, "first"), (second, 600, "second")):
+        for copy in (result, ruxcel.Workbook.open_read_bytes(result.to_bytes())):
+            assert copy.worksheet("Report").cell(f"B{end}").value == "599"
+            assert copy.worksheet("Text").cell("A512").value == title
+            expected = "" if result is first else "界"
+            assert copy.worksheet("Data").cell("B257").value == expected
+
+
+@pytest.mark.parametrize("at", [1, 256, 257, 513, 768])
+@pytest.mark.parametrize("source", ["above", "below"])
+def test_dense_insert_moves_old_values_and_inherits_date(at: int, source: Literal["above", "below"]) -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    day = date(2026, 12, 20)
+    sheet.write_matrix("A1", [[i, day, "tail"] for i in range(800)])
+    sheet.write("C799", text="override")
+    book.commit()
+    sheet.insert_rows(at, count=2, format_from=source)
+    book.commit()
+    for copy in (sheet, ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")):
+        assert copy.cell(f"A{at}").value == ""
+        assert copy.cell(f"A{at+2}").number == at-1
+        assert copy.cell(f"B{at+2}").date == day
+        if at > 1 or source == "below":
+            assert copy.cell(f"B{at}").style.number_format == copy.cell(f"B{at+2}").style.number_format
+        assert copy.cell("C801").value == "override"
+
+
+def test_dense_insert_checks_bounds_after_partial_clear() -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    sheet.write_matrix("A1047977", [[i, str(i)] for i in range(600)])
+    book.commit()
+    with pytest.raises(ValueError, match="bounds"):
+        sheet.insert_rows(3)
+    assert sheet.cell("B1048576").value == "599"
+    sheet.range("A1048576:B1048576").clear()
+    book.commit()
+    sheet.insert_rows(3)
+    assert sheet.cell("B1048576").value == "598"

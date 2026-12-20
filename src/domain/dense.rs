@@ -305,6 +305,16 @@ impl Dense {
         });
     }
 
+    pub(crate) fn shift_rows(&mut self, sheet: usize, row: usize, count: usize) {
+        for block in &mut self.blocks {
+            if block.bounds.sheet == sheet && block.bounds.first_row >= row {
+                let b = &mut Arc::make_mut(block).bounds;
+                b.first_row += count;
+                b.last_row += count;
+            }
+        }
+    }
+
     pub fn clear_sheet(&mut self, sheet: usize) {
         self.blocks.retain(|b| b.bounds.sheet != sheet);
     }
@@ -417,15 +427,66 @@ impl WorkbookState {
     /// Structural edits and the general XLSX writer require ordinary maps.
     /// A sparse value shadows the slot but keeps its format until cleared.
     pub fn expand_dense(&mut self, default: fn() -> StyleData) {
-        let dense = std::mem::take(&mut self.dense);
-        for (pos, value) in dense.cells() {
-            self.values.entry(pos).or_insert_with(|| value.to_cell());
-            if let Some(code) = value.format(&self.defaults) {
-                self.styles
-                    .entry(pos)
-                    .or_insert_with(|| style_with_number_format(default(), code.to_owned()));
+        self.expand_blocks(default, |_| true);
+    }
+
+    /// Only the block cut by an insertion and the row supplying inherited
+    /// styles need ordinary cells. Inspect individual live slots near the
+    /// sheet limit, since clears may have removed the tail of a block.
+    pub fn prepare_dense_insert(
+        &mut self,
+        sheet: usize,
+        row: usize,
+        count: usize,
+        default: fn() -> StyleData,
+    ) {
+        self.expand_blocks(default, |b| {
+            b.sheet == sheet
+                && ((b.first_row <= row && b.last_row >= row.saturating_sub(1))
+                    || (b.last_row >= row && b.last_row >= crate::limits::MAX_ROWS - count))
+        });
+    }
+
+    /// A marker in the sparse layer can move an entire dense suffix. A
+    /// brace pair across arena entries can only cause extra expansion.
+    pub fn expand_template_sheets(&mut self, default: fn() -> StyleData) {
+        if self.dense.is_empty() {
+            return;
+        }
+        let marker = |s: &str| s.contains("{{") || s.contains("}}");
+        let mut affected = std::collections::HashSet::new();
+        for block in &self.dense.blocks {
+            if marker(&block.text) {
+                affected.insert(block.bounds.sheet);
             }
         }
+        for (&(sheet, _, _), value) in &self.values {
+            if matches!(value, CellValue::Text(s) if marker(s)) {
+                affected.insert(sheet);
+            }
+        }
+        self.expand_blocks(default, |b| affected.contains(&b.sheet));
+    }
+
+    fn expand_blocks(
+        &mut self,
+        default: fn() -> StyleData,
+        selected: impl Fn(BlockBounds) -> bool,
+    ) {
+        self.dense.blocks.retain(|block| {
+            if !selected(block.bounds) {
+                return true;
+            }
+            for (pos, value) in block.cells() {
+                self.values.entry(pos).or_insert_with(|| value.to_cell());
+                if let Some(code) = value.format(&self.defaults) {
+                    self.styles
+                        .entry(pos)
+                        .or_insert_with(|| style_with_number_format(default(), code.to_owned()));
+                }
+            }
+            false
+        });
     }
 }
 

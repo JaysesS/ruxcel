@@ -1068,6 +1068,7 @@ pub fn insert_rows(
     for (source, value) in rewrites {
         state.values.insert(source, value);
     }
+    state.dense.shift_rows(sheet, row, count);
     shift_cell_rows(&mut state.values, sheet, row, count);
     shift_cell_rows(&mut state.formula_caches, sheet, row, count);
     let source_row = format_source_row(row, format_from);

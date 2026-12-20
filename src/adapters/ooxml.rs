@@ -5134,7 +5134,7 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String> 
                 &worksheets,
                 FormulaTarget::Expressions(&mut values),
             )?;
-        } else if has_sheet_data {
+        } else if has_sheet_data && formulas.any {
             let mut cells = workbook
                 .worksheet_cells_reader(name)
                 .map_err(|error| error.to_string())?;

@@ -1514,7 +1514,7 @@ impl Template {
             state: self.state.state.clone(),
             metadata: self.state.ooxml.clone(),
         };
-        opened.state.expand_dense(default_style);
+        opened.state.expand_template_sheets(default_style);
         let replacements = TemplateService::render(
             &mut opened,
             &OoxmlCodec,
@@ -4818,7 +4818,7 @@ fn insert_rows(
     let shift = |(index, source_row, column): domain::operations::Position| {
         (index, shift_row(index, source_row), column)
     };
-    state.expand_dense(default_style);
+    state.prepare_dense_insert(sheet, row, count, default_style);
     let insertion = domain::operations::insert_rows(
         &mut state.state,
         sheet,
