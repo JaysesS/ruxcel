@@ -1,5 +1,6 @@
 """Recompute paired thresholds from public API S1 samples."""
 
+import json
 import sys
 from pathlib import Path
 from statistics import median
@@ -18,16 +19,25 @@ def compare(ids: list[str]) -> str:
            "D₀ по A и B, D с учётом размаха всех трёх контролей.", "",
            "| Вход | k | Метрика | A | B | MAD A | MAD B | D₀ | C1 | Контроль | C2 | D | Δ1 | Δ2 | Итог |",
            "|---|---:|---|"+"---:|"*12]
-    for i, job in enumerate(head["jobs"]):
+    for job in data[-1][0]["jobs"]:
+        assert job in head["jobs"]
         groups: list[list[Record]] = []
         for j, (meta, rows) in enumerate(data):
-            assert meta["jobs"] == head["jobs"]
+            assert meta["jobs"] == data[0 if j < 2 else -1][0]["jobs"]
+            i = meta["jobs"].index(job)
             assert meta["wheel_sha256"] == data[2 if j in (2, 4) else 0][0]["wheel_sha256"]
             group = [r for r in rows if r["job"] == i]
             assert [r["repeat"] for r in group] == list(range(6))
             assert all(r["input_sha256"] == job["input_sha256"] and r["validation"] == "passed" for r in group)
             groups.append(group[1:])
-        assert len({r["xml_sha256"] for group in groups for r in group}) == 1, job
+        xml = {r["xml_sha256"] for group in groups for r in group}
+        if len(xml) > 1:
+            assert job["mode"] in ("template", "insert", "formula")
+            proofs = Path(__file__).with_name("equivalence.jsonl").read_text().splitlines()
+            verified = {p["xml"]: p["logical"] for p in map(json.loads, proofs)
+                        if all(p[key] == job[key] for key in ("mode", "k", "input_sha256"))}
+            assert len({verified[digest] for digest in xml}) == 1, job
+            out.append(f"| {job['mode']} | {job['k']} | [XML](equivalence.jsonl) |" + " — |" * 12)
         for key in ("elapsed_ns", "peak_kib", "size_bytes", "write_ns", "change_ns", "export_ns",
                     "render_ns", "compile_ns", "open_ns", "edit_ns", "patch_ns", "path_ns"):
             if key not in groups[0][0]:

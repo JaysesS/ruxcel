@@ -35,8 +35,8 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyAny, PyBool, PyBytes, PyDateTime, PyDict, PyDictKeys, PyFloat, PyInt, PyMapping,
-    PyMappingProxy, PyString, PyType, PyTzInfo,
+    PyAny, PyBool, PyBytes, PyDate, PyDateAccess, PyDateTime, PyDict, PyDictKeys, PyFloat, PyInt,
+    PyMapping, PyMappingProxy, PyString, PyTimeAccess, PyType, PyTzInfo, PyTzInfoAccess,
 };
 use pyo3::PyTypeInfo;
 use pyo3_arrow::PyTable;
@@ -4665,6 +4665,26 @@ fn batch_cell_value_from_python(
     } else if value.is_none() {
         return Ok((CellValue::Blank, None));
     }
+    // Exact builtins have no overridden fields or pandas missing sentinels.
+    // Naive inputs are UTC instants. Keep the two timezone conversions for
+    // aware values (including fold and gaps) and non-UTC workbooks.
+    if let Ok(day) = value.cast_exact::<PyDate>() {
+        return Ok((CellValue::Date(calendar_day(day)), None));
+    }
+    if let Ok(stamp) = value.cast_exact::<PyDateTime>() {
+        let local = if timezone == "UTC" && stamp.get_tzinfo().is_none() {
+            DateTimeValue {
+                date: calendar_day(stamp),
+                hour: stamp.get_hour(),
+                minute: stamp.get_minute(),
+                second: stamp.get_second(),
+                microsecond: stamp.get_microsecond(),
+            }
+        } else {
+            datetime_from_python_in_timezone(value, timezone, context)?
+        };
+        return Ok((CellValue::DateTime(local), None));
+    }
     if let Ok(value) = value.extract::<PyRef<'_, FormulaValue>>() {
         return Ok((
             checked_formula(value.expression.clone(), context, stored_length)?,
@@ -5728,6 +5748,14 @@ fn excel_error_name(error: &str) -> &'static str {
         "#NUM!" => "NUM",
         "#N/A" => "NA",
         _ => unreachable!(),
+    }
+}
+
+fn calendar_day(value: &impl PyDateAccess) -> DateValue {
+    DateValue {
+        year: value.get_year(),
+        month: value.get_month(),
+        day: value.get_day(),
     }
 }
 
