@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="282" height="24" viewBox="0 0 282 24">
+  <title>Python 3.12+ · MIT · PyPI pending</title>
+  <g stroke="#3c4839" fill="#171c17">
+    <rect x=".5" y=".5" width="104" height="23" rx="6"/>
+    <rect x="113.5" y=".5" width="50" height="23" rx="6"/>
+    <rect x="172.5" y=".5" width="109" height="23" rx="6"/>
+  </g>
+  <g font-family="monospace" font-size="12" fill="#e1e9de" text-anchor="middle">
+    <text x="53" y="16">Python <tspan fill="#c0fa75">3.12+</tspan></text>
+    <text x="139" y="16">MIT</text>
+    <text x="227" y="16">PyPI <tspan fill="#b3bdb3">pending</tspan></text>
+  </g>
+</svg>

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="416" height="176" viewBox="0 0 416 176" fill="none" color="#c0fa75">
+  <title>Ruxcel workbook with 24 reports in B2</title>
+  <rect x=".5" y=".5" width="415" height="175" rx="22" fill="#0e100f" stroke="#373f34"/>
+  <g stroke="#536549" stroke-dasharray="3 5"><path d="M26 87h103M289 87h101"/></g>
+  <path d="M45 80v14m-7-7h14m318-7v14m-7-7h14" stroke="#c0fa75"/>
+  <g font-family="monospace" transform="translate(64 0) scale(.5)">
+    <defs>
+    <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r="1" fill="#43533d"/></pattern>
+    <radialGradient id="maskfade"><stop offset=".36" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="vignette"><rect width="568" height="366" fill="url(#maskfade)"/></mask>
+    <linearGradient id="glass" x2="0.85" y2="1"><stop stop-color="#293b23"/><stop offset="1" stop-color="#121c15"/></linearGradient>
+    <linearGradient id="side" x2="1" y2="0"><stop stop-color="#283d22"/><stop offset=".58" stop-color="#151d18"/><stop offset="1" stop-color="#38502a"/></linearGradient>
+    <g id="plane" stroke-linejoin="round" stroke-width="1.25">
+      <path d="M66 158 246 248 486 128v7L246 255 66 165Z" fill="url(#side)"/>
+      <path d="M66 158 306 38 486 128 246 248Z" fill="url(#glass)"/>
+      <path d="m126 128 180 90m-120-120 180 90M246 68l180 90M126 188 366 68M186 218l240-120M246 248v7" opacity=".8"/>
+    </g>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#dots)" mask="url(#vignette)"/>
+  <g stroke="#536549" stroke-dasharray="3 5"><path d="M66 132v142m180 0v74m240-252v152M306 5v38M14 132l52 26m420-30 65-32M246 248l148 74"/></g>
+  <use href="#plane" y="67" stroke="#516147"/>
+  <use href="#plane" y="34" stroke="#7b975d"/>
+  <g class="float">
+    <use href="#plane" stroke="#b0d98a"/>
+    <path d="m246 128 60-30 60 30-60 30Z" fill="currentColor"/>
+    <text transform="translate(306 137) skewY(-26.565)" text-anchor="middle" fill="#101310" font-size="26" font-weight="700">24</text>
+  </g>
+  <g stroke="currentColor"><path d="M337 112l87-82h52M64 65h12m-6-6v12M466 280h12m-6-6v12M134 292h12m-6-6v12"/>
+    <circle cx="337" cy="112" r="3" fill="currentColor"/></g>
+  <text x="488" y="35" fill="currentColor" font-size="23">B2</text>
+  </g>
+</svg>

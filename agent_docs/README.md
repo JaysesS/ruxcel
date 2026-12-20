@@ -20,6 +20,7 @@
 - `CONTEXT.md` — словарь, границы и правила предметной области.
 - `adr/` — архитектурные решения.
 - `tasks/` — локальные спецификации и задачи.
+- [README Ruxcel для GitHub и PyPI](tasks/readme/map.md) — [утверждённый вариант A](tasks/readme/variants/index.html#A), [исходный Markdown](tasks/readme/variants/A.md), требования и план реализации.
 - [Состояние первого релиза](tasks/release-readiness.md) — аудит задач и очередь решений.
 - `task-template.md` — шаблон отдельной задачи.
 - `issue-tracker.md`, `triage-labels.md`, `domain.md` — настройки инженерных скиллов.

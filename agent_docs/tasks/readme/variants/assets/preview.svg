@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="242" viewBox="0 0 960 242" font-family="Inter, Arial, sans-serif" font-size="18" fill="#f4f6f2">
+  <title>From the value 24 in a Python row to cell B2 of bugs.xlsx</title>
+  <rect x=".5" y=".5" width="959" height="241" rx="16" stroke="#394039" fill="#101311"/>
+  <path d="M16 1H480V241H16Q1 241 1 226V16Q1 1 16 1Z" fill="#151916"/>
+  <path d="M480 0v242M0 54h960" stroke="#343c35"/>
+  <g stroke="#c0fa75" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m31 21-7 6 7 6m12-12 7 6-7 6m-4-15-4 18"/>
+    <rect x="508" y="17" rx="3" width="24" height="20"/>
+    <path d="M508 24h24m-24 6h24m-14-6v13"/>
+  </g>
+  <text x="64" y="33" font-weight="600">create.py</text>
+  <text x="546" y="33" font-weight="600">bugs.xlsx</text>
+  <text x="932" y="33" text-anchor="end" fill="#b3bdb3">Bugs</text>
+  <g font-family="monospace">
+    <path fill="#23311e" d="M1 126h478v33H1z"/>
+    <path fill="#c0fa75" d="M1 126h4v33H1z"/>
+    <rect x="290" y="130" width="30" height="25" rx="4" fill="#40562c"/>
+    <g fill="#929d94" text-anchor="end" font-size="16"><text x="38" y="88">5</text><text x="38" y="118">6</text><text x="38" y="149">7</text><text x="38" y="180">8</text><text x="38" y="211">9</text></g>
+    <text x="60" y="88">rows = [</text>
+    <text x="82" y="118">[<tspan fill="#c4e7a5">"Bug"</tspan>, <tspan fill="#c4e7a5">"Reports"</tspan>, <tspan fill="#c4e7a5">"Coffees"</tspan>],</text>
+    <text x="82" y="149">[<tspan fill="#c4e7a5">"Off by one"</tspan>,</text>
+    <text x="294" y="149"><tspan fill="#c0fa75" font-weight="bold">24</tspan>, <tspan fill="#ffc497">48</tspan>],</text>
+    <text x="82" y="180">[<tspan fill="#c4e7a5">"CSS gremlin"</tspan>,</text>
+    <text x="294" y="180"><tspan fill="#ffc497">18</tspan>, <tspan fill="#ffc497">36</tspan>],</text>
+    <text x="82" y="211">[<tspan fill="#c4e7a5">"Haunted CI"</tspan>,</text>
+    <text x="294" y="211"><tspan fill="#ffc497">32</tspan>, <tspan fill="#ffc497">96</tspan>],</text>
+  </g>
+  <rect x="509" y="68" width="422" height="155" rx="8" fill="#161a17" stroke="#3b443b"/>
+  <path d="M509 97h422M509 128h422M509 160h422M509 192h422M548 68v155M714 68v155M823 68v155" stroke="#3b443b"/>
+  <rect x="714" y="128" width="109" height="32" fill="#283e20" stroke="#c0fa75" stroke-width="1.5"/>
+  <g fill="#aebbad" font-family="monospace" font-size="15" text-anchor="middle">
+    <text x="631" y="88">A</text><text x="768" y="88" fill="#c0fa75">B</text><text x="877" y="88">C</text>
+    <text x="528" y="119">1</text><text x="528" y="150" fill="#c0fa75">2</text><text x="528" y="182">3</text><text x="528" y="214">4</text>
+  </g>
+  <text x="561" y="119">Bug</text><text x="727" y="119">Reports</text><text x="836" y="119">Coffees</text>
+  <text x="561" y="150">Off by one</text><text x="561" y="182">CSS gremlin</text><text x="561" y="214">Haunted CI</text>
+  <g text-anchor="end">
+    <text x="810" y="150" fill="#c0fa75" font-weight="bold">24</text><text x="918" y="150">48</text>
+    <text x="810" y="182">18</text><text x="918" y="182">36</text>
+    <text x="810" y="214">32</text><text x="918" y="214">96</text>
+  </g>
+  <g transform="translate(480 143)">
+    <circle r="17" fill="#c0fa75"/><path d="M-8 0H8m-6-6 6 6-6 6" stroke="#0e100f" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
