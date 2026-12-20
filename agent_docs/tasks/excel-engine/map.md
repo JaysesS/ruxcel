@@ -1,7 +1,7 @@
 # Excel Engine — карта задач
 
 Нормативный контекст: [spec](spec.md), [глоссарий](../../CONTEXT.md),
-[сводка первого релиза](../release-readiness.md). Сверка 2026-12-18.
+[сводка первого релиза](../release-readiness.md). Сверка 2026-12-20.
 
 Статус и Blocked by в issue — источник истины. needs-info означает
 зависимость от записанного ответа; ready-for-agent допускает технические
@@ -9,7 +9,7 @@
 
 ## Код и приёмка
 
-- [54. Провести полный прогон возможностей Ruxcel перед релизом](issues/54-full-feature-run.md) — claimed.
+- [54. Провести полный прогон возможностей Ruxcel перед релизом](issues/54-full-feature-run.md) — resolved. [Проверка](issues/54-full-feature-run.md#answer).
 - [52. Проверить выбор ZIP64 и совместимость итоговых XLSX с Excel](issues/52-zip64-compatibility.md) — resolved. [Шесть малых образцов](issues/52-zip64-compatibility.md#образцы-для-e46) переданы в E46. Переполнение исправлено в [B108](../bug-fixes/issues/108-classic-zip-output.md#answer).
 - [53. Проверить условия включения ZIP64](issues/53-conditional-zip64-output.md) — ready-for-agent, после 52, 46 и B108. До подтверждения действует отказ по L4.
 - [49. Применить лимиты к потоку и сверить все способы открытия](issues/49-enforce-streaming-limits.md) — resolved. [L1, L2 и L5](issues/49-enforce-streaming-limits.md#answer) проверены на path и bytes, включая поздний отказ и typing.
@@ -17,12 +17,12 @@
 - [51. Снять обязательные внутренние baseline на принятом коде](issues/51-release-baselines.md) — resolved. [I1–I3](issues/51-release-baselines.md#answer) на 4f8a69497911, 40 прогревов и 200 замеров.
 - [34: Вставка строк с обновлением formulas](issues/34-insert-rows-with-formula-updates.md) — resolved. [436 проверок](issues/34-insert-rows-with-formula-updates.md#answer) прошли, сверка с Excel остаётся в 46.
 - [40: Публичные границы и compatibility verification](issues/40-public-limits-and-compatibility-verification.md) — resolved. [Автоматическая приёмка](issues/40-public-limits-and-compatibility-verification.md#answer) включает 2 892 E2E и I1–I3. Результаты Excel учитываются отдельно в 46.
-- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — claimed. [Проверены](issues/41-prepare-pypi-release.md#кандидат-73d0f95c9654-от-19-декабря-2026-года) Linux x86_64 и состав P5.1. Остались чистая ревизия, полная матрица и TestPyPI.
+- [41: Подготовка PyPI-релиза](issues/41-prepare-pypi-release.md) — ready-for-human. [Локальная матрица и SHA-256](linux-artifacts.md). Ожидаются нативные платформы и TestPyPI.
 
 ## Ожидают выполнения человеком
 
 - [42: Публикация первого релиза в PyPI](issues/42-publish-first-release-to-pypi.md) — ready-for-human.
-- [46: Выполнить приёмку в desktop Excel](issues/46-desktop-excel-acceptance.md) — claimed, отложена. [Комплект для Windows 11](issues/46-desktop-excel-acceptance.md#answer) содержит [промпт](windows-excel-prompt.md), 23 книги, [чек-лист](desktop-excel-checklist.md) и [форму](desktop-excel-results.txt).
+- [46: Выполнить приёмку в desktop Excel](issues/46-desktop-excel-acceptance.md) — ready-for-human. [Комплект и инструкция](desktop-excel-checklist.md). Нужен протокол Windows 11 и Excel.
 
 ## Выполнено в указанном scope
 

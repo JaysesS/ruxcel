@@ -40,9 +40,9 @@
 в колонке Blocked by закрыты со статусом resolved.
 
 Собраны 17 рабочих примеров, справочник, навигация, методика и локальный
-переключатель версий. В [журнале](../../preflight-log.md) зафиксированы
+переключатель версий. [Приёмка 1adccb8](verification.md#pre001). В [журнале](../../preflight-log.md) зафиксированы
 проверки. Для [LoadLimits](verification.md#contract-check) действуют позиционный,
-именованный и смешанный вызовы по решению Q5. Проверка повторяется на целевом
+именованный и смешанный вызовы по решению Q5. Проверка выполнена на целевом
 wheel в задаче 40. Результаты W1 и автоматизация версий учитываются отдельно.
 Публикация зависит от выпуска на PyPI и решения владельца в задаче 46.
 
@@ -67,7 +67,7 @@ wheel в задаче 40. Результаты W1 и автоматизация 
 | [23. Показать экспорт Apache Arrow](issues/23-arrow.md) | 07 | resolved | Совпадают результаты Table и RecordBatch · [Проверка](issues/23-arrow.md#answer) |
 | [24. Показать экспорт Polars DataFrame](issues/24-polars.md) | 07 | resolved | Сохранены порядок колонок, типы и пропуски · [Проверка](issues/24-polars.md#answer) |
 | [25. Показать запись NumPy и memoryview](issues/25-buffers.md) | 07 | resolved | Оба буфера заполняют B2:C4 без заголовков · [Проверка](issues/25-buffers.md#answer) |
-| [40. Принять первую сборку документации](issues/40-first-acceptance.md) | 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 37, 38, 39, 43 | claimed | Проверки пакета, 17 скриптов, навигации по версиям и однократное сравнение с эталоном |
+| [40. Принять первую сборку документации](issues/40-first-acceptance.md) | 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 37, 38, 39, 43 | resolved | Проверки пакета, 17 скриптов, навигации по версиям и однократное сравнение с эталоном · [Проверка](issues/40-first-acceptance.md#answer) |
 | [11. Показать результаты W1 в разделе Benchmarks](issues/11-w1.md) | 34, [benchmarks/08](../../benchmarks/issues/08-write-report.md) | resolved | Overview и Scaling на одной странице после допуска публичных пар W1 · [Проверка](issues/11-w1.md#answer) |
 
 <a id="pages"></a>
@@ -82,11 +82,11 @@ wheel в задаче 40. Результаты W1 и автоматизация 
 
 | Задача | Blocked by | Status | Наблюдаемый результат |
 | --- | --- | --- | --- |
-| [42. Проверять документацию в GitHub Actions](issues/42-docs-actions-check.md) | 31 | resolved | PR и обе ветки проходят проверки MkDocs, API и примеров без доступа PR к публикации · [Проверка](issues/42-docs-actions-check.md#answer) |
+| [42. Проверять документацию в GitHub Actions](issues/42-docs-actions-check.md) | 31 | resolved | Для PR и обеих веток настроены проверки MkDocs, API и примеров без доступа PR к публикации · [Проверка](issues/42-docs-actions-check.md#answer) |
 | [43. Выбрать версию сайта и сохранить контекст](issues/43-version-navigation.md) | 36 | resolved | Переключатель сохраняет доступную страницу и якорь, поиск ограничен выбранной версией · [Проверка](issues/43-version-navigation.md#answer) |
 | [44. Подготовить документацию подтверждённого релиза PyPI](issues/44-pypi-release-docs.md) | 42 | resolved | Сверка после обновления main и по расписанию обнаруживает релиз и проверяет его wheel · [Проверка](issues/44-pypi-release-docs.md#answer) |
 | [45. Автоматически обновлять dev, latest и архив в GitHub Pages](issues/45-pages-deploy.md) | 43, 44 | resolved | Сборка сохраняет старые версии, повторный запуск и восстановление проверены · [Проверка](issues/45-pages-deploy.md#answer) |
-| [46. Включить GitHub Pages и проверить первый публичный выпуск](issues/46-enable-pages.md) | 40, 45, [excel-engine/42](../../excel-engine/issues/42-publish-first-release-to-pypi.md) | ready-for-human | Сопровождающий проверил доступность опубликованных версий и автоматическое обновление |
+| [46. Включить GitHub Pages и проверить первый публичный выпуск](issues/46-enable-pages.md) | 40, 45, [excel-engine/42](../../excel-engine/issues/42-publish-first-release-to-pypi.md) | ready-for-human | После E42 сопровождающему предстоит включить Pages и подтвердить доступность версий и обновление |
 | [47. Обновить Benchmarks после приёмки W1](issues/47-publish-verified-benchmarks.md) | 11, 45 | resolved | Подтверждённые результаты относятся к измеренной версии и попадают в latest только при совпадении версий · [Проверка](issues/47-publish-verified-benchmarks.md#answer) |
 
 ## Снятые задачи
