@@ -188,7 +188,7 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
         (wheel,) = (source / "dist").glob("*.whl")
         dev_site = build(source, dev, wheel)
         shutil.copytree(dev_site, staged / "dev")
-        registry = Path(".github/docs-w1.json")
+        registry = Path(".github/docs-benchmarks.json")
         changes: list[Path] = []
         if registry.is_file():
             approvals: list[dict[str, str]] = json.loads(registry.read_bytes())

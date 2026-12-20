@@ -1,0 +1,15 @@
+[
+  {
+    "version": "0.1.0",
+    "revision": "0798f2c3ded341d4613065142dd4f95499afae43",
+    "wheel_sha256": "3604eec262a58b2a2fb14d5dc79118f671787f5afc87527900eff49eb13b2542",
+    "measured_revision": "5486a88bcb464320f62e1e29ed8e855717fdfb7b",
+    "measured_wheel_sha256": "1d12ad9e975deeca2c3a42232adc4877e55e309668ffe898698711f33c09e271",
+    "sources_sha256": "2000c63c993ceb32aafdd74bdec872bd0bcba9cbf1664d32f096df3f306bc9f9",
+    "openpyxl": "pre001-main-openpyxl",
+    "openpyxl_sha256": "eebc4f9d57812b2ec5cda01e64152cf63c0f42b2cdc9fd91c01f6ad3995ff6ba",
+    "xlsxwriter": "pre001-main-xlsxwriter",
+    "xlsxwriter_sha256": "f478ac4be127b81bc75d4d16818bbefa5153b830b975c1e1fd9b858c7934cfbb",
+    "verified_on": "2026-12-21"
+  }
+]

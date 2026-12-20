@@ -62,6 +62,53 @@ def test_reject_w1_for_another_wheel(tmp_path: Path) -> None:
     assert "Pending" in (archive / "0.2.0/benchmarks/index.html").read_text()
 
 
+def test_pre_release_measurements_keep_their_build_identity() -> None:
+    # Arrange
+    measured = json.loads((ROOT / "benchmarks/results/site.json").read_bytes())
+    approved = {
+        **measured,
+        "revision": "a" * 40,
+        "wheel_sha256": "1" * 64,
+        "measured_revision": measured["revision"],
+        "measured_wheel_sha256": measured["wheel_sha256"],
+        "verified_on": "2026-12-21",
+    }
+
+    # Act
+    with patch("scripts.site_w1.revision_source_hash", return_value=measured["sources_sha256"]):
+        html = render(approved, "main")
+
+    # Assert
+    assert "pre-release build" in html
+    assert measured["revision"][:12] in html
+    assert measured["wheel_sha256"] in html
+    assert approved["wheel_sha256"] not in html
+    with (
+        patch("scripts.site_w1.revision_source_hash", return_value=measured["sources_sha256"]),
+        pytest.raises(ValueError, match="W1 approval"),
+    ):
+        render({**approved, "measured_wheel_sha256": "2" * 64}, "main")
+
+
+@pytest.mark.parametrize("hashes", [("wrong", "same"), ("same", "wrong")])
+def test_reject_different_benchmark_sources(hashes: tuple[str, str]) -> None:
+    # Arrange
+    approved = {
+        "revision": "a" * 40,
+        "wheel_sha256": "1" * 64,
+        "measured_revision": "b" * 40,
+        "measured_wheel_sha256": "2" * 64,
+        "sources_sha256": "same",
+    }
+
+    # Act / Assert
+    with (
+        patch("scripts.site_w1.revision_source_hash", side_effect=hashes),
+        pytest.raises(ValueError, match="W1 sources differ"),
+    ):
+        render(approved, "main")
+
+
 def test_rebuild_approved_points_without_the_prototype() -> None:
     # Arrange
     accepted: dict[str, str] = {}
