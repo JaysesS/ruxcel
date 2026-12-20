@@ -4,8 +4,8 @@
 Код итоговой версии в `e9b36e7`. Публичный Python API сохранён.
 
 [Память и владение ZIP](memory.md) · [Время и масштабирование](performance.md)
-· [Карта затрат](hotspots.md) · [Журнал опытов](../../../agent_docs/tasks/optimization/experiments.md#o20)
-· [Официальная W1](../w1-o20.md) · [Задача](../../../agent_docs/tasks/optimization/issues/20-performance.md)
+· [Карта затрат](hotspots.md) · [Журнал опытов](https://github.com/JaysesS/ruxcel/blob/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks/optimization/experiments.md#o20)
+· [Официальная W1](../w1-o20.md) · [Задача](https://github.com/JaysesS/ruxcel/blob/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks/optimization/issues/20-performance.md)
 
 [Интерактивная инфографика](infographic.html) · [Независимый повтор W1](../w1-o20-repeat.md)
 
@@ -453,7 +453,7 @@ package это число строк каждого из двух листов. 
 сохранения плотных блоков и выбора прямого сериализатора меняется
 способ размещения строк. [Сверены](equivalence.jsonl) координаты,
 типы, логические значения, коды форматов и формулы после чтения.
-Один байт на unique проверен отдельно в [журнале](../../../agent_docs/tasks/optimization/experiments.md#o20).
+Один байт на unique проверен отдельно в [журнале](https://github.com/JaysesS/ruxcel/blob/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks/optimization/experiments.md#o20).
 Для 512 замен существующих координат [пакетный опыт](complete-package.md)
 дал ускорение полного пути в 12,6 раза. Цена открытия и сохранения
 после одной правки почти не изменилась в малом edit.
@@ -589,7 +589,7 @@ scan_batches измерен как последовательная работа
   серий нужны новые ID, окружения с установленным проверенным wheel
   и одинаковыми версиями зависимостей. Исторический raw сохраняется.
   Для воспроизведения отдельного кандидата взять указанную в
-  [журнале](../../../agent_docs/tasks/optimization/experiments.md#o20)
+  [журнале](https://github.com/JaysesS/ruxcel/blob/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks/optimization/experiments.md#o20)
   базу, применить его diff через git apply --unidiff-zero, собрать
   все локальные crates в отдельном target-dir. Измерительные diff
   применяются отдельно от production. Точные исходные, промежуточные

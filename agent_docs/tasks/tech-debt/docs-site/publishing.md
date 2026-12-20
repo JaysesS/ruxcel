@@ -35,7 +35,8 @@ api/#ruxcel.Worksheet.write_matrix в каждой версии. Проверь�
 
 ## После решения владельца о запуске
 
-1. Принять сайт по D40 и подтвердить установку из production PyPI по E42.
+1. Принять сайт по [критериям проверки](spec.md#testing-decisions) и подтвердить
+   [установку из production PyPI](../../excel-engine/issues/42-publish-first-release-to-pypi.md).
    На доверенной ветке main завести .github/docs-releases.json с массивом
    записей. Каждая запись содержит version (X.Y.Z), revision (полный Git SHA
    принятого коммита, доступного в истории main), wheel (точное имя проверенного

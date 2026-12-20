@@ -8,7 +8,7 @@ Blocked by: none
 
 Упростить взаимодействие Python API, application, domain и XLSX-адаптеров
 с сохранением публичного поведения библиотеки. Учесть уже выполненное
-[выделение Workbook IR](07-workbook-domain-boundary.md) и
+выделение Workbook IR и
 [ADR-0006](../../../adr/0006-independent-workbook-ir-before-first-release.md).
 
 ## Приёмка
@@ -51,7 +51,7 @@ Blocked by: none
    меняет защиту группы в зависимости от первого чтения. Сервис уже имеет
    hydrate_formula_groups. Свести подготовку затронутых операций к вызову
    сервиса перед первой мутацией, сохранив ленивое чтение и проверки
-   validate_formula_group_change в domain. Проверить B89/B90/B94 с чтением
+   validate_formula_group_change в domain. Проверить вставку, объединение ячеек и Table с чтением
    и без, array, spill и shared, откат последней ошибки и повторный save.
 3. **Приоритет 3.** Для Template разделять Python lookup контекста и
    правила подстановки только при изменении контракта. Не затрагивать

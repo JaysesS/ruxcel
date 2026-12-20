@@ -51,32 +51,14 @@ Status: resolved
 Deploy сайта, публикация в PyPI и смена контракта Excel Engine.
 Регрессии и эксперименты с производительностью ведутся в своих фичах.
 
-## Further Notes
-
-Docstrings выполнены в [01](issues/01-public-stub-docstrings.md), MIT notice и
-metadata — в [04](issues/04-add-mit-license.md), независимость IR — в
-[07](issues/07-workbook-domain-boundary.md). Предыдущий аудит — [06](issues/06-review-first-release-readiness.md).
-Актуальная [сводка релиза](../release-readiness.md) и план измерений
-подготовлены в [22](issues/22-plan-library-and-benchmarks.md). Проверка
-спецификаций и разбивки задач зафиксирована в [23](issues/23-check-specs-and-tickets.md).
-
-Пользовательская документация спроектирована в [08](issues/08-design-generated-api-docs.md):
-[09](issues/09-build-generated-api-docs.md) собирает статический API Reference
-на основе docstrings [01](issues/01-public-stub-docstrings.md). В
-[10](issues/10-write-user-docs-and-examples.md) подготовлены руководства и
-исполнимые примеры. Статические проверки описаны в
-[25](issues/25-local-static-checks.md) и [26](issues/26-installed-test-types.md). Публикация сайта остаётся за рамками этой работы.
-
 ## Предложения по итогам ревью
 
 При следующей правке операций с диапазонами проверить, можно ли
 перенести общую подготовку индекса групп Formula из отдельных методов
 Python API в один путь изменения книги. Операции должны одинаково
 проверять защиту и сохранять оставшиеся формулы, даже если пользователь
-до этого не запрашивал `Cell.formula`. Примеры для проверки собраны
-в [B89](../bug-fixes/issues/89-table-insert-formula-groups.md),
-[B90](../bug-fixes/issues/90-merge-formula-groups.md) и
-[B94](../bug-fixes/issues/94-table-formula-groups.md).
+до этого не запрашивал `Cell.formula`. Подробности и критерии проверки
+в [открытой задаче](issues/31-architecture-refactoring.md).
 
 В [Python API](../../../src/lib.rs) есть похожие участки обработки
 итогов, стилей и форматов столбцов при создании и изменении Table.
@@ -86,7 +68,7 @@ Python API в один путь изменения книги. Операции 
 нужны проверки поведения операций, отдельная переработка слоёв
 не требуется.
 
-При следующем расширении проверки [типов кеша B103](../bug-fixes/issues/103-formula-cache-types.md)
+При следующем расширении проверки типов кеша Formula
 собрать входные данные, ожидаемое значение Python и явное ожидание XML
 в одну таблицу тестовых примеров. Сейчас их нужно обновлять в трёх местах
 в `test_formula_cache_accepts_scalar_subclasses`. Для каждого нового адреса

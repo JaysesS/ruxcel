@@ -1,6 +1,6 @@
 # O19 · Память редактируемых листов после O18
 
-20 декабря 2026 · [Задача](../../../agent_docs/tasks/optimization/issues/19-dense-memory.md) · [Журнал](../../../agent_docs/tasks/optimization/experiments.md#o19) · [Полная W1](../w1-o19.md) · [Баланс O18](memory.md)
+20 декабря 2026 · [Задача](https://github.com/JaysesS/ruxcel/blob/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks/optimization/issues/19-dense-memory.md) · [Журнал](https://github.com/JaysesS/ruxcel/blob/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks/optimization/experiments.md#o19) · [Полная W1](../w1-o19.md) · [Баланс O18](memory.md)
 
 На 100 000 × 20 в matrix наибольшая экономия у repeated — **53,68 МиБ
 из 131,52 МиБ**. На unique удалось убрать 18,22 МиБ, на mixed 5,12,
@@ -213,7 +213,7 @@ SST всё ещё учитывает каждое вхождение, включ
 | [H6](h6.md) · трёхбайтовый Slot | Экономия длины 1 байт на позицию, но рост пика repeated chunks на 0,33 и 0,38 МиБ и [numbers с правками](access-h6.md) на 0,23 и 0,24 МиБ. |
 
 Прототипы сохранены только как файлы diff рядом с отчётом. Измерения,
-причины и решения по каждому варианту есть в [журнале](../../../agent_docs/tasks/optimization/experiments.md#o19).
+причины и решения по каждому варианту есть в [журнале](https://github.com/JaysesS/ruxcel/blob/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks/optimization/experiments.md#o19).
 
 ## Баланс памяти итоговой версии
 

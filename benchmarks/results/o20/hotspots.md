@@ -2,7 +2,7 @@
 
 20 декабря 2026. Старт на 9377df5 с исходниками b6626f524d98.
 [Правила](../../../agent_docs/tasks/optimization/spec.md) ·
-[Хронология](../../../agent_docs/tasks/optimization/experiments.md#o20).
+[Хронология](https://github.com/JaysesS/ruxcel/blob/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks/optimization/experiments.md#o20).
 
 ## Покрытие до исследования
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | W1, I3, O09 | lib.rs write_matrix → batch_cell_values → Dense::push_row → commit_dense → OoxmlCodec → scalar.rs → classic_zip → PyBytes | [W1](../w1-o19.md), [fixed и диагностика O19](../o19/report.md) на этой сборке. O09 на [O18](../o18/report.md) предшествует резервированию и повторам. |
 | I1, I4 | OperationLog, materialize_intersecting_write_blocks, apply_inferred_format | [До O18](../internal-changes.md) commit mixed на 20 тыс. ячеек занимал 12,27 мс. Теперь возможна передача блоков. В I4 колонка из 1 000 ячеек ниже порога 1 024. |
-| I2, R1/R2, O13 | scan_batches → BatchScan → ooxml/batch.rs и load.rs → RowBatch | [Последний отдельный профиль](../../../agent_docs/tasks/performance-research.md#o16-первый-пакет-i2) до O18. Reader не строит Dense. R1/R2 в программу пар не входили. |
+| I2, R1/R2, O13 | scan_batches → BatchScan → ooxml/batch.rs и load.rs → RowBatch | [Последний отдельный профиль](https://github.com/JaysesS/ruxcel/blob/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks/performance-research.md#o16-первый-пакет-i2) до O18. Reader не строит Dense. R1/R2 в программу пар не входили. |
 | I5, E1 | open_session → WorkbookService → validate_load_limits → read_workbook → patch_xlsx | [Предыдущие три листа](../internal-changes.md) измерены до O18. Для открытой книги используется origin, исходные стили, карты, проверки неизменённого Deflate. |
 | I6, E2 | insert_rows → domain/operations.rs, formulas.rs | [История вставок](../internal-changes.md) предшествует Dense. Сдвиг карт ускорен в O06, до него теперь возможна полная конвертация. |
 | I7, T1 | Template.compile и render → TemplateService → find_blocks, repeat_entries | O07 сокращала перемещения внутри render, [один опыт O19](../o19-neighbors/summary.md) включает создание и выдачу. Отдельная стоимость раскрытия блоков неизвестна. |

@@ -17,7 +17,7 @@ Blocked by: 07, tech-debt/docs-site/46
 
 ## Comments
 
-Часть [задачи 01](01-redesign-readme.md). [Эталон A](../variants/index.html#A) · [Условия проверки](../spec.md#testing-decisions).
+Часть [задачи 01](01-redesign-readme.md). [README](../../../../README.md) · [Условия проверки](../spec.md#testing-decisions).
 
 ## Answer
 

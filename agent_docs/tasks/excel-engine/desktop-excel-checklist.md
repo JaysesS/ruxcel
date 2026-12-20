@@ -1,10 +1,10 @@
 # Desktop Excel release checklist
 
-[E46](issues/46-desktop-excel-acceptance.md) · [входы E50](acceptance-matrix.md#входы-для-desktop-excel) · [тесты и генераторы](../../../tests/e2e/installed/workbook.py)
+[E46](issues/46-desktop-excel-acceptance.md) · [входные файлы](acceptance-matrix.md#входы-для-desktop-excel) · [тесты и генераторы](../../../tests/e2e/installed/workbook.py)
 
 **Приёмка в Excel не проводилась.** Ниже приведены входные данные, локальные
 наблюдения Ruxcel и ожидаемые результаты. Ручной прогон выполняется после
-[E50](issues/50-code-acceptance.md) на Windows 11 с актуальным desktop Excel.
+[автоматической приёмки](acceptance-matrix.md) на Windows 11 с актуальным desktop Excel.
 
 ## Начало проверки на Windows 11
 
@@ -18,6 +18,35 @@
 Передайте `excel-source.xlsx` вместе с результатами первого прохода. Агент
 подготовит три варианта `native-*.xlsx`. Команды Bash ниже предназначены
 для подготовки комплекта в репозитории. В Windows их выполнять не нужно.
+
+Перед открытием и после проверки сверьте хеши оригиналов в PowerShell
+из каталога с `SHA256SUMS`. При расхождении запросите новый комплект.
+
+```powershell
+$rows = @(Get-Content -LiteralPath .\SHA256SUMS)
+$names = foreach ($line in $rows) {
+    if ($line -notmatch '^([a-fA-F0-9]{64})  ([a-z0-9-]+\.xlsx)$') {
+        throw "Invalid manifest entry $line"
+    }
+    $expected, $file = $Matches[1], $Matches[2]
+    $hash = Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop
+    if ($hash.Hash -ne $expected) { throw "SHA-256 mismatch $file" }
+    $file
+}
+if ($names.Count -ne 23 -or @($names | Sort-Object -Unique).Count -ne 23) {
+    throw "Expected 23 distinct workbooks"
+}
+```
+
+Не отключайте предупреждения и защиту Excel. Не запускайте макросы,
+не переходите по ссылкам. Сверяйте результат до пересчёта, после него и
+после повторного открытия. Фиксируйте пропуски с причиной. Восстановление
+книги считается расхождением даже при совпадении итогов.
+
+Для первого прохода соберите `E46-Windows-pass1.zip` с BUILD.txt,
+результатами, эталонами вставки, `excel-source.xlsx` и копиями с расхождениями.
+После получения трёх книг `native-*.xlsx` сохраните дополненный протокол
+и доказательства в `E46-Windows-pass2.zip`.
 
 ## Подготовка комплекта
 
@@ -37,7 +66,6 @@ pack="$(mktemp -d target/desktop-excel-XXXXXXXX)"
 find "$tests" -type f -name '*.xlsx' -exec cp -t "$pack" -- {} +
 "$PY" -I scripts/prepare_zip64_samples.py "$pack"
 "$PY" -I scripts/check_excel_samples.py "$pack" > "$pack/validation.txt"
-cp agent_docs/tasks/excel-engine/windows-excel-prompt.md "$pack/"
 cp agent_docs/tasks/excel-engine/desktop-excel-checklist.md "$pack/"
 cp agent_docs/tasks/excel-engine/desktop-excel-results.txt "$pack/results.txt"
 git ls-files -- Cargo.toml Cargo.lock pyproject.toml ruxcel.pyi py.typed src \
@@ -53,7 +81,7 @@ sha256sum "$pack.zip"
 printf 'Комплект %s\n' "$pack"
 ```
 
-Ожидаются 12 тестов и 17 XLSX. [Генератор E52](../../../scripts/prepare_zip64_samples.py)
+Ожидаются 12 тестов и 17 XLSX. [Генератор образцов ZIP64](../../../scripts/prepare_zip64_samples.py)
 добавляет шесть файлов. Проверяются публичный API, сохранение, повторное
 открытие, XML формул и разметки, MIME и связи частей пакета. Входные Pivot
 собраны из синтетического OOXML. Открытие без восстановления, пересчёт
@@ -135,7 +163,6 @@ import ruxcel
 sys.path.insert(0, str(Path("tests/e2e/installed").resolve()))
 from workbook import assert_package_relationships
 
-
 def check_package(path: Path) -> None:
     assert_package_relationships(path.read_bytes())
     ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -176,7 +203,6 @@ def check_package(path: Path) -> None:
         _, records = linked(cache, "pivotCacheRecords", definition.attrib[key])
         assert len(records.findall("{*}r")) == 2
 
-
 source, output = map(Path, sys.argv[1:])
 for mode, amount in (("noop", 20), ("edited", 40), ("rendered", 50)):
     workbook = ruxcel.Workbook.open_edit(source)
@@ -207,8 +233,7 @@ PY
 
 ## Итоги Table
 
-Для [B47](../bug-fixes/issues/47-edited-table-totals.md) открыть каждую
-книгу без изменения размера таблиц. До первого сохранения проверить
+Открыть каждую книгу без изменения размера таблиц. До первого сохранения проверить
 видимость последней строки и включённый признак строки итогов. После
 пересчёта сверить все числа. Затем сохранить копию и открыть её снова.
 
@@ -220,8 +245,7 @@ PY
 
 1. На `Report` у Sales `table.ref=A1:A3`. Под заголовком Amount одна
    строка со значением 5. В A3 ожидается 5 по `=SUBTOTAL(109,[Amount])`.
-   Заменить A2 на 9 и проверить итог 9. После исправления
-   [B87](../bug-fixes/issues/87-edited-sheet-dimension.md) во всех
+   Заменить A2 на 9 и проверить итог 9. Во всех
    трёх книгах `dimension` включает итоги обеих таблиц. Сверить видимость
    A3 на Report и всей строки A4:I4 на Fields с `totals-created.xlsx`.
 2. На `Fields` проверить Metrics в A1:I4. В H1 между A и B находится
@@ -230,7 +254,7 @@ PY
    экранирован `@`. Проверить отсутствие ошибок формул и лишних строк.
 3. Оставить фильтром Amount только 20. Строка итогов должна остаться
    видна. Снять фильтр и проверить возврат исходных итогов. Таблицы
-   без строк данных рассматриваются отдельно в [B53](../bug-fixes/issues/53-table-without-body.md).
+   без строк данных рассматриваются [отдельно](#исходные-таблицы-без-строк-данных).
 
 | Fields | A Amount | B @Amount | C Average | D Count | E Min | F Max | G FILTER(X) | H A␍B | I A_x000D_B |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -332,5 +356,4 @@ Details в D3:D5 и End в B7. Закреплены первые пять стр
 
 Внутри C3:C5 сравнить отказ с действиями Excel. При отличии сохранить
 исходник, ссылки на эталоны и зарегистрировать расхождение.
-Итоговую семантику согласовать с [E34](issues/34-insert-rows-with-formula-updates.md)
-по результатам этого прогона.
+Сверить результат с [контрактом вставки](spec.md) и записать расхождения.
