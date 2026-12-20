@@ -1,9 +1,9 @@
-# Что остаётся владельцу для Ruxcel 0.0.1
+# Что остаётся владельцу для Ruxcel 0.1.0
 
-Состояние на 20 декабря 2026 года. [Отчёт](preflight-0.0.1.md) ·
+Состояние на 20 декабря 2026 года. [Отчёт](preflight-0.1.0.md) ·
 [состояние выпуска](release-readiness.md) · [релизные проверки](../../.github/CONTRIBUTING.md).
 Команды публикации ниже приведены для владельца. Они не запускались.
-Текущая проверенная локальная версия 0.1.0. Загружать эти файлы как 0.0.1 нельзя.
+Для первого выпуска утверждены версия `0.1.0` и тег `v0.1.0`. Загружать только проверенный комплект с итоговой ревизии.
 
 ## 1. Завершить проверку Excel
 
@@ -34,24 +34,23 @@
   относительные URL в описании пакета на проверенные абсолютные адреса.
   При 404 выбрать доступное размещение до выпуска. Пройти проверки
   [README 07](readme/issues/07-portable-readme.md), затем закрыть 07 и 01.
-- [ ] После приёмки кода подготовить совпадающие версии в четырёх Cargo.toml
-  (корень, src/adapters, src/application, src/domain). Поменять только
-  package.version на 0.0.1. В одноимённых каталогах синхронизировать
-  Cargo.lock только у локальных пакетов. Точный состав указан ниже.
+- [ ] На итоговой ревизии сверить `package.version = "0.1.0"` в четырёх
+  Cargo.toml (корень, src/adapters, src/application, src/domain) и версии
+  локальных пакетов в соответствующих Cargo.lock.
 
-| Файл | Имена записей с новой версией |
+| Файл | Записи с версией 0.1.0 |
 |---|---|
 | Cargo.lock | ruxcel, ruxcel-adapters, ruxcel-application, ruxcel-domain |
 | src/adapters/Cargo.lock | ruxcel-adapters, ruxcel-application, ruxcel-domain |
 | src/application/Cargo.lock | ruxcel-application, ruxcel-domain |
 | src/domain/Cargo.lock | ruxcel-domain |
 
-- [ ] Проверить изменения. pyproject.toml получает версию динамически,
+- [ ] Сверить версию Python-пакета. pyproject.toml получает версию динамически,
   src/lib.rs экспортирует CARGO_PKG_VERSION. В uv.lock у editable ruxcel
   отсутствует отдельная версия. Не менять версии сторонних зависимостей,
   тестовые имена в scripts/test_check_release.py, прошлые отчёты и исходные
   измерения. В новых формах Excel брать номер из BUILD.txt. Для документации
-  выпуска установить RUXCEL_DOCS_RELEASE=0.0.1 на этапе подготовки сайта.
+  выпуска установить RUXCEL_DOCS_RELEASE=0.1.0 на этапе подготовки сайта.
 
 ```bash
 for manifest in Cargo.toml src/{domain,application,adapters}/Cargo.toml; do
@@ -119,7 +118,7 @@ sha256sum dist/* > release.sha256
 ## 4. Проверить TestPyPI
 
 - [ ] После утверждения хешей проверить доступ владельца к проекту ruxcel
-  и доступность номера 0.0.1. Через настроенную аутентификацию для
+  и доступность номера 0.1.0. Через настроенную аутентификацию для
   TestPyPI загрузить утверждённые файлы. Ниже команды для Bash на Linux.
   Создавать чистые окружения вне checkout, при повторе использовать новые пути.
 
@@ -127,8 +126,8 @@ sha256sum dist/* > release.sha256
 sha256sum -c release.sha256
 uv tool run --from twine twine upload --repository testpypi dist/*
 python3.14 -m venv ../test-index
-../test-index/bin/python -m pip install --no-cache-dir --only-binary=:all: --no-deps --index-url https://test.pypi.org/simple/ ruxcel==0.0.1
-../test-index/bin/python -I -c 'import ruxcel; assert ruxcel.__version__ == "0.0.1"; print(ruxcel.__file__)'
+../test-index/bin/python -m pip install --no-cache-dir --only-binary=:all: --no-deps --index-url https://test.pypi.org/simple/ ruxcel==0.1.0
+../test-index/bin/python -I -c 'import ruxcel; assert ruxcel.__version__ == "0.1.0"; print(ruxcel.__file__)'
 ```
 
 - [ ] Сверить десять файлов и SHA-256 в TestPyPI с release.sha256, посмотреть
@@ -149,33 +148,33 @@ python3.14 -m venv ../test-index
 sha256sum -c release.sha256
 uv tool run --from twine twine upload --repository pypi dist/*
 python3.14 -m venv ../production-index
-../production-index/bin/python -m pip install --no-cache-dir --index-url https://pypi.org/simple/ ruxcel==0.0.1
-../production-index/bin/python -I -c 'import ruxcel; assert ruxcel.__version__ == "0.0.1"; print(ruxcel.__file__)'
+../production-index/bin/python -m pip install --no-cache-dir --index-url https://pypi.org/simple/ ruxcel==0.1.0
+../production-index/bin/python -I -c 'import ruxcel; assert ruxcel.__version__ == "0.1.0"; print(ruxcel.__file__)'
 ```
 
 - [ ] Сверить файл из PyPI с release.sha256, запустить пример в новой папке,
   проверить метаданные, README, extras и наличие всех платформ. Закрыть E42.
   Зафиксировать тег на точном одобренном коммите. Сохранить его полный SHA в RELEASE_SHA. Сверить
-  `git rev-parse 'v0.0.1^{}'` с полным SHA исходников. При наличии тега
+  `git rev-parse 'v0.1.0^{}'` с полным SHA исходников. При наличии тега
   сначала проверить, что он верный. Создать GitHub Release из этого
   тега в интерфейсе GitHub либо через настроенный gh. Проверить версию,
   ссылки, ограничения и контрольные суммы в release-notes.md перед запуском.
 
 ```bash
-git tag -a v0.0.1 "$RELEASE_SHA" -m 'Ruxcel 0.0.1'
-git rev-parse 'v0.0.1^{}'
-git push origin refs/tags/v0.0.1
-gh release create v0.0.1 --verify-tag --title 'Ruxcel 0.0.1' --notes-file release-notes.md
+git tag -a v0.1.0 "$RELEASE_SHA" -m 'Ruxcel 0.1.0'
+git rev-parse 'v0.1.0^{}'
+git push origin refs/tags/v0.1.0
+gh release create v0.1.0 --verify-tag --title 'Ruxcel 0.1.0' --notes-file release-notes.md
 ```
 
 ## 6. Включить сайт и заменить ссылки
 
 - [ ] После E42 и [приёмки сайта](tech-debt/docs-site/spec.md#testing-decisions) применить [инструкции D46](tech-debt/docs-site/publishing.md).
   Нужны защищённые ветки, разрешение на Pages, реестр ревизий и хешей
-  production wheel. Проверить корень, latest/, 0.0.1/, dev/, поиск,
+  production wheel. Проверить корень, latest/, 0.1.0/, dev/, поиск,
   версии, API, переходы Create и мобильный экран. Зафиксировать адрес
   и проверенный способ восстановления. При неподтверждённой сводке W1
-  оставить методику. Локальные измерения 0.1.0 не являются данными 0.0.1.
+  оставить методику. Для публикации измерений сверить ревизию и SHA-256 wheel с записью выпуска.
 - [ ] После подтверждения PyPI заменить в README pending и установку из
   исходников на опубликованный пакет и extras. Сверить Quickstart и все
   четыре табличных входа в чистых окружениях, закрыть README 08.
