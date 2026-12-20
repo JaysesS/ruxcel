@@ -7,8 +7,8 @@
 охватывает только Linux. Для выпуска нужен полный комплект из одного принятого коммита.
 Порядок и команды приведены в [чек-листе владельца](owner-checklist.md).
 
-1. Завершить [проверку в Excel](excel-engine/issues/46-desktop-excel-acceptance.md)
-   и [проверку README](readme/issues/07-portable-readme.md). До подтверждения
+1. Завершить [проверку в Excel](excel-engine/issues/46-desktop-excel-acceptance.md).
+   [Проверка README](readme/issues/07-portable-readme.md#answer) пройдена. До подтверждения
    обеих ветвей записи при переполнении обычного ZIP сохраняется атомарный отказ.
 2. Сверить версию 0.1.0 в Cargo.toml и Cargo.lock. Проверить CI на итоговой
    ревизии. Вручную запустить [Release](../../.github/workflows/release.yml).

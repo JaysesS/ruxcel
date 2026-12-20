@@ -1,10 +1,10 @@
 # README Ruxcel для GitHub и PyPI
 
-Status: ready-for-human
+Status: resolved
 
-Вариант A реализован. [Локальная приёмка](issues/07-portable-readme.md#answer)
-пройдена на 1adccb8. Для закрытия 01 и 07 нужно проверить публичные
-адреса ресурсов и рендеринг GitHub. Задачи 08 и 09 ожидают PyPI и Pages.
+Вариант A реализован. [Проверены публичные ссылки, отображение на GitHub
+и локальное описание пакета](issues/07-portable-readme.md#answer).
+Задачи 08 и 09 ожидают PyPI и Pages.
 
 [Задачи](map.md) · [Текущий README](../../../README.md)
 
