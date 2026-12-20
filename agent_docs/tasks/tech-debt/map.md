@@ -15,6 +15,8 @@
 
 [Актуальная приёмка](../preflight-0.0.1.md) · [Сайт и задачи D](docs-site/map.md) · [README](../readme/map.md)
 
+- [33. Ручная сборка релизного комплекта в GitHub Actions](issues/33-release-workflow.md) — resolved. [Workflow и локальные проверки](issues/33-release-workflow.md#answer).
+
 - [32. Интеграция проверок и отчёт](issues/32-release-verification.md) — resolved. [Проверка](issues/32-release-verification.md#answer).
 
 - [30. Усилить проверки Rust и Python](issues/30-strict-lint.md) — resolved. [Результаты проверок](issues/30-strict-lint.md#answer).
