@@ -18,6 +18,19 @@ Select an existing worksheet by name with `workbook.worksheet("Stock")`.
 Ruxcel has no implicit active sheet. On a worksheet, `cell("B2")` selects
 one cell and `range("B2:C4")` selects a rectangle including both corners.
 
+## Write speed and memory use
+
+Ruxcel prioritizes fast XLSX creation while keeping the workbook editable.
+After `write_matrix`, you can read or change an earlier row, even after
+calling `to_bytes()`. A later edit leaves the bytes you already received
+intact.
+
+Writing in batches lets you prepare fewer input rows at a time. Ruxcel
+still keeps the workbook in memory, so memory use grows with the data.
+For large worksheets, peak memory can exceed that of a streaming writer
+that discards earlier rows. When estimating how much memory you need,
+include any Python input you keep, the workbook and the output bytes.
+
 ## Cell values
 
 [Worksheet.write](api.md#ruxcel.Worksheet.write) takes exactly one value

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruxcel · Сравнение времени записи, памяти и размера XLSX</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --background:Canvas; --foreground:CanvasText; --green:light-dark(#087554,#5addaa);
+  --red:light-dark(#b43d26,#ff9d80); --border:color-mix(in srgb, CanvasText 14%, Canvas);
+  --accent:color-mix(in srgb, var(--green) 7%, Canvas);
+  --muted-foreground:color-mix(in srgb, CanvasText 71%, Canvas);
+  font: 16px/1.5 system-ui,sans-serif;
+}
+body{margin:0 auto;padding:clamp(14px,4vw,48px);max-width:1060px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(25px,4vw,39px);line-height:1.13;letter-spacing:-.03em}
+h2{font-size:1.25rem}
+h3{font-size:1.04rem}
+header,footer,.story{margin:30px 0}
+header p,.story p,footer{max-width:78ch;margin-top:10px;color:var(--muted-foreground)}
+header small{display:block;color:var(--green);font-weight:650;margin-bottom:12px;letter-spacing:.07em}
+main{border-block:1px solid var(--border);padding-block:26px}
+.form-label,.form-select{display:block}
+.form-select{font:inherit;border:1px solid var(--border);padding:8px 10px;border-radius:8px;margin-top:4px;width:100%;background:var(--background);color:var(--foreground)}
+.viz-controls{display:flex;gap:14px;flex-wrap:wrap}
+.form-label{flex:1 1 240px;min-width:0;font-size:.925rem}
+.viz-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.card{padding:14px;background:var(--accent);border-radius:12px}
+.viz-stat-value{font-size:1.7em;font-weight:600;letter-spacing:-.035em}
+.text-small{font-size:.875em}
+.text-muted{color:var(--muted-foreground)}
+.tabular-nums{font-variant-numeric:tabular-nums}
+.story ol{padding-left:1.5em}
+.story li{margin:16px 0;padding-left:.5em;max-width:80ch}
+.story li::marker{font-weight:700;color:var(--green)}
+.story p{margin-top:3px}
+footer{font-size:.9em}
+@media(max-width:530px){.viz-grid{grid-template-columns:1fr}.card{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}.viz-stat-value{font-size:1.25em}}
+@media print{body{font-size:10pt;padding:0}.story li,details{break-inside:avoid}.viz-controls{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <small>RUXCEL &nbsp; / &nbsp; O20 &nbsp; / &nbsp; 20 ДЕКАБРЯ 2026</small>
+  <h1>Сколько стоит быстрая запись XLSX</h1>
+  <p>Ruxcel сохраняет возможность вернуться к любой строке и исправить её. На больших листах такая книга может занимать больше памяти, чем последовательная запись. В W1 для каждой библиотеки выбираем самый быстрый способ записи на пробном файле. Для сравнения с меньшим расходом памяти отдельно измеряем потоковые режимы.</p>
+</header>
+<main>
+<div id="ruxcel-o20" class="tabular-nums" lang="ru">
+  <style>
+    #ruxcel-o20 {
+      --win: color-mix(in srgb,var(--green) 77%,var(--foreground));
+      --loss: color-mix(in srgb,var(--red) 82%,var(--foreground));
+      --track: color-mix(in srgb,var(--foreground) 9%,transparent);
+      container-type:inline-size;
+      display:grid;gap:16px;min-width:0;
+    }
+    #ruxcel-o20 .rx-title{padding-inline-end:74px}
+    #ruxcel-o20 .rx-gain{color:var(--win)}
+    #ruxcel-o20 .rx-loss{color:var(--loss)}
+    #ruxcel-o20 .rx-hint{display:flex;flex-wrap:wrap;gap:6px 16px}
+    #ruxcel-o20 .rx-sub{display:block;font-weight:400;font-size:.86em;color:var(--muted-foreground)}
+    #ruxcel-o20 .rx-head,#ruxcel-o20 summary{display:grid;grid-template-columns:1.45fr 1.24fr 1fr 1fr;gap:18px;align-items:center;padding:11px 0}
+    #ruxcel-o20 .rx-head{font-size:.88em;color:var(--muted-foreground);align-items:end}
+    #ruxcel-o20 h3{margin-top:6px}
+    #ruxcel-o20 summary{list-style:none;font-weight:500;min-height:44px}
+    #ruxcel-o20 summary::-webkit-details-marker{display:none}
+    #ruxcel-o20 summary:hover{background:var(--accent)}
+    #ruxcel-o20 details{border-top:1px solid var(--border)}
+    #ruxcel-o20 .rx-name{display:flex;align-items:center;gap:9px}
+    #ruxcel-o20 .rx-name::before{content:"＋";font-size:1.04em;color:var(--muted-foreground)}
+    #ruxcel-o20 details[open] .rx-name::before{content:"−"}
+    #ruxcel-o20 .rx-result{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
+    #ruxcel-o20 .rx-track{height:6px;display:block;background:var(--track);position:relative;margin-top:6px;border-radius:3px}
+    #ruxcel-o20 .rx-track i{height:100%;border-radius:3px;display:block;background:currentColor;position:absolute}
+    #ruxcel-o20 .rx-zero::after{content:"";position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--muted-foreground)}
+    #ruxcel-o20 .rx-info{padding:12px 0 16px;display:grid;gap:10px}
+    #ruxcel-o20 .rx-measure{display:grid;grid-template-columns:1.35fr 1fr 1fr 1fr;gap:14px;font-size:.92em;align-items:start}
+    #ruxcel-o20 .rx-measure span{overflow-wrap:anywhere}
+    #ruxcel-o20 .rx-measure b{font-weight:550}
+    #ruxcel-o20 .rx-phone{display:none}
+    @container (max-width:680px){
+      #ruxcel-o20 .rx-head{display:none}
+      #ruxcel-o20 summary{grid-template-columns:1fr 1fr 1fr;gap:10px}
+      #ruxcel-o20 .rx-name{grid-column:1/-1}
+      #ruxcel-o20 .rx-name .rx-sub{display:inline;margin-left:10px}
+      #ruxcel-o20 .rx-phone{display:block}
+      #ruxcel-o20 .rx-measure{grid-template-columns:1fr 1fr 1fr;gap:8px}
+      #ruxcel-o20 .rx-measure>span:first-child{grid-column:1/-1}
+      #ruxcel-o20 .rx-measure>span:first-child .rx-sub{display:inline;margin-left:8px}
+      #ruxcel-o20 .rx-result{gap:2px}
+    }
+    @container (max-width:420px){
+      #ruxcel-o20 summary{font-size:.91em}
+      #ruxcel-o20 .rx-measure{grid-template-columns:1fr}
+      #ruxcel-o20 .rx-measure .rx-sub{display:inline;margin-right:6px}
+    }
+  </style>
+  <div class="rx-title">
+    <h2 id="rx-heading">Ruxcel в сравнении с openpyxl и XlsxWriter</h2>
+    <div class="text-small text-muted">20 столбцов · медианы 5 запусков · CPython 3.14 · e9b36e7</div>
+  </div>
+  <div class="viz-controls">
+    <label class="form-label">Серия
+      <select class="form-select" id="rx-series">
+        <option value="o20-repeat">W1 · последний прогон</option>
+        <option value="o20">W1 · первый прогон</option>
+        <option value="matrix">Потоковые режимы · Ruxcel matrix</option>
+        <option value="chunks">Потоковые режимы · Ruxcel chunks</option>
+        <option value="o19">O19 → O20 · одинаковые режимы</option>
+      </select>
+    </label>
+    <label class="form-label">Размер листа
+      <select class="form-select" id="rx-size">
+        <option value="0">Оба размера</option>
+        <option value="100000">100 000 строк</option>
+        <option value="10000">10 000 строк</option>
+      </select>
+    </label>
+  </div>
+  <div id="rx-totals" class="viz-grid" aria-live="polite"></div>
+  <div class="text-small rx-hint">
+    <span class="rx-gain">● Выигрыш Ruxcel</span>
+    <span class="rx-loss">● Проигрыш Ruxcel</span>
+    <span id="rx-key">Δ относительно второй библиотеки</span>
+  </div>
+  <div id="rx-body"></div>
+  <div class="text-small text-muted" id="rx-footer"></div>
+</div>
+<script type="application/json" id="rx-records">{"o20-repeat":[["numbers",100000,"openpyxl",["chunks",[2975974157,3081323218,3137889035],[150568,150912,151108],[5774660,5774661,5774662]],["write_only",[11515350805,12189724267,12408777833],[129536,129656,129768],[5970115,5970116,5970116]],[]],["numbers",100000,"xlsxwriter",["matrix",[3009957605,3072476982,3202456408],[149920,149992,150124],[5774660,5774661,5774661]],["in_memory",[9366612710,9499950230,9833340596],[541476,541700,541896],[5818122,5818122,5818122]],[]],["repeated",100000,"openpyxl",["chunks",[3407054821,3503723643,3668529174],[74088,74140,74200],[6261469,6261470,6261471]],["write_only",[16383491422,16911042249,18091060073],[68016,68124,68316],[7153742,7153744,7153744]],[]],["repeated",100000,"xlsxwriter",["matrix",[3260461363,3363942751,3571218921],[73152,73288,73412],[6261469,6261469,6261470]],["in_memory",[9139332721,9847942483,10656468153],[491652,491812,491928],[6456593,6456594,6456594]],[]],["unique",100000,"openpyxl",["matrix",[2251048975,2263383581,2318079038],[228724,228780,228828],[6681005,6681006,6681007]],["write_only",[14660412307,15007998071,16941554816],[192948,193000,193428],[6707684,6707685,6707686]],[]],["unique",100000,"xlsxwriter",["matrix",[2283389493,2356481993,2602264688],[229696,229708,229924],[6681006,6681006,6681006]],["constant_memory",[10475516644,10703905674,11329005664],[185884,186024,186116],[6707845,6707845,6707845]],[]],["mixed",100000,"openpyxl",["matrix",[2908081804,2983152852,3177196518],[131740,131868,131936],[7739711,7739712,7739712]],["write_only",[19479116674,20017267685,21257598522],[106588,106732,106872],[8105666,8105666,8105668]],[]],["mixed",100000,"xlsxwriter",["chunks",[2828218185,3201132728,3272630635],[133028,133084,133124],[7739710,7739710,7739711]],["normal",[10368600300,11436835247,11949321854],[353536,353916,354052],[8671382,8671382,8671383]],[]],["numbers",10000,"openpyxl",["matrix",[313318792,316407875,355309822],[43708,43864,43972],[573404,573404,573404]],["write_only",[1111102561,1218272120,1330706661],[44460,44552,44700],[601314,601315,601315]],[]],["numbers",10000,"xlsxwriter",["matrix",[308552738,310691986,324768141],[43620,43724,43820],[573403,573403,573404]],["in_memory",[882218000,899106350,958860579],[77016,77100,77172],[578700,578700,578701]],[]],["repeated",10000,"openpyxl",["chunks",[328147282,362804452,370504243],[36040,36076,36316],[640208,640209,640209]],["write_only",[1626990752,1743128461,1942471142],[38416,38608,38792],[720072,720074,720074]],[]],["repeated",10000,"xlsxwriter",["matrix",[325520402,355297356,368396314],[35820,36044,36208],[640208,640209,640209]],["in_memory",[890899314,956449904,987975217],[72660,72704,72812],[654213,654214,654214]],[]],["unique",10000,"openpyxl",["matrix",[224976012,225984698,239402986],[51472,51556,51728],[675143,675144,675145]],["write_only",[1492987626,1521881560,1545920858],[50996,51240,51316],[677745,677746,677746]],[]],["unique",10000,"xlsxwriter",["matrix",[227128197,231828504,256354146],[51672,51760,51796],[675143,675144,675145]],["constant_memory",[1080256274,1109819741,1395602733],[43828,43976,44068],[677900,677901,677901]],[]],["mixed",10000,"openpyxl",["matrix",[273669043,276484460,297809417],[41780,42056,42076],[788040,788041,788041]],["normal",[1705445838,1764105422,1889886997],[108256,108336,108564],[818332,818335,818337]],[]],["mixed",10000,"xlsxwriter",["matrix",[279564736,281433740,300868901],[41872,41984,42128],[788040,788041,788042]],["in_memory",[995434367,1004468041,1107727653],[79572,79656,79916],[873756,873756,873757]],[]]],"o20":[["numbers",100000,"openpyxl",["matrix",[2747655229,2804963333,2913197689],[149656,149748,149844],[5774661,5774662,5774662]],["write_only",[9646158870,10037431216,10539727012],[129548,129672,129728],[5970116,5970117,5970119]],[]],["numbers",100000,"xlsxwriter",["chunks",[2762455198,2794917364,2830037076],[150816,151000,151116],[5774661,5774661,5774661]],["constant_memory",[7876439728,8217761020,8614517720],[122420,122432,122540],[5774901,5774901,5774902]],[]],["repeated",100000,"openpyxl",["chunks",[2994769319,3028417414,3231090399],[74032,74104,74204],[6261470,6261471,6261471]],["write_only",[14534209555,14883643583,15528199703],[67960,68064,68180],[7153741,7153742,7153745]],[]],["repeated",100000,"xlsxwriter",["chunks",[2976627615,2992743920,3030654994],[74044,74140,74176],[6261469,6261470,6261470]],["normal",[8105899161,8401437928,8704053929],[292560,292616,292692],[6456593,6456594,6456594]],[]],["unique",100000,"openpyxl",["matrix",[2266998745,2295342683,2489356831],[228792,228844,228940],[6681007,6681007,6681007]],["write_only",[14825177934,14878758764,15792192822],[192964,193000,193216],[6707685,6707685,6707687]],[]],["unique",100000,"xlsxwriter",["matrix",[2373667172,2584240683,2953326556],[229728,229792,229892],[6681005,6681006,6681007]],["constant_memory",[10835072895,11335886970,11773233963],[185860,185984,186148],[6707844,6707845,6707845]],[]],["mixed",100000,"openpyxl",["chunks",[2824479660,2858483642,3318863256],[132580,132656,133156],[7739710,7739710,7739711]],["write_only",[17877860762,18994500284,19465405572],[106584,106728,106916],[8105665,8105666,8105668]],[]],["mixed",100000,"xlsxwriter",["matrix",[2922740167,3287307004,3858741366],[132300,132404,132524],[7739710,7739712,7739712]],["in_memory",[11418940630,13143098573,13412651603],[560784,561048,561180],[8671382,8671382,8671383]],[]],["numbers",10000,"openpyxl",["matrix",[288950324,308210850,311123617],[43972,44008,44092],[573404,573404,573404]],["write_only",[1064234611,1081800969,1141155363],[44400,44476,44848],[601314,601315,601315]],[]],["numbers",10000,"xlsxwriter",["matrix",[279091253,284847771,288989637],[43576,43596,43836],[573402,573402,573403]],["in_memory",[793008347,820296464,893630454],[76996,77092,77320],[578700,578700,578700]],[]],["repeated",10000,"openpyxl",["chunks",[298947439,302233689,309787056],[36052,36148,36240],[640210,640210,640210]],["write_only",[1448020640,1485219442,1653005972],[38368,38508,38712],[720074,720074,720075]],[]],["repeated",10000,"xlsxwriter",["chunks",[305697879,329148888,335698442],[36056,36100,36212],[640209,640209,640209]],["normal",[810027177,871202233,889776830],[53908,54012,54132],[654214,654214,654215]],[]],["unique",10000,"openpyxl",["chunks",[219933225,244815038,374050268],[51628,51736,51876],[675144,675144,675145]],["write_only",[1421058917,1666583790,1907550639],[50868,51056,51108],[677745,677746,677746]],[]],["unique",10000,"xlsxwriter",["chunks",[223271208,225627134,245052380],[51772,51920,52052],[675143,675144,675144]],["constant_memory",[1050501927,1087345407,1195107759],[43844,43860,44084],[677900,677900,677901]],[]],["mixed",10000,"openpyxl",["matrix",[269538982,272783013,274059300],[41800,41948,42104],[788041,788041,788042]],["normal",[1723731938,1737234513,1771551372],[108208,108324,108660],[818332,818336,818336]],[]],["mixed",10000,"xlsxwriter",["chunks",[309658018,325887257,342624886],[41708,41940,42032],[788041,788041,788042]],["in_memory",[1112908529,1127762550,1146879288],[79596,79768,80040],[873756,873757,873757]],[]]],"matrix":[["numbers",100000,"openpyxl",["matrix",[2722001586,2856743282,2904234522],[149668,149844,149944],[5774660,5774661,5774662]],["write_only",[10071869675,10493903483,11551538816],[129456,129640,129812],[5970114,5970115,5970116]],[]],["numbers",100000,"xlsxwriter",["matrix",[2722001586,2856743282,2904234522],[149668,149844,149944],[5774660,5774661,5774662]],["constant_memory",[8627151728,9259648272,9422488792],[122248,122368,122444],[5774901,5774902,5774902]],[]],["repeated",100000,"openpyxl",["matrix",[2948566190,3120569814,3165794105],[73208,73284,73372],[6261470,6261471,6261471]],["write_only",[16006154422,17206898636,17602206545],[67988,67996,68112],[7153741,7153742,7153743]],[]],["repeated",100000,"xlsxwriter",["matrix",[2948566190,3120569814,3165794105],[73208,73284,73372],[6261470,6261471,6261471]],["constant_memory",[11437624059,11637081316,12389277648],[60808,60852,61108],[7153898,7153898,7153899]],[]],["unique",100000,"openpyxl",["matrix",[2386675991,2695359915,2900715005],[228716,228820,229028],[6681006,6681006,6681007]],["write_only",[16340099501,16709504336,17125489985],[193080,193176,193360],[6707685,6707685,6707687]],[]],["unique",100000,"xlsxwriter",["matrix",[2386675991,2695359915,2900715005],[228716,228820,229028],[6681006,6681006,6681007]],["constant_memory",[11773516441,12150347366,12833490686],[185956,186084,186184],[6707845,6707845,6707846]],[]],["mixed",100000,"openpyxl",["matrix",[2778121232,2849432176,2889898096],[131724,131740,131872],[7739711,7739712,7739712]],["write_only",[20278233370,20956063175,21422920172],[106660,106756,106820],[8105665,8105666,8105667]],[]],["mixed",100000,"xlsxwriter",["matrix",[2778121232,2849432176,2889898096],[131724,131740,131872],[7739711,7739712,7739712]],["constant_memory",[12183090085,12703088815,13643331990],[99392,99504,99560],[7892402,7892402,7892402]],[]],["numbers",10000,"openpyxl",["matrix",[274935975,278812146,280477551],[43808,43940,44068],[573403,573403,573404]],["write_only",[1142478871,1219050037,1499073756],[44584,44684,44752],[601313,601314,601314]],[]],["numbers",10000,"xlsxwriter",["matrix",[274935975,278812146,280477551],[43808,43940,44068],[573403,573403,573404]],["constant_memory",[911843166,928713316,1030938831],[37500,37536,37672],[574639,574639,574640]],[]],["repeated",10000,"openpyxl",["matrix",[300027709,315499466,327630160],[35852,36052,36116],[640209,640210,640210]],["write_only",[1718428548,1731824425,1863113975],[38464,38612,38720],[720072,720073,720075]],[]],["repeated",10000,"xlsxwriter",["matrix",[300027709,315499466,327630160],[35852,36052,36116],[640209,640210,640210]],["constant_memory",[1179608453,1211079838,1281627738],[31284,31364,31500],[720229,720230,720230]],[]],["unique",10000,"openpyxl",["matrix",[215478728,227130453,235923682],[51600,51652,51696],[675145,675145,675146]],["write_only",[1669571854,1732493891,1841023319],[50856,51064,51344],[677744,677745,677745]],[]],["unique",10000,"xlsxwriter",["matrix",[215478728,227130453,235923682],[51600,51652,51696],[675145,675145,675146]],["constant_memory",[1111192076,1139258714,1238375467],[43848,43952,44000],[677900,677900,677900]],[]],["mixed",10000,"openpyxl",["matrix",[264085636,265612021,270415362],[41792,41872,41952],[788041,788042,788042]],["write_only",[1946162570,2044037333,2140257559],[42396,42568,42648],[818312,818312,818313]],[]],["mixed",10000,"xlsxwriter",["matrix",[264085636,265612021,270415362],[41792,41872,41952],[788041,788042,788042]],["constant_memory",[1195668252,1206573299,1246874747],[35568,35600,35748],[793859,793860,793860]],[]]],"chunks":[["numbers",100000,"openpyxl",["chunks",[2694292158,2724595353,2969941044],[150816,150908,151180],[5774660,5774661,5774661]],["write_only",[10071869675,10493903483,11551538816],[129456,129640,129812],[5970114,5970115,5970116]],[]],["numbers",100000,"xlsxwriter",["chunks",[2694292158,2724595353,2969941044],[150816,150908,151180],[5774660,5774661,5774661]],["constant_memory",[8627151728,9259648272,9422488792],[122248,122368,122444],[5774901,5774902,5774902]],[]],["repeated",100000,"openpyxl",["chunks",[2975851466,3038637878,3247708560],[74004,74076,74276],[6261470,6261470,6261470]],["write_only",[16006154422,17206898636,17602206545],[67988,67996,68112],[7153741,7153742,7153743]],[]],["repeated",100000,"xlsxwriter",["chunks",[2975851466,3038637878,3247708560],[74004,74076,74276],[6261470,6261470,6261470]],["constant_memory",[11437624059,11637081316,12389277648],[60808,60852,61108],[7153898,7153898,7153899]],[]],["unique",100000,"openpyxl",["chunks",[2411971993,2849172406,4515418092],[230924,231292,231548],[6681006,6681006,6681007]],["write_only",[16340099501,16709504336,17125489985],[193080,193176,193360],[6707685,6707685,6707687]],[]],["unique",100000,"xlsxwriter",["chunks",[2411971993,2849172406,4515418092],[230924,231292,231548],[6681006,6681006,6681007]],["constant_memory",[11773516441,12150347366,12833490686],[185956,186084,186184],[6707845,6707845,6707846]],[]],["mixed",100000,"openpyxl",["chunks",[2713934226,2784584873,3020703415],[132652,132816,132908],[7739711,7739712,7739712]],["write_only",[20278233370,20956063175,21422920172],[106660,106756,106820],[8105665,8105666,8105667]],[]],["mixed",100000,"xlsxwriter",["chunks",[2713934226,2784584873,3020703415],[132652,132816,132908],[7739711,7739712,7739712]],["constant_memory",[12183090085,12703088815,13643331990],[99392,99504,99560],[7892402,7892402,7892402]],[]],["numbers",10000,"openpyxl",["chunks",[278719091,282273492,299628088],[43792,43984,43996],[573404,573404,573405]],["write_only",[1142478871,1219050037,1499073756],[44584,44684,44752],[601313,601314,601314]],[]],["numbers",10000,"xlsxwriter",["chunks",[278719091,282273492,299628088],[43792,43984,43996],[573404,573404,573405]],["constant_memory",[911843166,928713316,1030938831],[37500,37536,37672],[574639,574639,574640]],[]],["repeated",10000,"openpyxl",["chunks",[293592207,300185768,318353755],[36180,36284,36324],[640209,640210,640210]],["write_only",[1718428548,1731824425,1863113975],[38464,38612,38720],[720072,720073,720075]],[]],["repeated",10000,"xlsxwriter",["chunks",[293592207,300185768,318353755],[36180,36284,36324],[640209,640210,640210]],["constant_memory",[1179608453,1211079838,1281627738],[31284,31364,31500],[720229,720230,720230]],[]],["unique",10000,"openpyxl",["chunks",[206349142,225772595,228653348],[51624,51708,51832],[675145,675145,675145]],["write_only",[1669571854,1732493891,1841023319],[50856,51064,51344],[677744,677745,677745]],[]],["unique",10000,"xlsxwriter",["chunks",[206349142,225772595,228653348],[51624,51708,51832],[675145,675145,675145]],["constant_memory",[1111192076,1139258714,1238375467],[43848,43952,44000],[677900,677900,677900]],[]],["mixed",10000,"openpyxl",["chunks",[262972969,265403516,284301886],[41944,42000,42124],[788041,788042,788042]],["write_only",[1946162570,2044037333,2140257559],[42396,42568,42648],[818312,818312,818313]],[]],["mixed",10000,"xlsxwriter",["chunks",[262972969,265403516,284301886],[41944,42000,42124],[788041,788042,788042]],["constant_memory",[1195668252,1206573299,1246874747],[35568,35600,35748],[793859,793860,793860]],[]]],"o19":[["numbers",100000,"matrix",["matrix",[2722001586,2856743282,2904234522],[149668,149844,149944],[5774660,5774661,5774662]],["matrix",[2799052104,2835308733,3074488221],[155324,155484,155672],[5774661,5774662,5774662]],["·","↓","·"]],["numbers",100000,"chunks",["chunks",[2694292158,2724595353,2969941044],[150816,150908,151180],[5774660,5774661,5774661]],["chunks",[2822198867,2846532567,3068589513],[156260,156736,156820],[5774660,5774661,5774662]],["·","↓","·"]],["repeated",100000,"matrix",["matrix",[2948566190,3120569814,3165794105],[73208,73284,73372],[6261470,6261471,6261471]],["matrix",[2973102726,3023207336,3053053086],[79844,79860,79984],[6261469,6261470,6261471]],["·","↓","·"]],["repeated",100000,"chunks",["chunks",[2975851466,3038637878,3247708560],[74004,74076,74276],[6261470,6261470,6261470]],["chunks",[3024736037,3076265186,3236685225],[80604,80620,80792],[6261470,6261470,6261471]],["·","↓","·"]],["unique",100000,"matrix",["matrix",[2386675991,2695359915,2900715005],[228716,228820,229028],[6681006,6681006,6681007]],["matrix",[2818529400,2858250578,3092134556],[242404,242580,242636],[6681006,6681006,6681007]],["·","↓","·"]],["unique",100000,"chunks",["chunks",[2411971993,2849172406,4515418092],[230924,231292,231548],[6681006,6681006,6681007]],["chunks",[2812823350,2848334137,3084240163],[245452,245516,245560],[6681006,6681006,6681006]],["·","↓","·"]],["mixed",100000,"matrix",["matrix",[2778121232,2849432176,2889898096],[131724,131740,131872],[7739711,7739712,7739712]],["matrix",[4202566042,4226067392,4570922599],[142100,142384,142512],[7739710,7739711,7739712]],["↓","↓","·"]],["mixed",100000,"chunks",["chunks",[2713934226,2784584873,3020703415],[132652,132816,132908],[7739711,7739712,7739712]],["chunks",[4175579164,4197216776,4611748963],[144176,144292,144540],[7739711,7739711,7739712]],["↓","↓","·"]],["numbers",10000,"matrix",["matrix",[274935975,278812146,280477551],[43808,43940,44068],[573403,573403,573404]],["matrix",[296130582,307287450,318620044],[43956,44076,44144],[573404,573404,573404]],["↓","·","·"]],["numbers",10000,"chunks",["chunks",[278719091,282273492,299628088],[43792,43984,43996],[573404,573404,573405]],["chunks",[284801928,297045287,306800793],[44140,44304,44428],[573403,573403,573404]],["·","↓","·"]],["repeated",10000,"matrix",["matrix",[300027709,315499466,327630160],[35852,36052,36116],[640209,640210,640210]],["matrix",[303985841,306952251,309088482],[36900,37032,37092],[640209,640209,640210]],["·","↓","·"]],["repeated",10000,"chunks",["chunks",[293592207,300185768,318353755],[36180,36284,36324],[640209,640210,640210]],["chunks",[307666546,309668753,338495841],[37136,37276,37312],[640209,640210,640210]],["·","·","·"]],["unique",10000,"matrix",["matrix",[215478728,227130453,235923682],[51600,51652,51696],[675145,675145,675146]],["matrix",[278233500,281396343,292648337],[52796,52872,53012],[675144,675144,675145]],["·","↓","·"]],["unique",10000,"chunks",["chunks",[206349142,225772595,228653348],[51624,51708,51832],[675145,675145,675145]],["chunks",[279429732,301199366,303848385],[53088,53216,53340],[675144,675145,675145]],["↓","↓","·"]],["mixed",10000,"matrix",["matrix",[264085636,265612021,270415362],[41792,41872,41952],[788041,788042,788042]],["matrix",[421218387,430475691,459520079],[43368,43472,43560],[788041,788041,788042]],["↓","↓","·"]],["mixed",10000,"chunks",["chunks",[262972969,265403516,284301886],[41944,42000,42124],[788041,788042,788042]],["chunks",[419330500,430861407,466756362],[43208,43316,43368],[788041,788042,788042]],["↓","↓","·"]]]}</script>
+<script>
+(() => {
+  const root = document.getElementById("ruxcel-o20");
+  const records = JSON.parse(document.getElementById("rx-records").textContent);
+  const series = root.querySelector("#rx-series");
+  const size = root.querySelector("#rx-size");
+  const results = root.querySelector("#rx-body");
+  const totals = root.querySelector("#rx-totals");
+  const footer = root.querySelector("#rx-footer");
+  const labels = {numbers:"Числа",repeated:"Повторы",unique:"Уникальный текст",mixed:"Смешанные"};
+  const names = {openpyxl:"openpyxl",xlsxwriter:"XlsxWriter",matrix:"matrix",chunks:"chunks"};
+  const headings = ["Быстрее","Ниже пик RSS","Меньше XLSX"];
+  const units = ["Время, с","RSS, МиБ","XLSX, байт"];
+  const fmt = (n,k=0) => n.toLocaleString("ru-RU",{minimumFractionDigits:k,maximumFractionDigits:k});
+  const signed = (v,k=1) => (v<0?"−":v>0?"+":"") + fmt(Math.abs(v),k);
+  const pct = v => signed(v,Math.abs(v)<.01?3:Math.abs(v)<1?2:1)+"%";
+  const style = v => v<0?"rx-gain":v>0?"rx-loss":"";
+  const sub = (s,kind="") => '<span class="rx-sub '+kind+'">'+s+'</span>';
+  const abs = (v,k) => fmt(v/[1e9,1024,1][k],[3,2,0][k]);
+  function detail(name,row){
+    const cells = row.slice(1).map(([lo,m,hi],i) =>
+      "<span>"+sub(units[i])+"<b>"+abs(m,i)+"</b> "+sub(abs(lo,i)+" – "+abs(hi,i))+"</span>").join("");
+    return '<div class="rx-measure"><span><b>'+name+"</b>"+sub(row[0])+"</span>"+cells+"</div>";
+  }
+  function metric(v,text,mobile,max,center,flags){
+    const w=Math.min(Math.abs(v)/max,1)*(center?50:100);
+    const left=center?(v<0?50-w:50):0;
+    return '<span class="'+(flags==="·"?"":style(v))+'">'+sub(mobile,"rx-phone")+'<span class="rx-result">'+text+'</span>'+
+      '<span class="rx-track '+(center?'rx-zero':'')+'" aria-hidden="true"><i style="left:'+left+'%;width:'+w+'%"></i></span></span>';
+  }
+  function draw(){
+    const rows=records[series.value].filter(r=>!Number(size.value)||r[1]===Number(size.value));
+    const baseline = series.value==="o19";
+    root.querySelector("#rx-heading").textContent=baseline?"Изменения от O19 к O20":"Ruxcel в сравнении с openpyxl и XlsxWriter";
+    root.querySelector("#rx-key").textContent=baseline?"Δ к O19 · нейтральным цветом — без подтверждения в двух парах":"Δ относительно второй библиотеки";
+    const display = rows.map(([p,n,other,a,b,flags])=>{
+      const ratio=b[1][1]/a[1][1], rss=a[2][1]-b[2][1], bytes=a[3][1]-b[3][1];
+      return {p,n,other,a,b,ratio,rss,bytes,flags,dm:rss*100/b[2][1],dx:bytes*100/b[3][1]};
+    });
+    const all=Object.values(records).flat();
+    const maxSpeed=Math.ceil(Math.max(...all.map(r=>r[4][1][1]/r[3][1][1])));
+    const maxSize=Math.ceil(Math.max(...all.map(r=>Math.abs(100*(r[3][3][1]/r[4][3][1]-1)))));
+    totals.innerHTML=headings.map((label,i)=>{
+      const wins=display.filter(r=>baseline?r.flags[i]==="↓":r.a[i+1][1]<r.b[i+1][1]).length;
+      const losses=display.filter(r=>baseline?r.flags[i]==="↑":r.a[i+1][1]>r.b[i+1][1]).length;
+      return '<div class="card viz-stat"><div class="text-small">'+label+'</div><div class="viz-stat-value">'+wins+' из '+display.length+
+        '</div><div class="text-small '+(losses?'rx-loss':'')+'">'+(baseline?"Без подтверждения — "+(display.length-wins-losses):"Проигрышей — "+losses)+'</div></div>';
+    }).join("");
+    let markup="",last=0;
+    for (const {p,n,other,a,b,ratio,rss,bytes,dm,dx,flags} of display){
+      if (n!==last){
+        last=n;
+        markup+='<h3>'+fmt(n)+' строк</h3><div class="rx-head">'+(baseline?'<span>Профиль и режим</span><span>Δ времени, %</span><span>Δ пика RSS, %</span><span>Δ XLSX, байт</span>':'<span>Профиль и пара</span><span>Ускорение, раз</span><span>Δ пика RSS, %</span><span>Δ XLSX, %</span>')+'</div>';
+      }
+      const id=p+"-"+n+"-"+other;
+      const title='<span class="rx-name"><span>'+labels[p]+sub(names[other])+'</span></span>';
+      const dt=100*(1/ratio-1);
+      const speed=baseline?metric(dt,pct(dt),"Δ времени",50,true,flags[0]):metric(-ratio,fmt(ratio,2)+"×","Ускорение",maxSpeed,false);
+      const mem=metric(dm,pct(dm),"Δ RSS",baseline?10:100,true,flags[1]);
+      const zip=baseline?metric(bytes,signed(bytes,0)+" Б","Δ XLSX",2,true,flags[2]):metric(dx,pct(dx),"Δ XLSX",maxSize,false);
+      markup+='<details data-row="'+id+'"><summary class="cursor-interaction">'+title+speed+mem+zip+'</summary>'+
+        '<div class="rx-info"><div class="text-small">Медиана и диапазон пяти измерений</div>'+
+        detail(baseline?"Ruxcel O20":"Ruxcel",a)+detail(baseline?"Ruxcel O19":names[other],b)+
+        '<div class="rx-hint text-small">'+[signed((a[1][1]-b[1][1])/1e9,3)+" с",signed(rss/1024,2)+" МиБ",signed(bytes,0)+" байт"]
+          .map((t,j)=>'<span class="'+(flags[j]==="·"?"":style(a[j+1][1]-b[j+1][1]))+'">'+t+'</span>').join("")+'</div></div></details>';
+    }
+    results.innerHTML=markup;
+    footer.textContent=baseline?"Второй контроль и C2 · шкалы ±50% времени, ±10% RSS, ±2 байта XLSX · XML совпал за исключением метаданных времени":(series.value.startsWith("o20")?"W1 · самый быстрый проверенный режим в каждой паре":"Фиксированные режимы · openpyxl write_only и XlsxWriter constant_memory")+
+      " · шкалы от 0 до "+maxSpeed+"×, RSS от −100 до +100%, снижение размера до "+maxSize+"%";
+  }
+  function restore(state){
+    const choice=state?.modelContent;
+    series.value=Object.hasOwn(records,choice?.series)?choice.series:Object.keys(records)[0];
+    size.value=["0","10000","100000"].includes(choice?.rows)?choice.rows:"0";
+    draw();
+  }
+  function update(){
+    draw();
+    window.openai?.setWidgetState?.({modelContent:{series:series.value,rows:size.value},privateContent:null}).catch(()=>{});
+  }
+  restore(window.openai?.widgetState);
+  window.addEventListener("openai:set_globals",e=>{
+    if (e.detail?.globals && "widgetState" in e.detail.globals) restore(e.detail.globals.widgetState);
+  });
+  series.addEventListener("change",update);
+  size.addEventListener("change",update);
+})();
+</script>
+</main>
+<section class="story">
+  <h2>Как проводили исследование</h2>
+  <ol>
+    <li><b>Зафиксировали O19.</b> Проверили исходники, установленное расширение и входные данные. Для каждой метрики определили границу шума по разбросу и разнице контрольных медиан.</li>
+    <li><b>Разделили затраты.</b> Измерили работу с объектами Python, снимок книги, поиск повторов, генерацию XML, сжатие, передачу результата и освобождение памяти.</li>
+    <li><b>Проверили варианты по отдельности.</b> Сравнили два запуска кандидата с контролями на одних входах. Учитывали полное время, размер, пик памяти и стоимость последующих правок.</li>
+    <li><b>Проверили сочетание изменений.</b> Обнаружили увеличение файла с формулами и замедление сохранения большой книги. Ограничили выбор прямой записи формул и убрали повторный разбор ссылок на неизменённых листах.</li>
+    <li><b>Повторили измерения на одной сборке.</b> Две независимые серии W1 по 300 файлов. Отдельно проверили потоковые режимы. Время подготовки готовой матрицы исключено из времени записи, её память входит в пик.</li>
+  </ol>
+  <h2>Что вошло в O20</h2>
+  <ol>
+    <li><b>Даты и время.</b> Для встроенных типов читаем поля напрямую. На отдельном профиле mixed ввод 204 800 значений занял 15,46 мс вместо 251,36 мс.</li>
+    <li><b>Текстовые блоки.</b> При одинаковой длине UTF-8 границы вычисляются по шагу. На двух миллионах уникальных строк индекс занимал 8 001 564 байта. На этом входе он больше не нужен.</li>
+    <li><b>Выдача XLSX.</b> Для скалярных книг собираем архив в закрытом BytesIO, исключив обязательную вторую полную копию. Адреса ячеек и простой текст пишутся с меньшим числом выделений.</li>
+    <li><b>Чтение и правки.</b> Пропускаем поиск формул там, где их отсутствие уже установлено. На двух листах по 1 024 строки полный путь с 512 заменами прежних значений сократился с 5,30 до 0,42 с.</li>
+    <li><b>Вставки и шаблоны.</b> Сдвигаем целые блоки и раскрываем листы с возможными маркерами. С 32 блоками и ещё 50 000 ячеек render занял 2,26 мс вместо 26,73 мс.</li>
+  </ol>
+  <h2>Что осталось дорогим</h2>
+  <p>На исследованных профилях упаковка и CRC заняли около 65–77% времени записи по меткам. Открытая книга из трёх листов по два миллиона ячеек потребовала около 1 079 МиБ. Выигрыш в сохранении такой книги повторился не во всех запусках.</p>
+</section>
+<footer>Ruxcel 0.1.0 · openpyxl 3.1.5 · XlsxWriter 3.3.7 · Linux x86_64 · 20.12.2026. Сравнение от создания книги до получения bytes. Разверните строку, чтобы увидеть режимы, медианы, минимум и максимум. Величины рассчитаны по исходным замерам до округления.</footer>
+</body>
+</html>

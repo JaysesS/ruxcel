@@ -1,0 +1,84 @@
+{
+  "series": "o20-complete-neighbors",
+  "started_utc": "2026-12-20T09:53:10.923192+00:00",
+  "commit": "e9b36e76752412a1917bf07bac2efd6bca41bddb",
+  "sources_sha256": "aa07a9ec5b071cdd5bccd30edfb5a53c3fadc8c56a7a2d6a9595c2462fc94a9b",
+  "runner_sha256": "229e75d9336e9e09c21ab0d0b17278914279fd6779fda123aa7c232bc51fa2a5",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "8c0b8439572020d6108d33a76d51a61b5d723aa81e20d0c4342a891290c8bbe0",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34754636,
+    "free_disk_bytes": 4025688064,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": null,
+  "command": "python benchmarks/results/o18/probe.py --wheel target/o20/complete/wheels/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --series o20-complete-neighbors --reference o19-neighbors",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 0,
+  "repetitions": 1,
+  "order": "raw.jsonl order, one process at a time",
+  "reference": "o19-neighbors",
+  "reference_jobs": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "jobs": [
+    {
+      "mode": "edit",
+      "rows": 10000,
+      "columns": 20,
+      "input_sha256": "f055aa4b3d29e4f9ca202cf372731c1c481e5bb28ede44ade34a039766969ea8"
+    },
+    {
+      "mode": "long",
+      "rows": 1200,
+      "columns": 1,
+      "input_sha256": "860d0c4da9fca30317b9fe14627f03dcf2ddb2bd026ce95441cf3f13fb0d47cf"
+    },
+    {
+      "mode": "late",
+      "rows": 15000,
+      "columns": 1,
+      "input_sha256": "00035b4f6759ba855cf495f776bf87422f5120a3b25f33b9ccb62ae0d61178d1"
+    },
+    {
+      "mode": "sparse",
+      "rows": 2000,
+      "columns": 2,
+      "input_sha256": "feaae7c0c21ca63d0607fff4f8b7bc9750fbe7f7360d689001b18573fdc6c995"
+    },
+    {
+      "mode": "insert",
+      "rows": 2000,
+      "columns": 20,
+      "input_sha256": "e360a77f74c9fec48687032eb5414e3d95c8dc67d54321b28fee43b9b3882b11"
+    },
+    {
+      "mode": "template",
+      "rows": 2000,
+      "columns": 20,
+      "input_sha256": "e360a77f74c9fec48687032eb5414e3d95c8dc67d54321b28fee43b9b3882b11"
+    }
+  ],
+  "zlib": "1.3",
+  "raw_sha256": "056837285f4a53802ef054d609c539f1c5ee84c041c75204b8f02e808d4abd11"
+}
