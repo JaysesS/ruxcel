@@ -66,6 +66,11 @@ def _include_stub_only_overloads(module: ast.Module) -> None:
             cls.body.insert(index, implementation)
 
 
+def on_startup(**_kwargs: object) -> None:
+    # mkdocstrings expands its search paths during configuration, before pre_build.
+    (ROOT / "_docs_stubs").mkdir(exist_ok=True)
+
+
 def on_pre_build(**_kwargs: object) -> None:
     module = ast.parse((ROOT / "ruxcel.pyi").read_text(encoding="utf-8"))
     PAGE_DATA.update(_page_data())

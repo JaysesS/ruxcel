@@ -9,6 +9,8 @@
 
 ## Проверки типов и линтеры
 
+- [122. Чистая сборка API](issues/122-clean-api-build.md) — resolved. [Проверка](issues/122-clean-api-build.md#answer).
+
 - [113. Сигнатуры Python API](issues/113-python-signatures.md) — resolved. [Сверка установленного API](issues/113-python-signatures.md#answer).
 - [114. Замер памяти последнего блока](issues/114-partial-chunk-metric.md) — resolved. [Регрессия на 1001 строке](issues/114-partial-chunk-metric.md#answer).
 - [115. Проверять числа в исходной закреплённой панели](issues/115-frozen-pane-input.md) — resolved. [Проверка обеих осей](issues/115-frozen-pane-input.md#answer).
