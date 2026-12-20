@@ -62,7 +62,7 @@
 <a class="skip" href="#content">Skip navigation</a>
 <header><div class="top">
   <a class="brand" href="{{ base_url }}/" aria-label="Ruxcel home"><img class="logo" src="{{ 'assets/mark.svg'|url }}" alt="">Ruxcel</a>
-  <select id="version" aria-label="Documentation version"><option>{{ release or 'dev · ' ~ revision }}</option></select>
+  <select id="version" disabled aria-label="Documentation version"><option>{{ release or 'dev · ' ~ revision }}</option></select>
   <nav id="sections" aria-label="Documentation">
     {% for item in nav.items[1:] %}
     <a href="{{ (item.children[0].url if item.children else item.url)|url }}" {% if item.active %}aria-current="page"{% endif %}>{{ item.title }}</a>
@@ -106,7 +106,8 @@
   <aside><h2 class="label">API Reference</h2>{% for name in classes+['Module'] %}<a href="#{{ 'module' if name=='Module' else 'ruxcel.' ~ name }}">{{ name }}</a>{% endfor %}</aside>
   <article>
     <label class="mobile-select">API Reference<select>{% for name in classes+['Module'] %}<option value="#{{ 'module' if name=='Module' else 'ruxcel.' ~ name }}">{{ name }}</option>{% endfor %}</select></label>
-    <p class="meta">Python · ruxcel {{ package_version }}</p>
+    <div class="label kicker">{{ icon("code") }}API Reference</div>
+    <p class="meta" id="api-version">Python · ruxcel {{ package_version }}</p>
     <div class="reference prose">{{ page.content }}</div>
   </article>
 </div>

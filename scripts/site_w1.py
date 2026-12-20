@@ -148,7 +148,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--release"]:
         print(render(json.loads(sys.stdin.read()), "main"))
     elif sys.argv[1:] == ["--standalone"]:
-        print(standalone(preview()))
+        print("\n".join(line.rstrip() for line in standalone(preview()).splitlines()))
     elif len(sys.argv) == 1:
         print(preview())
     else:

@@ -259,6 +259,17 @@ if(reference) {
     member.before(details);
     details.append(summary,member);
   }
+  const version = $('#api-version');
+  for(const group of reference.querySelectorAll('.doc-class')) {
+    const list=group.querySelector('.doc-children');
+    if(!list) continue;
+    const label=document.createElement('p');
+    const count=list.querySelectorAll('details').length;
+    label.className='meta';
+    label.textContent=version.textContent+' · '+count+(count===1?' entry':' entries');
+    list.before(label);
+  }
+  version.hidden=true;
 }
 function reveal() {
   const target=document.getElementById(decodeURIComponent(location.hash.slice(1)));
@@ -292,6 +303,7 @@ if(document.documentElement.dataset.versions) {
       const label=version==="dev" ? dev : version==="latest" ? "latest · "+latest : version;
       select.add(new Option(label,version,false,version===current));
     }
+    select.disabled=false;
     select.onchange=()=>{
       const version=select.value;
       const path=location.pathname.slice(root.pathname.length).replace(/index\.html$/,"");
