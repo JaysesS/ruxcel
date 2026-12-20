@@ -37,9 +37,12 @@ Use a context manager to release the input when you stop early. Call [scan_batch
 
 Pass a path when you need one sequential pass over a sheet. The scanner
 reads from an open file and keeps its initial length as the input boundary.
-Keep that file unchanged until the scan ends. Replacing the path after the
-first batch leaves the scanner reading the original file. Editing the same
-file in place can affect later reads.
+Avoid editing the file in place because changes can affect later reads.
+If the path points to a different file after the first batch, the active
+scanner continues reading the original file. A new scan reads the new file.
+
+On Windows, `Path.replace()` can raise `PermissionError` when the destination
+is open. For portable code, exit the `with` block before replacing the file.
 
 You can also pass XLSX bytes. This keeps a separate copy of the input.
 Both forms may need the workbook's shared strings before the first row.
