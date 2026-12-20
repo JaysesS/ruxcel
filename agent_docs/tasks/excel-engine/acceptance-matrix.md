@@ -14,14 +14,15 @@ pytest JUnit, для Rust использован вывод cargo test. Пров
 
 Эти результаты ограничены указанными средами. Проверка структуры и
 повторное чтение не подтверждают пересчёт формул, refresh, визуальный вид
-и открытие без восстановления в Excel. Они требуют протокола E46.
+и открытие без восстановления в Excel. Владелец отдельно
+[подтвердил ручную проверку](issues/46-desktop-excel-acceptance.md#answer).
 Windows x86_64 и macOS arm64 остаются вне этого прогона. I8 не выполнялся.
 
 | № | Сценарий и способ проверки | Проверено на установленных дистрибутивах | Результат и граница |
 |---|---|---|---|
 | 1 | Новая книга с явным Report, повтор имени | `test_workbook_creates_named_worksheet`, `test_add_worksheet_rejects_invalid_name_before_mutation` | Пройдено. Дубликат отклонён, исходный лист сохранён |
 | 2 | Один XLSX в read и edit, правка Report и добавление листа | `test_workbook_opens_read_only_from_bytes`, `test_open_edit_add_worksheet_round_trip` | Пройдено. Read отклоняет изменения, edit сохраняет оба листа |
-| 3 | Сохранение по пути, отказ записи и замены | `test_workbook_saves_to_path`, `test_workbook_save_preserves_target_on_write_failure`, `test_workbook_save_cleans_up_after_failed_replacement` | Пройдено. Прежняя цель цела, временных файлов нет. Открытие в Excel ожидает E46 |
+| 3 | Сохранение по пути, отказ записи и замены | `test_workbook_saves_to_path`, `test_workbook_save_preserves_target_on_write_failure`, `test_workbook_save_cleans_up_after_failed_replacement` | Пройдено. Прежняя цель цела, временных файлов нет. Открытие в Excel относится к E46 |
 | 4 | Один набор bytes для чтения, правки и шаблона, парный path | `test_open_load_limits`, `test_open_unsupported_ooxml_warning` | Пройдено для трёх режимов Workbook. Лимиты потока отдельно |
 | 5 | `to_bytes()` до и после commit, два сохранения и no-op | `test_workbook_serializes_to_bytes`, `test_worksheet_round_trips_empty_text_and_blanks`, `test_desktop_sales_report` | Пройдено. Совпадают значения и проверенные XML-свойства |
 | 6 | Текст, числа, bool, ошибки, Link, Formula, семантические значения и стили | `test_worksheet_round_trips_full_direct_style_and_formula_cache`, `test_worksheet_writes_links_and_excel_errors`, `test_worksheet_round_trips_spreadsheet_text` | Пройдено для scalar. Типы и исключения перечислены ниже |
@@ -40,7 +41,7 @@ Windows x86_64 и macOS arm64 остаются вне этого прогона.
 | 19 | Sales, явные headers и header_first_row, apply_spec, totals, удаление | `test_excel_table_round_trip`, `test_excel_table_writes_all_totals_functions`, `test_table_column_format_is_independent_of_direct_style`, `test_excel_table_name_reuse_keeps_old_handles_invalid`, `test_excel_acceptance_totals` | Пройдено при наличии body. Проверены стиль, формат колонок, пять функций итогов и недействительные старые ссылки. Итоги входят в dimension. Границы пустого body проверены ниже |
 | 20 | Два равных ключа, Formula, Style и Link в строках, blank в конце | `test_excel_table_apply_spec_sorts_body_atomically`, `test_opened_table_sort_moves_direct_styles_with_formula_and_link`, `keeps_blanks_last_with_descending_keys` (Rust) | Пройдено. Порядок равных ключей сохранён, вместе со строкой переезжают ссылка и формула |
 | 21 | Прочитанный sortState у Sales и при редактировании totals | `test_desktop_sales_report`, `test_table_totals_patch_prefixed_xml_preserves_sort_state` | Пройдено. В XML сохранены диапазон и направление. Применение фильтров вне v1 |
-| 22 | Sales → Summary, переименование, удаление вывода и общий cache | `test_desktop_sales_report`, `test_open_edit_marks_pivot_cache_for_refresh`, `test_clear_pivot_keeps_shared_cache_until_last_output` | Пройдено. Проверены связи, источник, записи и refreshOnLoad. Обновление в Excel ожидает E46 |
+| 22 | Sales → Summary, переименование, удаление вывода и общий cache | `test_desktop_sales_report`, `test_open_edit_marks_pivot_cache_for_refresh`, `test_clear_pivot_keeps_shared_cache_until_last_output` | Пройдено. Проверены связи, источник, записи и refreshOnLoad. Обновление в Excel относится к E46 |
 | 23 | `root.customer.name`, независимые результаты render и snapshot входной книги | `test_template_renders_scalar_placeholders`, `test_template_snapshots_batch_writes_and_styles` | Пройдено. Подставлено Ada, исходный шаблон не изменён |
 | 24 | Одиночный placeholder с числом, датой и временем в root и item | `test_desktop_sales_report`, `test_template_missing_scalar_preserves_blank_and_formula_style`, `test_template_dates_keep_formats_in_repeated_rows`, `test_template_scalar_errors_name_source` | Пройдено. A2 = 50 типа NUMBER. С форматами книги дата и полночь сохраняют DATE и DATETIME. При отказе указана исходная ячейка. Приоритет явных форматов разобран ниже |
 | 25 | Текст с двумя значениями, дата, bool и None | `test_template_interpolates_multiple_scalars`, `test_template_distinguishes_escaped_braces_from_text` | Пройдено. В тексте получены `2024-01-02 and TRUE`, пустая подстановка и буквальные скобки |
