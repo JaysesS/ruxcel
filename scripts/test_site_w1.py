@@ -14,6 +14,7 @@ def stage_pages(tmp_path: Path) -> Path:
     archive = tmp_path / "archive"
     for name in ("dev", "0.1.0", "0.2.0"):
         folder = archive / name
+        (folder / "assets").mkdir(parents=True)
         for route in ("api", "guides", "benchmarks", "search"):
             (folder / route).mkdir(parents=True)
             (folder / route / "index.html").write_text(name)
@@ -56,6 +57,11 @@ def test_w1_update_preserves_release_pages(tmp_path: Path, release: str) -> None
             actual != release
         )
         assert "<footer>Ruxcel</footer>" in comparison
+        if actual == release:
+            for asset in ("benchmarks.css", "benchmarks.js"):
+                assert (base / "assets" / asset).read_bytes() == (
+                    ROOT / "docs/assets" / asset
+                ).read_bytes()
         for route in ("api", "guides"):
             assert (base / route / "index.html").read_text() == actual
 

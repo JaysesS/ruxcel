@@ -152,6 +152,8 @@ def update_comparison(archive: Path, accepted: dict[str, str]) -> Path:
             if entry["location"] == "benchmarks/":
                 entry["text"] = "XLSX export time, peak memory and file size."
         index.write_text(json.dumps(search, ensure_ascii=False, separators=(",", ":")))
+    for asset in ("benchmarks.css", "benchmarks.js"):
+        shutil.copy2(Path("docs/assets") / asset, path.parents[1] / "assets" / asset)
     path.write_text(html.split(start)[0] + start + "\n" + rendered + end + tail, encoding="utf-8")
     return path
 
@@ -217,9 +219,14 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
                 else:
                     shutil.copy2(item, archive / item.name)
         for page in changes:
-            shutil.copy2(page, archive / page.relative_to(staged))
-            index = page.parents[1] / "search/search_index.json"
-            shutil.copy2(index, archive / index.relative_to(staged))
+            for resource in (
+                "benchmarks/index.html",
+                "search/search_index.json",
+                "assets/benchmarks.css",
+                "assets/benchmarks.js",
+            ):
+                item = page.parents[1] / resource
+                shutil.copy2(item, archive / item.relative_to(staged))
 
 
 if __name__ == "__main__":
