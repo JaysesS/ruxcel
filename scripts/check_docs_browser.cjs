@@ -47,6 +47,7 @@ async function check(browser, base, width, errors) {
   const checked = new Set();
   for(const route of routes) {
     await go(route);
+    if(route==="benchmarks/") await require("./check_benchmarks.cjs")(page,width);
     const snippets=await page.locator('.snippet[data-label$=".py"]').all();
     for(const box of snippets) {
       const file=await box.getAttribute('data-label');
@@ -102,6 +103,13 @@ async function check(browser, base, width, errors) {
       await page.goto(base+route);
       assert(await page.locator(".worksheet").isVisible());
       assert.equal(await page.locator(".split code").textContent(),fs.readFileSync("examples/create.py","utf8").trimEnd());
+    }
+    await page.goto(base+"benchmarks/");
+    const data=await page.locator("#w1").allTextContents();
+    if (data.length) {
+      const count=JSON.parse(data[0]).reduce((total,point)=>total+Math.max(1,point.series.length),0);
+      assert.equal(await page.locator(".w1-data tbody tr").count(),count);
+      assert(await page.locator(".w1-data").isVisible());
     }
     assert.deepEqual(errors,[]);
   } finally {

@@ -118,3 +118,13 @@
   .plot {margin-left:27px}
   .grid-line span,.x-tick {font-size:9px}
 }
+
+.w1-data {overflow:auto;margin-block:16px}
+.w1-data table {border-collapse:collapse;white-space:nowrap;font-size:14px}
+.w1-data :is(th,td) {border-block-end:1px solid var(--edge);text-align:left;padding:9px}
+.bench-method code {overflow-wrap:anywhere}
+.bench-method a {color:var(--accent);text-decoration:underline}
+.bench-page .bench-heading {flex-wrap:wrap}
+.bench-page .prose {margin-top:24px}
+@media(min-width:861px) {#timing-ranges>div {grid-template-columns:1fr 2fr 2fr}}
+@media(prefers-reduced-motion:reduce) {.b-track>div,.crosshair {transition:none}}

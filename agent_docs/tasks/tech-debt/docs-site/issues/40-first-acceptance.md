@@ -1,7 +1,7 @@
 # 40. Принять первую сборку документации
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 37, 38, 39, 43
 
 ## What to build

@@ -1,7 +1,7 @@
 # 47. Обновить Benchmarks после приёмки W1
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 11, 45
 
 ## What to build

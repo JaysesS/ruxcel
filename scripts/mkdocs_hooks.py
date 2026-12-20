@@ -3,6 +3,7 @@
 import ast
 import os
 import subprocess
+import sys
 import tomllib
 from copy import deepcopy
 from pathlib import Path
@@ -109,7 +110,19 @@ def _page_data() -> dict[str, object]:
         os.environ.get("RUXCEL_DOCS_REVISION")
         or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     )
-    context: dict[str, object] = {}
+    comparison = ""
+    if (
+        not release
+        and not os.environ.get("RUXCEL_DOCS_ARCHIVE")
+        and (ROOT / "benchmarks/results/site.json").exists()
+    ):
+        comparison = subprocess.check_output(
+            [sys.executable, "scripts/site_w1.py"],
+            cwd=ROOT,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(ROOT / "benchmarks")},
+        ).strip()
+    context: dict[str, object] = {"comparison": comparison}
     context.update(
         scripts={
             p.stem: p.read_text(encoding="utf-8").rstrip() for p in (ROOT / "examples").glob("*.py")

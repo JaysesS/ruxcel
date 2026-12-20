@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tomllib
 from pathlib import Path
@@ -92,7 +93,12 @@ def build(source: Path, revision: str, wheel: Path, release: str = "") -> Path:
     version = tomllib.loads((source / "Cargo.toml").read_text())["package"]["version"]
     if release and version != release:
         raise ValueError("Package and release version differ")
-    env = {**os.environ, "RUXCEL_DOCS_RELEASE": release, "RUXCEL_DOCS_REVISION": revision}
+    env = {
+        **os.environ,
+        "RUXCEL_DOCS_ARCHIVE": "1",
+        "RUXCEL_DOCS_RELEASE": release,
+        "RUXCEL_DOCS_REVISION": revision,
+    }
     env.pop("VIRTUAL_ENV", None)
     env.pop("UV_PROJECT_ENVIRONMENT", None)
     python = source / ".venv/bin/python"
@@ -106,6 +112,35 @@ def build(source: Path, revision: str, wheel: Path, release: str = "") -> Path:
     run(python, "-I", "scripts/verify_installation.py", wheel)
     run("make", "docs")
     return source / "site"
+
+
+def update_comparison(archive: Path, accepted: dict[str, str]) -> Path:
+    version = accepted["version"]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError(f"Invalid W1 version: {version}")
+    receipt = json.loads((archive / f"{version}.json").read_bytes())
+    if (
+        receipt["version"] != version
+        or receipt["sha256"] != accepted["wheel_sha256"]
+        or receipt["revision"] != accepted["revision"]
+    ):
+        raise ValueError(f"Unverified W1 release: {version}")
+    path = archive / version / "benchmarks/index.html"
+    html = path.read_text(encoding="utf-8")
+    start = "<!-- W1 start -->"
+    end = "<!-- W1 end -->"
+    if html.count(start) != 1 or html.count(end) != 1 or html.index(start) > html.index(end):
+        raise ValueError("Missing Benchmarks markers")
+    rendered = subprocess.check_output(
+        [sys.executable, "scripts/site_w1.py", "--release"],
+        input=json.dumps(accepted),
+        text=True,
+        env={**os.environ, "PYTHONPATH": "benchmarks"},
+    )
+    path.write_text(
+        html.split(start)[0] + start + "\n" + rendered + end + html.split(end)[1], encoding="utf-8"
+    )
+    return path
 
 
 def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str]]) -> None:
@@ -153,6 +188,13 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
         (wheel,) = (source / "dist").glob("*.whl")
         dev_site = build(source, dev, wheel)
         shutil.copytree(dev_site, staged / "dev")
+        registry = Path(".github/docs-w1.json")
+        changes: list[Path] = []
+        if registry.is_file():
+            approvals: list[dict[str, str]] = json.loads(registry.read_bytes())
+            if len({a["version"] for a in approvals}) != len(approvals):
+                raise ValueError("Duplicate W1 approvals")
+            changes = [update_comparison(staged, approval) for approval in approvals]
         assemble(staged, output)
         archive.mkdir(parents=True, exist_ok=True)
         for item in staged.iterdir():
@@ -161,6 +203,8 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
                     shutil.copytree(item, archive / item.name)
                 else:
                     shutil.copy2(item, archive / item.name)
+        for page in changes:
+            shutil.copy2(page, archive / page.relative_to(staged))
 
 
 if __name__ == "__main__":

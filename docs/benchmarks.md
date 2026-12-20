@@ -1,4 +1,6 @@
-# Benchmarks
+---
+title: Benchmarks
+---
 
 W1 measures one export from a ready Python matrix to XLSX bytes in memory.
 Each workbook contains one sheet named Data and no extra header. The timer
