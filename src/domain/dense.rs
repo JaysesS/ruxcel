@@ -15,7 +15,7 @@ const MAX_TEXT: usize = 256 * 1024;
 #[derive(Clone, Copy)]
 enum Slot {
     Cleared,
-    EmptyText,
+    EmptyText(u16),
     Blank,
     Boolean(bool),
     Number(u16),
@@ -180,13 +180,22 @@ impl Block {
         }
     }
 
+    // Empty strings have no arena entry. Carry the prediction through
+    // them so a repeated run can continue across any number of empties.
+    fn next_text(&self) -> Option<usize> {
+        match self.slots.last()? {
+            Slot::Text(id) => {
+                let next = usize::from(*id) + 1;
+                Some(if next < self.offsets.count() { next } else { 0 })
+            }
+            Slot::EmptyText(next) => Some(usize::from(*next)),
+            _ => None,
+        }
+    }
+
     fn push_text(&mut self, text: &str) -> u16 {
         let count = self.offsets.count();
-        // Only predict within a continuous run of text. Try the next
-        // stored string, wrapping at the end of the arena.
-        if let Some(Slot::Text(id)) = self.slots.last() {
-            let next = usize::from(*id) + 1;
-            let candidate = if next < count { next } else { 0 };
+        if let Some(candidate) = self.next_text().filter(|_| count != 0) {
             if self.text_at(candidate) == text {
                 return candidate as u16;
             }
@@ -208,7 +217,7 @@ impl Block {
             Scalar::Number(v) => Slot::Number(append(&mut self.numbers, v)),
             Scalar::Date(v) => Slot::Date(append(&mut self.dates, v.clone())),
             Scalar::DateTime(v) => Slot::DateTime(append(&mut self.times, v.clone())),
-            Scalar::Text("") => Slot::EmptyText,
+            Scalar::Text("") => Slot::EmptyText(self.next_text().unwrap_or(0) as u16),
             Scalar::Text(s) => Slot::Text(self.push_text(s)),
         };
         self.slots.push(slot);
@@ -218,7 +227,7 @@ impl Block {
         Some(match slot {
             Slot::Cleared => return None,
             Slot::Blank => Scalar::Blank,
-            Slot::EmptyText => Scalar::Text(""),
+            Slot::EmptyText(_) => Scalar::Text(""),
             Slot::Boolean(b) => Scalar::Boolean(b),
             Slot::Number(i) => Scalar::Number(self.numbers[i as usize]),
             Slot::Date(i) => Scalar::Date(&self.dates[i as usize]),
@@ -551,7 +560,8 @@ mod tests {
             let cells = terms.map(|s| CellValue::Text(s.to_owned()));
             assert!(data.push_row((0, row, 0), &cells));
         }
-        assert_eq!(data.stored_text_count(), 8);
+        // Four non-empty entries in the first block and two in the tail.
+        assert_eq!(data.stored_text_count(), 6);
         assert_eq!(data.cells().count(), 900);
         data.clear(BlockBounds {
             sheet: 0,
@@ -565,6 +575,21 @@ mod tests {
         assert!(matches!(data.get((0, 254, 1)), Some(Scalar::Text("ab"))));
         assert!(matches!(data.get((0, 255, 1)), Some(Scalar::Text("a"))));
         assert!(matches!(data.get((0, 256, 2)), Some(Scalar::Text(""))));
+    }
+
+    #[test]
+    fn empty_text_keeps_run_prediction_without_allocating_offsets() {
+        let mut data = Dense::default();
+        for row in 0..256 {
+            let cells = ["", "", "ab", "", "", "cd", ""].map(|s| CellValue::Text(s.to_owned()));
+            assert!(data.push_row((0, row, 0), &cells));
+        }
+        assert_eq!(data.stored_text_count(), 2);
+        for col in [0, 1, 3, 4, 6] {
+            assert!(matches!(data.get((0, 255, col)), Some(Scalar::Text(""))));
+        }
+        assert!(matches!(data.get((0, 255, 2)), Some(Scalar::Text("ab"))));
+        assert!(matches!(data.get((0, 255, 5)), Some(Scalar::Text("cd"))));
     }
 
     #[test]
