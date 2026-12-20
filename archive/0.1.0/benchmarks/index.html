@@ -1,0 +1,117 @@
+
+
+
+
+
+
+
+
+
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Benchmarks · Ruxcel</title>
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../assets/common.css"><link rel="stylesheet" href="../assets/site.css"><link rel="stylesheet" href="../assets/benchmarks.css"><link rel="stylesheet" href="../assets/docs.css">
+  <script defer src="../assets/docs.js"></script>
+</head>
+<body class="dark">
+<a class="skip" href="#content">Skip navigation</a>
+<header><div class="top">
+  <a class="brand" href="../" aria-label="Ruxcel home"><img class="logo" src="../assets/mark.svg" alt="">Ruxcel</a>
+  <select id="version" disabled aria-label="Documentation version"><option>0.1.0</option></select>
+  <nav id="sections" aria-label="Documentation">
+    
+    <a href="../getting-started/" >Getting Started</a>
+    
+    <a href="../guides/create/" >Guides</a>
+    
+    <a href="./" aria-current="page">Benchmarks</a>
+    
+    <a href="../api/" >API Reference</a>
+    
+  </nav>
+  <button class="enhanced" id="search" aria-label="Search documentation" aria-keyshortcuts="/"><i data-icon="search"></i><span>Search docs</span><kbd>/</kbd></button>
+  <button class="enhanced" id="menu" aria-label="Navigation" aria-expanded="false" aria-controls="sections"><i data-icon="grid"></i></button>
+</div></header>
+<main id="content" tabindex="-1">
+
+<div class="bench-page">
+  <script defer src="../assets/benchmarks.js"></script>
+  <!-- W1 start -->
+  
+  <div class="bench-eyebrow"><div class="label kicker"><i data-icon="chart"></i>XLSX export</div><span>Results pending verification</span></div>
+  <h1>Benchmarks<span>.</span></h1>
+  
+  <!-- W1 end -->
+  <div class="prose"><h2>Method</h2><p>W1 measures one export from a ready Python matrix to XLSX bytes in memory.
+Each workbook contains one sheet named Data and no extra header. The timer
+includes workbook creation, writing, temporary I/O and compression. Generating
+inputs and validating the output happen outside the timer.</p>
+<p>We measure 10,000 and 100,000 rows of 20 columns for numbers, repeated text,
+unique text and mixed data. Each comparison uses its own Ruxcel run. A pilot
+selects a mode for each participant. One warm-up precedes five measured
+exports. Every file must pass validation. Export time shows the median and
+range in seconds. Peak memory is process peak RSS including the input, in MiB.
+XLSX size is the final compressed archive in MiB.</p>
+<p>Ruxcel keeps earlier rows editable even after saving. Streaming writers can
+use less memory on large sheets. Results apply to these inputs and modes.</p></div>
+</div>
+
+</main>
+<footer><span>Ruxcel · Python documentation</span><a href="../api/">API Reference</a></footer>
+<div hidden id="index">
+  
+  <a href=".." data-section="Docs" data-keywords=" ">Home</a>
+  
+  
+  <a href="../getting-started/" data-section="Docs" data-keywords=" ">Getting Started</a>
+  
+  
+  <a href="../guides/create/" data-section="Guides" data-keywords="Track bug reports and the cups of coffee it took to fix them. Write a Python list to a worksheet and save it as an XLSX file. Workbook.new Worksheet.write_matrix Workbook.save">Create</a>
+  
+  
+  <a href="../guides/read/" data-section="Guides" data-keywords="Open the report in read-only mode. Read a number from B2 and text from A3. Workbook.open_read Worksheet.cell Cell.number Cell.value">Read</a>
+  
+  
+  <a href="../guides/edit/" data-section="Guides" data-keywords="The tickets ran from 0 to 24. That makes 25 reports. Fix the off-by-one error in B2 and save a copy. Check warnings for unsupported features. Workbook.open_edit Worksheet.write Workbook.save">Edit</a>
+  
+  
+  <a href="../guides/templates/" data-section="Guides" data-keywords="Compile a workbook once, then fill its placeholders with values from a Python dictionary. Template.compile Template.render">Templates</a>
+  
+  
+  <a href="../guides/examples/" data-section="Guides" data-keywords=" ">More examples</a>
+  <a href="../guides/examples/#example-workbook" data-section="Examples" data-keywords="Workbook.new">Create a workbook</a><a href="../guides/examples/#example-cells" data-section="Examples" data-keywords="Worksheet.write">Write cells</a><a href="../guides/examples/#example-formula" data-section="Examples" data-keywords="Formula">Formulas</a><a href="../guides/examples/#example-style" data-section="Examples" data-keywords="Style">Styles & formats</a><a href="../guides/examples/#example-table" data-section="Examples" data-keywords="TableSpec">Excel tables</a><a href="../guides/examples/#example-layout" data-section="Examples" data-keywords="Worksheet.freeze_panes">Sheet layout</a><a href="../guides/examples/#example-memory" data-section="Examples" data-keywords="Workbook.to_bytes">In-memory I/O</a>
+  
+  <a href="../guides/pandas/" data-section="Guides" data-keywords="Write column labels and data. A named index is omitted. Flatten a MultiIndex before export. Use nullable Int64 to keep missing counts blank. Worksheet.write_dataframe Workbook.save">pandas</a>
+  
+  
+  <a href="../guides/arrow/" data-section="Guides" data-keywords="A PyArrow Table supplies the columns. Creating an Excel table is a separate step. Flatten nested types first. Worksheet.write_dataframe Workbook.save">Arrow · Table</a>
+  
+  
+  <a href="../guides/batch/" data-section="Guides" data-keywords="A RecordBatch uses the same column order as a Table. Null becomes an empty cell. Flatten nested types first. Worksheet.write_dataframe Workbook.save">Arrow · RecordBatch</a>
+  
+  
+  <a href="../guides/polars/" data-section="Guides" data-keywords="Pass a Polars DataFrame directly. The Arrow adapter preserves column order and turns nulls into blanks. Worksheet.write_dataframe Workbook.save">Polars</a>
+  
+  
+  <a href="../guides/numpy/" data-section="Guides" data-keywords="Use a two-dimensional, C-contiguous array with native byte order, such as int32. Copy a strided slice with ascontiguousarray first. Worksheet.write_matrix Workbook.save">NumPy</a>
+  
+  
+  <a href="../guides/buffer/" data-section="Guides" data-keywords="Use a two-dimensional, C-contiguous numeric buffer with native byte order. Copy a strided slice first. Only the standard library and Ruxcel are needed. Worksheet.write_matrix Workbook.save">memoryview</a>
+  
+  
+  <a href="./" data-section="Docs" data-keywords=" ">Benchmarks</a>
+  
+  
+  <a href="../api/" data-section="Docs" data-keywords=" ">API Reference</a>
+  
+  
+</div>
+<dialog aria-label="Search documentation">
+  <form method="dialog"><i data-icon="search"></i><input type="search" autofocus placeholder="Search guides and methods" aria-label="Search docs"><button aria-label="Close search"><i data-icon="close"></i></button></form>
+  <div id="results"></div>
+</dialog>
+</body></html>

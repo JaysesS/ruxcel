@@ -1,0 +1,37 @@
+html:not(.js) .enhanced,html:not(.js) .mobile-select {display:none!important}
+html:not(.js) aside {display:block}
+html:not(.js) .top {flex-wrap:wrap;height:auto;padding-block:12px}
+html:not(.js) #sections {position:static;display:flex;flex-wrap:wrap;height:auto}
+html:not(.js) .worksheet td {padding:4px}
+#version {max-width:145px;min-width:0;padding:5px;font:12px var(--mono);color:var(--muted)}
+body.dark .top {gap:clamp(12px,2.4vw,36px)}
+.prose {overflow-wrap:anywhere;line-height:1.6}
+.prose h2,.prose h3 {margin:1.5em 0 .75em}
+.prose p,.prose li {margin:.75em 0}
+.prose a {color:var(--accent);text-decoration:underline}
+.prose table {display:block;max-width:100%;overflow:auto;border-collapse:collapse}
+.prose td,.prose th {border:1px solid var(--edge);text-align:left;padding:8px;vertical-align:top}
+.prose pre,.doc-heading {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;letter-spacing:0;font:14px/1.7 var(--mono)}
+.reference .doc-class>h3 {font:500 clamp(32px,4.1vw,58px) Inter,sans-serif;margin:12px 0}
+.doc-module>h2,.doc-contents>.doc-label,.doc-labels {display:none}
+.doc-heading code,.doc-signature pre {display:block;padding:12px;background:var(--panel);border-radius:8px}
+.doc-class>h3 code {padding:0;background:none;font:inherit}
+.doc-overloads pre {margin:12px 0}
+.doc-contents .doc-contents {margin-bottom:20px}
+.doc-contents code {overflow-wrap:anywhere}
+aside {max-height:90vh;overflow:auto}
+details[open]>.doc-object {margin-bottom:24px}
+@media(max-width:1100px){#search span,kbd{display:none}#search{width:39px;padding:0}}
+@media(max-width:835px){body.dark .top {gap:9px;flex-wrap:nowrap}}
+@media(max-width:420px){#version{width:98px;font-size:10px}.brand{gap:4px}.logo{width:20px}#search,#menu{flex-shrink:0;width:33px;height:34px}}
+@media(max-width:355px){body.dark .top{gap:6px}.brand{font-size:17px}}
+.doc-class>h3.doc-heading {white-space:normal;line-height:1.15;letter-spacing:-.04em}
+.doc-class>h3 code:after {content:".";color:var(--accent)}
+.reference .doc-heading,.reference pre code {width:auto;min-width:0}
+.reference .doc-heading:not(h3) {white-space:normal}
+.reference .doc-contents p {white-space:normal}
+@media(max-width:420px){#version{width:118px;font-size:10px;padding-inline:3px}}
+@media(max-width:355px){.brand{gap:2px}.logo{width:18px}}
+#version:disabled {appearance:none;opacity:1;cursor:default;width:auto}
+.snippet + .split {margin-top:22px}
+.reference .doc-class>.doc-contents>.meta {margin-block:28px}
