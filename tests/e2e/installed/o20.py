@@ -100,3 +100,22 @@ def test_exact_utc_and_non_utc_datetimes_use_the_workbook_zone() -> None:
         expected = utc.astimezone(ZoneInfo(zone)).replace(tzinfo=None)
         assert [view.cell(f"{col}512").datetime for col in "ABC"] == [expected] * 3
         assert ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Dates").cell("B1").datetime == expected
+
+
+def test_empty_text_and_reuse_across_edits() -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Dense")
+    rows = [["", "界", "界", "", "", "abc", None] for _ in range(600)]
+    sheet.write_matrix("A1", rows)
+    sheet.cell("D256").clear()
+    sheet.write("E257", text="new")
+    sheet.write("C258", text="")
+    book.commit()
+    for view in (sheet, ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Dense")):
+        for pos in ("A1", "C258", "E256", "D600"):
+            assert view.cell(pos).type == ruxcel.CellType.TEXT
+            assert view.cell(pos).value == ""
+        assert view.cell("D256").type == ruxcel.CellType.EMPTY
+        assert view.cell("G600").type == ruxcel.CellType.EMPTY
+        assert view.cell("E257").value == "new"
+        assert view.cell("C600").value == "界"

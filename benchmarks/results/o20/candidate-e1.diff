@@ -1,0 +1,126 @@
+diff --git a/src/adapters/patcher.rs b/src/adapters/patcher.rs
+index c5214b4..aa3ebf7 100644
+--- a/src/adapters/patcher.rs
++++ b/src/adapters/patcher.rs
+@@ -10,0 +11 @@ use ruxcel_domain::limits::{cell_position, cell_range_or_cell, MAX_COLUMNS, MAX_
++use ruxcel_domain::operations::Position;
+@@ -349 +350 @@ pub fn patch_xlsx(
+-            let appended = append_patch_rows(&mut xml, worksheet, workbook, metadata, &style_ids);
++            let batched = batch_patch_cells(&mut xml, worksheet, workbook, metadata, &style_ids);
+@@ -367 +368 @@ pub fn patch_xlsx(
+-                if !appended {
++                if !batched {
+@@ -2012 +2013 @@ fn append_position(xml: &str, first_row: usize) -> Option<(usize, String, Option
+-fn append_patch_rows(
++fn batch_patch_cells(
+@@ -2043 +2044,4 @@ fn append_patch_rows(
+-        return false;
++        let changes = patches
++            .map(|(row, col, value)| (cell_reference(row, col), ((worksheet, row, col), value)))
++            .collect();
++        return replace_existing_cells(xml, changes, workbook, style_ids).is_ok();
+@@ -2084,0 +2089,33 @@ fn append_patch_rows(
++// Keep the original intact until every reference has been found. Missing
++// positions, ambiguous XML and errors fall back to the individual edits.
++fn replace_existing_cells(
++    xml: &mut String,
++    mut changes: HashMap<String, (Position, &CellValue)>,
++    workbook: &WorkbookState,
++    style_ids: &CellStyleIds,
++) -> Result<(), String> {
++    let mut reader = NsReader::from_str(xml);
++    let namespace = worksheet_namespace(&mut reader, "worksheet")?;
++    let mut output = String::with_capacity(xml.len());
++    let mut copied = 0;
++    while !changes.is_empty() {
++        let (reference, cell) =
++            next_matching_cell(&mut reader, namespace, |r| changes.contains_key(r))?
++                .ok_or("missing source XML cell")?;
++        let (pos, value) = changes.remove(&reference).unwrap();
++        let attributes =
++            replacement_attributes(&reference, style_ids.get(&pos).copied(), Some(&cell))?;
++        output.push_str(&xml[copied..cell.range.start]);
++        output.push_str(&cell_xml(
++            &attributes,
++            value,
++            workbook.date_1904,
++            workbook.formula_caches.get(&pos),
++        ));
++        copied = cell.range.end;
++    }
++    output.push_str(&xml[copied..]);
++    *xml = output;
++    Ok(())
++}
++
+@@ -2093,2 +2130 @@ fn cell_attributes(reference: &str, style_id: Option<usize>) -> String {
+-fn patch_cell(
+-    xml: &mut String,
++fn replacement_attributes(
+@@ -2096 +2131,0 @@ fn patch_cell(
+-    value: &CellValue,
+@@ -2098,4 +2133,2 @@ fn patch_cell(
+-    date_1904: bool,
+-    formula_cache: Option<&CachedValue>,
+-) -> Result<(), String> {
+-    let existing = find_cell(xml, reference)?;
++    existing: Option<&XmlCell<'_>>,
++) -> Result<String, String> {
+@@ -2103 +2136 @@ fn patch_cell(
+-    if let Some(cell) = &existing {
++    if let Some(cell) = existing {
+@@ -2115,0 +2149,13 @@ fn patch_cell(
++    Ok(attributes)
++}
++
++fn patch_cell(
++    xml: &mut String,
++    reference: &str,
++    value: &CellValue,
++    style_id: Option<usize>,
++    date_1904: bool,
++    formula_cache: Option<&CachedValue>,
++) -> Result<(), String> {
++    let existing = find_cell(xml, reference)?;
++    let attributes = replacement_attributes(reference, style_id, existing.as_ref())?;
+@@ -2181,0 +2228,8 @@ fn find_cell_in<'a>(
++    Ok(next_matching_cell(reader, namespace, |name| name == reference)?.map(|(_, cell)| cell))
++}
++
++fn next_matching_cell<'a>(
++    reader: &mut NsReader<&'a [u8]>,
++    namespace: Option<&[u8]>,
++    matches: impl Fn(&str) -> bool,
++) -> Result<Option<(String, XmlCell<'a>)>, String> {
+@@ -2190,3 +2244 @@ fn find_cell_in<'a>(
+-        if tag.local_name().as_ref() != b"c"
+-            || event_attribute(&tag, b"r").as_deref() != Some(reference)
+-        {
++        if tag.local_name().as_ref() != b"c" {
+@@ -2194,0 +2247,3 @@ fn find_cell_in<'a>(
++        let Some(reference) = event_attribute(&tag, b"r").filter(|name| matches(name)) else {
++            continue;
++        };
+@@ -2201,5 +2256,8 @@ fn find_cell_in<'a>(
+-        return Ok(Some(XmlCell {
+-            range: start..reader.buffer_position() as usize,
+-            tag,
+-            namespace,
+-        }));
++        return Ok(Some((
++            reference,
++            XmlCell {
++                range: start..reader.buffer_position() as usize,
++                tag,
++                namespace,
++            },
++        )));
+@@ -2977 +3035 @@ mod tests {
+-            assert!(append_patch_rows(
++            assert!(batch_patch_cells(
+@@ -3034 +3092 @@ mod tests {
+-            assert!(append_patch_rows(
++            assert!(batch_patch_cells(
+@@ -3065 +3123 @@ mod tests {
+-            assert!(!append_patch_rows(
++            assert!(!batch_patch_cells(

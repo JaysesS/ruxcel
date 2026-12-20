@@ -15,6 +15,7 @@ const MAX_TEXT: usize = 256 * 1024;
 #[derive(Clone, Copy)]
 enum Slot {
     Cleared,
+    EmptyText,
     Blank,
     Boolean(bool),
     Number(u16),
@@ -207,6 +208,7 @@ impl Block {
             Scalar::Number(v) => Slot::Number(append(&mut self.numbers, v)),
             Scalar::Date(v) => Slot::Date(append(&mut self.dates, v.clone())),
             Scalar::DateTime(v) => Slot::DateTime(append(&mut self.times, v.clone())),
+            Scalar::Text("") => Slot::EmptyText,
             Scalar::Text(s) => Slot::Text(self.push_text(s)),
         };
         self.slots.push(slot);
@@ -216,6 +218,7 @@ impl Block {
         Some(match slot {
             Slot::Cleared => return None,
             Slot::Blank => Scalar::Blank,
+            Slot::EmptyText => Scalar::Text(""),
             Slot::Boolean(b) => Scalar::Boolean(b),
             Slot::Number(i) => Scalar::Number(self.numbers[i as usize]),
             Slot::Date(i) => Scalar::Date(&self.dates[i as usize]),
