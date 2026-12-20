@@ -252,7 +252,7 @@ pub fn patch_xlsx(
         .filter(|part| origin_names.contains_key(*part))
         .count();
     classic_zip::check_entry_count(archive.len() - removed + new_parts.len())?;
-    let mut removed_links = HashMap::new();
+    let mut removed_links = HashMap::<usize, HashSet<String>>::new();
     let mut output = ZipWriter::new(ZipBuffer::default());
     // Independent cursor on the same immutable bytes and parsed ZIP directory.
     let mut source = archive.clone();
@@ -284,6 +284,7 @@ pub fn patch_xlsx(
             continue;
         }
         let had_bom = contents.starts_with(UTF8_BOM);
+        let mut original_links = None;
         if let Some(&worksheet) = sheet_indexes.get(name.as_str()) {
             let mut xml = xml_for_patch(contents)?;
             // Row and column styles are not in the cell style map. Check them
@@ -291,7 +292,10 @@ pub fn patch_xlsx(
             if unbound_styles || styles_xml.is_some() {
                 remove_unbound_style_indices(&mut xml, source_style_count)?;
             }
-            let mut source_links = worksheet_hyperlink_ids(&xml)?;
+            let links = worksheet_hyperlink_ids(&xml)?;
+            if !links.is_empty() {
+                original_links = Some((worksheet, links));
+            }
             let repeated = state.ooxml.repeated_sheets.contains(&worksheet);
             let insertions = state
                 .ooxml
@@ -448,13 +452,6 @@ pub fn patch_xlsx(
                     .iter()
                     .filter(|part| part.table.sheet == worksheet),
             )?;
-            if !source_links.is_empty() {
-                let current_links = worksheet_hyperlink_ids(&xml)?;
-                source_links.retain(|id| !current_links.contains(id));
-                if !source_links.is_empty() {
-                    removed_links.insert(worksheet, source_links);
-                }
-            }
             contents = xml.into_bytes();
         } else if name == "[Content_Types].xml"
             && (!deleted_parts.is_empty() || !new_parts.is_empty())
@@ -614,6 +611,16 @@ pub fn patch_xlsx(
         if let Some(index) = candidate {
             if classic_zip::copy_unchanged_deflate(&mut output, &mut source, index, &chunks)? {
                 continue;
+            }
+        }
+        // A raw copy above proved byte-for-byte equality, so it cannot
+        // remove any relationship. Re-scan only sheets we must write.
+        if let Some((worksheet, mut links)) = original_links {
+            let xml = std::str::from_utf8(&contents).map_err(|error| error.to_string())?;
+            let current = worksheet_hyperlink_ids(xml)?;
+            links.retain(|id| !current.contains(id));
+            if !links.is_empty() {
+                removed_links.insert(worksheet, links);
             }
         }
         classic_zip::write_part(&mut output, &name, &chunks)?;

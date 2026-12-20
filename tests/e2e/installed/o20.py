@@ -323,3 +323,41 @@ def test_scalar_export_addresses_at_excel_limits() -> None:
         for col in ("Z", "AA", "ZZ", "AAA", "XFD"):
             assert f'<c r="{col}2" s="1"><v>42</v></c>'.encode() in xml
         assert b'<c r="A1048576"><v>1023</v></c>' in z.read("xl/worksheets/sheet2.xml")
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_link_relationships_after_noop_then_replacement(stored: bool) -> None:
+    from zipfile import ZIP_DEFLATED, ZIP_STORED
+
+    source = ruxcel.Workbook.new()
+    for name in ("Keep", "Edit"):
+        sheet = source.add_worksheet(name)
+        sheet.write_matrix("A1", [[i, "long repeated text"] for i in range(128)])
+        sheet.write("C2", link="https://example.com/first")
+        sheet.write("C3", link="https://example.com/second")
+    raw = BytesIO()
+    part = "xl/worksheets/sheet1.xml"
+    other = "xl/worksheets/sheet2.xml"
+    rels = "xl/worksheets/_rels/sheet2.xml.rels"
+    with ZipFile(BytesIO(source.to_bytes())) as before, ZipFile(raw, "w") as archive:
+        for path in before.namelist():
+            content = before.read(path)
+            if path in (part, other):
+                content = b"\xef\xbb\xbf" + content
+            archive.writestr(path, content, compress_type=ZIP_STORED if stored else ZIP_DEFLATED)
+    edited = ruxcel.Workbook.open_edit_bytes(raw.getvalue())
+    first = edited.to_bytes()
+    edited.worksheet("Edit").write("C2", number=4)
+    for payload in (edited.to_bytes(), edited.to_bytes()):
+        with ZipFile(BytesIO(first)) as initial, ZipFile(BytesIO(payload)) as saved:
+            assert saved.testzip() is None
+            assert initial.read(part) == saved.read(part)
+            assert saved.read(part).startswith(b"\xef\xbb\xbf")
+            assert saved.read(other).startswith(b"\xef\xbb\xbf")
+            assert b"example.com/first" in initial.read(rels)
+            assert b"example.com/first" not in saved.read(rels)
+            assert b"example.com/second" in saved.read(rels)
+        reopened = ruxcel.Workbook.open_read_bytes(payload)
+        assert reopened.worksheet("Keep").cell("C2").link.url == "https://example.com/first"
+        assert reopened.worksheet("Edit").cell("C2").number == 4
+        assert reopened.worksheet("Edit").cell("C3").link.url == "https://example.com/second"
