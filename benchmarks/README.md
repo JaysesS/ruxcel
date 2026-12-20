@@ -1,5 +1,8 @@
 # Бенчмарки Ruxcel
 
+[O20 · Скорость и память редактируемой книги](results/o20/report.md) ·
+[Парная W1](results/w1-o20.md) · [Что входит в пик RSS](results/o20/memory.md)
+
 [Отчёт 0.1.0](../agent_docs/tasks/ruxcel-0.1.0-report.md) · [Исходный W1](results/w1-baseline.md) · [Итоговый W1](results/w1-final.md) · [Изменение W1](results/w1-changes.md) · [Внутренние измерения](results/internal-changes.md).
 
 Здесь собраны сценарии, входные данные, границы времени и проверки результата.

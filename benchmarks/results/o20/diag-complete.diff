@@ -1,0 +1,213 @@
+--- a/src/adapters/mod.rs
++++ b/src/adapters/mod.rs
+@@ -0,0 +1 @@
++pub mod probe;
+--- a/src/adapters/ooxml.rs
++++ b/src/adapters/ooxml.rs
+@@ -72 +72 @@
+-        validate_cell_values(state, metadata)?;
++        state.dense.inspect(); validate_cell_values(state,metadata)?;crate::probe::mark("validated");
+@@ -101,0 +102 @@
++        state.dense.inspect();
+@@ -102,0 +104 @@
++        crate::probe::mark("validated");
+@@ -2316 +2318 @@
+-    let budget = ZipBudget::check(&mut archive, max_uncompressed_bytes, max_compression_ratio)?;
++    crate::probe::mark("directory"); let budget = ZipBudget::check(&mut archive, max_uncompressed_bytes, max_compression_ratio)?;
+@@ -2324 +2326 @@
+-    // Validate the parts used to resolve content types and relationships first.
++    crate::probe::mark("budget"); // Validate the parts used to resolve content types and relationships first.
+@@ -5045 +5047 @@
+-    let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
++    crate::probe::mark("archive"); let workbook_xml = zip_text(&mut archive, "xl/workbook.xml")?;
+@@ -5049 +5051 @@
+-    let string_count = shared_strings.values.len();
++    crate::probe::mark("sst"); let string_count = shared_strings.values.len();
+@@ -5057 +5059 @@
+-    let mut unmapped_cells = HashMap::new();
++    crate::probe::mark("normalize"); let mut unmapped_cells = HashMap::new();
+@@ -5065 +5067 @@
+-    let (source_styles, source_style_ids, source_xfs) =
++    crate::probe::mark("metadata"); let (source_styles, source_style_ids, source_xfs) =
+@@ -5067 +5069 @@
+-    let aliases;
++    crate::probe::mark("styles"); let aliases;
+@@ -5100 +5102 @@
+-        let has_sheet_data = match workbook.worksheet_cells_reader(name) {
++        crate::probe::mark("calamine"); let has_sheet_data = match workbook.worksheet_cells_reader(name) {
+@@ -5126 +5128 @@
+-        let part = &parts[worksheet];
++        crate::probe::mark("cells"); let part = &parts[worksheet];
+@@ -5131 +5133 @@
+-        let formulas = read_source_values(
++        crate::probe::mark("inflate"); let formulas = read_source_values(
+@@ -5143 +5145 @@
+-        formula_groups_pending |= formulas.any;
++        crate::probe::mark("source"); formula_groups_pending |= formulas.any;
+@@ -5169 +5171 @@
+-        // Metadata always comes from the original part. Release Calamine's
++        crate::probe::mark("formulas"); // Metadata always comes from the original part. Release Calamine's
+@@ -5201 +5203 @@
+-        let (columns, rows, panes) = parse_layout_rows(&xml, |row| {
++        crate::probe::mark("links"); let (columns, rows, panes) = parse_layout_rows(&xml, |row| {
+@@ -5219 +5221 @@
+-    // Formulas and hyperlinks were resolved after the XML cell scan.
++    crate::probe::mark("layout"); // Formulas and hyperlinks were resolved after the XML cell scan.
+--- a/src/adapters/ooxml/scalar.rs
++++ b/src/adapters/ooxml/scalar.rs
+@@ -142 +142 @@
+-        let mut uses = HashMap::new();
++        crate::probe::mark("buckets"); let mut uses = HashMap::new();
+@@ -165 +165 @@
+-        Self {
++        crate::probe::mark("exact"); Self {
+@@ -296 +296 @@
+-    let mut book = XlsxWorkbook::new();
++    crate::probe::mark("retained"); let mut book = XlsxWorkbook::new();
+@@ -318 +318 @@
+-    assemble(sink, shell, &sheets, state, &strings, &samples).map_err(ApplicationError::External)
++    crate::probe::mark("shell"); assemble(sink, shell, &sheets, state, &strings, &samples).map_err(ApplicationError::External)
+@@ -366 +366,3 @@
+-            let mut out = BufWriter::new(&mut output);
++            crate::probe::mark("before_rows");
++            let mut meter=crate::probe::Meter(&mut output,0,0,0);
++            let mut out = BufWriter::new(&mut meter);
+@@ -378 +380,3 @@
+-            out.flush().map_err(error)?;
++            out.flush().map_err(error)?;drop(out);
++            crate::probe::mark("after_rows");
++            eprintln!("DEFLATE_CRC {} {} {}",meter.1,meter.2,meter.3);
+@@ -388,2 +392,2 @@
+-    classic_zip::finish_to(output).map(|_| ())
+-}
++    crate::probe::mark("parts"); classic_zip::finish_to(output).map(|_| ())
++}
+--- /dev/null
++++ b/src/adapters/probe.rs
+@@ -0,0 +1,60 @@
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
++use std::sync::OnceLock;
++use std::time::Instant;
++
++static ALLOC: AtomicUsize = AtomicUsize::new(0);
++static FREE: AtomicUsize = AtomicUsize::new(0);
++static TOTAL: AtomicUsize = AtomicUsize::new(0);
++static GROW: AtomicUsize = AtomicUsize::new(0);
++static LIVE: AtomicUsize = AtomicUsize::new(0);
++static PEAK: AtomicUsize = AtomicUsize::new(0);
++static START: OnceLock<Instant> = OnceLock::new();
++struct Counter;
++#[global_allocator]
++static COUNTER: Counter = Counter;
++
++fn add(n: usize) {
++    TOTAL.fetch_add(n,Relaxed); PEAK.fetch_max(LIVE.fetch_add(n, Relaxed) + n, Relaxed);
++}
++unsafe impl GlobalAlloc for Counter {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        let p = System.alloc(layout);
++        if !p.is_null() { ALLOC.fetch_add(1,Relaxed); add(layout.size()); }
++        p
++    }
++    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
++        LIVE.fetch_sub(layout.size(), Relaxed);
++        FREE.fetch_add(1,Relaxed); System.dealloc(p, layout);
++    }
++    unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
++        GROW.fetch_add(1,Relaxed); let result=System.realloc(p, layout, size);
++        if !result.is_null() {
++            LIVE.fetch_sub(layout.size(), Relaxed);
++            add(size);
++        }
++        result
++    }
++}
++pub fn mark(label: &str) {
++    let n=START.get_or_init(Instant::now).elapsed().as_nanos();
++    let live=LIVE.load(Relaxed);
++    let peak=PEAK.swap(live, Relaxed);
++    let s=std::fs::read_to_string("/proc/self/status").unwrap();
++    let field=|key:&str| s.lines().find(|line|line.starts_with(key)).unwrap().split_whitespace().nth(1).unwrap();
++    eprintln!("TRACE {label} {n} {live} {peak} {} {} {} {} {} {}", ALLOC.load(Relaxed), FREE.load(Relaxed), TOTAL.load(Relaxed), GROW.load(Relaxed), field("VmRSS:"), field("VmHWM:"));
++}
++
++pub struct Meter<W>(pub W,pub u128,pub u128,pub usize);
++impl<W:std::io::Write> std::io::Write for Meter<W> {
++ fn write(&mut self, data:&[u8])->std::io::Result<usize>{
++ let t=Instant::now();
++ let k=self.0.write(data)?;
++ self.1+=t.elapsed().as_nanos();
++ let t=Instant::now();
++ std::hint::black_box(crc32fast::hash(&data[..k]));
++ self.2+=t.elapsed().as_nanos(); self.3+=k;
++ Ok(k)
++ }
++ fn flush(&mut self)->std::io::Result<()>{self.0.flush()}
++}
+--- a/src/domain/dense.rs
++++ b/src/domain/dense.rs
+@@ -612,0 +613,25 @@
++
++impl Dense {
++    pub fn inspect(&self) {
++        use std::mem::{size_of,align_of};
++        macro_rules! layout { ($($t:ty),*) => { $(eprintln!("TYPE {} {} {}",stringify!($t),size_of::<$t>(),align_of::<$t>());)* } }
++        layout!(Slot,Block,BlockBounds,Arc<Block>,Dense,Scalar,CellValue,DateValue,DateTimeValue,WorkbookState,StyleData);
++        let mut used = [0usize;6];
++        let mut cap = [0usize;6];
++        for b in &self.blocks {
++            macro_rules! pool { ($i:expr,$v:expr,$t:ty) => {{
++                used[$i]+=$v.len()*size_of::<$t>();
++                cap[$i]+=$v.capacity()*size_of::<$t>();
++            }} }
++            pool!(0,b.slots,Slot);
++            pool!(1,b.numbers,f64);
++            pool!(2,b.dates,DateValue);
++            pool!(3,b.times,DateTimeValue);
++            pool!(4,b.text,u8);
++            if let TextOffsets::Variable(v) = &b.offsets { pool!(5,v,u32); }
++        }
++        eprintln!("BLOCKS {} {} {} {}", self.blocks.len(),self.blocks.capacity(),self.stored_text_count(),self.blocks.first().map_or(0,Arc::strong_count));
++        eprintln!("USED {:?}",used);
++        eprintln!("CAP {:?}",cap);
++    }
++}
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -207 +207 @@
+-    let (opened, suffix) = match source {
++    ruxcel_adapters::probe::mark("open"); let (opened, suffix) = match source {
+@@ -213 +213 @@
+-    if has_unsupported_artifacts
++    ruxcel_adapters::probe::mark("loaded"); if has_unsupported_artifacts
+@@ -766 +766,6 @@
+-            return Ok(buffer.0.call_method0("getvalue")?.cast_into::<PyBytes>()?);
++            ruxcel_adapters::probe::mark("rust_zip");
++ let capacity=buffer.0.call_method0("__sizeof__")?.extract::<usize>()?;
++ let output=buffer.0.call_method0("getvalue")?.cast_into::<PyBytes>()?;
++ eprintln!("OUTPUT {} {}",output.as_bytes().len(),capacity);
++ ruxcel_adapters::probe::mark("py_bytes");
++ return Ok(output);
+@@ -771 +776,5 @@
+-        Ok(PyBytes::new(py, &bytes))
++        eprintln!("OUTPUT {} {}",bytes.len(),bytes.capacity());
++        ruxcel_adapters::probe::mark("rust_zip");
++        let value=PyBytes::new(py, &bytes);
++        ruxcel_adapters::probe::mark("py_bytes");
++        Ok(value)
+@@ -792 +801 @@
+-        self.state.borrow_mut().commit();
++        ruxcel_adapters::probe::mark("snapshot"); self.state.borrow_mut().commit(); ruxcel_adapters::probe::mark("commit");
+@@ -4065 +4074 @@
+-        let mut snapshot = Dense::default();
++        ruxcel_adapters::probe::mark("start"); let mut snapshot = Dense::default();
+@@ -4073 +4082 @@
+-        for item in buffer.as_ref().unwrap_or(values).try_iter()? {
++        let mut convert=0u128;for item in buffer.as_ref().unwrap_or(values).try_iter()? { let t=std::time::Instant::now();
+@@ -4075 +4084 @@
+-            if height == 0 {
++            convert+=t.elapsed().as_nanos(); if height == 0 {
+@@ -4101 +4110 @@
+-        if !rectangular {
++        eprintln!("CONVERT {}",convert); if !rectangular {

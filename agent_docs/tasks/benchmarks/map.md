@@ -3,6 +3,7 @@
 [Спецификация](spec.md) · [каталог всех кейсов](../../../benchmarks/README.md) ·
 [сессия решений](grilling.md) · [приёмка кода](../release-readiness.md)
 
+[W1 на e9b36e7](../../../benchmarks/results/w1-o20.md) · [Повтор](../../../benchmarks/results/w1-o20-repeat.md) · [O20 и фиксированные режимы](../../../benchmarks/results/o20/report.md) · [Инфографика](../../../benchmarks/results/o20/infographic.html) ·
 [W1 на 532d0cb](../../../benchmarks/results/w1-o19.md) · [Фиксированные режимы и итог O19](../../../benchmarks/results/o19/report.md) ·
 [W1 на cc292dd](../../../benchmarks/results/w1-o18.md) · [Сравнение версий](../../../benchmarks/results/o18/report.md#полная-w1-после-o18) ·
 [W1 на 1d26dbd](../../../benchmarks/results/p19-w1.md) · [Анализ режимов](../performance-research.md#влияние-режима-на-mixed).
