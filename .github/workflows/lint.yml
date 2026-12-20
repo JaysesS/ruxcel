@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
@@ -22,4 +24,16 @@ jobs:
       - run: rustup default 1.88.0
       - run: uv sync --locked --group docs
       - run: make lint
-      - run: make docs
+      - run: make test-infra
+      - run: make test
+      - name: Check documentation against the built wheel
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          uv build --out-dir target/distributions
+          sha256sum target/distributions/*
+          uv run --no-sync python scripts/check_release.py --source . target/distributions/*
+          uv pip install --reinstall-package ruxcel --no-deps target/distributions/*.whl
+          uv run --no-sync python -I scripts/verify_installation.py target/distributions/*.whl
+          make docs
+          make docs-browser

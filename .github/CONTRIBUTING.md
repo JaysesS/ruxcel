@@ -14,8 +14,9 @@ uv run --no-sync pre-commit validate-config
 uv run --no-sync pre-commit run --all-files --show-diff-on-failure
 make lint
 make test
-PYTHONPATH=benchmarks uv run --no-sync python -m pytest benchmarks/tests scripts/test_check_release.py
+make test-infra
 make docs
+make docs-browser  # Requires Chrome and Node 24
 uv run --no-sync mkdocs serve
 ```
 
@@ -72,6 +73,47 @@ To add a build number on a separate copy, use
 This updates WHEEL metadata. Keep one chosen wheel per target and one
 sdist, then pass the complete set to `scripts/check_release.py --source . --release`.
 The [MIT license](../LICENSE) and typing files must match the source snapshot.
+
+## Test a native distribution
+
+Use a clean checkout of the candidate. Run this Python snippet on the native
+host with each target interpreter (3.12, 3.13 and 3.14). Pass a matching wheel
+and the same source archive as arguments. Run from the repository root.
+Install uv, the Rust toolchain and native build tools first. The check creates
+a new virtual environment per input and prints the loaded extension path
+and SHA-256. Keep the output with the artifact hashes and platform details.
+
+```python
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path.cwd()
+print(platform.platform(), platform.machine(), sys.version)
+artifacts = [Path(name).resolve(strict=True) for name in sys.argv[1:]]
+assert len(artifacts) == 2 and {p.suffix for p in artifacts} == {".whl", ".gz"}
+tests = sorted((root / "tests/e2e/installed").glob("*.py"))
+assert tests
+for file in artifacts:
+    with tempfile.TemporaryDirectory() as work:
+        env = Path(work) / "venv"
+        python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        subprocess.run(["uv", "venv", "--python", sys.executable, env], check=True)
+        subprocess.run([
+            "uv", "pip", "install", "--python", python,
+            f"ruxcel[arrow,pandas,polars] @ {file.as_uri()}", "pytest", "numpy", "tzdata",
+        ], check=True)
+        subprocess.run(["uv", "pip", "check", "--python", python], check=True)
+        for command in (
+            [root / "scripts/verify_installation.py", file],
+            ["-m", "pytest", "-q", *tests],
+            [root / "scripts/run_docs_examples.py"],
+        ):
+            subprocess.run([python, "-I", *command], cwd=work, check=True)
+```
 
 ## Editor
 

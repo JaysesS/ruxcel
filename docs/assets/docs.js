@@ -282,3 +282,26 @@ function reveal() {
 }
 window.addEventListener('hashchange',reveal);
 reveal();
+
+if(document.documentElement.dataset.versions) {
+  fetch(new URL("versions.json",root)).then(r=>r.json()).then(({current,latest,routes})=>{
+    const select=$("#version");
+    const dev=current==="dev" ? select.options[0].textContent : "dev";
+    select.replaceChildren();
+    for(const version of Object.keys(routes)) {
+      const label=version==="dev" ? dev : version==="latest" ? "latest · "+latest : version;
+      select.add(new Option(label,version,false,version===current));
+    }
+    select.onchange=()=>{
+      const version=select.value;
+      const path=location.pathname.slice(root.pathname.length).replace(/index\.html$/,"");
+      const pages=routes[version];
+      const target=new URL("../"+version+"/",root);
+      if(Object.hasOwn(pages,path)) {
+        target.pathname+=path;
+        if(pages[path].includes(decodeURIComponent(location.hash.slice(1)))) target.hash=location.hash;
+      }
+      location.assign(target);
+    };
+  });
+}

@@ -198,7 +198,7 @@ def main() -> None:
     parser.add_argument(
         "--release",
         action="store_true",
-        help="Require the complete 0.1.0 release matrix",
+        help="Require all nine release wheels and the sdist",
     )
     parser.add_argument("archives", type=Path, nargs="+")
     args = parser.parse_args()

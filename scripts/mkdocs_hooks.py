@@ -100,9 +100,10 @@ def _page_data() -> dict[str, object]:
     release = os.environ.get("RUXCEL_DOCS_RELEASE")
     if release and release != version:
         raise ValueError(f"Documentation version {release} differs from package {version}")
-    revision = subprocess.check_output(
-        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
-    ).strip()
+    revision = (
+        os.environ.get("RUXCEL_DOCS_REVISION")
+        or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    )
     context: dict[str, object] = {}
     context.update(
         scripts={
@@ -110,7 +111,7 @@ def _page_data() -> dict[str, object]:
         },
         package_version=version,
         release=release,
-        revision=revision,
+        revision=revision[:8],
         classes=[
             "Workbook",
             "Worksheet",

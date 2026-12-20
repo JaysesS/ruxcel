@@ -30,6 +30,7 @@ async function check(browser, base, width, errors) {
   await page.getByText("Open the guide").click();
   await page.getByText("Read the workbook",{exact:true}).click();
   assert(page.url().endsWith("/guides/read/"));
+  await page.waitForLoadState("load");
   await page.keyboard.press("/");
   await page.fill("dialog input","nothing-found-4525");
   await page.getByText(/No matching pages/).waitFor();
@@ -40,6 +41,7 @@ async function check(browser, base, width, errors) {
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await page.waitForURL(/api\/#ruxcel.Worksheet.write_matrix$/);
+  await page.waitForLoadState("load");
   assert(await page.locator("details[open] .doc-overloads .doc-signature").count()===2);
   const routes=["","getting-started/","api/","benchmarks/",...fs.readdirSync("site/guides").map(s=>"guides/"+s+"/")];
   const checked = new Set();
