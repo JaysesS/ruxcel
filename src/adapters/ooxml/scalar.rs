@@ -248,13 +248,22 @@ fn write_rows<'a>(
     Ok(())
 }
 
+// Keep a single copy of the ZIP and XML writer for both output buffers.
+trait Sink: Write + Read + Seek {}
+impl<T: Write + Read + Seek> Sink for T {}
+
+pub(super) fn write<W: Write + Read + Seek>(
+    state: &WorkbookState,
+    mut sink: W,
+) -> Result<W, ApplicationError> {
+    write_to(state, &mut sink)?;
+    Ok(sink)
+}
+
 // Let rust_xlsxwriter supply the workbook, sheet envelopes, dimensions and
 // relationships. Only the two corner markers enter its cell table. Replace
 // the complete sheetData and (when needed) SST while deflating each once.
-pub(super) fn write<W: Write + Read + Seek>(
-    state: &WorkbookState,
-    sink: W,
-) -> Result<W, ApplicationError> {
+fn write_to(state: &WorkbookState, sink: &mut dyn Sink) -> Result<(), ApplicationError> {
     let mut sheets: Vec<_> = state.worksheets.iter().map(|_| Sheet::default()).collect();
     for (pos, v) in &state.values {
         sheets[pos.0].sparse.push((pos, v));
@@ -291,14 +300,14 @@ pub(super) fn write<W: Write + Read + Seek>(
     assemble(sink, shell, &sheets, state, &strings, &samples).map_err(ApplicationError::External)
 }
 
-fn assemble<W: Write + Read + Seek>(
-    sink: W,
+fn assemble(
+    sink: &mut dyn Sink,
     shell: Vec<u8>,
     sheets: &[Sheet<'_>],
     state: &WorkbookState,
     strings: &Strings<'_>,
     samples: &HashMap<&str, Position>,
-) -> Result<W, String> {
+) -> Result<(), String> {
     let implicit: Vec<_> = samples
         .iter()
         .map(|(&code, &pos)| {
@@ -358,5 +367,5 @@ fn assemble<W: Write + Read + Seek>(
             classic_zip::write_part(&mut output, name, &[&contents])?;
         }
     }
-    classic_zip::finish_to(output)
+    classic_zip::finish_to(output).map(|_| ())
 }
