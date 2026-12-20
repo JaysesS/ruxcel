@@ -41,23 +41,154 @@
 <div class="bench-page">
   <script defer src="../assets/benchmarks.js"></script>
   <!-- W1 start -->
-  
-  <div class="bench-eyebrow"><div class="label kicker"><i data-icon="chart"></i>XLSX export</div><span>Results pending verification</span></div>
-  <h1>Benchmarks<span>.</span></h1>
-  
-  <!-- W1 end -->
-  <div class="prose"><h2>Method</h2><p>W1 measures one export from a ready Python matrix to XLSX bytes in memory.
-Each workbook contains one sheet named Data and no extra header. The timer
-includes workbook creation, writing, temporary I/O and compression. Generating
-inputs and validating the output happen outside the timer.</p>
-<p>We measure 10,000 and 100,000 rows of 20 columns for numbers, repeated text,
-unique text and mixed data. Each comparison uses its own Ruxcel run. A pilot
-selects a mode for each participant. One warm-up precedes five measured
-exports. Every file must pass validation. Export time shows the median and
-range in seconds. Peak memory is process peak RSS including the input, in MiB.
-XLSX size is the final compressed archive in MiB.</p>
-<p>Ruxcel keeps earlier rows editable even after saving. Streaming writers can
-use less memory on large sheets. Results apply to these inputs and modes.</p></div>
+<div class="bench-eyebrow"><div class="label kicker"><i data-icon="chart"></i>XLSX export</div><span>Ruxcel 0.1.0</span></div>
+<h1>Benchmarks<span>.</span></h1>
+<script type="application/json" id="w1">[{"peer": "openpyxl", "profile": "numbers", "reason": "", "rows": 10000, "series": [{"hi": 0.457914799, "lo": 0.362402766, "mode": "chunks", "name": "Ruxcel", "numbers": [0.402432545, 42.87109375, 0.546839714050293]}, {"hi": 1.952696056, "lo": 1.497319953, "mode": "write_only", "name": "openpyxl", "numbers": [1.583535855, 43.421875, 0.5734577178955078]}]}, {"peer": "openpyxl", "profile": "numbers", "reason": "", "rows": 100000, "series": [{"hi": 4.361697131, "lo": 3.379593226, "mode": "chunks", "name": "Ruxcel", "numbers": [4.022076967, 147.56640625, 5.507145881652832]}, {"hi": 15.332847753, "lo": 13.508196687, "mode": "write_only", "name": "openpyxl", "numbers": [14.498062999, 126.53515625, 5.693547248840332]}]}, {"peer": "openpyxl", "profile": "repeated", "reason": "", "rows": 10000, "series": [{"hi": 0.453040894, "lo": 0.361232289, "mode": "matrix", "name": "Ruxcel", "numbers": [0.405013401, 35.4296875, 0.6105508804321289]}, {"hi": 2.284137878, "lo": 2.029096543, "mode": "write_only", "name": "openpyxl", "numbers": [2.079414551, 37.546875, 0.6867160797119141]}]}, {"peer": "openpyxl", "profile": "repeated", "reason": "", "rows": 100000, "series": [{"hi": 4.237436059, "lo": 3.482176415, "mode": "matrix", "name": "Ruxcel", "numbers": [4.120685531, 71.79296875, 5.971403121948242]}, {"hi": 22.740550755, "lo": 18.507542806, "mode": "write_only", "name": "openpyxl", "numbers": [20.81973427, 66.47265625, 6.822340965270996]}]}, {"peer": "openpyxl", "profile": "unique", "reason": "", "rows": 10000, "series": [{"hi": 0.284860875, "lo": 0.257646083, "mode": "matrix", "name": "Ruxcel", "numbers": [0.260887559, 50.734375, 0.6438684463500977]}, {"hi": 2.045497697, "lo": 1.871960369, "mode": "write_only", "name": "openpyxl", "numbers": [1.980785254, 49.89453125, 0.6463489532470703]}]}, {"peer": "openpyxl", "profile": "unique", "reason": "", "rows": 100000, "series": [{"hi": 3.268479452, "lo": 2.791851034, "mode": "matrix", "name": "Ruxcel", "numbers": [3.216284332, 224.65625, 6.371504783630371]}, {"hi": 21.89099278, "lo": 19.361816777, "mode": "write_only", "name": "openpyxl", "numbers": [20.258658776, 188.5546875, 6.396947860717773]}]}, {"peer": "openpyxl", "profile": "mixed", "reason": "", "rows": 10000, "series": [{"hi": 0.41362755, "lo": 0.318201231, "mode": "chunks", "name": "Ruxcel", "numbers": [0.376794725, 41.09765625, 0.7515354156494141]}, {"hi": 2.72716915, "lo": 2.350719857, "mode": "normal", "name": "openpyxl", "numbers": [2.480067728, 105.54296875, 0.7804250717163086]}]}, {"peer": "openpyxl", "profile": "mixed", "reason": "", "rows": 100000, "series": [{"hi": 3.32957005, "lo": 2.970344923, "mode": "chunks", "name": "Ruxcel", "numbers": [3.124810682, 130.078125, 7.381163597106934]}, {"hi": 21.302548858, "lo": 19.496355453, "mode": "write_only", "name": "openpyxl", "numbers": [19.841058086, 104.30859375, 7.730165481567383]}]}, {"peer": "xlsxwriter", "profile": "numbers", "reason": "", "rows": 10000, "series": [{"hi": 0.334143269, "lo": 0.307819332, "mode": "matrix", "name": "Ruxcel", "numbers": [0.312391394, 42.96484375, 0.5468406677246094]}, {"hi": 0.944778219, "lo": 0.86545814, "mode": "constant_memory", "name": "XlsxWriter", "numbers": [0.881778025, 36.6875, 0.5480194091796875]}]}, {"peer": "xlsxwriter", "profile": "numbers", "reason": "", "rows": 100000, "series": [{"hi": 3.144174364, "lo": 2.930520167, "mode": "chunks", "name": "Ruxcel", "numbers": [3.005403675, 147.6484375, 5.507145881652832]}, {"hi": 9.165111174, "lo": 8.612031959, "mode": "in_memory", "name": "XlsxWriter", "numbers": [8.714238281, 528.7421875, 5.548593521118164]}]}, {"peer": "xlsxwriter", "profile": "repeated", "reason": "", "rows": 10000, "series": [{"hi": 0.34859374, "lo": 0.312002037, "mode": "matrix", "name": "Ruxcel", "numbers": [0.324490648, 35.53515625, 0.6105518341064453]}, {"hi": 0.927782028, "lo": 0.838590732, "mode": "normal", "name": "XlsxWriter", "numbers": [0.890993816, 52.6640625, 0.6239080429077148]}]}, {"peer": "xlsxwriter", "profile": "repeated", "reason": "", "rows": 100000, "series": [{"hi": 3.440688254, "lo": 3.141453481, "mode": "matrix", "name": "Ruxcel", "numbers": [3.32349414, 71.8203125, 5.971403121948242]}, {"hi": 9.327847123, "lo": 8.650999934, "mode": "normal", "name": "XlsxWriter", "numbers": [9.02530767, 285.69921875, 6.157487869262695]}]}, {"peer": "xlsxwriter", "profile": "unique", "reason": "", "rows": 10000, "series": [{"hi": 0.254461068, "lo": 0.227422414, "mode": "chunks", "name": "Ruxcel", "numbers": [0.231743958, 50.8203125, 0.6438674926757812]}, {"hi": 1.198755036, "lo": 1.070228247, "mode": "constant_memory", "name": "XlsxWriter", "numbers": [1.105163209, 42.79296875, 0.6464967727661133]}]}, {"peer": "xlsxwriter", "profile": "unique", "reason": "", "rows": 100000, "series": [{"hi": 2.79905105, "lo": 2.422605474, "mode": "matrix", "name": "Ruxcel", "numbers": [2.472312852, 224.6171875, 6.371503829956055]}, {"hi": 14.158422802, "lo": 13.092346383, "mode": "in_memory", "name": "XlsxWriter", "numbers": [13.376049936, 787.51171875, 10.72603702545166]}]}, {"peer": "xlsxwriter", "profile": "mixed", "reason": "", "rows": 10000, "series": [{"hi": 0.346298646, "lo": 0.285602039, "mode": "chunks", "name": "Ruxcel", "numbers": [0.316126444, 41.12109375, 0.7515344619750977]}, {"hi": 1.22581302, "lo": 1.008351892, "mode": "in_memory", "name": "XlsxWriter", "numbers": [1.068372292, 77.796875, 0.8332786560058594]}]}, {"peer": "xlsxwriter", "profile": "mixed", "reason": "", "rows": 100000, "series": [{"hi": 3.114750598, "lo": 2.843224218, "mode": "matrix", "name": "Ruxcel", "numbers": [2.879266235, 129.06640625, 7.381163597106934]}, {"hi": 11.616154472, "lo": 10.52272078, "mode": "normal", "name": "XlsxWriter", "numbers": [10.682152694, 345.4375, 8.269675254821777]}]}]</script>
+<div id="overview"></div>
+<details class="bench-method" open>
+  <summary>Measurements and sources</summary>
+  <p>Ruxcel 0.1.0, openpyxl 3.1.5, XlsxWriter 3.3.7. CPython 3.14.0 on Ubuntu 24.04.5 LTS (x86_64), 11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz, 39.0 GiB RAM. Each row shows the median of five validated runs after one warm-up. Time includes temporary I/O and compression. RSS includes the input.</p>
+  <p>Pre-release build <code>5486a88bcb46</code>. Measured wheel SHA-256 <code>1d12ad9e975deeca2c3a42232adc4877e55e309668ffe898698711f33c09e271</code>.</p>
+  <p>Review the commands, selected modes, inputs and raw measurements for
+  <a href="https://github.com/JaysesS/ruxcel/tree/main/benchmarks/results/pre001-main-openpyxl">openpyxl</a> and <a href="https://github.com/JaysesS/ruxcel/tree/main/benchmarks/results/pre001-main-xlsxwriter">xlsxwriter</a>.</p>
+  <div class="w1-data" tabindex="0" role="region" aria-label="All XLSX export measurements">
+    <table>
+      <thead><tr><th>Pair</th><th>Values</th><th>Rows</th><th>Library</th><th>Mode</th><th>Time, s</th><th>Range, s</th><th>Peak RSS, MiB</th><th>XLSX, MiB</th></tr></thead>
+      <tbody>
+      
+        
+        <tr><td>openpyxl</td><td>numbers</td><td>10000</td><td>Ruxcel</td><td>chunks</td>
+        <td>0.402</td><td>0.362–0.458</td><td>42.871</td><td>0.547</td></tr>
+        
+        <tr><td>openpyxl</td><td>numbers</td><td>10000</td><td>openpyxl</td><td>write_only</td>
+        <td>1.584</td><td>1.497–1.953</td><td>43.422</td><td>0.573</td></tr>
+        
+      
+        
+        <tr><td>openpyxl</td><td>numbers</td><td>100000</td><td>Ruxcel</td><td>chunks</td>
+        <td>4.022</td><td>3.380–4.362</td><td>147.566</td><td>5.507</td></tr>
+        
+        <tr><td>openpyxl</td><td>numbers</td><td>100000</td><td>openpyxl</td><td>write_only</td>
+        <td>14.498</td><td>13.508–15.333</td><td>126.535</td><td>5.694</td></tr>
+        
+      
+        
+        <tr><td>openpyxl</td><td>repeated</td><td>10000</td><td>Ruxcel</td><td>matrix</td>
+        <td>0.405</td><td>0.361–0.453</td><td>35.430</td><td>0.611</td></tr>
+        
+        <tr><td>openpyxl</td><td>repeated</td><td>10000</td><td>openpyxl</td><td>write_only</td>
+        <td>2.079</td><td>2.029–2.284</td><td>37.547</td><td>0.687</td></tr>
+        
+      
+        
+        <tr><td>openpyxl</td><td>repeated</td><td>100000</td><td>Ruxcel</td><td>matrix</td>
+        <td>4.121</td><td>3.482–4.237</td><td>71.793</td><td>5.971</td></tr>
+        
+        <tr><td>openpyxl</td><td>repeated</td><td>100000</td><td>openpyxl</td><td>write_only</td>
+        <td>20.820</td><td>18.508–22.741</td><td>66.473</td><td>6.822</td></tr>
+        
+      
+        
+        <tr><td>openpyxl</td><td>unique</td><td>10000</td><td>Ruxcel</td><td>matrix</td>
+        <td>0.261</td><td>0.258–0.285</td><td>50.734</td><td>0.644</td></tr>
+        
+        <tr><td>openpyxl</td><td>unique</td><td>10000</td><td>openpyxl</td><td>write_only</td>
+        <td>1.981</td><td>1.872–2.045</td><td>49.895</td><td>0.646</td></tr>
+        
+      
+        
+        <tr><td>openpyxl</td><td>unique</td><td>100000</td><td>Ruxcel</td><td>matrix</td>
+        <td>3.216</td><td>2.792–3.268</td><td>224.656</td><td>6.372</td></tr>
+        
+        <tr><td>openpyxl</td><td>unique</td><td>100000</td><td>openpyxl</td><td>write_only</td>
+        <td>20.259</td><td>19.362–21.891</td><td>188.555</td><td>6.397</td></tr>
+        
+      
+        
+        <tr><td>openpyxl</td><td>mixed</td><td>10000</td><td>Ruxcel</td><td>chunks</td>
+        <td>0.377</td><td>0.318–0.414</td><td>41.098</td><td>0.752</td></tr>
+        
+        <tr><td>openpyxl</td><td>mixed</td><td>10000</td><td>openpyxl</td><td>normal</td>
+        <td>2.480</td><td>2.351–2.727</td><td>105.543</td><td>0.780</td></tr>
+        
+      
+        
+        <tr><td>openpyxl</td><td>mixed</td><td>100000</td><td>Ruxcel</td><td>chunks</td>
+        <td>3.125</td><td>2.970–3.330</td><td>130.078</td><td>7.381</td></tr>
+        
+        <tr><td>openpyxl</td><td>mixed</td><td>100000</td><td>openpyxl</td><td>write_only</td>
+        <td>19.841</td><td>19.496–21.303</td><td>104.309</td><td>7.730</td></tr>
+        
+      
+        
+        <tr><td>xlsxwriter</td><td>numbers</td><td>10000</td><td>Ruxcel</td><td>matrix</td>
+        <td>0.312</td><td>0.308–0.334</td><td>42.965</td><td>0.547</td></tr>
+        
+        <tr><td>xlsxwriter</td><td>numbers</td><td>10000</td><td>XlsxWriter</td><td>constant_memory</td>
+        <td>0.882</td><td>0.865–0.945</td><td>36.688</td><td>0.548</td></tr>
+        
+      
+        
+        <tr><td>xlsxwriter</td><td>numbers</td><td>100000</td><td>Ruxcel</td><td>chunks</td>
+        <td>3.005</td><td>2.931–3.144</td><td>147.648</td><td>5.507</td></tr>
+        
+        <tr><td>xlsxwriter</td><td>numbers</td><td>100000</td><td>XlsxWriter</td><td>in_memory</td>
+        <td>8.714</td><td>8.612–9.165</td><td>528.742</td><td>5.549</td></tr>
+        
+      
+        
+        <tr><td>xlsxwriter</td><td>repeated</td><td>10000</td><td>Ruxcel</td><td>matrix</td>
+        <td>0.324</td><td>0.312–0.349</td><td>35.535</td><td>0.611</td></tr>
+        
+        <tr><td>xlsxwriter</td><td>repeated</td><td>10000</td><td>XlsxWriter</td><td>normal</td>
+        <td>0.891</td><td>0.839–0.928</td><td>52.664</td><td>0.624</td></tr>
+        
+      
+        
+        <tr><td>xlsxwriter</td><td>repeated</td><td>100000</td><td>Ruxcel</td><td>matrix</td>
+        <td>3.323</td><td>3.141–3.441</td><td>71.820</td><td>5.971</td></tr>
+        
+        <tr><td>xlsxwriter</td><td>repeated</td><td>100000</td><td>XlsxWriter</td><td>normal</td>
+        <td>9.025</td><td>8.651–9.328</td><td>285.699</td><td>6.157</td></tr>
+        
+      
+        
+        <tr><td>xlsxwriter</td><td>unique</td><td>10000</td><td>Ruxcel</td><td>chunks</td>
+        <td>0.232</td><td>0.227–0.254</td><td>50.820</td><td>0.644</td></tr>
+        
+        <tr><td>xlsxwriter</td><td>unique</td><td>10000</td><td>XlsxWriter</td><td>constant_memory</td>
+        <td>1.105</td><td>1.070–1.199</td><td>42.793</td><td>0.646</td></tr>
+        
+      
+        
+        <tr><td>xlsxwriter</td><td>unique</td><td>100000</td><td>Ruxcel</td><td>matrix</td>
+        <td>2.472</td><td>2.423–2.799</td><td>224.617</td><td>6.372</td></tr>
+        
+        <tr><td>xlsxwriter</td><td>unique</td><td>100000</td><td>XlsxWriter</td><td>in_memory</td>
+        <td>13.376</td><td>13.092–14.158</td><td>787.512</td><td>10.726</td></tr>
+        
+      
+        
+        <tr><td>xlsxwriter</td><td>mixed</td><td>10000</td><td>Ruxcel</td><td>chunks</td>
+        <td>0.316</td><td>0.286–0.346</td><td>41.121</td><td>0.752</td></tr>
+        
+        <tr><td>xlsxwriter</td><td>mixed</td><td>10000</td><td>XlsxWriter</td><td>in_memory</td>
+        <td>1.068</td><td>1.008–1.226</td><td>77.797</td><td>0.833</td></tr>
+        
+      
+        
+        <tr><td>xlsxwriter</td><td>mixed</td><td>100000</td><td>Ruxcel</td><td>matrix</td>
+        <td>2.879</td><td>2.843–3.115</td><td>129.066</td><td>7.381</td></tr>
+        
+        <tr><td>xlsxwriter</td><td>mixed</td><td>100000</td><td>XlsxWriter</td><td>normal</td>
+        <td>10.682</td><td>10.523–11.616</td><td>345.438</td><td>8.270</td></tr>
+        
+      
+      </tbody>
+    </table>
+  </div>
+</details>
+<!-- W1 end -->
 </div>
 
 </main>
