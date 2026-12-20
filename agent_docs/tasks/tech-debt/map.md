@@ -9,7 +9,7 @@
 
 ## Архитектура
 
-- [31. Отрефакторить архитектуру Ruxcel](issues/31-architecture-refactoring.md) — claimed.
+- [31. Отрефакторить архитектуру Ruxcel](issues/31-architecture-refactoring.md) — needs-triage. [Оценка после O20](issues/31-architecture-refactoring.md#оценка-2026-12-20--5486a88), реализация после выпуска.
 
 ## Документация и локальные проверки
 
