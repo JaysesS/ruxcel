@@ -192,7 +192,20 @@ fn write_rows<'a>(
             write!(out, r#"<row r="{}">"#, row + 1)?;
             previous = Some(row);
         }
-        write!(out, r#"<c r="{}""#, cell_reference(row, col))?;
+        // A validated column fits in three letters (A through XFD).
+        // Write the reference without allocating either letters or A1.
+        let mut letters = [0; 3];
+        let mut start = letters.len();
+        let mut column = col + 1;
+        while column != 0 {
+            column -= 1;
+            start -= 1;
+            letters[start] = b'A' + (column % 26) as u8;
+            column /= 26;
+        }
+        out.write_all(b"<c r=\"")?;
+        out.write_all(&letters[start..])?;
+        write!(out, r#"{}""#, row + 1)?;
         if let Some(id) = styles
             .get(&pos)
             .or_else(|| styles.get(samples.get(format?)?))

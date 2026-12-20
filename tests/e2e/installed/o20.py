@@ -282,3 +282,19 @@ def test_patch_existing_cells_preserves_xml_attributes_and_fallback() -> None:
         assert view.cell("A15").style.number_format == "0.00"
         if added:
             assert view.cell("B65").number == 44
+
+
+def test_scalar_export_addresses_at_excel_limits() -> None:
+    book = ruxcel.Workbook.new()
+    data = book.add_worksheet("Data")
+    data.write_matrix("A1", [[i] for i in range(1024)])
+    for col in ("Z", "AA", "ZZ", "AAA", "XFD"):
+        data.write(f"{col}2", number=42)
+    book.add_worksheet("Bottom").write_matrix("A1047553", [[i] for i in range(1024)])
+    with ZipFile(BytesIO(book.to_bytes())) as z:
+        assert z.testzip() is None
+        xml = z.read("xl/worksheets/sheet1.xml")
+        assert b'<c r="A1"><v>0</v></c>' in xml
+        for col in ("Z", "AA", "ZZ", "AAA", "XFD"):
+            assert f'<c r="{col}2" s="1"><v>42</v></c>'.encode() in xml
+        assert b'<c r="A1048576"><v>1023</v></c>' in z.read("xl/worksheets/sheet2.xml")
