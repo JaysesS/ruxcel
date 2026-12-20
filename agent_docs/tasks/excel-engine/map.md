@@ -9,6 +9,7 @@
 
 ## Код и приёмка
 
+- [54. Провести полный прогон возможностей Ruxcel перед релизом](issues/54-full-feature-run.md) — claimed.
 - [52. Проверить выбор ZIP64 и совместимость итоговых XLSX с Excel](issues/52-zip64-compatibility.md) — resolved. [Шесть малых образцов](issues/52-zip64-compatibility.md#образцы-для-e46) переданы в E46. Переполнение исправлено в [B108](../bug-fixes/issues/108-classic-zip-output.md#answer).
 - [53. Проверить условия включения ZIP64](issues/53-conditional-zip64-output.md) — ready-for-agent, после 52, 46 и B108. До подтверждения действует отказ по L4.
 - [49. Применить лимиты к потоку и сверить все способы открытия](issues/49-enforce-streaming-limits.md) — resolved. [L1, L2 и L5](issues/49-enforce-streaming-limits.md#answer) проверены на path и bytes, включая поздний отказ и typing.

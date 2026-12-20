@@ -7,7 +7,13 @@
 зависимость от записанного ответа; ready-for-agent допускает технические
 зависимости, поэтому перед работой нужно проверить их завершение.
 
+## Архитектура
+
+- [31. Отрефакторить архитектуру Ruxcel](issues/31-architecture-refactoring.md) — claimed.
+
 ## Документация и локальные проверки
+
+- [32. Интеграция проверок и отчёт](issues/32-release-verification.md) — claimed.
 
 - [30. Усилить проверки Rust и Python](issues/30-strict-lint.md) — resolved. [Результаты проверок](issues/30-strict-lint.md#answer).
 

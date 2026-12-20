@@ -19,6 +19,8 @@
 
 ## Реализация после приёмки
 
+- [14. Свести предрелизные бенчмарки в итоговую таблицу](issues/14-release-summary.md) — claimed, после O20. Парные сравнения W1 и внутренние замеры I1–I7.
+
 - [13. Полная W1 после внедрения редактируемых блоков](issues/13-w1-editable-blocks.md) — resolved. [Итог обеих пар](issues/13-w1-editable-blocks.md#answer).
 
 - [12. Исследование режимов и повтор W1](issues/12-w1-research.md) — resolved. [Итог обеих пар](issues/12-w1-research.md#answer).
