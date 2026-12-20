@@ -1,0 +1,61 @@
+diff --git a/src/adapters/ooxml/scalar.rs b/src/adapters/ooxml/scalar.rs
+index b301cfe..be52f22 100644
+--- a/src/adapters/ooxml/scalar.rs
++++ b/src/adapters/ooxml/scalar.rs
+@@ -10,0 +11,5 @@ type Cell<'a> = (&'a Position, &'a CellValue);
++enum Output<'a> {
++    Scalar(Scalar<'a>),
++    Formula(&'a str),
++}
++
+@@ -20,0 +26,7 @@ pub(super) fn supports(state: &WorkbookState) -> bool {
++            // Functions, arrays and structured expressions may require extra
++            // metadata, prefixes or line break repair by the general writer.
++            CellValue::Formula(s) => {
++                !state.dense.is_empty()
++                    && !s.contains(['(', '{', '}', '\r', '#', '@', '['])
++                    && !s.contains("_x")
++            }
+@@ -38 +50 @@ impl<'a> Sheet<'a> {
+-    ) -> impl Iterator<Item = (Position, Scalar<'a>, Option<&'a str>)> + 's
++    ) -> impl Iterator<Item = (Position, Output<'a>, Option<&'a str>)> + 's
+@@ -53 +65,4 @@ impl<'a> Sheet<'a> {
+-                Scalar::from_cell(v).expect("checked by supports")
++                match v {
++                    CellValue::Formula(f) => Output::Formula(f),
++                    _ => Output::Scalar(Scalar::from_cell(v).expect("checked by supports")),
++                }
+@@ -55 +70 @@ impl<'a> Sheet<'a> {
+-                base.unwrap()
++                Output::Scalar(base.unwrap())
+@@ -58 +73 @@ impl<'a> Sheet<'a> {
+-            if !matches!(value, Scalar::Blank)
++            if !matches!(value, Output::Scalar(Scalar::Blank))
+@@ -108 +123 @@ impl<'a> Strings<'a> {
+-                if let Scalar::Text(text) = value {
++                if let Output::Scalar(Scalar::Text(text)) = value {
+@@ -122 +137,3 @@ impl<'a> Strings<'a> {
+-                let Scalar::Text(text) = value else { continue };
++                let Output::Scalar(Scalar::Text(text)) = value else {
++                    continue;
++                };
+@@ -160 +177 @@ fn write_rows<'a>(
+-    cells: impl Iterator<Item = (Position, Scalar<'a>, Option<&'a str>)>,
++    cells: impl Iterator<Item = (Position, Output<'a>, Option<&'a str>)>,
+@@ -164 +181 @@ fn write_rows<'a>(
+-    date_1904: bool,
++    state: &WorkbookState,
+@@ -181,0 +199,10 @@ fn write_rows<'a>(
++        let value = match value {
++            Output::Scalar(value) => value,
++            Output::Formula(f) => {
++                let (kind, cache) = formula_cache_xml(state.formula_caches.get(&pos));
++                let expression = xml_escape(&writer_formula(f).to_string_value());
++                write!(out, "{kind}><f>{expression}</f>{cache}</c>")?;
++                continue;
++            }
++        };
++        let date_1904 = state.date_1904;
+@@ -297 +324 @@ fn assemble(
+-                state.date_1904,
++                state,

@@ -19,6 +19,8 @@ def compare(ids: list[str]) -> str:
            "D₀ по A и B, D с учётом размаха всех трёх контролей.", "",
            "| Вход | k | Метрика | A | B | MAD A | MAD B | D₀ | C1 | Контроль | C2 | D | Δ1 | Δ2 | Итог |",
            "|---|---:|---|"+"---:|"*12]
+    if "profile" in head["jobs"][0]:
+        out[-2] = out[-2].replace(" k ", " Строк ")
     for job in data[-1][0]["jobs"]:
         assert job in head["jobs"]
         groups: list[list[Record]] = []
@@ -56,7 +58,8 @@ def compare(ids: list[str]) -> str:
                 label = "↓" if max(x, y) < -d else "↑" if min(x, y) > d else "·"
                 cells += [c1, ctrl, c2, d, x, y]
             scale = 1e6 if key.endswith("_ns") else 1024 if key.endswith("_kib") else 1
-            row = [job["mode"], str(job["k"]), key.split("_")[0]]
+            label_job = f"{job['profile']} {job['mode']}" if "profile" in job else job["mode"]
+            row = [label_job, str(job.get("k", job.get("rows"))), key.split("_")[0]]
             row += [f"{v/scale:.5f}" if scale != 1 else str(v) for v in cells]
             row += ["—"]*(14-len(row)) + [label]
             out.append("| " + " | ".join(row) + " |")

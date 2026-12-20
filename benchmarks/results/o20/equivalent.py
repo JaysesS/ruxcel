@@ -37,7 +37,7 @@ def run(kind: str, k: int) -> dict[str, Any]:
         report.write_matrix("A1", [["{{#items}}"], ["{{ item.name }}"], ["{{/items}}"]])
         book = rx.Template.compile(book).render({"items": [{"name": "Ada"}, {"name": "Lin"}]})
     elif kind == "formula":
-        sheet.write("V2", formula="=A1+1")
+        sheet.write("V1", formula="=A1+1")
     else:
         raise ValueError(kind)
     book.commit()
@@ -53,7 +53,7 @@ def run(kind: str, k: int) -> dict[str, Any]:
     if kind == "template":
         assert [opened.worksheet("Report").cell(a).value for a in ("A1", "A2")] == ["Ada", "Lin"]
     if kind == "formula":
-        assert view.cell("V2").type == rx.CellType.FORMULA and view.cell("V2").value == "=A1+1"
+        assert view.cell("V1").type == rx.CellType.FORMULA and view.cell("V1").value == "=A1+1"
     with ZipFile(BytesIO(output)) as z:
         assert z.testzip() is None
         members = {part.filename: part.compress_size for part in z.infolist()}
@@ -69,7 +69,7 @@ def run(kind: str, k: int) -> dict[str, Any]:
         expected = {f"{col}{i}" for i, row in enumerate(rows, 1)
                     for col, v in zip("ABCDEFGHIJKLMNOPQRST", row, strict=True) if v is not None}
         if kind == "formula":
-            expected.add("V2")
+            expected.add("V1")
         assert expected <= coords
         for cell in cells:
             ref = cell.attrib["r"]

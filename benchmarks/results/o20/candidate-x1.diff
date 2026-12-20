@@ -1,0 +1,13 @@
+diff --git a/src/adapters/ooxml/scalar.rs b/src/adapters/ooxml/scalar.rs
+index b301cfe..173eb15 100644
+--- a/src/adapters/ooxml/scalar.rs
++++ b/src/adapters/ooxml/scalar.rs
+@@ -186,0 +187,8 @@ fn write_rows<'a>(
++                } else if !text.starts_with(' ')
++                    && !text.ends_with(' ')
++                    && text.bytes().all(|b| {
++                        (b' '..=b'~').contains(&b) && !matches!(b, b'&' | b'<' | b'>' | b'_')
++                    })
++                {
++                    // Plain ASCII needs neither XString escapes nor xml:space.
++                    write!(out, r#" t="inlineStr"><is><t>{text}</t></is></c>"#)?;
