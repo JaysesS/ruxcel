@@ -125,25 +125,41 @@ impl Block {
         (b.sheet, b.last_row, b.last_column)
     }
 
+    fn text_at(&self, index: usize) -> &str {
+        &self.text[self.offsets[index] as usize..self.offsets[index + 1] as usize]
+    }
+
+    fn push_text(&mut self, text: &str) -> u16 {
+        let count = self.offsets.len() - 1;
+        // Only predict within a continuous run of text. Try the next
+        // stored string, wrapping at the end of the arena.
+        if let Some(Slot::Text(id)) = self.slots.last() {
+            let next = usize::from(*id) + 1;
+            let candidate = if next < count { next } else { 0 };
+            if self.text_at(candidate) == text {
+                return candidate as u16;
+            }
+        }
+        self.text.push_str(text);
+        self.offsets.push(self.text.len() as u32);
+        count as u16
+    }
+
     fn push(&mut self, value: Scalar<'_>) {
         fn append<T>(pool: &mut Vec<T>, value: T) -> u16 {
             let index = pool.len() as u16;
             pool.push(value);
             index
         }
-        self.slots.push(match value {
+        let slot = match value {
             Scalar::Blank => Slot::Blank,
             Scalar::Boolean(v) => Slot::Boolean(v),
             Scalar::Number(v) => Slot::Number(append(&mut self.numbers, v)),
             Scalar::Date(v) => Slot::Date(append(&mut self.dates, v.clone())),
             Scalar::DateTime(v) => Slot::DateTime(append(&mut self.times, v.clone())),
-            Scalar::Text(s) => {
-                let index = (self.offsets.len() - 1) as u16;
-                self.text.push_str(s);
-                self.offsets.push(self.text.len() as u32);
-                Slot::Text(index)
-            }
-        });
+            Scalar::Text(s) => Slot::Text(self.push_text(s)),
+        };
+        self.slots.push(slot);
     }
 
     fn value(&self, slot: Slot) -> Option<Scalar<'_>> {
@@ -154,10 +170,7 @@ impl Block {
             Slot::Number(i) => Scalar::Number(self.numbers[i as usize]),
             Slot::Date(i) => Scalar::Date(&self.dates[i as usize]),
             Slot::DateTime(i) => Scalar::DateTime(&self.times[i as usize]),
-            Slot::Text(i) => {
-                let i = i as usize;
-                Scalar::Text(&self.text[self.offsets[i] as usize..self.offsets[i + 1] as usize])
-            }
+            Slot::Text(i) => Scalar::Text(self.text_at(usize::from(i))),
         })
     }
 
@@ -197,7 +210,9 @@ impl Dense {
             .flat_map(|b| b.cells())
     }
 
-    pub fn text_count(&self) -> usize {
+    /// Physical strings for sizing the SST prefilter. The exact pass
+    /// iterates cells, including every reference to a reused string.
+    pub fn stored_text_count(&self) -> usize {
         self.blocks.iter().map(|b| b.offsets.len() - 1).sum()
     }
 
@@ -408,6 +423,34 @@ mod tests {
             );
         }
         assert_eq!(state.dense.cells().count(), 1196);
+    }
+
+    #[test]
+    fn text_runs_reuse_offsets_without_aliasing_later_edits() {
+        let mut data = Dense::default();
+        for row in 0..300 {
+            let terms = if row == 255 {
+                ["界", "a", "b"]
+            } else {
+                ["界", "ab", ""]
+            };
+            let cells = terms.map(|s| CellValue::Text(s.to_owned()));
+            assert!(data.push_row((0, row, 0), &cells));
+        }
+        assert_eq!(data.stored_text_count(), 8);
+        assert_eq!(data.cells().count(), 900);
+        data.clear(BlockBounds {
+            sheet: 0,
+            first_row: 0,
+            last_row: 0,
+            first_column: 0,
+            last_column: 2,
+        });
+        assert!(data.get((0, 0, 0)).is_none());
+        assert!(matches!(data.get((0, 254, 0)), Some(Scalar::Text("界"))));
+        assert!(matches!(data.get((0, 254, 1)), Some(Scalar::Text("ab"))));
+        assert!(matches!(data.get((0, 255, 1)), Some(Scalar::Text("a"))));
+        assert!(matches!(data.get((0, 256, 2)), Some(Scalar::Text(""))));
     }
 
     #[test]

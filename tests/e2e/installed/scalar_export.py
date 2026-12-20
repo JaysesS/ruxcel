@@ -341,3 +341,24 @@ def test_dense_numbers_late_type_and_iterator_rollback() -> None:
         assert read.cell("D1102").boolean is True
         assert read.cell("E1102").type == ruxcel.CellType.EMPTY
         assert read.cell("F1102").type == ruxcel.CellType.TEXT
+
+
+def test_repeated_utf8_sequences_keep_cell_boundaries() -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    rows = [["界", "", "ab", "🙂"] for _ in range(600)]
+    rows[255] = ["界", "a", "b", "🙂"]
+    rows[-1][-1] = "last"
+    sheet.write_matrix("A1", rows)
+    book.commit()
+    sheet.cell("C301").clear()
+    sheet.write("A302", text="changed")
+    for view in (sheet, ruxcel.Workbook.open_read_bytes(book.to_bytes()).worksheet("Data")):
+        assert view.cell("B256").value == "a"
+        assert view.cell("C256").value == "b"
+        assert view.cell("B300").type == ruxcel.CellType.TEXT
+        assert view.cell("C301").type == ruxcel.CellType.EMPTY
+        assert view.cell("A302").value == "changed"
+        assert view.cell("C512").value == "ab"
+        assert view.cell("D512").value == "🙂"
+        assert view.cell("D600").value == "last"

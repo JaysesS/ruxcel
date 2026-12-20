@@ -68,7 +68,10 @@ def measure(args: argparse.Namespace) -> None:
             jobs.append(dict(**spec, pair="openpyxl" if name == "ruxcel" else name,
                              mode=mode, participant=name))
     if args.reference:
-        repeat_jobs(meta, jobs, args.reference, None)
+        origin, _ = load(args.reference)
+        baseline = origin["jobs"]
+        indices = [baseline.index(job) for job in jobs]
+        repeat_jobs(meta, baseline, args.reference, indices)
     meta.update(jobs=jobs, versions=versions, zlib=zlib.ZLIB_RUNTIME_VERSION,
                 cache="W1 v1, OS cache not flushed", temp="target/benchmark-cache")
     save(meta)

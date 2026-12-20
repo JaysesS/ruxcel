@@ -81,7 +81,7 @@ impl<'a> Strings<'a> {
         // to the exact pass. Even a late or widely spaced eighth use counts.
         const MIN_USES: usize = 8;
         let hash = RandomState::new();
-        let size = (state.values.len() + state.dense.text_count())
+        let size = (state.values.len() + state.dense.stored_text_count())
             .min(1 << 22)
             .next_power_of_two();
         let mut counts = vec![0u8; size];
