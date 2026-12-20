@@ -18,6 +18,13 @@ pub(super) fn supports(state: &WorkbookState) -> bool {
                 .all(|pos| state.values.contains_key(pos)))
         && state.values.iter().all(|(pos, value)| match value {
             CellValue::Date(_) | CellValue::DateTime(_) => state.styles.contains_key(pos),
+            // Functions, arrays and structured expressions may require extra
+            // metadata, prefixes or line break repair by the general writer.
+            CellValue::Formula(s) => {
+                !state.dense.is_empty()
+                    && !s.contains(['(', '{', '}', '\r', '#', '@', '['])
+                    && !s.contains("_x")
+            }
             _ => Scalar::from_cell(value).is_some(),
         })
 }
@@ -35,7 +42,7 @@ impl<'a> Sheet<'a> {
         &'s self,
         state: &'a WorkbookState,
         sheet: usize,
-    ) -> impl Iterator<Item = (Position, Scalar<'a>, Option<&'a str>)> + 's
+    ) -> impl Iterator<Item = (Position, Option<Scalar<'a>>, Option<&'a str>)> + 's
     where
         'a: 's,
     {
@@ -50,12 +57,13 @@ impl<'a> Sheet<'a> {
             };
             let base = dense.next_if(|(p, _)| *p == pos).map(|(_, v)| v);
             let value = if let Some((_, v)) = sparse.next_if(|(p, _)| **p == pos) {
-                Scalar::from_cell(v).expect("checked by supports")
+                // Only formulas pass supports without a scalar value.
+                Scalar::from_cell(v)
             } else {
-                base.unwrap()
+                base
             };
             let format = base.and_then(|v| v.format(&state.defaults));
-            if !matches!(value, Scalar::Blank)
+            if !matches!(value, Some(Scalar::Blank))
                 || format.is_some()
                 || state.styles.contains_key(&pos)
             {
@@ -105,7 +113,7 @@ impl<'a> Strings<'a> {
                         samples.entry(code).or_insert(pos);
                     }
                 }
-                if let Scalar::Text(text) = value {
+                if let Some(Scalar::Text(text)) = value {
                     let n = &mut counts[index(text)];
                     *n = n.saturating_add(1);
                 }
@@ -119,7 +127,9 @@ impl<'a> Strings<'a> {
         let mut count = 0;
         for (sheet, rows) in sheets.iter().enumerate() {
             for (_, value, _) in rows.cells(state, sheet) {
-                let Scalar::Text(text) = value else { continue };
+                let Some(Scalar::Text(text)) = value else {
+                    continue;
+                };
                 if text.is_empty() || counts[index(text)] < MIN_USES as u8 {
                     continue;
                 }
@@ -155,13 +165,23 @@ impl<'a> Strings<'a> {
     }
 }
 
+#[cold]
+fn write_expression(out: &mut impl Write, state: &WorkbookState, pos: Position) -> io::Result<()> {
+    let CellValue::Formula(f) = &state.values[&pos] else {
+        unreachable!("checked by supports")
+    };
+    let (kind, cache) = formula_cache_xml(state.formula_caches.get(&pos));
+    let expression = xml_escape(&writer_formula(f).to_string_value());
+    write!(out, "{kind}><f>{expression}</f>{cache}</c>")
+}
+
 fn write_rows<'a>(
     out: &mut impl Write,
-    cells: impl Iterator<Item = (Position, Scalar<'a>, Option<&'a str>)>,
+    cells: impl Iterator<Item = (Position, Option<Scalar<'a>>, Option<&'a str>)>,
     styles: &CellStyleIds,
     samples: &HashMap<&str, Position>,
     strings: &Strings<'_>,
-    date_1904: bool,
+    state: &WorkbookState,
 ) -> io::Result<()> {
     let mut previous = None;
     for (pos @ (_, row, col), value, format) in cells {
@@ -179,6 +199,11 @@ fn write_rows<'a>(
         {
             write!(out, r#" s="{id}""#)?;
         }
+        let Some(value) = value else {
+            write_expression(out, state, pos)?;
+            continue;
+        };
+        let date_1904 = state.date_1904;
         match value {
             Scalar::Blank => out.write_all(b"/>")?,
             Scalar::Text(text) => {
@@ -306,7 +331,7 @@ fn assemble<W: Write + Read + Seek>(
                 &styles,
                 samples,
                 strings,
-                state.date_1904,
+                state,
             )
             .map_err(error)?;
             write!(out, "</sheetData>{after}").map_err(error)?;

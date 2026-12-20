@@ -216,3 +216,28 @@ def test_export_results_are_independent_across_failures_and_release(tmp_path: Pa
     assert ruxcel.Workbook.open_read_bytes(original).worksheet("Data").cell("A1").number == 0
     with ZipFile(BytesIO(original)) as archive:
         assert archive.testzip() is None
+
+
+def test_dense_with_formulas_preserves_cache_and_array_metadata() -> None:
+    book = ruxcel.Workbook.new()
+    sheet = book.add_worksheet("Data")
+    sheet.write_matrix("A1", [[i, "界", str(i)] for i in range(512)])
+    sheet.write("C256", formula=ruxcel.Formula('=A256&"yes"', cached_value="yes"))
+    sheet.write("D512", formula=ruxcel.Formula("=A512+1", cached_value=512))
+    sheet.write("D511", formula="=A511+1")
+    sheet.write("A1", formula=ruxcel.Formula("=1<2", cached_value=True))
+    for extra in (False, True):
+        if extra:
+            sheet.write("E1", formula="=FILTER(A2:A3,A2:A3>0)")
+        out = book.to_bytes()
+        with ZipFile(BytesIO(out)) as z:
+            xml = z.read("xl/worksheets/sheet1.xml")
+            assert b' t="str"><f>A256&amp;"yes"</f><v>yes</v>' in xml
+            assert b'<f>A512+1</f><v>512</v>' in xml
+            assert b'<f>A511+1</f></c>' in xml
+            assert b' t="b"><f>1&lt;2</f><v>1</v>' in xml
+            if extra:
+                assert b"_xlfn." in xml and b' t="array"' in xml
+        reopened = ruxcel.Workbook.open_edit_bytes(out)
+        assert reopened.worksheet("Data").cell("D512").value == "=A512+1"
+        assert reopened.worksheet("Data").cell("C257").value == "256"

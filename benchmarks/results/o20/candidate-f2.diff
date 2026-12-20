@@ -1,0 +1,59 @@
+diff --git a/src/adapters/ooxml/scalar.rs b/src/adapters/ooxml/scalar.rs
+index b301cfe..12690c8 100644
+--- a/src/adapters/ooxml/scalar.rs
++++ b/src/adapters/ooxml/scalar.rs
+@@ -20,0 +21,7 @@ pub(super) fn supports(state: &WorkbookState) -> bool {
++            // Functions, arrays and structured expressions may require extra
++            // metadata, prefixes or line break repair by the general writer.
++            CellValue::Formula(s) => {
++                !state.dense.is_empty()
++                    && !s.contains(['(', '{', '}', '\r', '#', '@', '['])
++                    && !s.contains("_x")
++            }
+@@ -38 +45 @@ impl<'a> Sheet<'a> {
+-    ) -> impl Iterator<Item = (Position, Scalar<'a>, Option<&'a str>)> + 's
++    ) -> impl Iterator<Item = (Position, Option<Scalar<'a>>, Option<&'a str>)> + 's
+@@ -53 +60,2 @@ impl<'a> Sheet<'a> {
+-                Scalar::from_cell(v).expect("checked by supports")
++                // Only formulas pass supports without a scalar value.
++                Scalar::from_cell(v)
+@@ -55 +63 @@ impl<'a> Sheet<'a> {
+-                base.unwrap()
++                base
+@@ -58 +66 @@ impl<'a> Sheet<'a> {
+-            if !matches!(value, Scalar::Blank)
++            if !matches!(value, Some(Scalar::Blank))
+@@ -108 +116 @@ impl<'a> Strings<'a> {
+-                if let Scalar::Text(text) = value {
++                if let Some(Scalar::Text(text)) = value {
+@@ -122 +130,3 @@ impl<'a> Strings<'a> {
+-                let Scalar::Text(text) = value else { continue };
++                let Some(Scalar::Text(text)) = value else {
++                    continue;
++                };
+@@ -157,0 +168,10 @@ impl<'a> Strings<'a> {
++#[cold]
++fn write_expression(out: &mut impl Write, state: &WorkbookState, pos: Position) -> io::Result<()> {
++    let CellValue::Formula(f) = &state.values[&pos] else {
++        unreachable!("checked by supports")
++    };
++    let (kind, cache) = formula_cache_xml(state.formula_caches.get(&pos));
++    let expression = xml_escape(&writer_formula(f).to_string_value());
++    write!(out, "{kind}><f>{expression}</f>{cache}</c>")
++}
++
+@@ -160 +180 @@ fn write_rows<'a>(
+-    cells: impl Iterator<Item = (Position, Scalar<'a>, Option<&'a str>)>,
++    cells: impl Iterator<Item = (Position, Option<Scalar<'a>>, Option<&'a str>)>,
+@@ -164 +184 @@ fn write_rows<'a>(
+-    date_1904: bool,
++    state: &WorkbookState,
+@@ -181,0 +202,5 @@ fn write_rows<'a>(
++        let Some(value) = value else {
++            write_expression(out, state, pos)?;
++            continue;
++        };
++        let date_1904 = state.date_1904;
+@@ -297 +322 @@ fn assemble(
+-                state.date_1904,
++                state,
