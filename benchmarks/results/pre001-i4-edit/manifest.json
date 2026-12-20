@@ -1,0 +1,90 @@
+{
+  "series": "pre001-i4-edit",
+  "started_utc": "2026-12-20T16:02:23.802786+00:00",
+  "commit": "ce7005f2157837fe69289743784e10a12fe70b98",
+  "sources_sha256": "2000c63c993ceb32aafdd74bdec872bd0bcba9cbf1664d32f096df3f306bc9f9",
+  "runner_sha256": "3e831bde596080fc8755aa26144545844bf5b1ac75999ecd92339824b8e7908c",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "1d12ad9e975deeca2c3a42232adc4877e55e309668ffe898698711f33c09e271",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34019872,
+    "free_disk_bytes": 1662271488,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": 16777216,
+  "command": "python benchmarks/run.py --case I4 --variant edit --series pre001-i4-edit --wheel target/pre001/perf/dist/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --reference o20-complete-i4-edit",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 1,
+  "repetitions": 5,
+  "order": "raw.jsonl order, one process at a time",
+  "reference": "o20-complete-i4-edit",
+  "reference_jobs": [
+    0,
+    1,
+    2
+  ],
+  "jobs": [
+    {
+      "case": "I4",
+      "pair": null,
+      "participant": "ruxcel",
+      "profile": "unique",
+      "rows": 1000,
+      "columns": 1,
+      "source": "edit",
+      "values_sha256": "d843e27646cc3ed3446ecde9b574811c345c380d4a96287d4ce38144e3657325",
+      "input_sha256": "dee75a3edfd6b47ede7224688babca6245ff7176fca6b6812be9a3ea96532598",
+      "fixture": "i4-v1-rx0.1.0-empty.xlsx",
+      "input_bytes": 4911,
+      "mode": "scalar"
+    },
+    {
+      "case": "I4",
+      "pair": null,
+      "participant": "ruxcel",
+      "profile": "unique",
+      "rows": 1000,
+      "columns": 1,
+      "source": "edit",
+      "values_sha256": "d843e27646cc3ed3446ecde9b574811c345c380d4a96287d4ce38144e3657325",
+      "input_sha256": "dee75a3edfd6b47ede7224688babca6245ff7176fca6b6812be9a3ea96532598",
+      "fixture": "i4-v1-rx0.1.0-empty.xlsx",
+      "input_bytes": 4911,
+      "mode": "column"
+    },
+    {
+      "case": "I4",
+      "pair": null,
+      "participant": "ruxcel",
+      "profile": "unique",
+      "rows": 1000,
+      "columns": 1,
+      "source": "edit",
+      "values_sha256": "d843e27646cc3ed3446ecde9b574811c345c380d4a96287d4ce38144e3657325",
+      "input_sha256": "dee75a3edfd6b47ede7224688babca6245ff7176fca6b6812be9a3ea96532598",
+      "fixture": "i4-v1-rx0.1.0-empty.xlsx",
+      "input_bytes": 4911,
+      "mode": "matrix"
+    }
+  ],
+  "cases": [
+    "I4"
+  ],
+  "cache": "SHA-256 before every path or bytes scan, OS cache not flushed",
+  "raw_sha256": "f14e50502eca89a87bbc9381c32e8ed31529337ab98fcdbfca948d0fd302cc9c"
+}

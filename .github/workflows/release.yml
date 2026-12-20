@@ -1,0 +1,134 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUSTUP_TOOLCHAIN: '1.88.0'
+  MATURIN_VERSION: '1.16.0'
+
+jobs:
+  sdist:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Build and verify the shared source distribution
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          python -m pip install "maturin==$MATURIN_VERSION" packaging
+          cargo metadata --locked --format-version 1 > /dev/null
+          maturin sdist --out dist
+          python -I scripts/check_release.py --source . dist/*.tar.gz
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  wheels:
+    needs: sdist
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+        python: ['3.12', '3.13', '3.14']
+    steps:
+      # Archive checks compare the stubs, license and metadata byte for byte.
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        id: cpython
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ runner.os == 'macOS' && 'arm64' || 'x64' }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist-sdist
+          path: dist
+      - name: Build native wheel and compare with sdist
+        env:
+          PYTHON: ${{ steps.cpython.outputs.python-path }}
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          python -m pip install "maturin==$MATURIN_VERSION" uv==0.8.14 packaging
+          flags=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            flags+=(--compatibility pypi --auditwheel check)
+          fi
+          maturin build --locked --release --out dist --interpreter "$PYTHON" "${flags[@]}"
+          python -I scripts/check_release.py --source . dist/*.whl dist/*.tar.gz
+      - name: Test each distribution in a clean environment
+        env:
+          PYTHON: ${{ steps.cpython.outputs.python-path }}
+        run: |
+          root="$PWD"
+          for archive in dist/*.whl dist/*.tar.gz; do
+            work=$(mktemp -d)
+            uv venv --python "$PYTHON" "$work/venv"
+            py="$work/venv/bin/python"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              py="$work/venv/Scripts/python.exe"
+            fi
+            uv pip install --python "$py" "$archive"
+            "$py" -I scripts/verify_installation.py "$archive"
+            uv pip install --python "$py" "${archive}[arrow,pandas,polars]" pytest numpy tzdata
+            uv pip check --python "$py"
+            (
+              cd "$work"
+              "$py" -I -m pytest -q -rs "$root"/tests/e2e/installed/*.py
+              "$py" -I "$root/scripts/run_docs_examples.py"
+            )
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dist-${{ matrix.os }}-cp${{ matrix.python }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  verify:
+    needs: [sdist, wheels]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Verify the full release matrix and record checksums
+        run: |
+          python -m pip install packaging twine
+          python -I scripts/check_release.py --source . --release dist/*
+          python -m twine check --strict dist/*
+          git rev-parse HEAD > revision.txt
+          sha256sum dist/* > release.sha256
+          cat revision.txt release.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ruxcel-${{ github.sha }}
+          path: |
+            dist/
+            revision.txt
+            release.sha256
+          if-no-files-found: error

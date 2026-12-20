@@ -1,0 +1,70 @@
+{
+  "series": "o20-trace-interim",
+  "started_utc": "2026-12-20T04:06:15.394869+00:00",
+  "commit": "6edef4aff9e0da232dc450c3aa5cccc72448a695",
+  "sources_sha256": "d49404e997d3a03ea313265e2d069355906eff561bd282fac91960fe4bfdf3a8",
+  "runner_sha256": "ff915cbd9979f35454108db1057c21ed060316abfc32b720dec8105ff8fbc214",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "0f79acc1dfc34af6c39105ae6f9e2d685e7bc9085c0eec9b815781ac3216bf88",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34458568,
+    "free_disk_bytes": 5583630336,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": null,
+  "command": "python benchmarks/results/o20/probe.py --series o20-trace-interim --wheel target/o20/diag-interim/wheels/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --instrumented d49404e997d3a03ea313265e2d069355906eff561bd282fac91960fe4bfdf3a8 --modes numbers repeated unique mixed read edit --sizes 80",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 0,
+  "repetitions": 1,
+  "order": "raw.jsonl order, one process at a time",
+  "jobs": [
+    {
+      "mode": "numbers",
+      "k": 80,
+      "input_sha256": "c45af07c9a9199356d220493d6a556cbedd09dc46da45f51c21b9be9ca8be363"
+    },
+    {
+      "mode": "repeated",
+      "k": 80,
+      "input_sha256": "4725651b65958238baa957950998f1d881bda8630de2f1537d714df52a55e302"
+    },
+    {
+      "mode": "unique",
+      "k": 80,
+      "input_sha256": "077a2b3edc276150270f41d66135e025964113f59d5e2dffa0f1b2ca1bf74045"
+    },
+    {
+      "mode": "mixed",
+      "k": 80,
+      "input_sha256": "bf5170acf6224e1c68c7bc767977ab153033658cae1d0dd71dd403b5cb199b94"
+    },
+    {
+      "mode": "read",
+      "k": 80,
+      "input_sha256": "bf5170acf6224e1c68c7bc767977ab153033658cae1d0dd71dd403b5cb199b94"
+    },
+    {
+      "mode": "edit",
+      "k": 80,
+      "input_sha256": "bf5170acf6224e1c68c7bc767977ab153033658cae1d0dd71dd403b5cb199b94"
+    }
+  ],
+  "profile": "O20 public API v1",
+  "working_sources_sha256": "5a9b8cc0071cb811b2c6fc2ca76e4d669cda7e364d4e7d46a4557de4ef96457b",
+  "raw_sha256": "c1e3a7b59d4ad0c97f1936d1885f8234257055bb8415be656be6a61918ba0fb4"
+}

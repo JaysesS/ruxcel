@@ -1,0 +1,54 @@
+{
+  "series": "o18-large-base",
+  "started_utc": "2026-12-19T19:25:13.112489+00:00",
+  "commit": "aa9068298ba09706895ce464aef07a1390676005",
+  "sources_sha256": "1d9d61c0e708644ee305c210bbe5de09c09e445e2d896356f3780b9baa7ff274",
+  "runner_sha256": "7ccbb871997ba9d0ab25434a1a801f17d084d95b730778586f7e528aa9d448e6",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "927b6fc4b7f243327724c628966a6e1ebef29c6a876ed7b1560d805c37378481",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34750936,
+    "free_disk_bytes": 6542204928,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": 16777216,
+  "command": "python benchmarks/results/o18/mixed.py --wheel target/perf19/release/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --series o18-large-base --large",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 0,
+  "repetitions": 1,
+  "order": "raw.jsonl order, one process at a time",
+  "working_sources_sha256": "b11c6ed1dac486d3cc183279bd9b4da7d125b23a8c318751019c97336dadd9b3",
+  "wheel_reference": "o18-mixed-a",
+  "jobs": [
+    {
+      "case": "W1",
+      "pair": "openpyxl",
+      "participant": "ruxcel",
+      "profile": "mixed",
+      "rows": 100000,
+      "columns": 20,
+      "control": false,
+      "mode": "chunks",
+      "fixture": "w1-v1-p1-mixed-100000x20.jsonl",
+      "input_sha256": "e6751332240ff83e4cfc78fa0e2a4ee9082ba5a955e03147537c1b098b330525",
+      "cache_sha256": "c669473573a756c6a811415babc3074f2bb846fc9cbf03c1d294e7b0ce16ded5",
+      "input_bytes": 26455560
+    }
+  ],
+  "raw_sha256": "481dd31cc3922464d2c0efc9808acf50c1447c4f15e13a2b488ccc5000082d67"
+}

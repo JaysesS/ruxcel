@@ -1,0 +1,27 @@
+<div class="bench-eyebrow"><div class="label kicker"><i data-icon="chart"></i>XLSX export</div><span>W1 · Ruxcel {{ accepted.version }}</span></div>
+<h1>Benchmarks<span>.</span></h1>
+<p class="bench-intro">Compare exports of a 20-column Python matrix to XLSX bytes. Each pair uses a separate Ruxcel run.</p>
+<script type="application/json" id="w1">{{ points|tojson }}</script>
+<div id="overview"></div>
+<details class="bench-method" open>
+  <summary>Measurements and sources</summary>
+  <p>Ruxcel {{ accepted.version }}, openpyxl {{ versions.openpyxl }}, XlsxWriter {{ versions.xlsxwriter }}. CPython {{ machine.python }} on {{ machine.os }} ({{ machine.arch }}), {{ machine.cpu }}, {{ (machine.ram_kib / 1048576)|round(1) }} GiB RAM. Each row shows the median of five validated runs after one warm-up. Time includes temporary I/O and compression. RSS includes the input.</p>
+  <p>Build <code>{{ accepted.revision[:12] }}</code>. Measured wheel SHA-256 <code>{{ accepted.wheel_sha256 }}</code>.</p>
+  <p>Review the commands, selected modes, inputs and raw measurements for
+  {% for peer in versions %}<a href="https://github.com/JaysesS/ruxcel/tree/{{ branch }}/benchmarks/results/{{ accepted[peer] }}">{{ peer }}</a>{{ " and " if not loop.last else "." }}{% endfor %}</p>
+  <div class="w1-data" tabindex="0" role="region" aria-label="All W1 measurements">
+    <table>
+      <thead><tr><th>Pair</th><th>Values</th><th>Rows</th><th>Library</th><th>Mode</th><th>Time, s</th><th>Range, s</th><th>Peak RSS, MiB</th><th>XLSX, MiB</th></tr></thead>
+      <tbody>
+      {% for p in points %}
+        {% for s in p.series %}
+        <tr><td>{{ p.peer }}</td><td>{{ p.profile }}</td><td>{{ p.rows }}</td><td>{{ s.name }}</td><td>{{ s.mode }}</td>
+        <td>{{ "%.3f"|format(s.numbers[0]) }}</td><td>{{ "%.3f–%.3f"|format(s.lo,s.hi) }}</td><td>{{ "%.3f"|format(s.numbers[1]) }}</td><td>{{ "%.3f"|format(s.numbers[2]) }}</td></tr>
+        {% else %}
+        <tr><td>{{ p.peer }}</td><td>{{ p.profile }}</td><td>{{ p.rows }}</td><td colspan="6">{{ p.reason }}</td></tr>
+        {% endfor %}
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>

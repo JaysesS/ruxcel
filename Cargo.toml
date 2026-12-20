@@ -1,0 +1,51 @@
+[package]
+name = "ruxcel"
+version = "0.1.0"
+license = "MIT"
+description = "Python library for creating, reading, and editing Excel workbooks"
+readme = "README.md"
+edition = "2021"
+rust-version = "1.83"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["extension-module"]
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+ruxcel-application = { path = "src/application" }
+ruxcel-adapters = { path = "src/adapters" }
+ruxcel-domain = { path = "src/domain" }
+arrow-array = "59"
+arrow-cast = "59"
+arrow-schema = "59"
+calamine = "0.26.1"
+comfy-table = "=7.1.1"
+pyo3 = "0.29.2"
+pyo3-arrow = "0.19.0"
+quick-xml = "0.37"
+rust_xlsxwriter = "0.79.0"
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unreachable_pub = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+let_underscore_must_use = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+cast_precision_loss = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"

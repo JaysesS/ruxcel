@@ -1,0 +1,55 @@
+site_name: Ruxcel
+site_description: Python API documentation for Ruxcel
+site_url: ""
+docs_dir: docs
+hooks:
+  - scripts/mkdocs_hooks.py
+watch:
+  - ruxcel.pyi
+  - examples
+site_dir: site
+nav:
+  - Home: index.md
+  - Getting Started: getting-started.md
+  - Guides:
+      - Create: guides/create.md
+      - Read: guides/read.md
+      - Edit: guides/edit.md
+      - Templates: guides/templates.md
+      - More examples: guides/examples.md
+      - pandas: guides/pandas.md
+      - Arrow · Table: guides/arrow.md
+      - Arrow · RecordBatch: guides/batch.md
+      - Polars: guides/polars.md
+      - NumPy: guides/numpy.md
+      - memoryview: guides/buffer.md
+  - Benchmarks: benchmarks.md
+  - API Reference: api.md
+theme:
+  name: material
+  custom_dir: scripts/theme
+  font: false
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [_docs_stubs]
+          options:
+            allow_inspection: false
+            docstring_style: google
+            filters: ["!^_[^_]", "!^__version__$"]
+            overloads_only: true
+            group_by_category: true
+            members_order: source
+            show_root_heading: true
+            show_root_full_path: false
+            show_signature_annotations: true
+            show_source: false
+markdown_extensions:
+  - attr_list
+  - tables
+  - pymdownx.superfences
+  - pymdownx.snippets:
+      base_path: [examples]
+      check_paths: true

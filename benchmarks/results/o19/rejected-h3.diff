@@ -1,0 +1,149 @@
+diff --git a/src/domain/dense.rs b/src/domain/dense.rs
+index ada2cc8..254c9fa 100644
+--- a/src/domain/dense.rs
++++ b/src/domain/dense.rs
+@@ -3,0 +4 @@
++use std::hash::{BuildHasher, RandomState};
+@@ -78,0 +80 @@ struct Block {
++    text_count: usize,
+@@ -96,0 +99 @@ impl Block {
++            text_count: 0,
+@@ -128 +131,6 @@ impl Block {
+-    fn push(&mut self, value: Scalar<'_>) {
++    fn text_at(&self, index: u16) -> &str {
++        let i = usize::from(index);
++        &self.text[self.offsets[i] as usize..self.offsets[i + 1] as usize]
++    }
++
++    fn push(&mut self, value: Scalar<'_>, cache: &mut TextCache) {
+@@ -141,4 +149,17 @@ impl Block {
+-                let index = (self.offsets.len() - 1) as u16;
+-                self.text.push_str(s);
+-                self.offsets.push(self.text.len() as u32);
+-                Slot::Text(index)
++                self.text_count += 1;
++                let entry = cache.entry(s, self.text_count);
++                if let Some(id) = entry
++                    .as_deref()
++                    .copied()
++                    .filter(|&id| id != u16::MAX && self.text_at(id) == s)
++                {
++                    Slot::Text(id)
++                } else {
++                    let index = (self.offsets.len() - 1) as u16;
++                    self.text.push_str(s);
++                    self.offsets.push(self.text.len() as u32);
++                    if let Some(id) = entry {
++                        *id = index;
++                    }
++                    Slot::Text(index)
++                }
+@@ -157,4 +178 @@ impl Block {
+-            Slot::Text(i) => {
+-                let i = i as usize;
+-                Scalar::Text(&self.text[self.offsets[i] as usize..self.offsets[i + 1] as usize])
+-            }
++            Slot::Text(i) => Scalar::Text(self.text_at(i)),
+@@ -201 +219 @@ impl Dense {
+-        self.blocks.iter().map(|b| b.offsets.len() - 1).sum()
++        self.blocks.iter().map(|b| b.text_count).sum()
+@@ -256,0 +275,34 @@ impl Dense {
++}
++
++// Direct-mapped hints for the block under construction. No strings or
++// references to them are retained. A collision just misses a reuse.
++#[derive(Default)]
++struct TextCache {
++    hash: RandomState,
++    ids: Vec<u16>,
++}
++
++impl TextCache {
++    fn entry(&mut self, text: &str, count: usize) -> Option<&mut u16> {
++        // Avoid allocating a table for short writes and mostly non-text blocks.
++        if count < 64 {
++            return None;
++        }
++        const BUCKETS: usize = 4096;
++        if self.ids.is_empty() {
++            self.ids.resize(BUCKETS, u16::MAX);
++        }
++        Some(&mut self.ids[self.hash.hash_one(text) as usize & (BUCKETS - 1)])
++    }
++}
++
++#[derive(Default)]
++pub struct DenseBuilder {
++    dense: Dense,
++    cache: TextCache,
++}
++
++impl DenseBuilder {
++    pub fn finish(self) -> Dense {
++        self.dense
++    }
+@@ -284 +336 @@ impl Dense {
+-            let extend = self.blocks.last().is_some_and(|b| {
++            let extend = self.dense.blocks.last().is_some_and(|b| {
+@@ -294,0 +347 @@ impl Dense {
++                self.cache.ids.fill(u16::MAX);
+@@ -298 +351 @@ impl Dense {
+-                    self.blocks.last().map(Arc::as_ref),
++                    self.dense.blocks.last().map(Arc::as_ref),
+@@ -300 +353 @@ impl Dense {
+-                self.blocks.push(Arc::new(block));
++                self.dense.blocks.push(Arc::new(block));
+@@ -302 +355 @@ impl Dense {
+-            let block = Arc::make_mut(self.blocks.last_mut().unwrap());
++            let block = Arc::make_mut(self.dense.blocks.last_mut().unwrap());
+@@ -305 +358 @@ impl Dense {
+-                block.push(Scalar::from_cell(value).unwrap());
++                block.push(Scalar::from_cell(value).unwrap(), &mut self.cache);
+@@ -370 +423 @@ mod tests {
+-        let mut builder = Dense::default();
++        let mut builder = DenseBuilder::default();
+@@ -392 +445 @@ mod tests {
+-        assert!(state.commit_dense(bounds, builder).is_ok());
++        assert!(state.commit_dense(bounds, builder.finish()).is_ok());
+@@ -412,0 +466,18 @@ mod tests {
++    #[test]
++    fn repeated_text_uses_local_ids_and_preserves_every_occurrence() {
++        let mut builder = DenseBuilder::default();
++        for row in 0..300 {
++            let text = if row < 256 { "界" } else { "another" };
++            let cells = vec![CellValue::Text(text.into()); 16];
++            assert!(builder.push_row((0, row, 0), &cells));
++        }
++        let dense = builder.finish();
++        assert_eq!(dense.text_count(), 4800);
++        assert!(dense.blocks[0].text.len() < 300);
++        assert!(dense.blocks[1].text.len() < 500);
++        for ((_, row, _), v) in dense.cells() {
++            let expected = if row < 256 { "界" } else { "another" };
++            assert!(matches!(v, Scalar::Text(s) if s == expected));
++        }
++    }
++
+@@ -415 +486 @@ mod tests {
+-        let mut data = Dense::default();
++        let mut data = DenseBuilder::default();
+@@ -421,0 +493 @@ mod tests {
++        let data = data.finish();
+diff --git a/src/lib.rs b/src/lib.rs
+index c63720e..8b06d23 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -14 +14 @@ use arrow_schema::{DataType, TimeUnit};
+-use domain::dense::Dense;
++use domain::dense::DenseBuilder;
+@@ -4016 +4016 @@ impl Worksheet {
+-        let mut snapshot = Dense::default();
++        let mut builder = DenseBuilder::default();
+@@ -4035 +4035 @@ impl Worksheet {
+-                if snapshot.push_row((self.index, row + height - 1, column), &cells) {
++                if builder.push_row((self.index, row + height - 1, column), &cells) {
+@@ -4039 +4039 @@ impl Worksheet {
+-                let prefix = std::mem::take(&mut snapshot);
++                let prefix = std::mem::take(&mut builder).finish();
+@@ -4057,0 +4058 @@ impl Worksheet {
++            let snapshot = builder.finish();

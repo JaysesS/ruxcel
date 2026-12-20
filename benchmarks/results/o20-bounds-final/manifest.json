@@ -1,0 +1,93 @@
+{
+  "series": "o20-bounds-final",
+  "started_utc": "2026-12-20T04:26:13.857234+00:00",
+  "commit": "c35b29c8fcadb98b839d659e8d6c9787d6a23d47",
+  "sources_sha256": "f7c9a405dbee6c11c8b5966036798401bad2d70df40a1304778c1552071456c5",
+  "runner_sha256": "ff915cbd9979f35454108db1057c21ed060316abfc32b720dec8105ff8fbc214",
+  "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "wheel_sha256": "bae68f33c9a3bbec93e45dfb34f2ce29199bdf045af907c71ebfb63d8af1b7e4",
+  "ruxcel": "0.1.0",
+  "machine": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-44-generic",
+    "arch": "x86_64",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1155G7 @ 2.50GHz",
+    "cpus": 8,
+    "ram_kib": 40849528,
+    "available_kib": 34413420,
+    "free_disk_bytes": 4635758592,
+    "python": "3.14.0",
+    "rust": "rustc 1.88.0 (6b00bc388 2025-06-23)"
+  },
+  "generator": 1,
+  "threads_and_seed": {
+    "PYTHONHASHSEED": "0",
+    "RAYON_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "timeout_s": 600,
+  "rss_limit_kib": null,
+  "command": "python benchmarks/results/o20/bounds.py --series o20-bounds-final --wheel target/o20/final/wheels/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
+  "compression": "Ruxcel default Deflate",
+  "warmups": 0,
+  "repetitions": 1,
+  "order": "raw.jsonl order, one process at a time",
+  "jobs": [
+    {
+      "mode": "replay",
+      "profile": "numbers",
+      "rows": 1024,
+      "input_sha256": "ee249e3664f2820396f1cf04547a0ceb7ac829276314871da5bc1f9f5d177c4d"
+    },
+    {
+      "mode": "replay",
+      "profile": "numbers",
+      "rows": 10240,
+      "input_sha256": "c45af07c9a9199356d220493d6a556cbedd09dc46da45f51c21b9be9ca8be363"
+    },
+    {
+      "mode": "replay",
+      "profile": "repeated",
+      "rows": 1024,
+      "input_sha256": "6f849a4535306f9b71d947c1b3df33e03153545261a7b23021cd07b8ec72af17"
+    },
+    {
+      "mode": "replay",
+      "profile": "repeated",
+      "rows": 10240,
+      "input_sha256": "4725651b65958238baa957950998f1d881bda8630de2f1537d714df52a55e302"
+    },
+    {
+      "mode": "replay",
+      "profile": "unique",
+      "rows": 1024,
+      "input_sha256": "fdbfdf5322c9f5e5ac762d5799d7d9ac9b3e34226f5ca65ba251397ed5f8d386"
+    },
+    {
+      "mode": "replay",
+      "profile": "unique",
+      "rows": 10240,
+      "input_sha256": "077a2b3edc276150270f41d66135e025964113f59d5e2dffa0f1b2ca1bf74045"
+    },
+    {
+      "mode": "replay",
+      "profile": "mixed",
+      "rows": 1024,
+      "input_sha256": "b88ca2a9bef29feb982a0c947ce3e51cc5b2e23f328ee4e74defbf8e6af9b06c"
+    },
+    {
+      "mode": "replay",
+      "profile": "mixed",
+      "rows": 10240,
+      "input_sha256": "bf5170acf6224e1c68c7bc767977ab153033658cae1d0dd71dd403b5cb199b94"
+    },
+    {
+      "mode": "retention",
+      "profile": "mixed",
+      "rows": 1024,
+      "input_sha256": "b88ca2a9bef29feb982a0c947ce3e51cc5b2e23f328ee4e74defbf8e6af9b06c"
+    }
+  ],
+  "zlib": "1.3",
+  "raw_sha256": "db8588026b4bb779245dc7d8c663b9651423ba99c038c673a2249cfb9d37935f"
+}

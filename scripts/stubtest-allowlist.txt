@@ -1,0 +1,2 @@
+# Maturin exposes the private binary submodule through the typed public package.
+ruxcel\.ruxcel

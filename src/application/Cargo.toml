@@ -1,0 +1,32 @@
+[package]
+name = "ruxcel-application"
+version = "0.1.0"
+license = "MIT"
+edition = "2021"
+
+[lib]
+path = "mod.rs"
+
+[dependencies]
+ruxcel-domain = { path = "../domain" }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unreachable_pub = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+let_underscore_must_use = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+cast_precision_loss = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
