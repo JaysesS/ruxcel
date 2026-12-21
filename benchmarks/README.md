@@ -1,9 +1,12 @@
 # Ruxcel benchmarks
 
-[Pre-release report · December 20](results/pre001.md) ·
-[Paired W1](results/w1-pre001.md) · [Interactive infographic](results/pre001/infographic.html)
+[Paired W1](results/w1-pre001.md) ·
+[Archived pre-release report · December 20](https://github.com/JaysesS/ruxcel/blob/02fa74f90d4ce529e37455c385bf244aa73a778d/benchmarks/results/pre001.md) ·
+[Archived infographic](https://github.com/JaysesS/ruxcel/blob/02fa74f90d4ce529e37455c385bf244aa73a778d/benchmarks/results/pre001/infographic.html)
 
-The `pre001` series measures Ruxcel 0.1.0, build `5486a88`.
+The `pre001` series measures Ruxcel 0.1.0, build `5486a88`. Git preserves
+[all pre001 runs and the w1-o20-repeat series](https://github.com/JaysesS/ruxcel/tree/02fa74f90d4ce529e37455c385bf244aa73a778d/benchmarks/results)
+at revision `02fa74f`.
 [Earlier series and reports](https://github.com/JaysesS/ruxcel/tree/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/benchmarks/results)
 are available in Git at revision `b10777d`.
 
@@ -174,10 +177,10 @@ python3 benchmarks/run.py --report pre001-main-openpyxl pre001-main-xlsxwriter
 Use `--reference ID` to repeat internal measurements. The command checks
 parameters, input order and hashes against the original series. For a
 selective rerun, pass zero-based indices from the manifest's jobs array
-to `--jobs`.
+to `--jobs`. This example uses the `local-new` series created above.
 
 ```bash
-python benchmarks/run.py --case I4 --variant new --series local-probe --reference pre001-i4-new --jobs 0 1 --wheel "$RUXCEL_WHEEL"
+python benchmarks/run.py --case I4 --variant new --series local-probe --reference local-new --jobs 0 1 --wheel "$RUXCEL_WHEEL"
 ```
 
 To return to a previous build, run the command in an environment with the
@@ -289,9 +292,10 @@ Do not substitute bytes read in advance.
 Under [S1 dated 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#s1),
 keep compact results for each new benchmark series in Git.
 Use `benchmarks/results/<series-id>/` and a fresh ID for every rerun.
-The working tree retains `pre001`, [site settings](results/site.json),
-the [fixed-mode recalculation script](results/o19/fixed.py) and the main
-and pilot `w1-o20-repeat` series for [site tests](../scripts/test_site_w1.py).
+The site and [its tests](../scripts/test_site_w1.py) share the two main
+`pre001` series listed in [site.json](results/site.json) and their two
+pilot series. The [W1 report](results/w1-pre001.md) links to all four.
+The [fixed-mode script](results/o19/fixed.py) can recalculate archived runs.
 [Measurement tests](tests/test_phases.py) use [phases.py](results/o19/phases.py)
 and [probe.py](results/o20/probe.py).
 

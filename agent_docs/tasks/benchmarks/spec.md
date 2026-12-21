@@ -2,7 +2,7 @@
 
 Status: ready-for-human
 
-As of December 20, 2026, [B14 and the protocol review](../../../benchmarks/results/pre001.md)
+As of December 20, 2026, [B14 and the protocol review](https://github.com/JaysesS/ruxcel/blob/02fa74f90d4ce529e37455c385bf244aa73a778d/benchmarks/results/pre001.md)
 are complete. B11 (I8) remains and requires a separate request from the owner.
 
 ## Problem Statement

@@ -196,18 +196,7 @@ def test_reject_different_benchmark_sources(hashes: tuple[str, str]) -> None:
 
 def test_rebuild_approved_points_without_the_prototype() -> None:
     # Arrange
-    accepted: dict[str, str] = {}
-    for peer in ("openpyxl", "xlsxwriter"):
-        series = f"w1-o20-repeat-main-{peer}"
-        record = json.loads((ROOT / "benchmarks/results" / series / "manifest.json").read_bytes())
-        accepted[peer] = series
-        accepted[f"{peer}_sha256"] = record["raw_sha256"]
-        accepted.update(
-            version=record["ruxcel"],
-            revision=record["commit"],
-            sources_sha256=record["sources_sha256"],
-            wheel_sha256=record["wheel_sha256"],
-        )
+    accepted = json.loads((ROOT / "benchmarks/results/site.json").read_bytes())
 
     # Act
     html = render(accepted, "develop")
