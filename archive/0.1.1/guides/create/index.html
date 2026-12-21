@@ -1,0 +1,310 @@
+
+
+
+
+
+
+
+
+
+<!doctype html>
+<html lang="en" data-root="../../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create · Ruxcel</title>
+  <link rel="icon" href="../../assets/mark.svg">
+  <link rel="stylesheet" href="../../assets/common.css"><link rel="stylesheet" href="../../assets/site.css"><link rel="stylesheet" href="../../assets/benchmarks.css"><link rel="stylesheet" href="../../assets/docs.css">
+  <script defer src="../../assets/docs.js"></script>
+</head>
+<body class="dark">
+<a class="skip" href="#content">Skip navigation</a>
+<header><div class="top">
+  <a class="brand" href="../../" aria-label="Ruxcel home"><img class="logo" src="../../assets/mark.svg" alt="">Ruxcel</a>
+  <select id="version" disabled aria-label="Documentation version"><option>0.1.1</option></select>
+  <nav id="sections" aria-label="Documentation">
+    
+    <a href="../../getting-started/" >Getting Started</a>
+    
+    <a href="./" aria-current="page">Guides</a>
+    
+    <a href="../../benchmarks/" >Benchmarks</a>
+    
+    <a href="../../api/" >API Reference</a>
+    
+  </nav>
+  <button class="enhanced" id="search" aria-label="Search documentation" aria-keyshortcuts="/"><i data-icon="search"></i><span>Search docs</span><kbd>/</kbd></button>
+  <button class="enhanced" id="menu" aria-label="Navigation" aria-expanded="false" aria-controls="sections"><i data-icon="grid"></i></button>
+</div></header>
+<main id="content" tabindex="-1">
+
+<div class="docs">
+  <aside><h2 class="label">Learn</h2>
+  
+    
+    <a href="../../getting-started/" ><i data-icon="play"></i>Getting Started</a>
+  
+    <h2 class="label">Guides</h2>
+    <a href="./" aria-current="page"><i data-icon="sheet"></i>Create</a>
+  
+    
+    <a href="../read/" ><i data-icon="book"></i>Read</a>
+  
+    
+    <a href="../edit/" ><i data-icon="edit"></i>Edit</a>
+  
+    
+    <a href="../templates/" ><i data-icon="layers"></i>Templates</a>
+  
+    
+    <a href="../examples/" ><i data-icon="code"></i>More examples</a>
+  
+    <h2 class="label">Integrations</h2>
+    <a href="../pandas/" >pandas</a>
+  
+    
+    <a href="../arrow/" >Arrow · Table</a>
+  
+    
+    <a href="../batch/" >Arrow · RecordBatch</a>
+  
+    
+    <a href="../polars/" >Polars</a>
+  
+    
+    <a href="../numpy/" >NumPy</a>
+  
+    
+    <a href="../buffer/" >memoryview</a>
+  </aside>
+  <article>
+    <label class="mobile-select">Browse guides<select><option value="../../getting-started/" >Getting Started</option><option value="./" selected>Create</option><option value="../read/" >Read</option><option value="../edit/" >Edit</option><option value="../templates/" >Templates</option><option value="../examples/" >More examples</option><option value="../pandas/" >pandas</option><option value="../arrow/" >Arrow · Table</option><option value="../batch/" >Arrow · RecordBatch</option><option value="../polars/" >Polars</option><option value="../numpy/" >NumPy</option><option value="../buffer/" >memoryview</option></select></label>
+    
+      <div class="guide-head">
+<div class="heading"><div class="label kicker"><i data-icon="book"></i>Python guides</div>
+<h1>Create a workbook<span>.</span></h1><p>Track bug reports and the cups of coffee it took to fix them. Write a Python list to a worksheet and save it as an XLSX file.</p></div>
+<svg viewBox="0 0 568 366" fill="none" aria-hidden="true" class="art">
+      <defs>
+        <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r="1" fill="#43533d"/></pattern>
+        <radialGradient id="maskfade"><stop offset=".36" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+        <mask id="vignette"><rect width="100%" height="100%" fill="url(#maskfade)"/></mask>
+        <linearGradient id="glass" x2="0.85" y2="1"><stop stop-color="#293b23"/><stop offset="1" stop-color="#121c15"/></linearGradient>
+        <linearGradient id="side" x2="1" y2="0"><stop stop-color="#283d22"/><stop offset=".58" stop-color="#151d18"/><stop offset="1" stop-color="#38502a"/></linearGradient>
+        <g id="plane" stroke-linejoin="round" stroke-width="1.25">
+          <path d="M66 158 246 248 486 128v7L246 255 66 165Z" fill="url(#side)"/>
+          <path d="M66 158 306 38 486 128 246 248Z" fill="url(#glass)"/>
+          <path d="m126 128 180 90m-120-120 180 90M246 68l180 90M126 188 366 68M186 218l240-120M246 248v7" opacity=".8"/>
+        </g>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#dots)" mask="url(#vignette)"/>
+      <g stroke="#536549" stroke-dasharray="3 5"><path d="M66 132v142m180 0v74m240-252v152M306 5v38M14 132l52 26m420-30 65-32M246 248l148 74"/></g>
+      <use href="#plane" y="67" stroke="#516147"/>
+      <use href="#plane" y="34" stroke="#7b975d"/>
+      <g class="float">
+        <use href="#plane" stroke="#b0d98a"/>
+        <path d="m246 128 60-30 60 30-60 30Z" fill="currentColor"/>
+        <text transform="translate(306 135) skewY(-26.565)" text-anchor="middle" fill="#101310" font-size="21" font-weight="700">24</text>
+      </g>
+      <g stroke="currentColor"><path d="M337 112l87-82h52M64 65h12m-6-6v12M466 280h12m-6-6v12M134 292h12m-6-6v12"/>
+        <circle cx="337" cy="112" r="3" fill="currentColor"/></g>
+      <text x="488" y="35" fill="currentColor" font-size="16">B2</text>
+    </svg></div>
+      
+      
+      
+
+
+
+<div class="split" data-preview="create">
+  
+<section class="snippet" data-label="create.py">
+  <div class="panel-top"><span><i data-icon="code"></i>create.py</span></div>
+  <pre tabindex="0"><code>from ruxcel import Workbook
+
+book = Workbook.new()
+sheet = book.add_worksheet(&#34;Bugs&#34;)
+rows: list[list[str | int]] = [
+    [&#34;Bug&#34;, &#34;Reports&#34;, &#34;Coffees&#34;],
+    [&#34;Off by one&#34;, 24, 48],
+    [&#34;CSS gremlin&#34;, 18, 36],
+    [&#34;Haunted CI&#34;, 32, 96],
+]
+sheet.write_matrix(&#34;A1&#34;, rows)
+book.save(&#34;bugs.xlsx&#34;)</code></pre>
+</section>
+
+  <section class="sheet-view" data-initial="B2">
+    <div class="panel-top"><span><i data-icon="sheet"></i>bugs.xlsx</span><small>Preview</small></div>
+    <div class="paper">
+      <div class="sheet-name"><i data-icon="grid"></i> Bugs<small class="enhanced">Select a cell or code value</small></div>
+      <table class="worksheet" aria-label="Bugs worksheet">
+        <thead><tr><th></th><th scope="col">A</th><th scope="col">B</th><th scope="col">C</th></tr></thead>
+        <tbody>
+        
+          
+          <tr><th scope="row">1</th><td class="string"><span data-cell="A1">Bug</span></td><td class="string"><span data-cell="B1">Reports</span></td><td class="string"><span data-cell="C1">Coffees</span></td></tr>
+        
+          
+          <tr><th scope="row">2</th><td class="string"><span data-cell="A2">Off by one</span></td><td class="number"><span data-cell="B2">24</span></td><td class="number"><span data-cell="C2">48</span></td></tr>
+        
+          
+          <tr><th scope="row">3</th><td class="string"><span data-cell="A3">CSS gremlin</span></td><td class="number"><span data-cell="B3">18</span></td><td class="number"><span data-cell="C3">36</span></td></tr>
+        
+          
+          <tr><th scope="row">4</th><td class="string"><span data-cell="A4">Haunted CI</span></td><td class="number"><span data-cell="B4">32</span></td><td class="number"><span data-cell="C4">96</span></td></tr>
+        
+        </tbody>
+      </table>
+      <div class="cell-result enhanced"><strong></strong><span></span><button class="source-link"><i data-icon="code"></i><span></span></button></div>
+    </div>
+  </section>
+</div>
+
+      <div class="under"><p>All four rows are written in one call. The top-left cell is A1.</p></div>
+      <div class="related"><h2>API Reference</h2>
+<a class="row-link" href="../../api/#ruxcel.Workbook.new">Workbook.new<i data-icon="next"></i></a>
+
+<a class="row-link" href="../../api/#ruxcel.Worksheet.write_matrix">Worksheet.write_matrix<i data-icon="next"></i></a>
+
+<a class="row-link" href="../../api/#ruxcel.Workbook.save">Workbook.save<i data-icon="next"></i></a>
+</div>
+      
+      <div class="buttons">
+<a class="text-link" href="../read/">Read the workbook<i data-icon="right"></i></a>
+</div>
+      <div class="prose"><h2 id="choose-a-workbook">Choose a workbook</h2>
+<ul>
+<li>To <strong>create</strong> a workbook, call <a href="../../api/#ruxcel.Workbook.new">Workbook.new</a>.
+  It starts empty. Add a worksheet and keep the object returned by
+  <code>add_worksheet</code>.</li>
+<li>To <strong>read</strong> an existing XLSX, use <code>Workbook.open_read</code> for a path or
+  <code>Workbook.open_read_bytes</code> for bytes. The resulting
+  <a href="../../api/#ruxcel.ReadWorkbook">ReadWorkbook</a> only supports reading.</li>
+<li>To <strong>edit</strong>, use <code>Workbook.open_edit</code> or <code>Workbook.open_edit_bytes</code>. Both
+  return a mutable <a href="../../api/#ruxcel.Workbook">Workbook</a>.</li>
+<li>To <strong>reuse a layout</strong>, <a href="../templates/">compile a template</a>.
+  Compilation takes a snapshot. Later changes to the source workbook leave
+  the template intact, and each render produces a separate workbook.</li>
+</ul>
+<p>Select an existing worksheet by name with <code>workbook.worksheet("Bugs")</code>.
+Ruxcel has no implicit active sheet. On a worksheet, <code>cell("B2")</code> selects
+one cell and <code>range("B2:C4")</code> selects a rectangle including both corners.</p>
+<h2 id="write-speed-and-memory-use">Write speed and memory use</h2>
+<p>Ruxcel prioritizes fast XLSX creation while keeping the workbook editable.
+After <code>write_matrix</code>, you can read or change an earlier row, even after
+calling <code>to_bytes()</code>. A later edit leaves the bytes you already received
+intact.</p>
+<p>Writing in batches lets you prepare fewer input rows at a time. Ruxcel
+still keeps the workbook in memory, so memory use grows with the data.
+For large worksheets, peak memory can exceed that of a streaming writer
+that discards earlier rows. When estimating how much memory you need,
+include any Python input you keep, the workbook and the output bytes.</p>
+<h2 id="cell-values">Cell values</h2>
+<p><a href="../../api/#ruxcel.Worksheet.write">Worksheet.write</a> takes exactly one value
+keyword. For example, use <code>text="0012"</code> for a product code and <code>number=12</code>
+for a quantity. Keep identifiers with leading zeros or more than 15
+significant digits as text.</p>
+<p>When <a href="../read/">reading</a>, <code>cell.value</code> always gives you a string.
+Check <code>cell.type</code> before using a typed property such as <code>cell.number</code>,
+<code>cell.boolean</code> or <code>cell.date</code>. A mismatched property raises <code>TypeError</code>.</p>
+<ul>
+<li><strong>Blank cells</strong> have type <code>CellType.EMPTY</code>. Both a blank and an empty text
+  cell return <code>""</code> from <code>value</code>. Write <code>blank=True</code> to remove a value and
+  keep its formatting. Use <code>cell.clear()</code> to remove the direct style too.
+  Clearing a cell in a merged range also unmerges it.</li>
+<li><strong>Dates and times</strong> use Excel numbers and number formats. Use <code>date=</code> or
+  <code>datetime=</code> when writing them. Ruxcel treats naive datetimes as UTC and
+  converts timestamps to the workbook timezone (UTC by default). Excel
+  stores the result without timezone information.</li>
+<li><strong>Formulas</strong> expose their expression through <code>cell.formula.expression</code>.
+  Ruxcel does not evaluate formulas. A cached result may be absent or out
+  of date, so recalculate in Excel before relying on it.</li>
+</ul>
+<h3 id="dataframe-values">DataFrame values</h3>
+<p><a href="../../api/#ruxcel.Worksheet.write_dataframe">Worksheet.write_dataframe</a> raises
+<code>ValueError</code> for numeric <code>NaN</code>. When pandas builds a column from <code>[1, None]</code>,
+it may turn <code>None</code> into <code>NaN</code> in a <code>float64</code> column. Values that reach
+Ruxcel as <code>None</code>, <code>pd.NA</code> or <code>pd.NaT</code> become blank cells. For a numeric
+column with a blank, use <code>pd.Series([1, pd.NA], dtype="Float64")</code>.</p>
+<p>For Arrow decimal columns, use <code>Decimal128</code> or <code>Decimal256</code> with values up
+to 15 significant digits. In <code>Decimal32</code> and <code>Decimal64</code> columns, any
+non-null value, including zero, raises <code>ValueError</code>. When writing without
+an Excel table, a column with no rows produces just a header. A column of
+nulls produces a header and blank cells.</p>
+<p>Requesting a table for a frame with no rows raises <code>ValueError</code> before any
+headers are written. To keep the headers, omit <code>table</code> when the frame is
+empty. Check the row count before choosing a table specification.</p>
+<h2 id="save-changes">Save changes</h2>
+<p>Writes are visible immediately. Call <code>save(path)</code> to write the current
+workbook to disk or <code>to_bytes()</code> to get an XLSX in memory. Both include
+pending writes.</p>
+<p>Ruxcel writes classic ZIP packages. If a part or the central directory
+requires ZIP64, both methods raise <code>OSError</code>. The existing file and workbook
+contents remain intact. You can reduce the output and save again. The
+compressed size of the whole XLSX alone cannot predict whether it fits.</p>
+<p><a href="../../api/#ruxcel.Workbook.commit">Workbook.commit</a> applies pending changes in
+memory without creating a file. After writing to any sheet, call it before
+inserting rows or using <a href="../../api/#ruxcel.Worksheet.add_table">Worksheet.add_table</a>
+to insert a header row or sort existing rows. Also call it before sorting
+with <a href="../../api/#ruxcel.ExcelTable.apply_spec">ExcelTable.apply_spec</a>. This
+includes reapplying a table specification that still has <code>sort_by</code> keys,
+even if you changed only the totals.</p></div>
+    
+  </article>
+</div>
+
+</main>
+<footer><span>Ruxcel · Python documentation</span><a href="../../api/">API Reference</a></footer>
+<div hidden id="index">
+  
+  <a href="../.." data-section="Docs" data-keywords=" ">Home</a>
+  
+  
+  <a href="../../getting-started/" data-section="Docs" data-keywords=" ">Getting Started</a>
+  
+  
+  <a href="./" data-section="Guides" data-keywords="Track bug reports and the cups of coffee it took to fix them. Write a Python list to a worksheet and save it as an XLSX file. Workbook.new Worksheet.write_matrix Workbook.save">Create</a>
+  
+  
+  <a href="../read/" data-section="Guides" data-keywords="Open the report in read-only mode. Read a number from B2 and text from A3. Workbook.open_read Worksheet.cell Cell.number Cell.value">Read</a>
+  
+  
+  <a href="../edit/" data-section="Guides" data-keywords="The tickets ran from 0 to 24. That makes 25 reports. Fix the off-by-one error in B2 and save a copy. Check warnings for unsupported features. Workbook.open_edit Worksheet.write Workbook.save">Edit</a>
+  
+  
+  <a href="../templates/" data-section="Guides" data-keywords="Compile a workbook once, then fill its placeholders with values from a Python dictionary. Template.compile Template.render">Templates</a>
+  
+  
+  <a href="../examples/" data-section="Guides" data-keywords=" ">More examples</a>
+  <a href="../examples/#example-workbook" data-section="Examples" data-keywords="Workbook.new">Create a workbook</a><a href="../examples/#example-cells" data-section="Examples" data-keywords="Worksheet.write">Write cells</a><a href="../examples/#example-formula" data-section="Examples" data-keywords="Formula">Formulas</a><a href="../examples/#example-style" data-section="Examples" data-keywords="Style">Styles & formats</a><a href="../examples/#example-table" data-section="Examples" data-keywords="TableSpec">Excel tables</a><a href="../examples/#example-layout" data-section="Examples" data-keywords="Worksheet.freeze_panes">Sheet layout</a><a href="../examples/#example-memory" data-section="Examples" data-keywords="Workbook.to_bytes">In-memory I/O</a>
+  
+  <a href="../pandas/" data-section="Guides" data-keywords="Write column labels and data. A named index is omitted. Flatten a MultiIndex before export. Use nullable Int64 to keep missing counts blank. Worksheet.write_dataframe Workbook.save">pandas</a>
+  
+  
+  <a href="../arrow/" data-section="Guides" data-keywords="A PyArrow Table supplies the columns. Creating an Excel table is a separate step. Flatten nested types first. Worksheet.write_dataframe Workbook.save">Arrow · Table</a>
+  
+  
+  <a href="../batch/" data-section="Guides" data-keywords="A RecordBatch uses the same column order as a Table. Null becomes an empty cell. Flatten nested types first. Worksheet.write_dataframe Workbook.save">Arrow · RecordBatch</a>
+  
+  
+  <a href="../polars/" data-section="Guides" data-keywords="Pass a Polars DataFrame directly. The Arrow adapter preserves column order and turns nulls into blanks. Worksheet.write_dataframe Workbook.save">Polars</a>
+  
+  
+  <a href="../numpy/" data-section="Guides" data-keywords="Use a two-dimensional, C-contiguous array with native byte order, such as int32. Copy a strided slice with ascontiguousarray first. Worksheet.write_matrix Workbook.save">NumPy</a>
+  
+  
+  <a href="../buffer/" data-section="Guides" data-keywords="Use a two-dimensional, C-contiguous numeric buffer with native byte order. Copy a strided slice first. Only the standard library and Ruxcel are needed. Worksheet.write_matrix Workbook.save">memoryview</a>
+  
+  
+  <a href="../../benchmarks/" data-section="Docs" data-keywords=" ">Benchmarks</a>
+  
+  
+  <a href="../../api/" data-section="Docs" data-keywords=" ">API Reference</a>
+  
+  
+</div>
+<dialog aria-label="Search documentation">
+  <form method="dialog"><i data-icon="search"></i><input type="search" autofocus placeholder="Search guides and methods" aria-label="Search docs"><button aria-label="Close search"><i data-icon="close"></i></button></form>
+  <div id="results"></div>
+</dialog>
+</body></html>

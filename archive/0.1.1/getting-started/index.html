@@ -1,0 +1,211 @@
+
+
+
+
+
+
+
+
+
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Getting Started · Ruxcel</title>
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../assets/common.css"><link rel="stylesheet" href="../assets/site.css"><link rel="stylesheet" href="../assets/benchmarks.css"><link rel="stylesheet" href="../assets/docs.css">
+  <script defer src="../assets/docs.js"></script>
+</head>
+<body class="dark">
+<a class="skip" href="#content">Skip navigation</a>
+<header><div class="top">
+  <a class="brand" href="../" aria-label="Ruxcel home"><img class="logo" src="../assets/mark.svg" alt="">Ruxcel</a>
+  <select id="version" disabled aria-label="Documentation version"><option>0.1.1</option></select>
+  <nav id="sections" aria-label="Documentation">
+    
+    <a href="./" aria-current="page">Getting Started</a>
+    
+    <a href="../guides/create/" >Guides</a>
+    
+    <a href="../benchmarks/" >Benchmarks</a>
+    
+    <a href="../api/" >API Reference</a>
+    
+  </nav>
+  <button class="enhanced" id="search" aria-label="Search documentation" aria-keyshortcuts="/"><i data-icon="search"></i><span>Search docs</span><kbd>/</kbd></button>
+  <button class="enhanced" id="menu" aria-label="Navigation" aria-expanded="false" aria-controls="sections"><i data-icon="grid"></i></button>
+</div></header>
+<main id="content" tabindex="-1">
+
+<div class="docs">
+  <aside><h2 class="label">Learn</h2>
+  
+    
+    <a href="./" aria-current="page"><i data-icon="play"></i>Getting Started</a>
+  
+    <h2 class="label">Guides</h2>
+    <a href="../guides/create/" ><i data-icon="sheet"></i>Create</a>
+  
+    
+    <a href="../guides/read/" ><i data-icon="book"></i>Read</a>
+  
+    
+    <a href="../guides/edit/" ><i data-icon="edit"></i>Edit</a>
+  
+    
+    <a href="../guides/templates/" ><i data-icon="layers"></i>Templates</a>
+  
+    
+    <a href="../guides/examples/" ><i data-icon="code"></i>More examples</a>
+  
+    <h2 class="label">Integrations</h2>
+    <a href="../guides/pandas/" >pandas</a>
+  
+    
+    <a href="../guides/arrow/" >Arrow · Table</a>
+  
+    
+    <a href="../guides/batch/" >Arrow · RecordBatch</a>
+  
+    
+    <a href="../guides/polars/" >Polars</a>
+  
+    
+    <a href="../guides/numpy/" >NumPy</a>
+  
+    
+    <a href="../guides/buffer/" >memoryview</a>
+  </aside>
+  <article>
+    <label class="mobile-select">Browse guides<select><option value="./" selected>Getting Started</option><option value="../guides/create/" >Create</option><option value="../guides/read/" >Read</option><option value="../guides/edit/" >Edit</option><option value="../guides/templates/" >Templates</option><option value="../guides/examples/" >More examples</option><option value="../guides/pandas/" >pandas</option><option value="../guides/arrow/" >Arrow · Table</option><option value="../guides/batch/" >Arrow · RecordBatch</option><option value="../guides/polars/" >Polars</option><option value="../guides/numpy/" >NumPy</option><option value="../guides/buffer/" >memoryview</option></select></label>
+    
+      
+<div class="heading"><div class="label kicker"><i data-icon="play"></i>Getting Started</div>
+<h1>Your first XLSX<span>.</span></h1><p>Install the Python package, run a small script and check the saved workbook. Allow about five minutes.</p></div>
+
+      <h2 class="step"><b>1</b>Install Ruxcel</h2>
+
+
+
+
+
+<section class="snippet" data-label="Terminal">
+  <div class="panel-top"><span><i data-icon="code"></i>Terminal</span></div>
+  <pre tabindex="0"><code>python -m pip install ruxcel==0.1.1</code></pre>
+</section>
+
+
+      <h2 class="step"><b>2</b>Save a bug report</h2><p>Run the script in an empty writable directory. It creates <code>bugs.xlsx</code> in that directory.</p>
+      
+
+
+
+<div class="split" data-preview="create">
+  
+<section class="snippet" data-label="create.py">
+  <div class="panel-top"><span><i data-icon="code"></i>create.py</span></div>
+  <pre tabindex="0"><code>from ruxcel import Workbook
+
+book = Workbook.new()
+sheet = book.add_worksheet(&#34;Bugs&#34;)
+rows: list[list[str | int]] = [
+    [&#34;Bug&#34;, &#34;Reports&#34;, &#34;Coffees&#34;],
+    [&#34;Off by one&#34;, 24, 48],
+    [&#34;CSS gremlin&#34;, 18, 36],
+    [&#34;Haunted CI&#34;, 32, 96],
+]
+sheet.write_matrix(&#34;A1&#34;, rows)
+book.save(&#34;bugs.xlsx&#34;)</code></pre>
+</section>
+
+  <section class="sheet-view" data-initial="B2">
+    <div class="panel-top"><span><i data-icon="sheet"></i>bugs.xlsx</span><small>Preview</small></div>
+    <div class="paper">
+      <div class="sheet-name"><i data-icon="grid"></i> Bugs<small class="enhanced">Select a cell or code value</small></div>
+      <table class="worksheet" aria-label="Bugs worksheet">
+        <thead><tr><th></th><th scope="col">A</th><th scope="col">B</th><th scope="col">C</th></tr></thead>
+        <tbody>
+        
+          
+          <tr><th scope="row">1</th><td class="string"><span data-cell="A1">Bug</span></td><td class="string"><span data-cell="B1">Reports</span></td><td class="string"><span data-cell="C1">Coffees</span></td></tr>
+        
+          
+          <tr><th scope="row">2</th><td class="string"><span data-cell="A2">Off by one</span></td><td class="number"><span data-cell="B2">24</span></td><td class="number"><span data-cell="C2">48</span></td></tr>
+        
+          
+          <tr><th scope="row">3</th><td class="string"><span data-cell="A3">CSS gremlin</span></td><td class="number"><span data-cell="B3">18</span></td><td class="number"><span data-cell="C3">36</span></td></tr>
+        
+          
+          <tr><th scope="row">4</th><td class="string"><span data-cell="A4">Haunted CI</span></td><td class="number"><span data-cell="B4">32</span></td><td class="number"><span data-cell="C4">96</span></td></tr>
+        
+        </tbody>
+      </table>
+      <div class="cell-result enhanced"><strong></strong><span></span><button class="source-link"><i data-icon="code"></i><span></span></button></div>
+    </div>
+  </section>
+</div>
+
+      <h2 class="step"><b>3</b>Check the result</h2><p>Open the Bugs sheet. B2 shows 24 reports for “Off by one”. A3 reads “CSS gremlin”. Keep this file for the reading and editing examples.</p>
+      <div class="buttons">
+<a class="primary" href="../guides/create/">Open the guide<i data-icon="right"></i></a>
+</div>
+    
+  </article>
+</div>
+
+</main>
+<footer><span>Ruxcel · Python documentation</span><a href="../api/">API Reference</a></footer>
+<div hidden id="index">
+  
+  <a href=".." data-section="Docs" data-keywords=" ">Home</a>
+  
+  
+  <a href="./" data-section="Docs" data-keywords=" ">Getting Started</a>
+  
+  
+  <a href="../guides/create/" data-section="Guides" data-keywords="Track bug reports and the cups of coffee it took to fix them. Write a Python list to a worksheet and save it as an XLSX file. Workbook.new Worksheet.write_matrix Workbook.save">Create</a>
+  
+  
+  <a href="../guides/read/" data-section="Guides" data-keywords="Open the report in read-only mode. Read a number from B2 and text from A3. Workbook.open_read Worksheet.cell Cell.number Cell.value">Read</a>
+  
+  
+  <a href="../guides/edit/" data-section="Guides" data-keywords="The tickets ran from 0 to 24. That makes 25 reports. Fix the off-by-one error in B2 and save a copy. Check warnings for unsupported features. Workbook.open_edit Worksheet.write Workbook.save">Edit</a>
+  
+  
+  <a href="../guides/templates/" data-section="Guides" data-keywords="Compile a workbook once, then fill its placeholders with values from a Python dictionary. Template.compile Template.render">Templates</a>
+  
+  
+  <a href="../guides/examples/" data-section="Guides" data-keywords=" ">More examples</a>
+  <a href="../guides/examples/#example-workbook" data-section="Examples" data-keywords="Workbook.new">Create a workbook</a><a href="../guides/examples/#example-cells" data-section="Examples" data-keywords="Worksheet.write">Write cells</a><a href="../guides/examples/#example-formula" data-section="Examples" data-keywords="Formula">Formulas</a><a href="../guides/examples/#example-style" data-section="Examples" data-keywords="Style">Styles & formats</a><a href="../guides/examples/#example-table" data-section="Examples" data-keywords="TableSpec">Excel tables</a><a href="../guides/examples/#example-layout" data-section="Examples" data-keywords="Worksheet.freeze_panes">Sheet layout</a><a href="../guides/examples/#example-memory" data-section="Examples" data-keywords="Workbook.to_bytes">In-memory I/O</a>
+  
+  <a href="../guides/pandas/" data-section="Guides" data-keywords="Write column labels and data. A named index is omitted. Flatten a MultiIndex before export. Use nullable Int64 to keep missing counts blank. Worksheet.write_dataframe Workbook.save">pandas</a>
+  
+  
+  <a href="../guides/arrow/" data-section="Guides" data-keywords="A PyArrow Table supplies the columns. Creating an Excel table is a separate step. Flatten nested types first. Worksheet.write_dataframe Workbook.save">Arrow · Table</a>
+  
+  
+  <a href="../guides/batch/" data-section="Guides" data-keywords="A RecordBatch uses the same column order as a Table. Null becomes an empty cell. Flatten nested types first. Worksheet.write_dataframe Workbook.save">Arrow · RecordBatch</a>
+  
+  
+  <a href="../guides/polars/" data-section="Guides" data-keywords="Pass a Polars DataFrame directly. The Arrow adapter preserves column order and turns nulls into blanks. Worksheet.write_dataframe Workbook.save">Polars</a>
+  
+  
+  <a href="../guides/numpy/" data-section="Guides" data-keywords="Use a two-dimensional, C-contiguous array with native byte order, such as int32. Copy a strided slice with ascontiguousarray first. Worksheet.write_matrix Workbook.save">NumPy</a>
+  
+  
+  <a href="../guides/buffer/" data-section="Guides" data-keywords="Use a two-dimensional, C-contiguous numeric buffer with native byte order. Copy a strided slice first. Only the standard library and Ruxcel are needed. Worksheet.write_matrix Workbook.save">memoryview</a>
+  
+  
+  <a href="../benchmarks/" data-section="Docs" data-keywords=" ">Benchmarks</a>
+  
+  
+  <a href="../api/" data-section="Docs" data-keywords=" ">API Reference</a>
+  
+  
+</div>
+<dialog aria-label="Search documentation">
+  <form method="dialog"><i data-icon="search"></i><input type="search" autofocus placeholder="Search guides and methods" aria-label="Search docs"><button aria-label="Close search"><i data-icon="close"></i></button></form>
+  <div id="results"></div>
+</dialog>
+</body></html>
