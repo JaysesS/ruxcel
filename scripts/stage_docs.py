@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 from packaging.utils import parse_wheel_filename
+from packaging.version import Version
 
 from scripts.docs_versions import assemble
 
@@ -114,17 +115,38 @@ def build(source: Path, revision: str, wheel: Path, release: str = "") -> Path:
     return source / "site"
 
 
-def update_comparison(archive: Path, accepted: dict[str, str]) -> Path:
-    version = accepted["version"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError(f"Invalid W1 version: {version}")
-    receipt = json.loads((archive / f"{version}.json").read_bytes())
-    if (
-        receipt["version"] != version
-        or receipt["sha256"] != accepted["wheel_sha256"]
-        or receipt["revision"] != accepted["revision"]
-    ):
-        raise ValueError(f"Unverified W1 release: {version}")
+def update_comparisons(archive: Path, approvals: list[dict[str, str]]) -> list[Path]:
+    by_version = {a["version"]: a for a in approvals}
+    if len(by_version) != len(approvals):
+        raise ValueError("Duplicate W1 approvals")
+
+    for version, accepted in by_version.items():
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            raise ValueError(f"Invalid W1 version: {version}")
+        receipt = json.loads((archive / f"{version}.json").read_bytes())
+        if (
+            receipt["version"] != version
+            or receipt["sha256"] != accepted["wheel_sha256"]
+            or receipt["revision"] != accepted["revision"]
+        ):
+            raise ValueError(f"Unverified W1 release: {version}")
+        if "measurements_from" in accepted:
+            source = accepted["measurements_from"]
+            if (
+                source not in by_version
+                or "measurements_from" in by_version[source]
+                or Version(source) >= Version(version)
+                or set(accepted) != {"version", "revision", "wheel_sha256", "measurements_from"}
+            ):
+                raise ValueError(f"Invalid benchmark source for {version}: {source}")
+
+    return [
+        _write_comparison(archive, version, by_version[record.get("measurements_from", version)])
+        for version, record in by_version.items()
+    ]
+
+
+def _write_comparison(archive: Path, version: str, measurements: dict[str, str]) -> Path:
     path = archive / version / "benchmarks/index.html"
     html = path.read_text(encoding="utf-8")
     start = "<!-- W1 start -->"
@@ -133,7 +155,7 @@ def update_comparison(archive: Path, accepted: dict[str, str]) -> Path:
         raise ValueError("Missing Benchmarks markers")
     rendered = subprocess.check_output(
         [sys.executable, "scripts/site_w1.py", "--release"],
-        input=json.dumps(accepted),
+        input=json.dumps({**measurements, "docs_version": version}),
         text=True,
         env={**os.environ, "PYTHONPATH": "benchmarks"},
     )
@@ -145,12 +167,14 @@ def update_comparison(archive: Path, accepted: dict[str, str]) -> Path:
         count=1,
         flags=re.DOTALL,
     )
-    if removed:
+    if removed or version != measurements["version"]:
         index = path.parents[1] / "search/search_index.json"
         search = json.loads(index.read_bytes())
         for entry in search["docs"]:
             if entry["location"] == "benchmarks/":
                 entry["text"] = "XLSX export time, peak memory and file size."
+                if version != measurements["version"]:
+                    entry["text"] += f" Measured on Ruxcel {measurements['version']}."
         index.write_text(json.dumps(search, ensure_ascii=False, separators=(",", ":")))
     for asset in ("benchmarks.css", "benchmarks.js"):
         shutil.copy2(Path("docs/assets") / asset, path.parents[1] / "assets" / asset)
@@ -169,6 +193,7 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
             shutil.copytree(archive, staged, symlinks=True)
         else:
             staged.mkdir()
+        awaiting_wheel: set[str] = set()
         for record in records:
             version = record["version"]
             if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -187,6 +212,7 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
             snapshot(revision, source)
             wheel = download(record, root, revision)
             if wheel is None:
+                awaiting_wheel.add(version)
                 print(f"{version}: awaiting production wheel")
                 continue
             site = build(source, revision, wheel, version)
@@ -207,9 +233,9 @@ def reconcile(archive: Path, output: Path, dev: str, records: list[dict[str, str
         changes: list[Path] = []
         if registry.is_file():
             approvals: list[dict[str, str]] = json.loads(registry.read_bytes())
-            if len({a["version"] for a in approvals}) != len(approvals):
-                raise ValueError("Duplicate W1 approvals")
-            changes = [update_comparison(staged, approval) for approval in approvals]
+            changes = update_comparisons(
+                staged, [a for a in approvals if a["version"] not in awaiting_wheel]
+            )
         assemble(staged, output)
         archive.mkdir(parents=True, exist_ok=True)
         for item in staged.iterdir():

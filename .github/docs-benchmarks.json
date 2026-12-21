@@ -10,5 +10,11 @@
     "openpyxl_sha256": "eebc4f9d57812b2ec5cda01e64152cf63c0f42b2cdc9fd91c01f6ad3995ff6ba",
     "xlsxwriter": "pre001-main-xlsxwriter",
     "xlsxwriter_sha256": "f478ac4be127b81bc75d4d16818bbefa5153b830b975c1e1fd9b858c7934cfbb"
+  },
+  {
+    "version": "0.1.1",
+    "revision": "d0c0cc14454ef5da406c3c6ee15d93c89126023b",
+    "wheel_sha256": "66d87a9112dc1a106dafcf2144ad6eff9f121d1860a68de8c5b6c2cd47387104",
+    "measurements_from": "0.1.0"
   }
 ]
