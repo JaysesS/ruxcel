@@ -1,8 +1,0 @@
-diff --git a/src/adapters/patcher.rs b/src/adapters/patcher.rs
-index 66ffce3..0c289d4 100644
---- a/src/adapters/patcher.rs
-+++ b/src/adapters/patcher.rs
-@@ -451,0 +452 @@ pub fn patch_xlsx(
-+                let start = std::time::Instant::now();
-@@ -452,0 +454 @@ pub fn patch_xlsx(
-+                eprintln!("LINK_SCAN {} {} {}", worksheet, xml.len(), start.elapsed().as_nanos());

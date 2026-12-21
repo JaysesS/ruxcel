@@ -1,27 +1,27 @@
 # Desktop Excel release checklist
 
-[E46](issues/46-desktop-excel-acceptance.md) · [входные файлы](acceptance-matrix.md#входы-для-desktop-excel) · [тесты и генераторы](../../../tests/e2e/installed/workbook.py)
+[Prepare the package](#prepare-the-package) · [Results form](desktop-excel-results.txt) · [Tests and generators](../../../tests/e2e/installed/workbook.py)
 
-Владелец [подтвердил ручную проверку 0.1.0](issues/46-desktop-excel-acceptance.md#answer).
-Ниже приведены входные данные, локальные наблюдения Ruxcel и ожидаемые
-результаты. Таблицы оставлены для повторного прогона после
-[автоматической приёмки](acceptance-matrix.md) на Windows 11 с актуальным desktop Excel.
+After [automated acceptance](spec.md#testing-decisions), check the workbooks
+on Windows 11 with the current version of desktop Excel. The tables list
+the expected values.
 
-## Начало проверки на Windows 11
+## Getting started on Windows 11
 
-Распакуйте архив и откройте `results.txt`. Сборка указана в `BUILD.txt`.
-В комплекте 23 книги. Используйте копии. В каждом случае фиксируйте отказ,
-предупреждение или восстановление, значения и видимые изменения. Для полного
-пересчёта нажмите Ctrl+Alt+F9. Для обновления сводной используйте «Данные →
-Обновить всё». Сохраните форму, выходные книги Excel и журналы восстановления.
+Extract the archive and open `results.txt`. See `BUILD.txt` for the build.
+The package contains 23 workbooks. Use copies. For each case, record any
+failures, warnings or repairs, the values and any visible changes. Press
+Ctrl+Alt+F9 for a full recalculation. Use Data → Refresh All to refresh
+the PivotTable. Save the form, Excel output files and repair logs.
 
-Для заключительной проверки нужен [исходник со сводной из Excel](#контроль-с-исходной-сводной-таблицей-excel).
-Передайте `excel-source.xlsx` вместе с результатами первого прохода. Агент
-подготовит три варианта `native-*.xlsx`. Команды Bash ниже предназначены
-для подготовки комплекта в репозитории. В Windows их выполнять не нужно.
+The final check requires a [source workbook with a PivotTable created in Excel](#control-workbook-with-a-pivottable-created-in-excel).
+Send `excel-source.xlsx` with the first-pass results. The agent will prepare
+three `native-*.xlsx` variants. The Bash commands below prepare the package
+in the repository. You can skip them on Windows.
 
-Перед открытием и после проверки сверьте хеши оригиналов в PowerShell
-из каталога с `SHA256SUMS`. При расхождении запросите новый комплект.
+Before opening the workbooks and again after the checks, verify the original
+file hashes in PowerShell from the directory containing `SHA256SUMS`. Request
+a new package if any hashes differ.
 
 ```powershell
 $rows = @(Get-Content -LiteralPath .\SHA256SUMS)
@@ -39,23 +39,23 @@ if ($names.Count -ne 23 -or @($names | Sort-Object -Unique).Count -ne 23) {
 }
 ```
 
-Не отключайте предупреждения и защиту Excel. Не запускайте макросы,
-не переходите по ссылкам. Сверяйте результат до пересчёта, после него и
-после повторного открытия. Фиксируйте пропуски с причиной. Восстановление
-книги считается расхождением даже при совпадении итогов.
+Keep Excel warnings and protections enabled. Do not run macros or follow
+links. Compare the results before and after recalculation and after reopening.
+Record skipped checks and why you skipped them. Any repair counts as a
+discrepancy even if the totals match.
 
-Для первого прохода соберите `E46-Windows-pass1.zip` с BUILD.txt,
-результатами, эталонами вставки, `excel-source.xlsx` и копиями с расхождениями.
-После получения трёх книг `native-*.xlsx` сохраните дополненный протокол
-и доказательства в `E46-Windows-pass2.zip`.
+For the first pass, create `E46-Windows-pass1.zip` with BUILD.txt, results,
+row insertion reference files, `excel-source.xlsx` and copies showing
+discrepancies. After receiving the three `native-*.xlsx` workbooks, save
+the updated report and evidence in `E46-Windows-pass2.zip`.
 
-## Подготовка комплекта
+## Prepare the package
 
-В Bash на Linux из корня чистого Git checkout проверяемой ревизии с установленным
-wheel, NumPy и pytest. В WHEEL указать полный путь к архиву wheel, в PY —
-полный путь к Python установленного окружения. Для каждой сборки
-использовать новые каталоги. Записать базовый
-коммит и хеш именно тех исходников, из которых собран проверяемый пакет.
+Run Bash on Linux from the root of a clean Git checkout of the revision under
+test, with the wheel, NumPy and pytest installed. Set WHEEL to the absolute path
+of the wheel archive and PY to the absolute path of the Python interpreter in
+the installed environment. Use fresh directories for each build. Record the
+base commit and the hash of the exact sources used to build the package under test.
 
 ```bash
 set -eu
@@ -79,77 +79,77 @@ git ls-files -- Cargo.toml Cargo.lock pyproject.toml ruxcel.pyi py.typed src \
 (cd "$pack" && sha256sum *.xlsx > SHA256SUMS && sha256sum -c SHA256SUMS)
 (cd "$pack" && "$PY" -m zipfile -c ../"$(basename "$pack")".zip *.xlsx *.md *.txt SHA256SUMS sources.sha256)
 sha256sum "$pack.zip"
-printf 'Комплект %s\n' "$pack"
+printf 'Package %s\n' "$pack"
 ```
 
-Ожидаются 12 тестов и 17 XLSX. [Генератор образцов ZIP64](../../../scripts/prepare_zip64_samples.py)
-добавляет шесть файлов. Проверяются публичный API, сохранение, повторное
-открытие, XML формул и разметки, MIME и связи частей пакета. Входные Pivot
-собраны из синтетического OOXML. Открытие без восстановления, пересчёт
-и refresh в Excel требуют отдельной проверки.
+Expect 12 tests and 17 XLSX files. The [ZIP64 sample generator](../../../scripts/prepare_zip64_samples.py)
+adds six files. Checks cover the public API, saving, reopening, formula and
+layout XML, MIME types and package relationships. The input PivotTables use
+synthetic OOXML. Opening without repair, recalculation and refresh require
+separate verification in Excel.
 
-## Протокол ручного прогона
+## Manual test report
 
-| Ruxcel / ревизия wheel | Windows 11 / build | Desktop Excel / build | Дата / исполнитель | Ссылка на комплект и SHA256SUMS |
+| Ruxcel / wheel revision | Windows 11 / build | Desktop Excel / build | Date / tester | Link to package and SHA256SUMS |
 |---|---|---|---|---|
 | — | — | — | — | — |
 
-В таблицах ниже `—` означает «не проверено». Для каждого пункта указать
-фактический результат и ссылку на файл в комплекте. Отдельно записать
-текст repair dialog и приложить журнал восстановления, если он появился.
-Расхождения завести в [bug-fixes](../bug-fixes/map.md) до закрытия E46.
-После исправления повторить затронутые пункты с новой ревизией и сохранить
-предыдущие наблюдения. Из release notes дать ссылку на заполненный протокол.
+In the tables below, `—` means unchecked. Record the actual result and a link
+to the file in the package for each item. Record the repair dialog text
+separately and attach any repair log. File discrepancies under
+[bug-fixes](../bug-fixes/map.md) before completing acceptance. After a fix,
+repeat the affected checks on the new revision and keep the previous
+observations. Link to the completed report from the release notes.
 
-## Отчёты и Pivot
+## Reports and PivotTables
 
-Открыть каждую книгу отдельно. Сначала записать наличие repair dialog,
-уведомление о refresh и фактические значения сразу после открытия. Затем
-выполнить полный пересчёт формул и обновить сводную таблицу вручную.
-В копии заменить `Report!A3` с 10 на 11, повторить пересчёт и refresh.
-В таблице пары чисел означают значения до и после этой замены.
+Open each workbook separately. First record any repair dialog or refresh
+notification and the actual values immediately after opening. Then run a full
+formula recalculation and manually refresh the PivotTable. In a copy, change
+`Report!A3` from 10 to 11, then recalculate and refresh again. Number pairs
+in the table show values before and after this change.
 
-| Файл | Report!A2 | Ожидается Report!C2 | Ожидается Summary!A2 | Открытие | Пересчёт | Refresh и источник | Оформление и сортировка |
+| File | Report!A2 | Expected Report!C2 | Expected Summary!A2 | Opening | Recalculation | Refresh and source | Formatting and sorting |
 |---|---:|---|---|---|---|---|---|
-| `created.xlsx` | 20 | 30 → 31 | 30 → 30, обычное число | — | — | неприменимо | — |
+| `created.xlsx` | 20 | 30 → 31 | 30 → 30, plain number | — | — | N/A | — |
 | `noop.xlsx` | 20 | 30 → 31 | 30 → 31 | — | — | — | — |
 | `edited.xlsx` | 40 | 50 → 51 | 50 → 51 | — | — | — | — |
 | `rendered.xlsx` | 50 | 60 → 61 | 60 → 61 | — | — | — | — |
 
-- До открытия во всех четырёх книгах `Report!C2` содержит `=SUM(A2:A3)`
-  с cache 30, `Summary!A2` содержит 30. В rendered значение Report!A2 получено из
-  `{{ root.amount }}` и должно быть числом.
-- В `Report` проверить Table `Sales` в A1:A3, заголовок Amount, порядок по
-  убыванию, стиль `TableStyleMedium2`, два десятичных знака в A2:A3,
-  жирный Total в объединении C1:D1, высоту строки 1 в 24 пт, ширину A
-  около 18 и закрепление первой строки.
-- В трёх книгах с Pivot проверить признак сортировки Amount по убыванию
-  (`sortState` для A2:A3) и цветовую шкалу A2:A3 от красного при 10
-  до зелёного при 40. В `created.xlsx` данные физически отсортированы,
-  Pivot, `sortState` и цветовая шкала не добавлялись.
-- На `Summary` проверить, что `SalesPivot` занимает A1:A2, источник —
-  Table `Sales`, значение Total суммирует Amount. Во входном cache две
-  записи 20 и 10. У результата Ruxcel запрошен `refreshOnLoad=1`.
-  Отдельно отметить автоматическое обновление, запрос Excel и результат
-  ручного обновления. Проверить сохранность источника после сохранения копии.
+- Before opening, all four workbooks contain `=SUM(A2:A3)` with a cached
+  value of 30 in `Report!C2` and 30 in `Summary!A2`. In `rendered.xlsx`,
+  Report!A2 comes from `{{ root.amount }}` and must be a number.
+- On `Report`, check the `Sales` table in A1:A3, the Amount header, descending
+  order, `TableStyleMedium2`, two decimal places in A2:A3, bold Total in
+  merged cells C1:D1, a row 1 height of 24 pt, column A width of about 18
+  and a frozen first row.
+- In the three workbooks with PivotTables, check the descending sort indicator
+  for Amount (`sortState` for A2:A3) and the A2:A3 color scale from red at 10
+  to green at 40. In `created.xlsx`, the rows are physically sorted, with
+  no PivotTable, `sortState` or color scale.
+- On `Summary`, check that `SalesPivot` occupies A1:A2, uses the `Sales` table
+  as its source and sums Amount in Total. The input cache has two records,
+  20 and 10. Ruxcel output requests `refreshOnLoad=1`. Record automatic
+  refresh, any Excel prompt and the manual refresh result separately.
+  Verify that the source survives saving a copy.
 
-### Контроль с исходной сводной таблицей Excel
+### Control workbook with a PivotTable created in Excel
 
-В отдельной копии `created.xlsx` в Excel заново отсортировать Sales по
-убыванию и создать описанную шкалу. Очистить Summary!A1:A2. Вставить
-сводную по имени таблицы Sales на существующий лист Summary с началом
-в A1. Добавить Amount только в значения, выбрать сумму, назвать поле
-Total и сводную SalesPivot. Сохранить данные источника вместе с книгой.
-Проверить итог 30 после повторного открытия. Сохранить исходник как
-`excel-source.xlsx` отдельно от результатов.
+In Excel, open a separate copy of `created.xlsx`, sort Sales in descending
+order again and create the color scale described above. Clear Summary!A1:A2.
+Use the Sales table name as the source for a PivotTable on the existing
+Summary sheet starting at A1. Add Amount only to Values, select Sum, name
+the field Total and name the PivotTable SalesPivot. Save the source data
+with the workbook. Verify a total of 30 after reopening. Save the source
+as `excel-source.xlsx` separately from the results.
 
-Скопировать исходник в `$pack/excel-source.xlsx`. Из корня репозитория
-запустить ту же установленную сборку. В отдельном пустом каталоге
-получатся три варианта для сравнения с исходником. Для каждого результата
-команда независимо от reader проверяет ZIP, MIME и связи частей от корня
-до Sales, SalesPivot и записей общего для книги и сводной таблицы cache.
-Проверка рассчитана на описанную книгу с одной сводной таблицей в обычном
-формате XLSX.
+Copy the source to `$pack/excel-source.xlsx`. Run the same installed build
+from the repository root. This produces three variants in a separate empty
+directory for comparison with the source. For each result, the command
+independently checks the ZIP, MIME types and package relationships from
+the root to Sales, SalesPivot and the cache records shared by the workbook
+and PivotTable, without relying on the reader. This check assumes the
+standard XLSX workbook described above with one PivotTable.
 
 ```bash
 native="$(mktemp -d target/e46-native-XXXXXXXX)" &&
@@ -221,140 +221,142 @@ for mode, amount in (("noop", 20), ("edited", 40), ("rendered", 50)):
 PY
 ```
 
-Повторить действия для отчётов. Сопоставить диапазон и имя источника,
-сортировку, стили, формулы, автообновление и сумму с исходником Excel.
-При отказе чтения сохранить исходник и точную ошибку.
+Repeat the report checks. Compare the source range and name, sort order,
+styles, formulas, automatic refresh and sum with the Excel source. If
+reading fails, save the source and the exact error.
 
-| Книга | Открытие и оформление | C2 и Summary!A2 после пересчёта и refresh | Факт, источник и сортировка |
+| Workbook | Opening and formatting | C2 and Summary!A2 after recalculation and refresh | Actual values, source and sort order |
 |---|---|---|---|
-| `excel-source.xlsx` | — | 30 и 30 | — |
-| `native-noop.xlsx` | — | 30 и 30 | — |
-| `native-edited.xlsx` | — | 50 и 50 | — |
-| `native-rendered.xlsx` | — | 60 и 60 | — |
+| `excel-source.xlsx` | — | 30 and 30 | — |
+| `native-noop.xlsx` | — | 30 and 30 | — |
+| `native-edited.xlsx` | — | 50 and 50 | — |
+| `native-rendered.xlsx` | — | 60 and 60 | — |
 
-## Итоги Table
+## Table totals
 
-Открыть каждую книгу без изменения размера таблиц. До первого сохранения проверить
-видимость последней строки и включённый признак строки итогов. После
-пересчёта сверить все числа. Затем сохранить копию и открыть её снова.
+Open each workbook without resizing the tables. Before the first save, check
+that the last row is visible and the Total Row option is enabled. Verify all
+numbers after recalculation. Then save a copy and reopen it.
 
-| Файл | Исходный dimension Report / Fields | Открытие | Видимость A3 и A4:I4 | Итоги и фильтр | Повторное открытие |
+| File | Initial dimension on Report / Fields | Opening | Visibility of A3 and A4:I4 | Totals and filter | Reopening |
 |---|---|---|---|---|---|
 | `totals-created.xlsx` | A1:A3 / A1:I4 | — | — | — | — |
 | `totals-edited.xlsx` | A1:A3 / A1:I4 | — | — | — | — |
 | `totals-rendered.xlsx` | A1:A3 / A1:I4 | — | — | — | — |
 
-1. На `Report` у Sales `table.ref=A1:A3`. Под заголовком Amount одна
-   строка со значением 5. В A3 ожидается 5 по `=SUBTOTAL(109,[Amount])`.
-   Заменить A2 на 9 и проверить итог 9. Во всех
-   трёх книгах `dimension` включает итоги обеих таблиц. Сверить видимость
-   A3 на Report и всей строки A4:I4 на Fields с `totals-created.xlsx`.
-2. На `Fields` проверить Metrics в A1:I4. В H1 между A и B находится
-   возврат каретки (CR), в I1 буквальная строка `A_x000D_B`. Проверить,
-   что у них разные итоги. G и H ссылаются на G2:G3 и H2:H3, в B
-   экранирован `@`. Проверить отсутствие ошибок формул и лишних строк.
-3. Оставить фильтром Amount только 20. Строка итогов должна остаться
-   видна. Снять фильтр и проверить возврат исходных итогов. Таблицы
-   без строк данных рассматриваются [отдельно](#исходные-таблицы-без-строк-данных).
+1. On `Report`, Sales has `table.ref=A1:A3`. The single row under the Amount
+   header contains 5. Expect `=SUBTOTAL(109,[Amount])` to return 5 in A3.
+   Change A2 to 9 and verify a total of 9. In all three workbooks, `dimension`
+   includes the totals of both tables. Compare the visibility of A3 on Report
+   and the entire row A4:I4 on Fields with `totals-created.xlsx`.
+2. On `Fields`, check Metrics in A1:I4. H1 contains a carriage return (CR)
+   between A and B, and I1 contains the literal string `A_x000D_B`. Verify that
+   their totals differ. G and H refer to G2:G3 and H2:H3, respectively.
+   The `@` in B is escaped. Check for formula errors and extra rows.
+3. Filter Amount to show only 20. The totals row must remain visible. Clear
+   the filter and check that the original totals return. Check tables without
+   data rows [separately](#source-tables-without-data-rows).
 
 | Fields | A Amount | B @Amount | C Average | D Count | E Min | F Max | G FILTER(X) | H A␍B | I A_x000D_B |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Строка 2 | 10 | 100 | 2 | 4 | 9 | 5 | 6 | 8 | 10 |
-| Строка 3 | 20 | 300 | 8 | 3 | 3 | 12 | 7 | 9 | 9 |
+| Row 2 | 10 | 100 | 2 | 4 | 9 | 5 | 6 | 8 | 10 |
+| Row 3 | 20 | 300 | 8 | 3 | 3 | 12 | 7 | 9 | 9 |
 | SUBTOTAL | 109 | 109 | 101 | 103 | 105 | 104 | 109 | 109 | 109 |
-| Итог 4 | 30 | 400 | 5 | 2 | 3 | 12 | 13 | 17 | 19 |
-| Только 20 | 20 | 300 | 8 | 1 | 3 | 12 | 7 | 9 | 9 |
+| Row 4 total | 30 | 400 | 5 | 2 | 3 | 12 | 13 | 17 | 19 |
+| Only 20 | 20 | 300 | 8 | 1 | 3 | 12 | 7 | 9 | 9 |
 
-## Исходные таблицы без строк данных
+## Source tables without data rows
 
-Откройте обе книги. Сразу запишите, не изменил ли Excel размер таблиц,
-не добавил ли строки и не восстановил ли части пакета. Сравните с копиями
-после пересчёта, сохранения и повторного открытия.
+Open both workbooks. Immediately record whether Excel resized the tables,
+added rows or repaired package parts. Compare with copies after recalculating,
+saving and reopening.
 
-| Файл | Report A1:A1 | Report C1 | Fields A1:B2 | Стиль обеих таблиц | Источник SalesPivot |
+| File | Report A1:A1 | Report C1 | Fields A1:B2 | Style of both tables | SalesPivot source |
 |---|---|---|---|---|---|
 | `empty-source.xlsx` | Sales | before | Metrics | TableStyleMedium2 | Sales |
 | `empty-edited.xlsx` | Orders | after | Results | TableStyleDark2 | Orders |
 
-На Report в A1 стоит Amount. В Fields заголовки Amount и Blank, строка 2
-является строкой итогов. A2 содержит `=6*7` и даёт 42, B2 пуста, A4 содержит
-`keep`. На Summary в A1:A2 находится SalesPivot с полем Total, исходным
-значением 0 и пустым кешем. Запишите результат обновления при открытии
-и вручную. В копии расширьте таблицу Report до A1:A2, введите в A2 число 7,
-обновите сводную и проверьте сумму 7. Запишите любые отличия двух книг.
+On Report, A1 contains Amount. On Fields, the headers are Amount and Blank,
+and row 2 is the totals row. A2 contains `=6*7` and returns 42, B2 is blank
+and A4 contains `keep`. Summary contains SalesPivot in A1:A2 with the field
+Total, an initial value of 0 and an empty cache. Record refresh results on
+opening and after a manual refresh. In a copy, expand the table on Report
+to A1:A2, enter 7 in A2, refresh the PivotTable and verify a sum of 7.
+Record any differences between the two workbooks.
 
-## Текст и логические значения
+## Text and Boolean values
 
-На Report в `source-values.xlsx` и `edited-values.xlsx` проверьте A2
-с ведущими нулями `0012` и A3 с текстом `=A1+B1`. Обе ячейки текстовые.
-B2 и B3 содержат FALSE и TRUE. C2 и C3 содержат `=NOT(B2)` и `=NOT(B3)`.
-После пересчёта ожидаются TRUE и FALSE. D2 равно 1 в исходной книге и 2
-после правки. В копии установите B2 в TRUE, проверьте C2 = FALSE.
-После повторного открытия проверьте текст, значения и формулы.
+On Report in `source-values.xlsx` and `edited-values.xlsx`, check A2 for
+`0012` with leading zeros and A3 for the text `=A1+B1`. Both cells contain
+text. B2 and B3 contain FALSE and TRUE. C2 and C3 contain `=NOT(B2)` and
+`=NOT(B3)`. Expect TRUE and FALSE after recalculation. D2 is 1 in the source
+workbook and 2 after editing. In a copy, set B2 to TRUE and verify that
+C2 = FALSE. Check the text, values and formulas after reopening.
 
-## Малые образцы ZIP64
+## Small ZIP64 samples
 
-Для каждой строки открыть все три файла. Проверить отсутствие восстановления,
-жирный шрифт и два десятичных знака у Data!A1, формулу `=A1*2` в B1,
-ошибку `#N/A` (`#Н/Д`) в C1 и текст в D1. Заменить A1 в копии, пересчитать
-и проверить B1. Записать результат каждого файла отдельно в `results.txt`.
+Open all three files in each row. Check that Excel opens them without repair,
+Data!A1 is bold with two decimal places, B1 contains `=A1*2`, C1 shows the
+`#N/A` error and D1 contains the expected text. Change A1 in a copy,
+recalculate and check B1. Record each file's result separately in `results.txt`.
 
-| Контроль | ZIP64 части | ZIP64 части и каталога | D1 | A1 | B1 |
+| Control | ZIP64 part | ZIP64 part and central directory | D1 | A1 | B1 |
 |---|---|---|---|---|---|
 | `zip32-new.xlsx` | `zip64-part-new.xlsx` | `zip64-directory-new.xlsx` | new | 10 → 11 | 20 → 22 |
 | `zip32-edited.xlsx` | `zip64-part-edited.xlsx` | `zip64-directory-edited.xlsx` | edited | 21 → 22 | 42 → 44 |
 
-Варианты ZIP64 получены принудительной перепаковкой финальных частей.
-Эти образцы проверяют структуру архива на Windows 11. Поддержку больших
-размеров и совместимость с Excel для Mac по ним установить нельзя.
+The ZIP64 variants were created by forcing ZIP64 when repacking the final
+parts. These samples test archive structure on Windows 11. They cannot
+establish support for large files or compatibility with Excel for Mac.
 
-## Вставка целой строки
+## Inserting a whole row
 
-В `before-insert-N.xlsx` на листе `Sales Data` находятся 10, 20 и 30
-в B3:B5, Group в C3, одна гиперссылка `https://example.com` с текстом
-Details в D3:D5 и End в B7. Закреплены первые пять строк и колонка A.
-В `Summary!A1` находится `=SUM('Sales Data'!$B$3:$B$5)`,
-в A2 — `='Sales Data'!B3+'Sales Data'!$B4+'Sales Data'!B$5`.
+In `before-insert-N.xlsx`, the `Sales Data` sheet contains 10, 20 and 30 in
+B3:B5, Group in C3, one `https://example.com` hyperlink displaying Details
+in D3:D5 and End in B7. The first five rows and column A are frozen.
+`Summary!A1` contains `=SUM('Sales Data'!$B$3:$B$5)` and A2 contains
+`='Sales Data'!B3+'Sales Data'!$B4+'Sales Data'!B$5`.
 
-**Эталон Excel.** Для каждой строки таблицы взять чистую копию входа,
-открыть без восстановления, выделить строку N целиком и вставить одну
-строку перед ней. Сохранить под новым именем `excel-insert-N.xlsx`,
-для варианта внутри merge — `excel-insert-4-merge.xlsx`. Записать действия
-при предупреждении Excel. Зафиксировать реальные координаты и обе формулы
-до сравнения с Ruxcel. При необходимости сопоставить в сохранённых копиях
-`mergeCell@ref`, `hyperlink@ref` и цель в `.rels`, `pane` и `f` на Summary.
-Ссылку открывать в браузере не требуется.
+**Excel reference files.** For each row in the table, open a fresh copy
+of the input without repair, select the entire row N and insert one row
+before it. Save as `excel-insert-N.xlsx`, or `excel-insert-4-merge.xlsx`
+for insertion inside a merge. Record how you handled any Excel warnings.
+Record the actual coordinates and both formulas before comparing with Ruxcel.
+If necessary, compare `mergeCell@ref`, `hyperlink@ref` and its target in
+`.rels`, `pane` and the `f` elements on Summary in the saved copies.
+You need not open the link in a browser.
 
-| Вход / действие в Excel | Открытие, вставка и End | Merge | Hyperlink, цель и текст D4 | Freeze panes | Обе формулы и значения | Эталон / расхождение |
+| Input / action in Excel | Opening, insertion and End | Merge | Hyperlink, target and D4 text | Freeze panes | Both formulas and values | Reference / discrepancy |
 |---|---|---|---|---|---|---|
-| `before-insert-1.xlsx` перед 1 | — | — | — | — | — | — |
-| `before-insert-4.xlsx` перед 4 без merge | — | без merge | — | — | — | — |
-| `before-insert-1.xlsx` перед 4 внутри C3:C5 | — | — | — | — | — | — |
-| `before-insert-7.xlsx` перед 7 | — | — | — | — | — | — |
+| `before-insert-1.xlsx` before row 1 | — | — | — | — | — | — |
+| `before-insert-4.xlsx` before row 4 without a merge | — | no merge | — | — | — | — |
+| `before-insert-1.xlsx` before row 4 inside C3:C5 | — | — | — | — | — | — |
+| `before-insert-7.xlsx` before row 7 | — | — | — | — | — | — |
 
-**Результаты Ruxcel для сравнения.** Открыть каждую книгу `after-*.xlsx`
-и сравнить с её эталоном. Проверить видимость End в B8 после вставки
-и повторного открытия обеих копий. До вставки `dimension` листа равен
-`B1:D7`, после вставки перед строкой 1 — `B2:D8`, перед 4 и 7 — `B1:D8`.
-В таблице приведены ссылки на `Sales Data`
-в формулах `Summary`. Вставленная ячейка колонки B пустая, исходные
-числа сохраняются. Оба результата после пересчёта должны быть 60.
-Проверить также изменение обоих результатов до 61 при замене 10 на 11.
+**Ruxcel results for comparison.** Open each `after-*.xlsx` workbook and
+compare it with its reference file. Verify that End is visible in B8 after
+insertion and after reopening both copies. The sheet `dimension` is `B1:D7`
+before insertion, `B2:D8` after insertion before row 1 and `B1:D8` after
+insertion before row 4 or 7. The table shows the `Sales Data` references
+in the `Summary` formulas. The inserted cell in column B is blank and the
+original numbers remain intact. Both results should be 60 after recalculation.
+Also check that both change to 61 when you replace 10 with 11.
 
-В `after-insert-4.xlsx` сравнить отображение D4 с эталоном Excel
-до сохранения и после повторного открытия. В XML у D4 есть стиль,
-значение отсутствует, гиперссылка охватывает D3:D6. Записать, видна ли
-пустая ячейка, URL или другой текст. Проверить сохранность диапазона и цели
-ссылки. В openpyxl 3.1.5 обычное чтение подставляет URL, потоковое
-возвращает `None`. Поведение Excel ещё не установлено.
+In `after-insert-4.xlsx`, compare how D4 looks with the Excel reference
+before saving and after reopening. In the XML, D4 has a style but no value,
+and the hyperlink spans D3:D6. Record whether the cell appears blank or shows
+a URL or other text. Check that the link range and target remain intact.
+In openpyxl 3.1.5, normal reads substitute the URL and streaming reads
+return `None`. Excel behavior has yet to be verified.
 
-| Результат Ruxcel | Merge | Ссылка | Закреплено строк / начало видимой части | A1, диапазон SUM | A2, три ссылки | Сравнение с Excel |
+| Ruxcel result | Merge | Link | Frozen rows / first visible cell | A1, SUM range | A2, three references | Comparison with Excel |
 |---|---|---|---|---|---|---|
 | `after-insert-1.xlsx` | C4:C6 | D4:D6 | 6 / B7 | `$B$4:$B$6` | `B4, $B5, B$6` | — |
-| `after-insert-4.xlsx` | нет | D3:D6 | 6 / B7 | `$B$3:$B$6` | `B3, $B5, B$6` | — |
+| `after-insert-4.xlsx` | none | D3:D6 | 6 / B7 | `$B$3:$B$6` | `B3, $B5, B$6` | — |
 | `after-insert-7.xlsx` | C3:C5 | D3:D5 | 5 / B6 | `$B$3:$B$5` | `B3, $B4, B$5` | — |
-| Перед 4 внутри C3:C5 | `ValueError` при `insert_rows(4)`, итоговой книги нет | — | — | — | — | — |
+| Before row 4 inside C3:C5 | `insert_rows(4)` raises `ValueError` and produces no output workbook | — | — | — | — | — |
 
-Внутри C3:C5 сравнить отказ с действиями Excel. При отличии сохранить
-исходник, ссылки на эталоны и зарегистрировать расхождение.
-Сверить результат с [контрактом вставки](spec.md) и записать расхождения.
+For insertion inside C3:C5, compare the rejection with how Excel handles
+the operation. If they differ, keep the input and links to the reference
+files and report the discrepancy. Check the result against the
+[insertion contract](spec.md) and record discrepancies.

@@ -186,15 +186,15 @@ def combinations(meta: Record, rows: list[Record]) -> Iterator[tuple[Record, lis
 def report(openpyxl: str, xlsxwriter: str) -> str:
     """Rebuild the two independent W1 tables without invoking any writers."""
     lines = [
-        "# W1 · Запись готовой матрицы в XLSX bytes",
+        "# W1 · Writing a prepared matrix to XLSX bytes",
         "",
         (
-            "Время от создания книги до получения bytes. Прогрев исключён. "
-            "Показаны медианы и границы пяти измерений. Пик RSS включает вход и нативные выделения."
+            "Timing starts at workbook creation and ends when the bytes are available. Warmups are excluded. "
+            "Values show the median and range of five measurements. Peak RSS includes the input and native allocations."
         ),
         (
-            "В последнем столбце время второй библиотеки разделено на время Ruxcel. "
-            "Значение выше единицы означает меньшее время Ruxcel. При неполной проверке отношение пропущено."
+            "The last column divides the other library's time by Ruxcel's time. "
+            "A ratio above one means Ruxcel took less time. Incomplete validation leaves the ratio blank."
         ),
         "",
     ]
@@ -234,15 +234,15 @@ def report(openpyxl: str, xlsxwriter: str) -> str:
             raise ValueError("Incomplete W1 plan")
         lines.extend(
             [
-                f"## Ruxcel {meta['ruxcel']} и {pair} {meta['versions'][pair]}",
+                f"## Ruxcel {meta['ruxcel']} and {pair} {meta['versions'][pair]}",
                 "",
-                f"Исходники `{meta['sources_sha256'][:12]}`, CPython {meta['machine']['python']}, генератор v{meta['generator']}.",
+                f"Sources `{meta['sources_sha256'][:12]}`, CPython {meta['machine']['python']}, generator v{meta['generator']}.",
                 (
-                    f"[Команды и пропуски]({series}/summary.md) · [Среда]({series}/manifest.json) · "
-                    f"[Процессы]({series}/raw.jsonl) · [Режимы на пилотах]({meta['pilots']}/summary.md)"
+                    f"[Commands and skipped runs]({series}/summary.md) · [Environment]({series}/manifest.json) · "
+                    f"[Processes]({series}/raw.jsonl) · [Pilot modes]({meta['pilots']}/summary.md)"
                 ),
                 "",
-                f"| Профиль | Строк | Ruxcel | мс | МиБ | XLSX, байт | {pair} | мс | МиБ | XLSX, байт | Отношение |",
+                f"| Profile | Rows | Ruxcel | ms | MiB | XLSX, bytes | {pair} | ms | MiB | XLSX, bytes | Ratio |",
                 "|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|",
             ]
         )
@@ -262,7 +262,7 @@ def report(openpyxl: str, xlsxwriter: str) -> str:
         lines.append("")
     lines.extend(
         [
-            "## Пересчёт из исходных данных",
+            "## Recalculate from raw data",
             "",
             "```bash",
             f"python3 benchmarks/run.py --report {openpyxl} {xlsxwriter}",
@@ -277,33 +277,33 @@ def summary(meta: Record, rows: list[Record]) -> None:
     lines = [
         f"# W1 · {series} · {phase}",
         "",
-        f"Ruxcel {meta['ruxcel']} и {pair} {meta['versions'][pair]}, CPython {meta['machine']['python']}.",
-        "[Среда, режимы и хеши](manifest.json) · [Исходные данные](raw.jsonl).",
+        f"Ruxcel {meta['ruxcel']} and {pair} {meta['versions'][pair]}, CPython {meta['machine']['python']}.",
+        "[Environment, modes and hashes](manifest.json) · [Raw data](raw.jsonl).",
         "",
-        "От создания Workbook до закрытого XLSX в bytes. Импорт, подготовка matrix и проверка вне времени.",
-        "Пик RSS включает загрузку входа и нативную память процесса до проверки.",
-        "Временные файлы создаются в target/benchmark-cache. Время их использования входит в запись.",
+        "Timing covers workbook creation through final XLSX bytes. Imports, matrix preparation and validation are excluded.",
+        "Peak RSS includes input loading and native process memory before validation.",
+        "Temporary files go in target/benchmark-cache. Write time includes temporary file I/O.",
         "",
     ]
     if pair == "xlsxwriter":
         lines[-2] = (
-            "В normal и constant_memory временные файлы входят во время записи. В in_memory временные XML хранятся в RAM."
+            "The normal and constant_memory modes use temporary files during the timed write. The in_memory mode keeps temporary XML in RAM."
         )
     if phase == "main":
         lines.extend(
             [
-                f"[Пилоты](../{meta['pilots']}/summary.md). Один прогрев и пять измерений на участника.",
-                "Показаны медиана и [min–max]. Последний столбец делит время аналога на время Ruxcel.",
-                "Отношение доступно только для полностью проверенных пар с чередованием порядка.",
+                f"[Pilot runs](../{meta['pilots']}/summary.md). One warmup and five measurements per library.",
+                "Values show the median [min–max]. The last column divides the other library's time by Ruxcel's time.",
+                "Ratios require fully validated pairs with alternating execution order.",
                 "",
-                f"| Профиль | Строк | Ruxcel | мс | МиБ | XLSX, байт | {pair} | мс | МиБ | XLSX, байт | Отношение |",
+                f"| Profile | Rows | Ruxcel | ms | MiB | XLSX, bytes | {pair} | ms | MiB | XLSX, bytes | Ratio |",
                 "|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|",
             ]
         )
         for assignment, current in combinations(meta, rows):
             if not current:
                 lines.append(
-                    f"| {assignment['profile']} | {assignment['rows']} | Серия прервана до записи | — | — | — | — | — | — | — | — |"
+                    f"| {assignment['profile']} | {assignment['rows']} | Series stopped before writing | — | — | — | — | — | — | — | — |"
                 )
                 continue
             columns = [
@@ -315,9 +315,9 @@ def summary(meta: Record, rows: list[Record]) -> None:
     else:
         lines.extend(
             [
-                "Эти прогоны исключены из итоговой статистики.",
+                "These runs do not contribute to the final statistics.",
                 "",
-                "| Профиль | Строк | Участник | Режим | мс | Пик, МиБ | XLSX, байт | Исход |",
+                "| Profile | Rows | Library | Mode | ms | Peak RSS, MiB | XLSX, bytes | Outcome |",
                 "|---|---:|---|---|---:|---:|---:|---|",
             ]
         )
@@ -330,14 +330,14 @@ def summary(meta: Record, rows: list[Record]) -> None:
                 f"| {r['profile']} | {r['rows']} | {r['participant']} | {r['mode']} | {elapsed} | {peak} | {r['size_bytes'] or '—'} | {r['status']} |"
             )
     lines += [
-        f"\n- Процесс {r['order']} · {r['status']} · {r['reason']}"
+        f"\n- Process {r['order']} · {r['status']} · {r['reason']}"
         for r in rows
         if r["status"] != "ok"
     ]
     lines.extend(
         [
             "",
-            "Для новых измерений укажите свободный ID серии.",
+            "Use a fresh series ID for new measurements.",
             "",
             "```bash",
             meta["command"],

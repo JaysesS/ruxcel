@@ -1,6 +1,6 @@
-# Согласованный scope первого релиза
+# Agreed scope of the first release
 
-Первый релиз включает создание, чтение, редактирование, шаблоны, batch-операции
-и layout-функции, описанные в спецификации Excel Engine, а также сохранение
-существующих Pivot tables и sortState. Полный OOXML round-trip и сохранение
-charts, slicers, ActiveX, external connections и drawings не входят в scope.
+The first release includes creation, reading, editing, templates, batch operations
+and layout features defined in the Excel Engine specification. It also preserves
+existing Pivot tables and sortState. Full OOXML round trips and preservation of
+charts, slicers, ActiveX, external connections and drawings are outside this scope.

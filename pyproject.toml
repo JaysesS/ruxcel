@@ -48,8 +48,8 @@ select = [
     "E4", "E7", "E9", "F", "I", "UP", "B", "C4", "PIE", "SIM", "RET",
     "RSE", "BLE", "PGH", "PERF", "PT", "RUF", "PYI",
 ]
-# Russian reports, mathematical notation and Unicode worksheet names in fixtures.
-allowed-confusables = ["×", "–", "−", "ı", "Ο", "α", "σ", "В", "Н", "О", "С", "Т", "У", "а", "е", "о", "с", "у"]
+# Mathematical notation and Unicode worksheet names in fixtures.
+allowed-confusables = ["×", "–", "−", "ı", "Ο", "α", "σ"]
 
 [tool.ruff.lint.per-file-ignores]
 # The API reference is generated from docstrings and literal defaults.

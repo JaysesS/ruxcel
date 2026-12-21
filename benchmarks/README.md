@@ -1,38 +1,35 @@
-# Бенчмарки Ruxcel
+# Ruxcel benchmarks
 
-[Предрелизный отчёт · 20 декабря](results/pre001.md) ·
-[Парная W1](results/w1-pre001.md) · [Интерактивная инфографика](results/pre001/infographic.html)
+[Pre-release report · December 20](results/pre001.md) ·
+[Paired W1](results/w1-pre001.md) · [Interactive infographic](results/pre001/infographic.html)
 
-Измерен локальный Ruxcel 0.1.0, сборка 5486a88. Ниже сохранены предыдущие серии.
+The `pre001` series measures Ruxcel 0.1.0, build `5486a88`.
+[Earlier series and reports](https://github.com/JaysesS/ruxcel/tree/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/benchmarks/results)
+are available in Git at revision `b10777d`.
 
-[O20 · Скорость и память редактируемой книги](results/o20/report.md) ·
-[Парная W1](results/w1-o20.md) · [Что входит в пик RSS](results/o20/memory.md)
+This guide covers scenarios, inputs, timing boundaries and result checks.
+[run.py](run.py) supports I1–I7, W1, the cache check and diagnostics O09, O13 and O14.
+I6 and I7 also have separate scripts in [insert_rows.py](internal/insert_rows.py)
+and [template_blocks.py](internal/template_blocks.py).
+The [specification](../agent_docs/tasks/benchmarks/spec.md) records decisions
+and the [map](../agent_docs/tasks/benchmarks/map.md) tracks tasks.
 
-[Исходный W1](results/w1-baseline.md) · [Итоговый W1](results/w1-final.md) · [Изменение W1](results/w1-changes.md) · [Внутренние измерения](results/internal-changes.md).
+Under the [acceptance procedure](../agent_docs/tasks/benchmarks/spec.md#p5),
+run internal measurements I1, I2 and optional I3 after automated code checks.
+If [Excel verification](../agent_docs/tasks/excel-engine/desktop-excel-checklist.md)
+requires fixes, repeat the affected measurements. Before paired W1 series,
+verify [functionality](../agent_docs/tasks/excel-engine/spec.md#testing-decisions)
+and run the small control. Then review each measured Ruxcel code path
+using the [optimization guidelines](../agent_docs/tasks/optimization/spec.md).
+If you find a bug, pause affected measurements until the fix has been verified.
 
-Здесь собраны сценарии, входные данные, границы времени и проверки результата.
-В [run.py](run.py) доступны I1–I7, W1, проверка кеша и диагностика O09, O13 и O14. Отдельные скрипты I6 и I7 находятся
-в [insert_rows.py](internal/insert_rows.py) и [template_blocks.py](internal/template_blocks.py).
-[Спецификация](../agent_docs/tasks/benchmarks/spec.md) хранит принятые решения,
-[карта](../agent_docs/tasks/benchmarks/map.md) — задачи.
+## How a pair is organized
 
-По [порядку приёмки](../agent_docs/tasks/benchmarks/spec.md#p5)
-внутренние измерения I1, I2 и дополнительное I3 следуют за автоматической
-проверкой кода. Если [проверка в Excel](../agent_docs/tasks/excel-engine/issues/46-desktop-excel-acceptance.md)
-потребует исправлений, повторить затронутые замеры. Перед парными сериями W1
-проверить [функциональность](../agent_docs/tasks/excel-engine/acceptance-matrix.md)
-и выполнить малый контроль.
-Каждый измеренный путь Ruxcel затем разобрать по
-[правилам оптимизации](../agent_docs/tasks/optimization/spec.md).
-Если найдена ошибка, приостановить затронутые замеры до исправления и перепроверки.
-
-## Как устроена пара
-
-Одна папка на Python-библиотеку, свой `requirements.txt` и отдельное окружение.
-Один файл сравнивает Ruxcel с этим аналогом в одном сценарии. Размеры, профили
-и повторы задаются параметрами. По [P1](../agent_docs/tasks/benchmarks/spec.md#p1)
-единая точка запуска — `run.py`, общий генератор и валидатор — в `common/`.
-Целевая структура ниже включает и следующие этапы.
+Each Python library has its own folder, `requirements.txt` and environment.
+Each file compares Ruxcel with that library in one scenario. Parameters
+control sizes, profiles and repetitions. Under [P1](../agent_docs/tasks/benchmarks/spec.md#p1),
+`run.py` is the single entry point and `common/` contains the shared generator
+and validator. The target layout below includes future stages.
 
 ```text
 benchmarks/
@@ -64,17 +61,17 @@ benchmarks/
     └── read_rows.py
 ```
 
-[Малый контроль](#подготовка-и-запуск)
-проверяет все четыре профиля на 16 × 20. Парные файлы подключаются только в своей
-venv. Общие средства отвечают за [генерацию](common/data.py), [кеш](common/cache.py),
-[ZIP/XML](common/validate.py), [процессы](common/series.py) и [подбор режимов](common/pairs.py).
-Для Ruxcel в обеих парах используется один [writer](common/writer.py).
+The [small control](#setup-and-execution) tests all four profiles at 16 × 20.
+Each pair's files load only in its own venv. Shared utilities handle
+[generation](common/data.py), [caching](common/cache.py),
+[ZIP/XML](common/validate.py), [processes](common/series.py) and [mode selection](common/pairs.py).
+Both pairs use the same Ruxcel [writer](common/writer.py).
 
-### Подготовка и запуск
+### Setup and execution
 
-Из корня репозитория в Linux. Здесь `RUXCEL_WHEEL` — путь к проверенному
-release wheel, совместимому с CPython 3.14. В обеих парах нужны одни и
-те же Python и wheel. Используйте новые ID для каждого повторного прогона.
+Run from the repository root on Linux. Set `RUXCEL_WHEEL` to the path of a
+verified release wheel compatible with CPython 3.14. Both pairs require the
+same Python and wheel. Use fresh IDs for each rerun.
 
 ```bash
 uv venv --python 3.14 benchmarks/openpyxl/.venv
@@ -87,9 +84,9 @@ python3 benchmarks/run.py --pair openpyxl --case W1 --from-pilot local-pilots --
 python3 benchmarks/run.py --summary local-main
 ```
 
-Для XlsxWriter подставьте `--pair xlsxwriter` и новые имена серий. Обе
-пары можно запустить последовательно с раздельными venv и суффиксами
-`-openpyxl` и `-xlsxwriter` у каждого ID.
+For XlsxWriter, use `--pair xlsxwriter` and new series names. You can run
+both pairs sequentially in separate venvs with the suffixes `-openpyxl`
+and `-xlsxwriter` on each ID.
 
 ```bash
 python3 benchmarks/run.py --all-pairs --case W1 --check --series small --wheel "$RUXCEL_WHEEL"
@@ -97,46 +94,49 @@ python3 benchmarks/run.py --all-pairs --case W1 --pilot --series pilots --wheel 
 python3 benchmarks/run.py --all-pairs --case W1 --from-pilot pilots --series main --wheel "$RUXCEL_WHEEL"
 ```
 
-Команда передаёт управление интерпретатору пары и сверяет установленные
-файлы Ruxcel с wheel. Каждый процесс записи импортирует своего участника.
-Для каждой комбинации общий процесс подготовки восстанавливает или создаёт
-вход. В raw он помечен `prepare` и считается отдельно от процессов записи.
-Время загрузки, записи, проверки и всего процесса хранится в наносекундах
-в полях `prepare_ns`, `elapsed_ns`, `validation_ns` и `process_ns`.
-Время подготовки отделено от времени записи. По пилотам выбирается минимальное
-полное время корректного результата для каждого участника. Порядок участников
-меняется между соседними повторами. Между сериями измерения не переносятся.
+The command switches to the pair's interpreter and checks the installed
+Ruxcel files against the wheel. Each write process imports its own participant.
+For each combination, a shared preparation process restores or generates the
+input. Raw data labels it `prepare` and counts it separately from write processes.
+The fields `prepare_ns`, `elapsed_ns`, `validation_ns` and `process_ns` store
+load, write, validation and total process times in nanoseconds.
+Preparation is timed separately from writing. For each participant, pilots
+select the mode with the shortest total time to a correct result. Participant
+order alternates between successive repetitions. Measurements never carry
+over between series.
 
-В [openpyxl](openpyxl/write_matrix.py) сравниваются normal и write_only
-с append. Пустой TEXT и строки, начинающиеся с `=`, передаются через
-публичный CellRichText с одним фрагментом. В обоих режимах временные
-XML-файлы создаются в `target/benchmark-cache`. В Ruxcel проверяются
-один вызов write_matrix и порции по 1 000 строк с commit после каждой.
-Порции ограничивают число отложенных блоков. Время подготовки срезов и
-commit включено в запись.
+The [openpyxl](openpyxl/write_matrix.py) comparison tests normal and write_only
+modes with append. It passes empty TEXT and strings starting with `=` through
+the public CellRichText API as a single fragment. Both modes create temporary
+XML files in `target/benchmark-cache`. Ruxcel tests a single write_matrix call
+and batches of 1 000 rows with a commit after each batch. Batching limits
+the number of deferred blocks. Write time includes preparing slices and
+calling commit.
 
-В [XlsxWriter](xlsxwriter/write_matrix.py) сравниваются normal, constant_memory
-и in_memory. В первых двух режимах временные XML создаются на диске. В
-последнем они хранятся в памяти, совмещение с constant_memory отключило
-бы потоковую запись. Методы write_string и write_number выбираются по типу
-входа. Проверяются коды возврата. Время закрытия Workbook включено.
+The [XlsxWriter](xlsxwriter/write_matrix.py) comparison tests normal,
+constant_memory and in_memory modes. The first two write temporary XML files
+to disk. The last keeps them in memory. Combining it with constant_memory
+would disable streaming writes. The input type determines whether to use
+write_string or write_number. The runner checks return codes and includes
+Workbook close time.
 
-Каждый процесс создаёт новый XLSX. После таймера [проверка](common/recheck.py)
-повторно вычисляет хеш типизированной матрицы, проверяет CRC, разбирает каждый
-XML и хеширует имена и распакованное содержимое частей. Для docProps/core.xml
-проверяется XML, время создания может меняться. На прогреве, а также при любом
-расхождении хешей, [независимый валидатор](common/validate.py) полностью сверяет
-координаты, типы, значения, стили и связи с ожидаемыми. При совпадении с
-проверенным прогревом того же участника, режима, входа и серии идентичность
-всех этих данных устанавливает SHA-256. В raw сохраняются `check_method`,
-`xml_sha256` и ссылка на хеш прогрева `warmup_xml_sha256`. Каждый результат
-Ruxcel дополнительно открывается через публичный API со сверкой всех ячеек.
+Each process creates a new XLSX. After timing, the [check](common/recheck.py)
+recomputes the typed matrix hash, checks CRCs, parses each XML file and
+hashes part names and uncompressed contents. It checks the XML in
+docProps/core.xml but allows the creation timestamp to vary. During warm-up
+and on any hash mismatch, the [independent validator](common/validate.py)
+compares all coordinates, types, values, styles and relationships against
+expected results. A matching SHA-256 digest for the verified warm-up of
+the same participant, mode, input and series confirms that all these data
+are identical. Raw results store `check_method`, `xml_sha256` and the
+reference warm-up hash `warmup_xml_sha256`. Every Ruxcel result is also
+reopened through the public API to check every cell.
 
-Малые проверки запускаются из окружения с установленным Ruxcel и pytest.
-Для внутренних серий нужен тот же установленный wheel. Для I5 и O14
-родительский процесс каждые 10 мс проверяет число занятых дисковых блоков
-в отдельном каталоге результата. Кратковременные пики между замерами
-могут быть выше. Кеш входов расположен отдельно.
+Run small checks in an environment with Ruxcel and pytest installed.
+Internal series require the same installed wheel. For I5 and O14, the
+parent process samples allocated disk blocks in a dedicated output
+directory every 10 ms. Brief peaks between samples may be higher.
+The input cache is separate.
 
 ```bash
 PYTHONPATH=benchmarks python -m pytest -q benchmarks/tests
@@ -153,326 +153,339 @@ python benchmarks/run.py --case O09 --series local-stages --wheel "$RUXCEL_WHEEL
 python benchmarks/run.py --case O14 --series local-write --wheel "$RUXCEL_WHEEL"
 ```
 
-O13 по умолчанию варьирует размер, сжатие и способ чтения. Дополнительный
-контроль `--variant split` распределяет 12 МиБ между двенадцатью листами
-по 1 МиБ. Сравнение с одним таким же отступом на 12 МиБ помогает отличить
-память всего архива от временной памяти на самую крупную часть. O09
-разделяет вызов записи, commit и сериализацию матрицы 2 000 × 20.
+By default, O13 varies size, compression and read method. The additional
+`--variant split` control distributes 12 MiB across twelve sheets of 1 MiB
+each. Comparing this with a single 12 MiB padding block helps distinguish
+memory for the entire archive from temporary memory for its largest part.
+O09 times the write call, commit and serialization of a 2 000 × 20 matrix
+separately.
 
-### Пересчёт и повтор отдельных входов
+### Rebuilding reports and rerunning selected inputs
 
-[Исходная сводка W1](results/w1-baseline.md) объединяет две таблицы.
-Пересчёт не запускает процессы измерения. Достаточно исходников runner,
-manifest и raw основных и пилотных серий. В каждой паре режим проверяется
-по пилотам, хеш входа сверяется с данными другой пары.
-
-```bash
-python3 benchmarks/run.py --report w1-openpyxl-main-v1 w1-xlsxwriter-main-v1
-```
-
-Внутренние измерения можно повторить с `--reference ID`. Команда сверяет
-параметры, порядок входов и хеши с исходной серией. Для точечного повтора
-указать через `--jobs` номера входов с нуля по массиву jobs в manifest.
+The [W1 summary](results/w1-pre001.md) combines two tables. Rebuilding it
+requires only the runner source, manifests and raw data from the main and
+pilot series. It starts no measurement processes. For each pair, the runner
+verifies the mode against the pilots and the input hash against the other pair.
 
 ```bash
-python benchmarks/run.py --case O14 --series local-probe --reference o14-write-4f8a6949-a --jobs 4 5 --wheel "$RUXCEL_WHEEL"
+python3 benchmarks/run.py --report pre001-main-openpyxl pre001-main-xlsxwriter
 ```
 
-Для возврата к прежней сборке запустите команду в окружении со старым wheel.
-Если его SHA-256 совпадает с `--reference`, хеш исходников берётся из
-исходной серии. Текущее рабочее дерево тогда указано отдельно как
-`working_sources_sha256`. Для новой сборки исходники рабочего дерева должны
-соответствовать собранному wheel. Для смены ревизии сравнивайте одни и те
-же входы. Пропуски и новый набор данных требуют отдельной серии.
+Use `--reference ID` to repeat internal measurements. The command checks
+parameters, input order and hashes against the original series. For a
+selective rerun, pass zero-based indices from the manifest's jobs array
+to `--jobs`.
 
-## Парные сценарии
+```bash
+python benchmarks/run.py --case I4 --variant new --series local-probe --reference pre001-i4-new --jobs 0 1 --wheel "$RUXCEL_WHEEL"
+```
 
-| ID и этап | Аналоги-кандидаты | Вход и граница времени | Обязательный результат |
+To return to a previous build, run the command in an environment with the
+old wheel. If its SHA-256 matches `--reference`, the source hash comes from
+the original series. The current working tree is then recorded separately
+as `working_sources_sha256`. For a new build, the working tree sources must
+match the built wheel. Compare revisions using identical inputs. Skips and
+new datasets require a separate series.
+
+## Paired scenarios
+
+| ID and stage | Candidate libraries | Input and timed operation | Required result |
 | --- | --- | --- | --- |
-| W1 · первый этап | openpyxl, XlsxWriter | Готовая Python matrix → новая Workbook → закрытый XLSX в bytes | Один лист, те же координаты, значения, типы и форматы дат |
-| R1 · далее | openpyxl, python-calamine, fastexcel | Одинаковые bytes → открыть, выбрать лист и полностью получить Python rows | Одинаковые границы, пропуски, порядок и типы, конвертация входит во время |
-| R2 · далее | openpyxl, остальные после проверки потокового API | Тот же разреженный лист → первая доступная строка, затем полное потребление с одинаковым размером порции | Время до первой строки и до конца, число строк, gaps и контрольная сумма, без накопления результата |
-| W2 · далее | openpyxl, XlsxWriter | Matrix → отчёт с фиксированными Style, formats, размерами, merge и freeze → bytes | Значения и каждый требуемый элемент оформления, без неподдерживаемых режимов |
-| W3 · далее | openpyxl, XlsxWriter | Табличные данные → Excel Table и Formula → bytes | Диапазон, headers, Formula, обязательные Table parts и relationships |
-| E1 · далее | openpyxl | Исходный XLSX → open_edit → save в bytes, отдельно без правок и с заменой A2 | Требуемая правка и сохранность остальных ячеек, Style, Table, Pivot и sortState по fixture |
-| E2 · далее | openpyxl при эквивалентном результате | XLSX с двумя листами → вставка перед строкой 2 → bytes | Сдвиг A1-ссылок, layout, links и координат, включая формулы другого листа |
-| T1 · далее | openpyxl как прикладное решение | Шаблон и контекст → готовый отчёт в bytes | Равные строки, типы и оформление. Отдельно измерять compile и повторный render у Ruxcel |
-| D1 · кандидат | pandas, Polars с явно указанным engine | Готовый DataFrame → XLSX bytes | Заголовки, типы, null, исключение индекса, стоимость адаптации включена |
-| D2 · кандидат | fastexcel, python-calamine при совпадении выхода | XLSX → заранее выбранное Arrow или DataFrame представление | Типы и null, все преобразования до одинакового результата включены |
+| W1 · first stage | openpyxl, XlsxWriter | Prepared Python matrix → new Workbook → closed XLSX as bytes | One sheet, identical coordinates, values, types and date formats |
+| R1 · later | openpyxl, python-calamine, fastexcel | Identical bytes → open, select a sheet and materialize all Python rows | Identical bounds, gaps, order and types, including conversion time |
+| R2 · later | openpyxl, others after streaming API verification | Same sparse sheet → first available row, then full consumption with equal batch sizes | Time to first row and completion, row count, gaps and checksum, without accumulating results |
+| W2 · later | openpyxl, XlsxWriter | Matrix → report with fixed Style, formats, dimensions, merges and frozen panes → bytes | Values and every required formatting element, excluding unsupported modes |
+| W3 · later | openpyxl, XlsxWriter | Tabular data → Excel Table and Formula → bytes | Range, headers, Formula, required Table parts and relationships |
+| E1 · later | openpyxl | Source XLSX → open_edit → save as bytes, separately unchanged and with A2 replaced | Required edit and preservation of other cells, Style, Table, Pivot and sortState per fixture |
+| E2 · later | openpyxl if output is equivalent | Two-sheet XLSX → insert before row 2 → bytes | Shifted A1 references, layout, links and coordinates, including formulas on the other sheet |
+| T1 · later | openpyxl with application code | Template and context → final report as bytes | Matching rows, types and formatting. Time Ruxcel compilation and repeated rendering separately |
+| D1 · candidate | pandas, Polars with an explicitly named engine | Prepared DataFrame → XLSX bytes | Headers, types, nulls and no index, including adaptation costs |
+| D2 · candidate | fastexcel, python-calamine if outputs match | XLSX → preselected Arrow or DataFrame representation | Types and nulls, including all conversions to an equivalent result |
 
-W1 согласован. Остальные строки описывают варианты расширения. Сначала
-подтвердить возможности конкретной версии на небольшом fixture. Не сравнивать
-разные выходные представления или ручной workflow с отдельным вызовом API.
-Path I/O оформлять отдельной серией с политикой файлового кеша. Подробная
-[матрица пересечений](../agent_docs/tasks/benchmarks/spec.md#матрица-пересечения-функционала)
-показывает, какие операции требуют отдельной проверки.
+W1 is approved. The other rows describe possible extensions. First verify
+support in the specific version on a small fixture. Do not compare different
+output representations or a manual workflow with a single API call.
+Use a separate series for path I/O and specify a file cache policy. The
+[feature overlap matrix](../agent_docs/tasks/benchmarks/spec.md#feature-overlap-matrix)
+identifies operations that need separate checks.
 
-### W1. Массовая запись
+### W1 bulk writing
 
-До запуска есть готовая прямоугольная `list[list[...]]`. Один Worksheet `Data`,
-начало A1, без дополнительного заголовка. На участника восемь комбинаций
-из четырёх профилей и размеров 10 000 × 20 и 100 000 × 20. Контрольный
-малый fixture идёт отдельно. Измерять от создания Workbook до доступных
-конечных bytes. Включить преобразование входа в API участника, создание
-листа, запись, materialization, форматы дат, сжатие, save/close и чтение
-результата из временного файла, если нужен. Отметить временное I/O.
-Генерация исходной matrix, импорты и независимая валидация вне таймера.
+Start with a prepared rectangular `list[list[...]]`. Use a single Worksheet
+named `Data`, starting at A1 with no extra header. Each participant runs
+eight combinations of four profiles and two sizes, 10 000 × 20 and
+100 000 × 20. Run the small control fixture separately. Time from Workbook
+creation to availability of the final bytes. Include input conversion for
+the participant's API, sheet creation, writing, materialization, date formats,
+compression, save/close and reading the output from a temporary file if
+needed. Disclose temporary I/O. Exclude source matrix generation, imports
+and independent validation from timing.
 
-**Генератор по [P3](../agent_docs/tasks/benchmarks/spec.md#p3) от 2026-12-18.** Строки `r` и колонки `c`
-нумеруются с нуля, `i = 20r + c`. Одинаковый порядок строк и значения во всех
-процессах. Сохранить версию генератора и хеш типизированной последовательности.
+**Generator under [P3](../agent_docs/tasks/benchmarks/spec.md#p3) dated 2026-12-18.**
+Rows `r` and columns `c` are zero-based, with `i = 20r + c`. Use identical
+row order and values across processes. Record the generator version and
+the hash of the typed sequence.
 
-| Профиль | Наполнение |
+| Profile | Contents |
 | --- | --- |
-| numbers | Целое `i − 100000`. Контроль дополнительно содержит 0 и граничные 15 цифр |
-| repeated | Префикс `item-` и десятичный `i mod 256` с дополнением нулями до 10 цифр |
-| unique | Тот же префикс и десятичный `i` той же длины. Меняется только число уникальных строк |
-| mixed | A–D числа как в numbers, E–H repeated, I–L unique с префиксом `uniq-`, M–N bool (`True` для чётного `r+c`), O–P date, Q–R datetime, S — `None`, T — `""`. Дата от 2020-01-01 плюс `(r+c) mod 366` дней, время 12:34:56 без timezone |
+| numbers | Integer `i − 100000`. The control also includes 0 and a 15-digit boundary value |
+| repeated | Prefix `item-` followed by decimal `i mod 256`, zero-padded to 10 digits |
+| unique | The same prefix and decimal `i` of the same length. Only the number of distinct strings changes |
+| mixed | A–D as in numbers, E–H repeated, I–L unique with prefix `uniq-`, M–N bool (`True` for even `r+c`), O–P date, Q–R datetime, S `None`, T `""`. Date is 2020-01-01 plus `(r+c) mod 366` days, time is 12:34:56 without a time zone |
 
-Длина обеих текстовых форм — 15 символов. В mixed проверять непересечение
-словарей E–H и I–L. Например, I1 содержит `uniq-0000000008`, E14 —
-`item-0000000008`. С одинаковым префиксом совпали бы 52 значения.
+Both text formats are 15 characters long. In mixed, verify that the E–H and
+I–L dictionaries are disjoint. For example, I1 contains `uniq-0000000008`
+and E14 contains `item-0000000008`. Using the same prefix would cause
+52 collisions.
 
-Малый контроль, например 16 × 20, дополнять Unicode, пробелами по краям,
-`&`, `<`, пустым текстом рядом с Blank, високосной датой, полуночью и
-текстом, похожим на Formula или URL. Ошибку воспроизвести на минимальном
-примере. Не упрощать mixed задним числом для участника, теряющего типы.
-Отсутствующую пустую ячейку без стиля допустимо трактовать как Blank.
-Пустой текст обязан остаться TEXT. Для чисел требуется точное сравнение
-целых, для дат — проверка serial с учётом date system, времени до секунды
-и смысла number format. Идентификаторы стилей, порядок ZIP и timestamps
-не сравнивать. При известном отсутствии поддержки ставить `unsupported`,
-при неожиданной потере данных или типа — `incorrect`. Оба исхода исключают
-сравнение скорости данной комбинации. Остальные профили проверять отдельно.
+Supplement the small control, for example 16 × 20, with Unicode, leading and
+trailing spaces, `&`, `<`, empty text next to Blank, a leap day, midnight and
+text resembling a Formula or URL. Reproduce errors with a minimal example.
+Do not simplify mixed after the fact to accommodate a participant that loses
+types. A missing unstyled empty cell may count as Blank. Empty text must
+remain TEXT. Compare integers exactly. For dates, check the serial against
+the date system, time to the second and the meaning of the number format.
+Ignore style IDs, ZIP order and timestamps. Use `unsupported` for known
+limitations and `incorrect` for unexpected data or type loss. Both outcomes
+exclude the combination from speed comparisons. Check other profiles separately.
 
-#### Локальный кеш входных данных
+#### Local input cache
 
-По предложению владельца от 2026-12-18 после первой генерации сохранять
-входы W1 локально вне Git. Для основной серии достаточно восьми наборов
-на версию генератора и параметры. Их используют обе пары, включая
-прогрев и повторы. Малый контроль хранить отдельно.
+As the owner proposed on 2026-12-18, store W1 inputs locally outside Git
+after initial generation. The main series needs eight datasets per generator
+version and parameter set. Both pairs use them for warm-ups and repetitions.
+Store the small control separately.
 
-- До запуска участников подготовить входы в отдельном процессе. Ключ
-  включает сценарий, версию генератора и формата кеша, профиль, размеры
-  и остальные параметры генерации. Для каждого входа сохранить SHA-256
-  и хеш типизированной последовательности. При смене ключа, отсутствии
-  или повреждении файла подготовить и проверить вход заново.
-- Каждый свежий процесс одинаково восстанавливает собственную Python
-  matrix до старта таймера, включая первый запуск. Сохранить типы, порядок
-  и одинаковое представление повторяющихся строк. Избегать второй полной
-  копии при загрузке. Проверять совпадение входа с эталоном генератора.
-- Сохранить RSS готовой matrix и пик всего процесса до валидации, включая
-  загрузку. Отдельно сопоставить время генерации и чтения кеша с проверкой
-  и затраты памяти. [Замер на 10 000 × 20](results/w1-cache-10k-v1/summary.md)
-  показал сокращение медианы подготовки только у unique, с 85,77 до 68,76 мс.
-  У остальных профилей проверка и декодирование JSONL заняли больше времени,
-  чем генерация с хешированием. Кеш нужен для идентичности входов.
-- Каждая запись заново создаёт Workbook и XLSX. Результаты замеров
-  и выходные файлы между процессами не переиспользуются.
+- Prepare inputs in a separate process before starting participants. The key
+  includes the scenario, generator and cache format versions, profile,
+  dimensions and remaining generation parameters. Store the SHA-256 and
+  typed sequence hash for each input. Regenerate and recheck the input if
+  the key changes or the file is missing or corrupt.
+- Each fresh process restores its own Python matrix in the same way before
+  timing, including the first run. Preserve types, order and consistent
+  representation of repeated strings. Avoid a second full copy during
+  loading. Check the input against the generator's reference data.
+- Record RSS with the matrix ready and the process peak before validation,
+  including loading. Separately compare the time and memory costs of
+  generation and verified cache reads. [Measurements at 10 000 × 20](https://github.com/JaysesS/ruxcel/blob/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/benchmarks/results/w1-cache-10k-v1/summary.md)
+  showed a lower median preparation time only for unique, from 85.77 to
+  68.76 ms. For the other profiles, checking and decoding JSONL took longer
+  than generating and hashing the inputs. The cache ensures identical inputs.
+- Each write creates a fresh Workbook and XLSX. Processes never reuse
+  measurements or output files.
 
-По [P3.1 от 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#p31)
-для чтения и редактирования сохранять один неизменяемый входной XLSX
-на набор. В разовой проверке I8 один оригинал используют разные операции.
-До запуска проверить запас места для оригинала, выхода и временных файлов.
-Сверять параметры,
-версию и SHA-256 исходника вне замера. При повреждении восстановить вход
-и проверить его заново. Для сохранения всегда использовать отдельный путь.
-Учитывать, что сверка хеша может прогреть файловый кеш ОС. Фиксировать
-условия каждой серии. При измерении чтения по пути в таймер входит и
-открытие файла. Не подменять его загрузкой заранее прочитанных bytes.
+Under [P3.1 dated 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#p31),
+store one immutable source XLSX per dataset for reading and editing.
+In the one-time I8 check, several operations use one original. Before starting,
+check available space for the original, output and temporary files.
+Verify source parameters, version and SHA-256 outside the timed interval.
+Restore and recheck corrupt inputs. Always save to a separate path. Hash
+verification can warm the OS file cache. Record conditions for each series.
+When measuring reads from a path, include file opening in the timed interval.
+Do not substitute bytes read in advance.
 
-## Хранение результатов
+## Storing results
 
-По [S1 от 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#s1)
-сохранять в Git компактные результаты каждой новой серии бенчмарков.
-Для технической реализации использовать каталог `benchmarks/results/<series-id>/`.
-У каждой повторной серии свой ID. Сохранять исходные серии после оптимизаций.
+Under [S1 dated 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#s1),
+keep compact results for each new benchmark series in Git.
+Use `benchmarks/results/<series-id>/` and a fresh ID for every rerun.
+The working tree retains `pre001`, [site settings](results/site.json),
+the [fixed-mode recalculation script](results/o19/fixed.py) and the main
+and pilot `w1-o20-repeat` series for [site tests](../scripts/test_site_w1.py).
+[Measurement tests](tests/test_phases.py) use [phases.py](results/o19/phases.py)
+and [probe.py](results/o20/probe.py).
 
-| Файл | Содержимое |
+| File | Contents |
 | --- | --- |
-| `raw.jsonl` | Строка на процесс, включая прогрев, пилоты, отказы и причину. Для пропуска без запуска указать отдельный статус. Состав полей приведён в [протоколе](#как-проводить-серию) |
-| `manifest.json` | ID, ревизия, версии и параметры среды, команды, порядок, режимы, лимиты, версия генератора, параметры и хеши входов, SHA-256 сборки и `raw.jsonl` |
-| `summary.md` | Сводка, команды воспроизведения и пересчёта по ID, ссылки на исходные данные, ограничения и пропуски |
+| `raw.jsonl` | One row per process, including warm-ups, pilots, failures and reasons. Use a separate status for skips before launch. The [protocol](#running-a-series) lists fields |
+| `manifest.json` | ID, revision, environment versions and settings, commands, order, modes, limits, generator version, input parameters and hashes, SHA-256 digests of the build and `raw.jsonl` |
+| `summary.md` | Summary, commands to reproduce and recalculate by ID, links to raw data, limitations and skips |
 
-В чистом checkout найти каталог по ID, сверить SHA-256 файла `raw.jsonl`
-с manifest и пересчитать сводку без запуска бенчмарка. Для повторного
-замера восстановить входы по параметрам и сверить хеши. В Git не включать
-XLSX, локальный кеш, временные файлы и venv. Сохранять только нужные
-для воспроизведения параметры среды, исключить секреты и полный дамп
-окружения.
+In a clean checkout, locate the directory by ID, check the SHA-256 of
+`raw.jsonl` against the manifest and rebuild the summary without running
+the benchmark. To repeat a measurement, reconstruct inputs from parameters
+and check their hashes. Keep XLSX files, the local cache, temporary files
+and venvs out of Git. Store only environment settings needed to reproduce
+the run. Exclude secrets and full environment dumps.
 
-## Внутренние сценарии
+## Internal scenarios
 
-| ID | Вход, операция и граница времени | Контроль и основание |
+| ID | Input, operation and timing boundaries | Checks and rationale |
 | --- | --- | --- |
-| I1 · обязателен | Подготовленный WriteBlock, отдельно `commit()` и первое чтение пересекающейся Cell на разных Workbook | Время и peak RSS, snapshot и значения до/после. Контроль — чтение вне блока. |
-| I2 · обязателен | Один XLSX → `scan_batches` → доступ к `next(batches).rows[0]`, затем до последней строки | Latency первой строки при batch_size=1, отдельно первой порции при 1 000, peak RSS, gaps, count, metadata on/off, path и bytes раздельно |
-| I3 · дополнительный | Готовая matrix 1 000 × 20 → `write_matrix` → `to_bytes` новой Workbook | Медиана полного времени, peak RSS, размер и независимая проверка XLSX. Отдельно от I1 |
-| I4 · после приёмки | Одинаковые 1 000 значений в A1:A1000 через scalar loop, `write_column` или `write_matrix`, каждый до bytes | Эквивалентные значения и форматы, время и peak RSS. Новая и открытая книги раздельно. |
-| I5 · после E40 | Три листа, отдельно `open_read`, `open_edit`, сохранение без правок и после одной правки | Время, peak RSS и размер результата для save. Сохранность links, merges и dimensions по [M1](#i5-многолистовая-книга) |
-| I6 · есть код | 0, 2 000, 8 000 ячеек на другом листе, простые и Style + Formula. 24 вставки с commit против одной count=24 с commit | Только вставка и commit. Peak RSS учитывает подготовку. Проверить digest до и после XLSX. |
-| I7 · есть код | 32 слота, 1, 8 или 32 Repeating rows по три элемента. Второй лист на 0, 2 000, 8 000 или 50 000 ячеек. Только `Template.render` | Compile и save исключены, пик сброшен перед render. Проверить строки, Style, второй лист и неизменность источника. |
+| I1 · required | Prepared WriteBlock, separate `commit()` and first read of an overlapping Cell on different Workbooks | Time and peak RSS, snapshot and values before/after. Control read outside the block. |
+| I2 · required | One XLSX → `scan_batches` → access `next(batches).rows[0]`, then continue to the last row | First-row latency at batch_size=1, first-batch latency at 1 000 separately, peak RSS, gaps, count, metadata on/off, path and bytes separately |
+| I3 · optional | Prepared 1 000 × 20 matrix → `write_matrix` → `to_bytes` on a new Workbook | Median total time, peak RSS, size and independent XLSX verification. Separate from I1 |
+| I4 · after acceptance | Same 1 000 values in A1:A1000 via a scalar loop, `write_column` or `write_matrix`, each through final bytes | Equivalent values and formats, time and peak RSS. Separate new and opened workbooks. |
+| I5 · after E40 | Three sheets, separate `open_read`, `open_edit`, saving unchanged and saving after one edit | Time, peak RSS and output size for save. Link, merge and dimension preservation under [M1](#i5-multi-sheet-workbook) |
+| I6 · implemented | 0, 2 000, 8 000 cells on another sheet, plain and Style + Formula. 24 insertions with commits versus one count=24 insertion with a commit | Time insertion and commit only. Peak RSS includes preparation. Check the digest before and after the XLSX round trip. |
+| I7 · implemented | 32 slots, 1, 8 or 32 Repeating rows with three items each. Second sheet with 0, 2 000, 8 000 or 50 000 cells. Only `Template.render` | Exclude compilation and saving, reset the peak before rendering. Check rows, Style, the second sheet and an unchanged source. |
 
-Для I1–I3 предлагаются числа и mixed, 1 000 × 20 для
-записи и 10 000 × 20 для streaming с контролируемыми пропусками и ссылкой.
-Для I2 начало времени до вызова `scan_batches`, включая открытие источника,
-без предварительного чтения iterator. Полный проход проверять независимо от
-раннего выхода. Для I6 и I7 исторические серии по три повтора не смешивать
-с новыми сериями или друг с другом. Обновить baseline после исправлений.
+The proposed I1–I3 profiles are numbers and mixed, with 1 000 × 20 for
+writing and 10 000 × 20 for streaming with controlled gaps and a link.
+For I2, start timing before calling `scan_batches`, including source opening,
+without reading from the iterator in advance. Verify a full pass independently
+of early exit. Keep historical three-repetition I6 and I7 series separate
+from each other and from new series. Refresh baselines after fixes.
 
-### Запуск I1–I3
+### Running I1–I3
 
-Из корня репозитория в Linux с CPython 3.12+ и установленным release wheel
-в виртуальном окружении. Для новой серии выбрать свободный ID и передать
-путь к установленному wheel. Для пересчёта достаточно стандартной библиотеки.
+Run from the repository root on Linux with CPython 3.12+ and a release
+wheel installed in a virtual environment. For a new series, use an unused ID
+and pass the path to the installed wheel. Recalculation needs only the
+standard library.
 
 ```bash
 python benchmarks/run.py --case I1 I2 I3 --wheel path/to/ruxcel.whl --series local-v1
 python benchmarks/run.py --summary local-v1
 ```
 
-Процесс запуска сверяет установленные файлы с wheel. SHA-256 исходников
-учитывает Cargo.toml, Cargo.lock, pyproject.toml, ruxcel.pyi, py.typed и src.
-Хеш кода измерений учитывает Python-файлы в benchmarks. В обоих случаях
-имена берутся из `git ls-files -co --exclude-standard`, сортируются, затем
-считается SHA-256 от вывода `sha256sum` по этому списку. Для матриц хешируются
-строки `repr(row)` в UTF-8 с LF. Числа и mixed следуют P3.
+The launcher checks installed files against the wheel. The source SHA-256
+covers Cargo.toml, Cargo.lock, pyproject.toml, ruxcel.pyi, py.typed and src.
+The benchmark code hash covers Python files in benchmarks. In both cases,
+sort the names from `git ls-files -co --exclude-standard` and calculate
+SHA-256 over the output of `sha256sum` for that list. For matrices, hash
+`repr(row)` lines encoded as UTF-8 with LF endings. The numbers and mixed
+profiles follow P3.
 
-Каждый процесс измеряет время по `perf_counter_ns`, RSS перед операцией
-по VmRSS и пик процесса до валидации по VmHWM из `/proc/self/status`.
-Пик включает интерпретатор, импорты, данные и нативные выделения. В I1
-подготовка также включает запись и изменение исходных списков для проверки
-snapshot. После первого чтения проверяются все ячейки до и после commit.
-В I3 таймер идёт от создания Workbook до готовых bytes. ZIP, XML, связи,
-значения, типы и форматы проверяются независимо и через повторное открытие.
+Each process measures time with `perf_counter_ns`, pre-operation RSS with
+VmRSS and the process peak before validation with VmHWM from `/proc/self/status`.
+The peak includes the interpreter, imports, data and native allocations.
+In I1, preparation also includes writing and mutating the source lists to
+test snapshot behavior. After the first read, all cells are checked before
+and after commit. In I3, timing runs from Workbook creation to final bytes.
+Checks cover ZIP, XML, relationships, values, types and formats, both
+independently and by reopening the result.
 
-В I2 лист Data содержит пропуски на строках 2, 1 000, 1 001 и 9 999,
-в T1 находится ссылка с подписью Details. Время в core.xml и ZIP приведено
-к фиксированным датам, части отсортированы и сжаты заново через zipfile.
-Кеш `target/benchmark-cache` проверяется до каждого запуска. SHA-256
-считается до таймера и может прогреть файловый кеш. Для bytes чтение файла
-заканчивается до замера. Для path открытие входит в замер. В режиме first
-зафиксирован доступ к первой строке первой порции. В full измерен отдельный
-проход до исчерпания итератора с проверкой границ каждой порции.
-Закрытие входит в пик памяти. За его пределами проверены закрытие и
-типизированные значения сохранённой порции или второго полного прохода
-того же источника с теми же настройками.
+In I2, the Data sheet has gaps at rows 2, 1 000, 1 001 and 9 999,
+and T1 contains a link labeled Details. Timestamps in core.xml and the ZIP
+are set to fixed dates. Parts are sorted and recompressed with zipfile.
+The `target/benchmark-cache` cache is checked before each run. SHA-256
+calculation precedes timing and may warm the file cache. For bytes,
+file reading finishes before timing. For path, timing includes opening.
+The first mode measures access to the first row of the first batch. The full
+mode times a separate pass to iterator exhaustion and checks each batch's
+bounds. Peak memory includes closing. After recording the peak, checks
+verify closure and typed values from the retained batch or a second full
+pass over the same source with the same settings.
 
-### I5. Многолистовая книга
+### I5 multi-sheet workbook
 
-По [M1 от 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#m1) использовать
-три листа с одинаковой разметкой. Малый контроль — 16 × 20, основная серия —
-10 000 × 20, отдельный стресс-тест — 100 000 × 20 на каждом листе.
-Контроль проверяет корректность до двух измеряемых серий.
+Under [M1 dated 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#m1),
+use three sheets with identical layouts. Each sheet measures 16 × 20 for
+the small control, 10 000 × 20 for the main series and 100 000 × 20 for
+the separate stress test. The control checks correctness before the two
+measured series.
 
-Нумерация листов, строк и колонок с единицы. На листах `Data1`–`Data3`
-для позиции `(s, r, c)` взять `n = 10_000_000*s + 20*(r-1) + c`.
-В нечётных колонках записать целое `n`, в чётных — текст `item-{n}`.
-На каждом листе объединить A1:B1 и D1:E1, оставив B1 и E1 пустыми.
-В C2 установить ссылку `https://example.com/sheet-{s}`, ширину C задать
-18, высоту строки 2 — 24. При правке заменить только `Data2!A3` на `-1`.
+Number sheets, rows and columns from one. On sheets `Data1`–`Data3`,
+use `n = 10_000_000*s + 20*(r-1) + c` at position `(s, r, c)`.
+Write the integer `n` in odd columns and the text `item-{n}` in even columns.
+On each sheet merge A1:B1 and D1:E1, leaving B1 and E1 empty.
+Set C2 to the link `https://example.com/sheet-{s}`, column C width to
+18 and row 2 height to 24. When editing, replace only `Data2!A3` with `-1`.
 
-Из одного проверенного источника отдельно измерять открытие по пути для
-чтения и редактирования. В двух сериях сохранения каждый раз до старта
-таймера открыть свежую книгу для правки, во второй серии изменить A3.
-Измерять `save(path)` в отдельный файл. Сверить все три листа, включая
-неизменённые, метаданные, связи и ZIP/XML. В исходной серии все части сжимались заново.
-В [совместной сборке](results/internal-changes.md)
-изменённые части сжимаются Deflate с уровнем 6, для неизменённых после
-проверки сохраняются подходящие потоки Deflate из входного архива.
-Сравнивать время, peak RSS, методы и размеры частей, размер XLSX.
+Using one verified source, time opening from a path separately for reading
+and editing. In both save series, open a fresh workbook for editing before
+starting each timer. In the second series, change A3 before timing.
+Time `save(path)` to a separate file. Check all three sheets, including
+unchanged ones, as well as metadata, relationships and ZIP/XML. The original
+series recompressed every part. The [combined build](https://github.com/JaysesS/ruxcel/blob/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/benchmarks/results/internal-changes.md)
+compresses changed parts with Deflate level 6 and reuses suitable Deflate
+streams from the input archive for unchanged parts after verification.
+Compare time, peak RSS, part compression methods and sizes, and XLSX size.
 
-## Разовая локальная проверка I8
+## One-time local I8 check
 
-**Только по отдельному запросу владельца.** По [M1.3](../agent_docs/tasks/benchmarks/spec.md#m13)
-владелец сам инициирует I8 в самом конце, после обычных бенчмарков,
-оптимизаций и итоговой перепроверки. До такого запроса не создавать
-экстремальные входы и не запускать проверку.
+**Only at the owner's separate request.** Under [M1.3](../agent_docs/tasks/benchmarks/spec.md#m13),
+the owner initiates I8 at the very end, after regular benchmarks, optimizations
+and final verification. Until then, do not create extreme inputs or run the check.
 
-Уточнение владельца от 2026-12-18. Экстремальные размеры исключены из
-регулярных бенчмарков, общего запуска и повторных сравнений. Провести одну
-локальную проверку, по одному запуску на сочетание операции и размера.
-Без прогрева и пяти повторов. В отдельном отчёте указать результат
-для проверенной ревизии и машины. Единичное наблюдение не даёт оценки
-разброса и не подтверждает ускорение. Воспроизводимые замеры до и после
-оптимизаций проводить на меньших входах с той же структурой данных.
+On 2026-12-18 the owner clarified that extreme sizes are excluded from
+regular benchmarks, the full run and repeat comparisons. Perform one local
+check, running each combination of operation and size once. Omit the
+warm-up and five repetitions. In a separate report, record the result for
+the tested revision and machine. A single observation cannot establish
+variability or confirm a speedup. Use smaller inputs with the same data
+structure for reproducible measurements before and after optimizations.
 
-По [M1.1 от 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#m11)
-проверять размер готового XLSX на диске около 4 000 000 000 байт, отдельно
-строго свыше 4 294 967 296 байт и около 8 000 000 000 байт. Калибровать
-по данным ячеек. Записать допуск, состав листов и фактический размер.
-Проверять вид ZIP, крупнейшую часть и распакованный объём отдельно.
+Under [M1.1 dated 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#m11),
+check final on-disk XLSX sizes of about 4 000 000 000 bytes, strictly above
+4 294 967 296 bytes as a separate case, and about 8 000 000 000 bytes.
+Calibrate using cell data. Record the tolerance, sheet contents and actual
+size. Check the ZIP format, largest part and uncompressed size separately.
 
-По [задаче 11](../agent_docs/tasks/benchmarks/issues/11-large-xlsx-4gb.md)
-раздельно измерять обычное чтение, полный проход по батчам, создание
-с `save(path)`, создание с выводом в Python bytes и редактирование
-с сохранением копии. Для чтения использовать один проверенный исходник,
-даже если Ruxcel не смог создать такую книгу. Сверять число строк,
-типы и контрольную сумму. Для потока измерить время до первой порции.
-Для всех операций записать время, peak RSS, место на диске, корректность
-или причину отказа. Условия [L4](../agent_docs/tasks/excel-engine/spec.md#большие-части-xlsx-и-zip64)
-сохраняются. Проверка пока не запускалась.
+Under [issue 11](../agent_docs/tasks/benchmarks/issues/11-large-xlsx-4gb.md),
+measure five operations separately. These are regular reading, a full pass
+in batches, creation with `save(path)`, creation with Python bytes output
+and editing followed by saving a copy.
+Use one verified source for reads even if Ruxcel could not create such a
+workbook. Check row count, types and checksum. For streaming, measure time
+to first batch. For every operation, record time, peak RSS, disk usage and
+correctness or the reason for failure. The L4 conditions in
+[Large XLSX parts and ZIP64](../agent_docs/tasks/excel-engine/spec.md#large-xlsx-parts-and-zip64)
+still apply. This check has yet to run.
 
-По [M1.2 от 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#m12)
-для I8 заранее записать отдельный бюджет времени и RAM для каждой операции.
-Оценить затраты по меньшим контрольным книгам, доступной памяти, ограничениям
-процесса и диску с запасом для ОС, оригинала, выхода и временных файлов.
-При нехватке запаса пропустить операцию с объяснением, при достижении
-бюджета остановить её. Отличать эти исходы от отказа Ruxcel. Для обычных
-серий сохраняются 10 минут и 16 ГиБ на процесс. Бюджет процесса и настройки
-`LoadLimits` доверенного входа фиксировать раздельно.
+Under [M1.2 dated 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#m12),
+record a separate time and RAM budget for each I8 operation in advance.
+Estimate costs from smaller control workbooks, available memory, process
+limits and disk space, allowing room for the OS, original, output and
+temporary files. If reserves are insufficient, skip the operation and explain
+why. Stop it if it reaches its budget. Distinguish both outcomes from Ruxcel
+failures. Regular series retain limits of 10 minutes and 16 GiB per process.
+Record process budgets separately from trusted-input `LoadLimits` settings.
 
-## Как проводить серию
+## Running a series
 
-Дальше описан протокол W1. Для новых внутренних baseline предлагается тот же
-режим повторов со своими границами времени из таблицы I1–I7.
-Разовая проверка I8 следует отдельным правилам.
+The following protocol covers W1. For new internal baselines, the proposed
+repetition schedule is the same, with the timing boundaries in the I1–I7
+table. The one-time I8 check follows separate rules.
 
-По [P2 от 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#p2) для
-каждой пары провести свою серию Ruxcel в окружении этой пары. Использовать
-один release wheel и те же восемь входов. В каждой комбинации чередовать
-очерёдность двух участников между повторами и сохранять фактический порядок.
-Так каждую пару можно повторить независимо, уменьшив влияние изменения
-нагрузки на машину. При полном допуске на пару приходится 96 процессов
-(2 участника × 8 входов × 6 запусков). На две пары приходится 192 процесса,
-из них 32 прогрева и 160 замеров. Контроль, пилоты и повторные серии считаются отдельно.
+Under [P2 dated 2026-12-18](../agent_docs/tasks/benchmarks/spec.md#p2),
+run a separate Ruxcel series in each pair's environment. Use the same
+release wheel and eight inputs. For each combination, alternate participant
+order between repetitions and record the actual order. This lets you rerun
+each pair independently and reduces the effect of changes in machine load.
+If all combinations qualify, each pair needs 96 processes (2 participants ×
+8 inputs × 6 runs). Together the pairs need 192 processes, including
+32 warm-ups and 160 measured runs. Count controls, pilots and repeat series
+separately.
 
-1. **Зафиксировать среду.** Linux, CPU, RAM, ОС, Python, Rust, ревизия,
-   release wheel и его хеш, версии участников и backend, число потоков,
-   параметры сжатия, кеша и fixture. Сохранить точную команду и порядок.
-2. **Допустить режимы.** На контроле сверить с независимо рассчитанным
-   результатом. Для W1 проверить доступные публичные режимы, например
-   обычный и write-only у openpyxl, обычный и constant-memory у XlsxWriter.
-   По [P4](../agent_docs/tasks/benchmarks/spec.md#p4)
-   для каждого участника пары отдельно на каждом профиле и размере выбрать
-   по пилотам самый быстрый корректный режим по полному времени до bytes.
-   Сохранить рассмотренные варианты и причины отклонений. Зафиксировать
-   режим до основной серии, указать в каждой строке отчёта. Пилоты исключить
-   из статистики. При смене режима начать новую серию.
-3. **Измерить.** Для W1 на каждую комбинацию и участника один прогон вне
-   статистики, затем пять измеряемых. Каждый в новом процессе, строго
-   последовательно. Чередовать порядок участников по записанному расписанию.
-   Лимит процесса 10 минут и 16 GiB peak RSS. Записать RSS с подготовленным
-   входом перед операцией и пик всего процесса до проверки, включая native
-   allocations. Разность двух пиков не означает объём выделенной памяти.
-4. **Проверить каждый результат вне замера.** По [P6](../agent_docs/tasks/benchmarks/spec.md#p6)
-   на каждом XLSX полностью сверить координаты, значения, типы и форматы
-   с эталоном генератора. Проверить ZIP/XML и цели
-   relationships независимо от writer. Для Ruxcel дополнительно переоткрыть
-   bytes через публичный API. Память валидатора не включать в пик участника.
-5. **Сохранить все исходы.** Для каждого процесса записать ID серии, пару,
-   кейс, профиль, размер, хеш входа, участника, режим, фазу, номер, время,
-   RSS, размер XLSX при наличии, статус, причину и результат валидации.
-   Предлагаемые статусы `ok`, `unsupported`, `incorrect`, `timeout`, `oom`,
-   `error`. Не маркировать неизвестное падение как OOM без подтверждения.
-6. **Составить отчёт.** По каждой паре и комбинации показать исходные
-   результаты, медиану, min/max, peak RSS и размер XLSX. Отношение времени
-   аналога к Ruxcel выше единицы означает, что Ruxcel быстрее. Выводить его
-   только при пяти успешных измерениях из пяти с каждой стороны. Сохранить
-   все 16 строк, включая ошибки и пропуски с причиной. Повтор после сбоя
-   получает новый ID серии. Не добирать отдельные успешные прогоны из
-   другой серии. При разбросе сначала исследовать шум. Не складывать
-   разные кейсы в общий балл.
-7. **Разобрать Ruxcel.** Связать каждую строку с участками кода и исходным
-   baseline. После проверки гипотез повторить затронутые кейсы, указать
-   принятый вариант либо причину оставить исходную реализацию.
+1. **Record the environment.** Include Linux, CPU, RAM, OS, Python, Rust,
+   revision, release wheel and hash, participant and backend versions, thread
+   count, compression, cache and fixture settings. Save the exact command and order.
+2. **Qualify modes.** Compare control results with independently computed
+   expectations. For W1, test available public modes such as openpyxl's
+   normal and write-only modes and XlsxWriter's normal and constant-memory
+   modes. Under [P4](../agent_docs/tasks/benchmarks/spec.md#p4),
+   use pilots to select the fastest correct mode by total time to bytes for
+   each participant, profile and size separately. Record the options considered
+   and reasons for rejection. Fix the mode before the main series and list it
+   in each report row. Exclude pilots from statistics. Start a new series
+   if the mode changes.
+3. **Measure.** For W1, run one uncounted warm-up per combination and participant,
+   followed by five measured runs. Run strictly sequentially, each in a new
+   process. Alternate participant order according to the recorded schedule.
+   Limit each process to 10 minutes and 16 GiB peak RSS. Record RSS with the
+   input ready before the operation and the peak for the entire process before
+   validation, including native allocations. The difference between two peaks
+   does not measure allocated memory.
+4. **Validate each result outside the timed interval.** Under [P6](../agent_docs/tasks/benchmarks/spec.md#p6),
+   compare all coordinates, values, types and formats in each XLSX against
+   the generator's reference data. Check ZIP/XML and relationship targets
+   independently of the writer. For Ruxcel, also reopen the bytes through
+   the public API. Exclude validator memory from the participant's peak.
+5. **Record all outcomes.** For each process, record the series ID, pair,
+   case, profile, size, input hash, participant, mode, phase, run number,
+   time, RSS, XLSX size if available, status, reason and validation result.
+   Suggested statuses are `ok`, `unsupported`, `incorrect`, `timeout`, `oom`
+   and `error`. Do not label an unexplained crash as OOM without confirmation.
+6. **Report results.** For each pair and combination, show raw results,
+   median, min/max, peak RSS and XLSX size. Divide the other library's time
+   by Ruxcel's. A ratio above one means Ruxcel is faster. Report it only when
+   both sides have five successful measurements out of five. Keep all 16
+   rows, including failures and skips with reasons. Reruns after a failure
+   get a new series ID. Never fill gaps with successful runs from another
+   series. Investigate noise first when results vary. Do not combine
+   different cases into an overall score.
+7. **Review Ruxcel.** Link each row to code and its original baseline.
+   After testing hypotheses, rerun affected cases and record the adopted
+   option or the reason for keeping the original implementation.

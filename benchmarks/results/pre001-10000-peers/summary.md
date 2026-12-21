@@ -1,12 +1,12 @@
 # O19 · pre001-10000-peers
 
-[Параметры](manifest.json) · [Процессы](raw.jsonl)
+[Parameters](manifest.json) · [Processes](raw.jsonl)
 
-Фиксированные режимы вне рейтинга W1. От создания книги до bytes.
-Медиана [min–max] пяти процессов после прогрева. MiB до валидации.
-Прирост — VmHWM минус VmRSS с готовым входом в каждом процессе.
+Fixed modes outside the W1 ranking. Timing runs from workbook creation to XLSX bytes.
+Median [min–max] of five processes after warmup. Memory in MiB before validation.
+Growth is VmHWM minus VmRSS with the input ready in each process.
 
-| Профиль | Строк | Режим | мс | Вход | Пик | Прирост | XLSX, байт |
+| Profile | Rows | Mode | ms | Initial RSS | Peak RSS | Growth | XLSX, bytes |
 |---|---:|---|---:|---:|---:|---:|---:|
 | numbers | 10000 | write_only | 1419.730 [1284.044–1464.798] | 42.242 [42.156–42.289] | 43.520 [43.391–43.602] | 1.234 [1.230–1.359] | 601315.000 [601314.000–601316.000] |
 | numbers | 10000 | constant_memory | 1084.112 [979.844–1190.750] | 35.555 [35.500–35.586] | 36.672 [36.617–36.699] | 1.117 [1.113–1.145] | 574640.000 [574639.000–574640.000] |

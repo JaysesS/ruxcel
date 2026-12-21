@@ -120,7 +120,7 @@ def test_open_edit_add_worksheet_round_trip(name: str) -> None:
     [
         pytest.param("Data", "Data", id="exact"),
         pytest.param("Data", "dATA", id="ascii-duplicate"),
-        pytest.param("Лист", "лист", id="unicode-duplicate"),
+        pytest.param("Café", "CAFÉ", id="unicode-duplicate"),
         pytest.param("Data", "'Jan", id="leading-apostrophe"),
         pytest.param("Data", "Jan'", id="trailing-apostrophe"),
         pytest.param("Data", "A\x00B", id="null"),
@@ -274,7 +274,7 @@ def test_worksheet_round_trips_spreadsheet_text(opened: bool) -> None:
         ("A\x01B\x02", "A_x0001_B_x0002_"),
         ("\ufffe\uffff", "_xFFFE__xFFFF_"),
         ("_x0😀", "_x0😀"),
-        (" _x00ЖЖ &amp; <_x000D", " _x00ЖЖ &amp; <_x000D"),
+        (" _x00ÉÉ &amp; <_x000D", " _x00ÉÉ &amp; <_x000D"),
     ]
     values = [value for value, _ in samples]
 
@@ -1421,7 +1421,7 @@ _formula_cache_cases = pytest.mark.parametrize(
         (None, "n", None),
         ("", "str", ""),
         ("001", "str", "001"),
-        (" <отчёт> & 2\r3 ", "str", " <отчёт> & 2\r3 "),
+        (" <report> & 2\r3 ", "str", " <report> & 2\r3 "),
         (2.5, "n", "2.5"),
         (False, "b", "0"),
         (True, "b", "1"),
@@ -1441,7 +1441,7 @@ def assert_formula_xml(
     assert cell.findtext("{*}v") == value
 
 
-_formula_at_limit = '"Ж😀"&' + "1+" * 4093 + "1"
+_formula_at_limit = '"É😀"&' + "1+" * 4093 + "1"
 
 
 def _assert_report_formula(data: bytes, address: str, expression: str, cache: str | None) -> None:
@@ -2325,8 +2325,8 @@ def test_read_worksheet_cdata(tmp_path: Path, expression: str, number: str) -> N
         f'<c r="C1"><v>{number}</v></c>'
         '<c r="D1" t="b"><v><![CDATA[0]]></v></c>'
         '<c r="E1" t="inlineStr"><is><t>in<![CDATA[line]]></t></is></c>'
-        '<c r="F1" t="str"><f>&quot;A&amp;<![CDATA[<Б> &amp; _x0041_]]>&quot;</f>'
-        "<v>A&amp;<![CDATA[<Б> &amp; _x005F_]]>x0041_</v></c>"
+        '<c r="F1" t="str"><f>&quot;A&amp;<![CDATA[<É> &amp; _x0041_]]>&quot;</f>'
+        "<v>A&amp;<![CDATA[<É> &amp; _x005F_]]>x0041_</v></c>"
     )
     data = replace_sheet_xml(
         workbook.to_bytes(), lambda xml: xml.replace("</row>", cells + "</row>")
@@ -2348,7 +2348,7 @@ def test_read_worksheet_cdata(tmp_path: Path, expression: str, number: str) -> N
             streamed.append(next(batches).rows[0])
 
     # Assert
-    expected = "A&<Б> &amp; _x0041_"
+    expected = "A&<É> &amp; _x0041_"
     sheets = [book.worksheet("Report") for book in opened]
     rows = [tuple(sheet.cell(f"{col}1") for col in "ABCDEF") for sheet in sheets]
     all_rows: tuple[tuple[ruxcel.Cell | ruxcel.BatchCell, ...], ...] = (*rows, *streamed)
@@ -2937,7 +2937,7 @@ def _with_utf16_package_relationships(encoding: str, relationship: str = "") -> 
             contents = before.read(name)
             if name == "_rels/.rels":
                 xml = contents.decode().replace("UTF-8", "UTF-16")
-                xml = xml.replace("</Relationships>", f"<!--Т-->{relationship}</Relationships>")
+                xml = xml.replace("</Relationships>", f"<!--É-->{relationship}</Relationships>")
                 contents = ("\ufeff" + xml).encode(encoding)
             after.writestr(name, contents)
     return output.getvalue()
@@ -4719,7 +4719,7 @@ def test_editing_shared_formula_materializes_the_group() -> None:
 
 
 def test_shared_formula_with_utf8_sheet_name_reads_and_materializes() -> None:
-    for sheet_name in ("Лист", "Report"):
+    for sheet_name in ("Café", "Report"):
         # Arrange
         def mark_shared(xml: str, sheet_name: str = sheet_name) -> str:
             return xml.replace(
@@ -4766,13 +4766,13 @@ def test_shared_formula_translates_only_relative_a1_coordinates() -> None:
     source = ruxcel.Workbook.new()
     source.add_worksheet("Report").write("A2", number=10)
     other = source.add_worksheet("Other")
-    source.add_worksheet("Лист 'Q2' отчёт").write_matrix(
+    source.add_worksheet("Café 'Q2' report").write_matrix(
         "A1",
         [["A2"], [7]],
         table=ruxcel.TableSpec(header_first_row=True, name="A1048577"),
     )
     suffix = '+SUM(A1048577[A2])+SUM(A1048577)+$F$5+LEN("A2 ""B3""")'
-    anchor = "=LOG10(Report!a2)+SUM('Лист ''Q2'' отчёт'!$C3:D$4)" + suffix
+    anchor = "=LOG10(Report!a2)+SUM('Café ''Q2'' report'!$C3:D$4)" + suffix
     other.write("A1", formula=anchor)
     for address in ("B1", "A2", "B2"):
         other.write(address, formula="=0")
@@ -4800,9 +4800,9 @@ def test_shared_formula_translates_only_relative_a1_coordinates() -> None:
     # Assert
     expected = [
         anchor,
-        "=LOG10(Report!b2)+SUM('Лист ''Q2'' отчёт'!$C3:E$4)" + suffix,
-        "=LOG10(Report!a3)+SUM('Лист ''Q2'' отчёт'!$C4:D$4)" + suffix,
-        "=LOG10(Report!b3)+SUM('Лист ''Q2'' отчёт'!$C4:E$4)" + suffix,
+        "=LOG10(Report!b2)+SUM('Café ''Q2'' report'!$C3:E$4)" + suffix,
+        "=LOG10(Report!a3)+SUM('Café ''Q2'' report'!$C4:D$4)" + suffix,
+        "=LOG10(Report!b3)+SUM('Café ''Q2'' report'!$C4:E$4)" + suffix,
     ]
     assert values == expected
     assert [original.cell(address).formula.expression for address in addresses] == expected
@@ -4811,10 +4811,10 @@ def test_shared_formula_translates_only_relative_a1_coordinates() -> None:
     assert original.cell("C1").formula.cached_value == 10
     assert original.cell("D1").link.url == "https://example.com"
     shifted = [
-        "=LOG10(Report!a3)+SUM('Лист ''Q2'' отчёт'!$C3:D$4)" + suffix,
-        "=LOG10(Report!b3)+SUM('Лист ''Q2'' отчёт'!$C3:E$4)" + suffix,
-        "=LOG10(Report!a4)+SUM('Лист ''Q2'' отчёт'!$C4:D$4)" + suffix,
-        "=LOG10(Report!b4)+SUM('Лист ''Q2'' отчёт'!$C4:E$4)" + suffix,
+        "=LOG10(Report!a3)+SUM('Café ''Q2'' report'!$C3:D$4)" + suffix,
+        "=LOG10(Report!b3)+SUM('Café ''Q2'' report'!$C3:E$4)" + suffix,
+        "=LOG10(Report!a4)+SUM('Café ''Q2'' report'!$C4:D$4)" + suffix,
+        "=LOG10(Report!b4)+SUM('Café ''Q2'' report'!$C4:E$4)" + suffix,
     ]
     assert immediate == shifted
     for output in outputs:
@@ -5244,8 +5244,8 @@ def test_insert_rows_updates_a1_references() -> None:
         ("Data", "R2C1", "=SUM(R2C1[Q2])+A2", "=SUM(R2C1[Q2])+A3"),
         ("Data", "Items", "=SUM(Items[Amount])+Data!A2", "=SUM(Items[Amount])+Data!A3"),
         ("Data", "Items", "=SUM(Items[[#Data],[Q2]])+A2", "=SUM(Items[[#Data],[Q2]])+A3"),
-        ("Лист", "Items", "='Лист'!A2", "='Лист'!A3"),
-        ("Лист", "Items", "='лист'!A2", "='лист'!A3"),
+        ("Café", "Items", "='Café'!A2", "='Café'!A3"),
+        ("Café", "Items", "='CAFÉ'!A2", "='CAFÉ'!A3"),
         ("Data", "Items", "=Data!$A$2:$B4", "=Data!$A$3:$B5"),
         ("Data", "Items", "=A2+Data!A2+'A2+Data'!A2", "=A3+Data!A3+'A2+Data'!A2"),
         ("Data", "Items", "=SUM('Data'!$A$2:'Data'!$B$4)", "=SUM('Data'!$A$3:'Data'!$B$5)"),
@@ -5253,8 +5253,8 @@ def test_insert_rows_updates_a1_references() -> None:
         (
             "Data",
             "Items",
-            '="текст ""[book]Data!A2# INDIRECT("" "&A2',
-            '="текст ""[book]Data!A2# INDIRECT("" "&A3',
+            '="text ""[book]Data!A2# INDIRECT("" "&A2',
+            '="text ""[book]Data!A2# INDIRECT("" "&A3',
         ),
     ],
 )
@@ -6608,10 +6608,10 @@ def test_worksheet_reports_non_string_coordinates(
 ) -> None:
     # Arrange
     workbook = ruxcel.Workbook.new()
-    sheet = workbook.add_worksheet("Данные 1")
+    sheet = workbook.add_worksheet("Data 1")
     if opened:
         workbook = ruxcel.Workbook.open_edit_bytes(workbook.to_bytes())
-        sheet = workbook.worksheet("Данные 1")
+        sheet = workbook.worksheet("Data 1")
     sheet.write_row("A1", [10, 20])
     invalid = _NonStringAddress()
 
@@ -6621,10 +6621,10 @@ def test_worksheet_reports_non_string_coordinates(
     pending = sheet.cell("A1").number, sheet.cell("B1").number
     workbook.commit()
     saved = workbook.to_bytes()
-    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Данные 1")
+    reopened = ruxcel.Workbook.open_read_bytes(saved).worksheet("Data 1")
 
     # Assert
-    assert str(error.value) == f"{context} must be a string (Данные 1)"
+    assert str(error.value) == f"{context} must be a string (Data 1)"
     assert pending == (10, 20)
     assert (reopened.cell("A1").number, reopened.cell("B1").number) == (10, 20)
 
@@ -7601,7 +7601,7 @@ def test_excel_table_rejects_invalid_headers_before_writing(
     # Arrange
     workbook = table_workbook(opened)
     sheet = workbook.worksheet("Report")
-    sheet.write_matrix("A1", [["Имя", "имя"], [11, ruxcel.Formula("=6*7", 42)]])
+    sheet.write_matrix("A1", [["Café", "CAFÉ"], [11, ruxcel.Formula("=6*7", 42)]])
     if operation == "add_table" and headers is not None:
         workbook.commit()
     before = table_parts(workbook.to_bytes())
@@ -7626,8 +7626,8 @@ def test_excel_table_rejects_invalid_headers_before_writing(
 
     # Assert
     assert str(error.value).startswith(f"{operation}: Report!{address}:")
-    assert sheet.cell("A1").value == "Имя"
-    assert sheet.cell("B1").value == "имя"
+    assert sheet.cell("A1").value == "Café"
+    assert sheet.cell("B1").value == "CAFÉ"
     _assert_rejected_headers_preserve_data(workbook, before, ["Item"])
 
 
@@ -7636,7 +7636,7 @@ def test_excel_table_rejects_invalid_headers_before_writing(
     ("headers", "address", "reason"),
     [
         (["Name", "Name"], "A1:B2", "unique"),
-        (["Имя", "имя"], "A1:B2", "unique"),
+        (["Café", "CAFÉ"], "A1:B2", "unique"),
         (["Σ", "ς"], "A1:B2", "unique"),
         (["Straße", "STRASSE"], "A1:B2", "unique"),
         (["Value", ""], "A1:B2", "non-empty"),
@@ -15063,15 +15063,15 @@ def test_template_distinguishes_case_folded_sheets(
         ("Data", "=SUM(Data!A1:A4)"),
         ("Data", "=SUM(Data!$A$1:B$3)"),
         ("Data", "=SUM(Data!$B7:$A5)"),
-        ("Лист '26", "=SUM('Лист ''26'!$A$7 : 'Лист ''26'!B1)"),
+        ("Café '26", "=SUM('Café ''26'!$A$7 : 'Café ''26'!B1)"),
         ("Data", '=INDIRECT("Other!A1")+SUM(Data!A1:A7)'),
         ("Data", "=IFERROR(#N/A,Data!A4)"),
-        ("Data", "=Итого+Data!A4"),
+        ("Data", "=ÉclairTotal+Data!A4"),
         ("Data", "=SUM(Data!1:7)"),
         ("Data", "=SUM(Data!$4:$4)"),
         ("Data", "=SUM(Data!$A:$B)"),
         ("Data", "=SUM('Data'!$7 : 'Data'!5)"),
-        ("Лист", "=SUM('лист'!A1:A7)"),
+        ("Café", "=SUM('CAFÉ'!A1:A7)"),
         ("Data", "=SUM([1]Other!A1:A7,Data!A1:A7)"),
     ],
     ids=[
@@ -15159,7 +15159,7 @@ def test_template_checks_references_after_substitution(opened: bool, render_form
         "=SUM(Other!A1:A4)",
         "=SUM(A1:A2,Data!$A6:A$7)",
         '="Literal ""Data!A1:A7"" A4"&INDIRECT("Data!A4")',
-        "=SUM(Items[[#Data],[Q4]],Items[Объём])",
+        "=SUM(Items[[#Data],[Q4]],Items[Volume])",
         "=SUM(Data!$1:2,6:$7)",
         "=SUM(Other!$4:4,Other!A:$B)",
         "=SUM([1]Data!A1:A7)",
@@ -15183,7 +15183,7 @@ def test_template_preserves_formula_outside_repeating_rows(opened: bool, formula
     source = _workbook_with_repeating_rows("Data")
     source.worksheet("Other").write_matrix(
         "A1",
-        [["Q4", "Объём"], [10, 20]],
+        [["Q4", "Volume"], [10, 20]],
         table=ruxcel.TableSpec(header_first_row=True, name="Items"),
     )
     source.worksheet("Data").write("C1", formula=formula)
@@ -23347,7 +23347,7 @@ def test_matrix_and_dataframe_snapshot_before_read_or_commit() -> None:
     pytest.importorskip("pyarrow")
     workbook = ruxcel.Workbook.new()
     sheet = workbook.add_worksheet("Report")
-    matrix = [["Заказ", ""]]
+    matrix = [["Order", ""]]
     frame = pandas.DataFrame({"Amount": [12, 14]}, index=["x", "y"])
 
     # Act
@@ -23362,7 +23362,7 @@ def test_matrix_and_dataframe_snapshot_before_read_or_commit() -> None:
     # Assert
     assert_package_relationships(saved)
     for report in sheet, ruxcel.Workbook.open_read_bytes(saved).worksheet("Report"):
-        assert report.cell("A1").value == "Заказ"
+        assert report.cell("A1").value == "Order"
         assert report.cell("B1").type is ruxcel.CellType.TEXT
         assert report.cell("B1").value == ""
         assert report.cell("C1").value == "Amount"
@@ -23378,7 +23378,7 @@ def test_arrow_record_batch_maps_dictionary_decimal_and_missing_values() -> None
     sheet = workbook.add_worksheet("Report")
     values = pyarrow.record_batch(
         {
-            "Category": pyarrow.array(["Чай", None]).dictionary_encode(),
+            "Category": pyarrow.array(["Tea", None]).dictionary_encode(),
             "Amount": [Decimal("42.50"), None],
             "Paid": [False, None],
         }
@@ -23393,7 +23393,7 @@ def test_arrow_record_batch_maps_dictionary_decimal_and_missing_values() -> None
     # Assert
     assert_package_relationships(saved)
     for report in sheet, restored:
-        assert report.cell("A2").value == "Чай"
+        assert report.cell("A2").value == "Tea"
         assert report.cell("B2").number == 42.5
         assert report.cell("C2").boolean is False
         for column in "ABC":
@@ -24558,7 +24558,7 @@ def test_workbook_save_cell_length_limits(tmp_path: Path, opened: bool) -> None:
     text = _long_cell_text(32_767)
     url = "https://example.com/".ljust(2_080, "a")
     fragment = "a" * 2_080
-    internal = "#".ljust(2_080, "Я")
+    internal = "#".ljust(2_080, "É")
     sheet.write("B2", text=text)
     sheet.write("C2", link=ruxcel.Link(url, text))
     sheet.write("D2", link=ruxcel.Link("https://example.org/#" + fragment, "jump"))

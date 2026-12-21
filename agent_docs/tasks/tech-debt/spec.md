@@ -1,75 +1,72 @@
-# Технический долг Ruxcel
+# Ruxcel technical debt
 
 Status: resolved
 
 ## Problem Statement
 
-Пользователю Python нужны примеры, которые работают с установленной библиотекой.
-Сопровождающему нужны актуальные сведения о готовности кода и проверках.
-Устаревшие статусы и зависимости могут отправить разработчика повторять
-закрытую работу или измерять ещё не проверенную версию.
+Python users need examples that work with the installed library. Maintainers
+need current information on code readiness and verification. Outdated statuses
+or dependencies can lead to repeating completed work or benchmarking an
+unverified version.
 
 ## Solution
 
-Сопровождать документацию, примеры и трекер вместе с публичным контрактом.
-Для каждой задачи указывать проверяемый результат, необходимые решения
-и технические зависимости. Отделять факты аудита от рекомендаций.
+Maintain documentation, examples and the issue tracker alongside the public
+contract. For each issue, identify a verifiable outcome, required decisions
+and technical dependencies. Distinguish audit findings from recommendations.
 
 ## User Stories
 
-1. Как пользователь Python, я хочу пройти путь от установки до первого XLSX, чтобы проверить библиотеку на своём компьютере.
-2. Как автор отчётов, я хочу видеть исполнимые примеры создания, чтения, редактирования и рендеринга, чтобы применять поддерживаемый API.
-3. Как читатель документации, я хочу перейти от примера к описанию метода, чтобы уточнить допустимые аргументы и ошибки.
-4. Как сопровождающий, я хочу проверять тот же пример, который видит читатель, чтобы замечать устаревшие вызовы при сборке.
-5. Как разработчик, я хочу видеть открытые задачи и их прямые зависимости, чтобы выбрать доступную работу.
-6. Как владелец, я хочу отличать воспроизведённую ошибку от предположения по коду, чтобы оценивать риски выпуска.
-7. Как рецензент, я хочу сопоставить требования с проверками и результатами, чтобы оценить готовность конкретной ревизии.
-8. Как сопровождающий, я хочу видеть решения из обсуждений рядом с задачами, чтобы не запрашивать уже полученные ответы.
+1. As a Python user, I want to go from installation to my first XLSX file so I can check the library on my machine.
+2. As a report author, I want runnable examples of creation, reading, editing and rendering so I can use the supported API.
+3. As a reader, I want to follow a link from an example to a method description to check valid arguments and errors.
+4. As a maintainer, I want the build to run the exact example readers see so I can catch outdated calls.
+5. As a developer, I want to see open issues and direct dependencies so I can choose available work.
+6. As the owner, I want to distinguish reproduced bugs from hypotheses based on reading code so I can assess release risks.
+7. As a reviewer, I want to match requirements to checks and results so I can assess a specific revision.
+8. As a maintainer, I want decisions from discussions recorded with their issues so I can reuse existing answers.
 
 ## Implementation Decisions
 
-- Англоязычные руководства описывают реализованный API. Справочник строится
-  по документированным сигнатурам. Для показа и запуска используется один
-  источник примера.
-- Сохранять независимость Workbook IR и публичной модели от Python bindings,
-  backend и файлового I/O при внутренних изменениях.
-- Задача имеет собственные критерии приёмки. Решение владельца, реализация,
-  измерение и публикация имеют разные результаты. История завершённого
-  этапа не является доказательством прохождения следующего.
+- English guides cover the implemented API. Generate the reference from
+  documented signatures. Display and run each example from the same source.
+- Keep the Workbook IR and public model independent of Python bindings,
+  backend implementations and file I/O during internal changes.
+- Each issue has its own acceptance criteria. Owner decisions, implementation,
+  measurement and publication have distinct outcomes. Verify each stage
+  independently.
 
 ## Testing Decisions
 
-- Использовать существующие проверки docstrings и строгую сборку сайта.
-  Для руководств проверять исполнение примеров на установленном пакете
-  во временном каталоге и наблюдаемый результат публичных операций.
-- Для трекера проверять ссылки, статусы, существование зависимостей,
-  отсутствие циклов и соответствие карт задачам. Отдельно проследить,
-  что критерии одного этапа не требуют результатов следующего.
+- Use the existing docstring checks and strict site build. Run guide examples
+  against the installed package in a temporary directory and verify observable
+  results through the public API.
+- Check tracker links, statuses, dependency targets, cycles and consistency
+  between maps and issues. Ensure the acceptance criteria for a stage never
+  require results from a later stage.
 
 ## Out of Scope
 
-Deploy сайта, публикация в PyPI и смена контракта Excel Engine.
-Регрессии и эксперименты с производительностью ведутся в своих фичах.
+Site deployment, PyPI publication and changes to the Excel Engine contract.
+Track regressions and performance experiments under their own features.
 
-## Предложения по итогам ревью
+## Review recommendations
 
-При следующей правке операций с диапазонами проверить, можно ли
-перенести общую подготовку индекса групп Formula из отдельных методов
-Python API в один путь изменения книги. Операции должны одинаково
-проверять защиту и сохранять оставшиеся формулы, даже если пользователь
-до этого не запрашивал `Cell.formula`. Подробности и критерии проверки
-в [открытой задаче](issues/31-architecture-refactoring.md).
+When changing range operations, consider preparing the Formula group index
+in a single Workbook mutation path shared by the Python API methods.
+Operations must enforce the same protections and preserve the remaining
+formulas even if the user has never read `Cell.formula`.
+See the [open issue](issues/31-architecture-refactoring.md) for details
+and verification criteria.
 
-В [Python API](../../../src/lib.rs) есть похожие участки обработки
-итогов, стилей и форматов столбцов при создании и изменении Table.
-Перед выделением общего кода сопоставить правила для новой и уже
-открытой Table, включая момент проверки входных значений и откат
-при ошибке. Пока это рекомендации по сопровождению. Для приёмки
-нужны проверки поведения операций, отдельная переработка слоёв
-не требуется.
+The [Python API](../../../src/lib.rs) handles totals, styles and column
+formats similarly when creating and changing a Table. Before extracting
+shared code, compare the rules for new and existing Tables, including when
+inputs are validated and how errors trigger rollback. These are maintenance
+recommendations. Acceptance requires behavioral checks. The layer structure
+can stay as it is.
 
-При следующем расширении проверки типов кеша Formula
-собрать входные данные, ожидаемое значение Python и явное ожидание XML
-в одну таблицу тестовых примеров. Сейчас их нужно обновлять в трёх местах
-в `test_formula_cache_accepts_scalar_subclasses`. Для каждого нового адреса
-следует проверять оба представления значения.
+When extending Formula cache type coverage, put the input, expected Python
+value and expected XML in a single table of test cases. Currently each change
+requires three edits to `test_formula_cache_accepts_scalar_subclasses`.
+Check both representations for every new address.

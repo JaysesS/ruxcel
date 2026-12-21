@@ -1,14 +1,14 @@
 # Ruxcel 0.1.0 · pre001-i123
 
-Исходники `2000c63c993c`, Linux x86_64, CPython 3.14.0. [Среда](manifest.json) · [Процессы](raw.jsonl).
+Sources `2000c63c993c`, Linux x86_64, CPython 3.14.0. [Environment](manifest.json) · [Processes](raw.jsonl).
 
-В каждом сценарии один прогрев и пять отдельных процессов для измерений. Показаны медиана и [min–max]. RSS включает подготовку и нативную память до проверки. Неполные серии исключены из статистики. Приёмка в Excel отложена.
+Each scenario uses one warmup followed by five measurements in separate processes. Values show the median [min–max]. RSS includes setup and native allocations before validation. Statistics exclude incomplete series. Desktop Excel acceptance was deferred.
 
-I1 и I3 используют готовую матрицу 1 000 × 20. В I1 измерены commit и первое чтение A1 внутри блока или U1 вне блока. В I3 измерено создание книги, запись и получение bytes.
+I1 and I3 use a prepared 1,000 × 20 matrix. I1 measures commit and the first read at A1 inside the block or U1 outside it. I3 measures workbook creation, writing and serialization to bytes.
 
-В I2 вход 10 000 × 20 с пропусками и ссылкой. Отсчёт начинается перед scan_batches. first завершается при доступе к rows[0], full потребляет весь отдельный поток. Сверка SHA-256 перед чтением может прогреть файловый кеш ОС.
+I2 reads a 10,000 × 20 worksheet with gaps and links. Timing starts before scan_batches. The first mode stops at rows[0]. The full mode consumes an independent stream to the end. Verifying SHA-256 before reading can warm the OS file cache.
 
-| Сценарий | Данные | Режим | Вход | Metadata | Порция | Успех | Время, мс | Первая строка, мс | RSS до, МиБ | Пик, МиБ | XLSX, байт |
+| Scenario | Profile | Mode | Input | Metadata | Batch size | Passed | Time, ms | First row, ms | Initial RSS, MiB | Peak RSS, MiB | XLSX, bytes |
 |---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|
 | I1 | numbers | commit | — | — | — | 5/5 | 0.004 [0.004–0.004] | — | 29.301 [29.137–29.438] | 29.301 [29.137–29.438] | — |
 | I1 | numbers | inside | — | — | — | 5/5 | 0.017 [0.012–0.022] | — | 29.234 [29.188–29.324] | 29.234 [29.188–29.324] | — |
@@ -51,9 +51,9 @@ I1 и I3 используют готовую матрицу 1 000 × 20. В I1 �
 | I3 | numbers | write | — | — | — | 5/5 | 35.055 [34.805–36.298] | — | 28.414 [28.367–28.574] | 31.934 [31.887–32.094] | 60544.000 [60544.000–60544.000] |
 | I3 | mixed | write | — | — | — | 5/5 | 34.283 [31.451–35.089] | — | 28.203 [28.102–28.281] | 31.812 [31.707–31.891] | 83370.000 [83369.000–83370.000] |
 
-## Воспроизведение
+## Reproduction
 
-Из корня в окружении с проверенным release wheel. Для новых измерений укажите свободный ID серии.
+Run from the repository root in an environment with the verified release wheel. Use a fresh series ID for new measurements.
 
 ```bash
 python benchmarks/run.py --case I1 I2 I3 --series pre001-i123 --wheel target/pre001/perf/dist/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --reference o20-complete-i123

@@ -1,24 +1,23 @@
-# Документация для разработки Ruxcel
+# Ruxcel development guide
 
-[Глоссарий и границы модели](CONTEXT.md) · [Архитектурные решения](adr/) · [Работа с задачами](issue-tracker.md)
+[Glossary and model boundaries](CONTEXT.md) · [Architecture decisions](adr/) · [Issue tracker](issue-tracker.md)
 
-## Первый выпуск
+## Releases and verification
 
-[Состояние и ограничения](tasks/release-readiness.md) · [Чек-лист владельца](tasks/owner-checklist.md) · [Публикация документации](tasks/tech-debt/docs-site/publishing.md)
+[Package builds](../.github/CONTRIBUTING.md#local-installation-and-release-builds) · [Desktop Excel checks](tasks/excel-engine/desktop-excel-checklist.md) · [Publishing the docs](tasks/tech-debt/docs-site/publishing.md)
 
-## Карты задач
+## Issue maps
 
-| Область | Что здесь искать |
+| Area | Scope |
 | --- | --- |
-| [Исправления](tasks/bug-fixes/map.md) | Воспроизведение ошибок и регрессионные тесты |
-| [Оптимизация](tasks/optimization/map.md) | Сравнение ревизий Ruxcel и критерии принятия |
-| [Бенчмарки](tasks/benchmarks/map.md) | Методика парных измерений, ограничения больших входов |
-| [Excel Engine](tasks/excel-engine/map.md) | Контракты API, проверка в Excel и выпуск пакета |
-| [Сопровождение](tasks/tech-debt/map.md) | Архитектура и инфраструктура |
-| [README](tasks/readme/map.md) | Проверки на GitHub и в описании PyPI |
-| [Сайт](tasks/tech-debt/docs-site/map.md) | MkDocs, версии и GitHub Pages |
+| [Bug fixes](tasks/bug-fixes/map.md) | Reproduction steps and regression tests |
+| [Optimization](tasks/optimization/map.md) | Comparing Ruxcel revisions and assessing improvements |
+| [Benchmarks](tasks/benchmarks/map.md) | Paired measurements and limits for large inputs |
+| [Excel Engine](tasks/excel-engine/map.md) | API contracts, Excel acceptance and package releases |
+| [Maintenance](tasks/tech-debt/map.md) | Architecture and infrastructure |
+| [README](tasks/readme/map.md) | Rendering on GitHub and PyPI |
+| [Documentation site](tasks/tech-debt/docs-site/map.md) | MkDocs, versioning and GitHub Pages |
 
-История закрытых задач до очистки доступна в Git на ревизии `61c24ea`.
-Например, `git ls-tree -r --name-only 61c24ea agent_docs/tasks/bug-fixes/issues`
-покажет прежние имена файлов. Выбранный файл можно прочитать через
-`git show 61c24ea:agent_docs/tasks/bug-fixes/issues/108-classic-zip-output.md`.
+## Git archive
+
+[Closed issues and 0.1.0 verification reports](https://github.com/JaysesS/ruxcel/tree/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/agent_docs/tasks) · [Earlier issues](https://github.com/JaysesS/ruxcel/tree/61c24ea4dbe8417f13e662a38ec10cae5c56a9ed/agent_docs/tasks)

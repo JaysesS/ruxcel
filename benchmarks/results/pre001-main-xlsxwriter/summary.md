@@ -1,17 +1,17 @@
 # W1 · pre001-main-xlsxwriter · main
 
-Ruxcel 0.1.0 и xlsxwriter 3.3.7, CPython 3.14.0.
-[Среда, режимы и хеши](manifest.json) · [Исходные данные](raw.jsonl).
+Ruxcel 0.1.0 and xlsxwriter 3.3.7, CPython 3.14.0.
+[Environment, modes and hashes](manifest.json) · [Raw data](raw.jsonl).
 
-От создания Workbook до закрытого XLSX в bytes. Импорт, подготовка matrix и проверка вне времени.
-Пик RSS включает загрузку входа и нативную память процесса до проверки.
-В normal и constant_memory временные файлы входят во время записи. В in_memory временные XML хранятся в RAM.
+Timing covers workbook creation through final XLSX bytes. Imports, matrix preparation and validation are excluded.
+Peak RSS includes input loading and native process memory before validation.
+The normal and constant_memory modes use temporary files during the timed write. The in_memory mode keeps temporary XML in RAM.
 
-[Пилоты](../pre001-pilot-xlsxwriter/summary.md). Один прогрев и пять измерений на участника.
-Показаны медиана и [min–max]. Последний столбец делит время аналога на время Ruxcel.
-Отношение доступно только для полностью проверенных пар с чередованием порядка.
+[Pilot runs](../pre001-pilot-xlsxwriter/summary.md). One warmup and five measurements per library.
+Values show the median [min–max]. The last column divides the other library's time by Ruxcel's time.
+Ratios require fully validated pairs with alternating execution order.
 
-| Профиль | Строк | Ruxcel | мс | МиБ | XLSX, байт | xlsxwriter | мс | МиБ | XLSX, байт | Отношение |
+| Profile | Rows | Ruxcel | ms | MiB | XLSX, bytes | xlsxwriter | ms | MiB | XLSX, bytes | Ratio |
 |---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|
 | numbers | 10000 | matrix | 312.39 [307.82–334.14] | 42.96 [42.66–43.13] | 573404.00 [573404.00–573404.00] | constant_memory | 881.78 [865.46–944.78] | 36.69 [36.51–36.81] | 574640.00 [574640.00–574640.00] | 2.823× |
 | numbers | 100000 | chunks | 3005.40 [2930.52–3144.17] | 147.65 [147.41–147.83] | 5774661.00 [5774661.00–5774662.00] | in_memory | 8714.24 [8612.03–9165.11] | 528.74 [528.54–528.84] | 5818122.00 [5818122.00–5818123.00] | 2.900× |
@@ -22,7 +22,7 @@ Ruxcel 0.1.0 и xlsxwriter 3.3.7, CPython 3.14.0.
 | mixed | 10000 | chunks | 316.13 [285.60–346.30] | 41.12 [41.07–41.24] | 788041.00 [788041.00–788042.00] | in_memory | 1068.37 [1008.35–1225.81] | 77.80 [77.68–77.96] | 873756.00 [873756.00–873757.00] | 3.380× |
 | mixed | 100000 | matrix | 2879.27 [2843.22–3114.75] | 129.07 [128.93–129.19] | 7739711.00 [7739711.00–7739712.00] | normal | 10682.15 [10522.72–11616.15] | 345.44 [345.35–345.64] | 8671383.00 [8671383.00–8671383.00] | 3.710× |
 
-Для новых измерений укажите свободный ID серии.
+Use a fresh series ID for new measurements.
 
 ```bash
 python benchmarks/run.py --case W1 --pair xlsxwriter --wheel target/pre001/perf/dist/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --series pre001-main-xlsxwriter --from-pilot pre001-pilot-xlsxwriter

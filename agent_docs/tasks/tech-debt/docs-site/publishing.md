@@ -1,12 +1,13 @@
-# Подготовка архива документации
+# Preparing the documentation archive
 
-[Шаблон Actions](pages.yml.example) хранится за пределами workflows. Он не
-запускается при push. Подготовка и тесты не требуют доступа к настройкам
-Pages, загрузки в PyPI или создания релизного тега.
+The [Pages workflow](../../../../.github/workflows/pages.yml) builds and publishes
+the site on pushes to main or develop and on a schedule. Local checks require
+no access to Pages settings, PyPI uploads or new tags.
 
-## Локальная проверка
+## Local checks
 
-Из корня репозитория на Linux с Python 3.14, Rust 1.88.0 и uv 0.8.14
+Run these commands from the repository root on Linux with Python 3.14,
+Rust 1.88.0 and uv 0.8.14.
 
 ```bash
 uv sync --locked --group docs
@@ -15,113 +16,118 @@ make docs
 make docs-browser
 ```
 
-Проверки в scripts/test_stage_docs.py подменяют только внешние источники
-и дорогую сборку в тесте порядка событий. Проверяются delayed wheel,
-TestPyPI, неверные хеш и ревизия, yanked, повтор события, более ранняя
-версия после новой, отдельный dev, ошибка и восстановление. Для проверки
-своих готовых сайтов поместите под target/retained/ каталог dev/ и каталоги
-вида X.Y.Z/. Каждый содержит содержимое своего site/. Для нового запуска
-выберите свободный каталог вывода.
+The checks in scripts/test_stage_docs.py stub only external sources and,
+in the event ordering test, the expensive build. They cover a delayed wheel,
+TestPyPI, an incorrect hash or revision, a yanked release, a repeated event,
+an older version arriving after a newer one, a separate dev build, failure
+and recovery. To check your own prebuilt sites, place a dev/ directory and
+X.Y.Z/ directories under target/retained/. Each must contain the contents
+of its own site/ directory. Choose an unused output directory for each run.
 
 ```bash
 uv run --no-sync python scripts/docs_versions.py target/retained target/preview/ruxcel
 python3 -m http.server 8766 --bind 127.0.0.1 --directory target/preview
 ```
 
-Откройте /ruxcel/, /ruxcel/latest/, /ruxcel/dev/ и прямую ссылку на
-api/#ruxcel.Worksheet.write_matrix в каждой версии. Проверьте переход к
-тому же методу и сохранение префикса ссылок в поиске. Для отдельной
-сборки нужен только make docs. Метка dev берётся из Git.
+Open /ruxcel/, /ruxcel/latest/, /ruxcel/dev/ and a direct link to
+api/#ruxcel.Worksheet.write_matrix in each version. Check that switching
+versions keeps you on the same method and that search links preserve the
+path prefix. A standalone build needs only make docs. Git supplies the
+dev label.
 
-## После решения владельца о запуске
+## Publishing a version
 
-1. Принять сайт по [критериям проверки](spec.md#testing-decisions) и подтвердить
-   [установку из production PyPI](../../excel-engine/issues/42-publish-first-release-to-pypi.md).
-   На доверенной ветке main завести .github/docs-releases.json с массивом
-   записей. Каждая запись содержит version (X.Y.Z), revision (полный Git SHA
-   принятого коммита, доступного в истории main), wheel (точное имя проверенного
-   manylinux x86_64 cp314) и sha256 (64 шестнадцатеричные цифры из отчёта
-   сборки). Принимать записи после независимой сверки с релизом. Не брать
-   доверенный хеш из ответа того же запроса PyPI.
-2. Создать отдельную ветку docs-archive с начальным README. Защитить её
-   от посторонних записей и разрешить запись только заданию retain.
-   Ограничить изменение workflow, реестра и доверенных веток. Проверить
-   разрешения окружения github-pages. Настроить GitHub Actions как источник
-   Pages в задаче D46. Перенести шаблон в .github/workflows/pages.yml
-   только после выполнения этих условий. Запуски из PR в шаблоне отсутствуют.
-3. При каждом push в main или develop и по расписанию подготовка берёт
-   текущие вершины веток под общей блокировкой. Для нового выпуска запрос
-   направляется только в production PyPI. При отсутствии пакета или wheel
-   он повторится при следующем запуске. Конфликт версии, хеша, источника
-   либо перезапись подтверждённой версии останавливают сборку. В первое
-   развёртывание без стабильного релиза артефакт не передаётся.
-4. Для каждой новой версии извлекается git archive её ревизии. В отдельном
-   окружении проверяются структура wheel, импорт, расширение, примеры,
-   справочник и строгая сборка. Стабильные версии сохраняются с записями
-   о происхождении. Dev собирается из свежей ревизии develop. В архиве
-   выбора версий latest берётся по порядку версий Python, независимо от
-   порядка событий. Для проверки перед активацией доступен только локальный
-   вывод следующей команды в чистом checkout main с полной историей
-   и копией принятого архива. Она обращается к production PyPI за чтением
-   и пишет в указанные локальные каталоги.
+1. Verify the site against the [acceptance criteria](spec.md#testing-decisions)
+   and confirm [installation from production PyPI](../../excel-engine/issues/42-publish-first-release-to-pypi.md).
+   Add the release to the [registry](../../../../.github/docs-releases.json)
+   on main. Each entry contains version (X.Y.Z), revision (the full Git SHA
+   of the accepted commit in the history of main), wheel (the exact filename
+   of the verified manylinux x86_64 cp314 wheel) and sha256 (64 hexadecimal
+   digits from the build report). Accept entries only after independently
+   checking them against the release. Never take the trusted hash from the
+   same PyPI response you are verifying.
+2. Protect the docs-archive branch against unauthorized writes. Allow only
+   the retain job to write to it. Restrict changes to the workflow, registry
+   and trusted branches. Follow the [D46 checklist](issues/46-enable-pages.md)
+   to verify permissions for the github-pages environment and confirm that
+   GitHub Actions is the Pages source.
+3. On every push to main or develop and on a schedule, the preparation step
+   reads the current branch tips under a shared lock. For a new release, it
+   queries only production PyPI. If the package or wheel is missing, it tries
+   again on the next run. A conflicting version, hash or source, or an attempt
+   to overwrite a confirmed version, stops the build. The first deployment
+   receives no artifact until a stable release is available.
+4. For each new version, extract the output of git archive for its revision.
+   In a separate environment, check the wheel structure, import, extension,
+   examples, reference and strict build. Keep stable versions with records
+   of their provenance. Build dev from the latest develop revision. The
+   version archive selects latest by Python version ordering, regardless of
+   event order. To preview, run the following command in a clean checkout
+   of main with the full history and a copy of the accepted archive. It reads
+   from production PyPI and writes to the specified local directories.
 
 ```bash
 uv run --no-sync python -m scripts.stage_docs target/retained-releases target/preview/ruxcel \
   "$(git rev-parse origin/develop)" .github/docs-releases.json
 ```
 
-5. Сравнить подготовленный артефакт с предыдущим. Проверить отсутствие
-   внутренних файлов, ссылки, поиск и переключатель. Отдельное задание
-   retain проверяет исходный SHA ветки архива и сохраняет номерные сайты
-   обычным fast-forward. Только deploy получает pages: write и id-token:
-   write. После deploy выполняются HTTP-проверки. Зафиксировать версии,
-   SHA обеих веток, SHA архива, адреса и контрольные суммы артефакта.
-6. При ошибке до deploy активный сайт сохраняется. Проверить журнал и
-   повторить сверку. Для отката использовать последнюю успешную сборку из
-   истории Pages. Если артефакт недоступен, извлечь в изолированном checkout
-   её зарегистрированные ревизии main, develop и docs-archive, повторить
-   локальную сборку предыдущей командой с тем же SHA develop и отдельным
-   каталогом. Сверить latest, старые версии, API и результаты проверок.
-   Передать проверенное дерево через защищённое окружение владельца.
-   Не откатывать историю основной ветки и не удалять выпуски из архива.
+5. Compare the prepared artifact with the previous one. Check that internal
+   files are absent and verify links, search and the version switcher. A
+   separate retain job verifies the starting SHA of the archive branch and
+   saves the numbered sites with a regular fast-forward update. Only deploy
+   receives `pages: write` and `id-token: write`. HTTP checks run after deploy.
+   Record the versions, SHAs of both branches, archive SHA, URLs and artifact
+   checksums.
+6. If a failure occurs before deploy, the live site stays in place. Check
+   the log and repeat verification. To roll back, use the last successful
+   build from Pages history. If the artifact is unavailable, retrieve its
+   recorded main, develop and docs-archive revisions in an isolated checkout.
+   Repeat the local build with the previous command, the same develop SHA
+   and a separate directory. Verify latest, older versions, the API and
+   check results. Deploy the verified tree through the owner's protected
+   environment. Never roll back the main branch history or remove releases
+   from the archive.
 
-Тест на двух локальных версиях не подтверждает права окружения, работу
-GitHub Actions или доступность страниц извне. Это отдельная приёмка D46.
+Testing two versions locally cannot verify environment permissions, GitHub
+Actions behavior or external access to the pages. D46 covers these separate
+acceptance checks.
 
-## Допуск W1
+## W1 publication criteria
 
-В локальном dev файл benchmarks/results/site.json указывает две проверенные
-серии с их raw SHA-256, версией, ревизией сборки, SHA-256 wheel и исходников.
-Для другой версии или изменившихся исходников остаётся методика. Числа
-не передаются вручную. Сборка вызывает проверку пар и пилотов из runner,
-затем вычисляет медианы и границы из прошедших валидацию повторов. Для
-автономной инфографики на тех же входах из корня выполните
+For local dev builds, benchmarks/results/site.json identifies two verified
+series with their raw data SHA-256 hashes, version, build revision and SHA-256
+hashes of the wheel and sources. A different version or changed sources
+leave the methodology in place. No figures are entered manually. The build
+runs the runner's pair and pilot checks, then calculates medians and ranges
+from validated runs. To generate a standalone infographic, run this command
+from the root of a checkout matching the version and source hash in
+[site.json](../../../../benchmarks/results/site.json).
 
 ```bash
 PYTHONPATH=benchmarks uv run --no-sync python scripts/site_w1.py --standalone > target/w1.html
 ```
 
-При подготовке Pages локальный dev-допуск отключается. Только после
-включения в main проверенных данных с явным разрешением на публикацию
-добавьте их описание в массив [docs-benchmarks.json](../../../../.github/docs-benchmarks.json).
-Для каждого номера разрешена одна запись. Поля `wheel_sha256` и `revision`
-должны совпадать с сохранённой записью выпуска. Для проверенной предрелизной
-сборки дополнительно укажите `measured_revision` и `measured_wheel_sha256`.
-Обе ревизии должны иметь одинаковый хеш
-входных файлов сборки `sources_sha256` из манифестов замеров. На странице
-отдельно указывается происхождение измерений.
+Pages preparation disables local dev approval. Add an entry to the
+[docs-benchmarks.json](../../../../.github/docs-benchmarks.json) array only
+after the verified data has been merged into main with explicit permission
+to publish it. Each version may have one entry. The `wheel_sha256` and
+`revision` fields must match the retained release record. For a verified
+pre-release build, also provide `measured_revision` and `measured_wheel_sha256`.
+Both revisions must have the same `sources_sha256` hash of build inputs
+from the measurement manifests. The page identifies the source of the
+measurements separately.
 
-Чтобы показать проверенные замеры предыдущего выпуска, добавьте запись
-с полями `version`, `revision` и `wheel_sha256` нового выпуска и полем
-`measurements_from` с номером измеренного выпуска. Например, для 0.1.1
-используется `"measurements_from": "0.1.0"`. Обе записи проверяются по архиву.
-Ссылка должна вести прямо на более раннюю запись с замерами. Подпись над
-графиками и данные о сборке указывают на источник замеров. API и примеры
-сохраняют версию открытой документации.
+To show verified measurements from an earlier release, add an entry with
+the new release's `version`, `revision` and `wheel_sha256` fields and set
+`measurements_from` to the measured release number. For example, 0.1.1 uses
+`"measurements_from": "0.1.0"`. Both entries are checked against the archive.
+The reference must point directly to an earlier entry with measurements.
+The caption above the charts and the build details identify the source
+of the measurements. The API and examples match the documentation version
+the reader is viewing.
 
-Для номера без допущенной сводки отображается статус проверки.
-Обновление меняет страницу Benchmarks, её
-стили, скрипт и запись в поиске для подтверждённой версии и её копии
-в latest, если она новейшая. Подмена
-хешей, источника или непредусмотренный размер блокирует подготовку.
-Публикация нового Python-пакета при обработке сводки не выполняется.
+A version without an approved summary displays the verification status.
+An update changes the Benchmarks page, its styles, script and search entry
+for the verified version and its copy in latest if it is the newest version.
+Substituting hashes or sources or supplying an unexpected size blocks
+preparation. Processing a summary never publishes a new Python package.

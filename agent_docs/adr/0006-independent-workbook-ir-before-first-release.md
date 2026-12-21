@@ -1,6 +1,6 @@
 # Independent Workbook IR before 0.1.0
 
-До первого production-релиза Workbook IR и предметная логика будут отделены от
-PyO3, файлового I/O и конкретных XLSX reader/writer backend-ов. Рефакторинг
-выполняется до 0.1.0, хотя не добавляет пользовательскую возможность: это
-сохраняет заявленную архитектурную границу и делает её независимо проверяемой.
+Before the first production release, separate the Workbook IR and domain logic
+from PyO3, file I/O and specific XLSX reader and writer backends. Completing
+this internal refactoring before 0.1.0 preserves the architectural boundary
+and makes it independently testable without changing user-facing features.

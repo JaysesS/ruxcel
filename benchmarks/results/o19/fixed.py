@@ -19,13 +19,13 @@ def summary(series: str) -> str:
     lines = [
         f"# O19 · {series}",
         "",
-        "[Параметры](manifest.json) · [Процессы](raw.jsonl)",
+        "[Parameters](manifest.json) · [Processes](raw.jsonl)",
         "",
-        "Фиксированные режимы вне рейтинга W1. От создания книги до bytes.",
-        "Медиана [min–max] пяти процессов после прогрева. MiB до валидации.",
-        "Прирост — VmHWM минус VmRSS с готовым входом в каждом процессе.",
+        "Fixed modes outside the W1 ranking. Timing runs from workbook creation to XLSX bytes.",
+        "Median [min–max] of five processes after warmup. Memory in MiB before validation.",
+        "Growth is VmHWM minus VmRSS with the input ready in each process.",
         "",
-        "| Профиль | Строк | Режим | мс | Вход | Пик | Прирост | XLSX, байт |",
+        "| Profile | Rows | Mode | ms | Initial RSS | Peak RSS | Growth | XLSX, bytes |",
         "|---|---:|---|---:|---:|---:|---:|---:|",
     ]
     for i, job in enumerate(meta["jobs"]):
@@ -42,7 +42,7 @@ def summary(series: str) -> str:
                 values = [r[field] / scale for r in group[1:]]
                 row.append(f"{median(values):.3f} [{min(values):.3f}–{max(values):.3f}]")
         else:
-            row.extend(["Неполная серия", "—", "—", "—", "—"])
+            row.extend(["Incomplete series", "—", "—", "—", "—"])
         lines.append("| " + " | ".join(row) + " |")
     lines += [
         "",

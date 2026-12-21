@@ -4,115 +4,116 @@ Status: ready-for-agent
 
 ## Problem Statement
 
-Пользователю нужна единая Python-библиотека для создания, чтения,
-best-effort редактирования и шаблонного заполнения Excel Workbook без выбора
-backend-а в публичном API. Библиотека должна одинаково работать с файлами и
-bytes, поддерживать табличные данные, стили и контролируемые Excel-шаблоны,
-не теряя поддерживаемую модель Workbook при сохранении.
+Users need a single Python library for creating, reading, editing on a
+best-effort basis and populating Excel workbooks from templates. The public
+API should hide backend selection. The library must work the same way with
+files and bytes, support tabular data, styles and controlled Excel templates,
+and preserve the supported Workbook model when saving.
 
 ## Solution
 
-Создать Excel Engine с Python API и Rust-core через PyO3. Workbook хранится в
-независимом Workbook IR; reader, writer и Template Engine преобразуют эту
-модель, не определяя API. Первый релиз включает весь согласованный функционал
-создания, чтения, массовой записи, шаблонов, layout и редактирования, а при
-работе с существующей книгой сохраняет Pivot tables и sortState.
+Build an Excel Engine with a Python API and a Rust core connected through
+PyO3. A backend-independent Workbook IR stores the workbook. The reader,
+writer and Template Engine transform this model without defining the API.
+The first release includes all agreed features for creation, reading, bulk
+writes, templates, layout and editing. It preserves PivotTables and
+`sortState` when working with existing workbooks.
 
 ## User Stories
 
-1. Как Python-разработчик, я хочу создавать Workbook и явный Worksheet, чтобы операции с ячейками не зависели от active sheet.
-2. Как Python-разработчик, я хочу открывать XLSX Workbook, чтобы просматривать и изменять существующую таблицу.
-3. Как Python-разработчик, я хочу сохранять Workbook в XLSX, чтобы получатель открывал его в Excel.
-4. Как Python-разработчик, я хочу открывать Workbook из bytes, чтобы обрабатывать загрузки без временных файлов.
-5. Как Python-разработчик, я хочу получать bytes Workbook после сохранения, чтобы вернуть файл из HTTP-обработчика или держать его в памяти.
-6. Как автор отчёта, я хочу записывать text, number, money, percent, date, datetime, boolean, formula, link и Excel errors, чтобы значения сохраняли семантику Excel.
-7. Как автор отчёта, я хочу передавать один однозначный alias значения в write, чтобы ошибочное содержимое ячейки не записывалось.
-8. Как автор отчёта, я хочу defaults для money, date, datetime и percent, чтобы семантические значения форматировались единообразно.
-9. Как автор отчёта, я хочу UTC по умолчанию и преобразование aware datetime в timezone Workbook, чтобы экспорт времени был детерминированным.
-10. Как автор отчёта, я хочу неизменяемые Style с `UNSET` и частичное применение стиля, чтобы переиспользовать форматирование без побочных эффектов.
-11. Как автор отчёта, я хочу настраивать размеры строк и колонок, границы, шрифты, заливки, выравнивание и number format, чтобы отчёт имел нужный вид.
-12. Как автор отчёта, я хочу merge и unmerge, чтобы метки и секции отчёта занимали несколько ячеек.
-13. Как автор отчёта, я хочу полностью очистить одну ячейку, чтобы удалить её значение, стиль и пересекающийся merge.
-14. Как автор отчёта, я хочу полностью очистить Worksheet, чтобы удалить его содержимое, layout, Tables и freeze panes, сохранив имя.
-15. Как аналитик, я хочу batch-запись строк, колонок, матриц и заполненных диапазонов, чтобы не вызывать Python для каждой ячейки.
-16. Как аналитик, я хочу записывать pandas, Polars и Arrow данные, чтобы табличные данные эффективно сохраняли нативные scalar-типы.
-17. Как аналитик, я хочу сортировать DataFrame по имени колонки, а matrix по заголовку или индексу до записи, чтобы вывод имел предсказуемый порядок.
-18. Как аналитик, я хочу читать большие листы как поток строк, чтобы read-only обработка не материализовала весь Workbook.
-19. Как автор отчёта, я хочу создавать и изменять Excel Table с диапазоном, колонками, стилем, totals row и форматами колонок, чтобы пользователь получил нативную таблицу Excel.
-20. Как автор отчёта, я хочу стабильную сортировку Table с null в конце и переносом формул вместе со строками, чтобы результат не удивлял пользователя.
-21. Как пользователь, изменяющий Workbook, я хочу сохранять прочитанный sortState, чтобы не терять метаданные сортировки существующей Table.
-22. Как пользователь Workbook с Pivot tables, я хочу сохранить их и пометить для refresh, чтобы Excel обновил показываемые данные после изменения.
-23. Как автор шаблона, я хочу использовать `{{ root.name }}` и dotted paths в ячейках, чтобы подставлять значения без кода внутри Workbook.
-24. Как автор шаблона, я хочу получать typed Excel values в ячейке с единственным placeholder, чтобы даты, числа и boolean оставались пригодными для формул и фильтров.
-25. Как автор шаблона, я хочу строковую интерполяцию placeholder внутри текста, чтобы добавлять динамические данные в подписи и описания.
-26. Как автор шаблона, я хочу строгий Template context для отсутствующих значений и некорректных repeating rows, но с игнорированием лишних ключей, чтобы ошибки рендера были понятны и не мешали переиспользованию DTO.
-27. Как автор шаблона, я хочу повторять строки между `{{#items}}` и `{{/items}}` по элементам коллекции, чтобы корректно расширять списки счетов и отчётов.
-28. Как автор шаблона, я хочу значения Formula и Link, чтобы шаблон рендерил нативные формулы и hyperlinks.
-29. Как автор шаблона, я хочу выключенный по умолчанию рендер формул и безопасную literal-подстановку при его включении, чтобы обычные context-данные не внедряли фрагменты формул.
-30. Как пользователь Workbook, я хочу freeze panes, чтобы сгенерированный лист было удобно использовать в Excel.
-31. Как пользователь, открывающий сложный XLSX, я хочу получать предупреждение о неподдерживаемых артефактах по умолчанию, чтобы заметить потенциально lossy best-effort сохранение.
-32. Как пользователь известного безопасного XLSX, я хочу отключать предупреждения о неподдерживаемых артефактах через Workbook options, чтобы контролируемый workflow не был шумным.
-33. Как пользователь библиотеки, я хочу читать `cell.type`, строковое `cell.value` и типизированное содержимое formula, link, error или date/time по требованию, чтобы не загружать метаданные всех ячеек заранее.
-34. Как пользователь библиотеки, я хочу, чтобы сгенерированный Workbook запрашивал пересчёт в Excel, чтобы формулы получили актуальные значения после открытия.
+1. As a Python developer, I want to create a Workbook and an explicit Worksheet so that cell operations are independent of the active sheet.
+2. As a Python developer, I want to open an XLSX workbook to inspect and edit an existing spreadsheet.
+3. As a Python developer, I want to save a Workbook as XLSX so that recipients can open it in Excel.
+4. As a Python developer, I want to open a Workbook from bytes to process uploads without temporary files.
+5. As a Python developer, I want to get the saved Workbook as bytes to return it from an HTTP handler or keep it in memory.
+6. As a report author, I want to write text, numbers, money, percentages, dates, datetimes, Booleans, formulas, links and Excel errors so that values retain their Excel semantics.
+7. As a report author, I want `write` to accept one unambiguous value alias to prevent writing incorrect cell contents.
+8. As a report author, I want defaults for money, date, datetime and percent so that values of each kind are formatted consistently.
+9. As a report author, I want UTC by default and conversion of aware datetimes to the Workbook time zone so that time exports are deterministic.
+10. As a report author, I want immutable Style objects with `UNSET` and partial style updates so that I can reuse formatting without side effects.
+11. As a report author, I want to set row heights, column widths, borders, fonts, fills, alignment and number formats to control the report's appearance.
+12. As a report author, I want to merge and unmerge cells so that labels and report sections can span multiple cells.
+13. As a report author, I want to clear a cell completely to remove its value, style and any intersecting merge.
+14. As a report author, I want to clear a Worksheet completely to remove its contents, layout, tables and frozen panes while keeping its name.
+15. As an analyst, I want to write rows, columns, matrices and filled ranges in batches to avoid a Python call per cell.
+16. As an analyst, I want to write pandas, Polars and Arrow data efficiently while retaining native scalar types.
+17. As an analyst, I want to sort a DataFrame by column name and a matrix by header or index before writing so that the output order is predictable.
+18. As an analyst, I want to stream large sheets as rows so that read-only processing avoids materializing the entire Workbook.
+19. As a report author, I want to create and modify an Excel Table with a range, columns, style, totals row and column formats so that users get a native Excel table.
+20. As a report author, I want stable Table sorting with nulls last and formulas moving with their rows so that the result is predictable.
+21. As a user editing a Workbook, I want to preserve the original `sortState` to retain the sort metadata of an existing Table.
+22. As a user working with PivotTables, I want to preserve them and mark them for refresh so that Excel updates the displayed data after changes.
+23. As a template author, I want to use `{{ root.name }}` and dotted paths in cells to substitute values without embedding code in a Workbook.
+24. As a template author, I want a single placeholder in a cell to produce a typed Excel value so that dates, numbers and Booleans remain usable in formulas and filters.
+25. As a template author, I want string interpolation for placeholders within text to add dynamic data to labels and descriptions.
+26. As a template author, I want strict checks for missing context values and invalid repeating rows, with extra keys ignored, so that rendering errors are clear and I can reuse DTOs.
+27. As a template author, I want to repeat rows between `{{#items}}` and `{{/items}}` for each collection item to expand lists of invoices and reports correctly.
+28. As a template author, I want Formula and Link values so that templates render native formulas and hyperlinks.
+29. As a template author, I want formula rendering disabled by default and safe literal substitution when enabled to prevent ordinary context data from injecting formula fragments.
+30. As a Workbook user, I want frozen panes to make the generated sheet easy to navigate in Excel.
+31. As a user opening a complex XLSX file, I want a warning about unsupported artifacts by default so that I can anticipate possible data loss on a best-effort save.
+32. As a user of a known safe XLSX file, I want to disable unsupported artifact warnings through Workbook options to keep controlled workflows quiet.
+33. As a library user, I want to read `cell.type`, the string `cell.value` and typed formula, link, error or date/time contents on demand to avoid loading metadata for all cells upfront.
+34. As a library user, I want generated workbooks to request recalculation in Excel so that formulas have up-to-date values after opening.
 
-## Согласованные API contracts
+## Agreed API contracts
 
-Этот раздел нормативен для публичного Python API. Псевдосигнатуры описывают
-контракт, а не реализацию bindings. Примеры показывают ожидаемую семантику;
-они не добавляют альтернативных API. При расхождении нормативны явные правила
-в этом разделе и в `Implementation Decisions` ниже.
+This section defines the public Python API. The pseudo-signatures describe
+the contract independently of the bindings. Examples illustrate the expected
+semantics without introducing alternative APIs. If descriptions conflict,
+the explicit rules here and in `Implementation Decisions` below take precedence.
 
-### Модель состояний Workbook
+### Workbook state model
 
-У библиотеки три разных режима, которые не следует смешивать:
+The library has three distinct modes. Keep them separate.
 
-- `ReadWorkbook` — только чтение существующего XLSX; mutation и save для него
-  недоступны.
-- `Workbook` — новая или открытая для best-effort редактирования книга. Все
-  изменения видны немедленно через логическое состояние `base IR + OperationLog`.
-- `Template` — неизменяемый снимок контролируемой книги; единственная операция
-  изменения результата — `render`, возвращающая новый независимый `Workbook`.
+- `ReadWorkbook` provides read-only access to an existing XLSX file.
+  It does not support mutation or saving.
+- `Workbook` represents a new workbook or one opened for best-effort editing.
+  All changes are immediately visible through the logical state
+  `base IR + OperationLog`.
+- `Template` is an immutable snapshot of a controlled workbook. Only `render`
+  produces a modified result, returning a new, independent `Workbook`.
 
-`commit()` materialize накопленные операции в IR, но не создаёт файл. `save()`
-и `to_bytes()` сериализуют неизменяемый snapshot логического состояния и не
-меняют исходный Workbook: два последовательных сохранения без новых операций
-семантически эквивалентны. Path-based save пишет временный файл рядом с целью и
-заменяет цель только после успешной записи; `to_bytes()` временный файл не
-использует.
+`commit()` materializes pending operations in the IR without creating a file.
+`save()` and `to_bytes()` serialize an immutable snapshot of the logical state
+and leave the original Workbook unchanged. Two consecutive saves without
+intervening operations are semantically equivalent. Saving to a path writes a
+temporary file next to the destination and replaces the destination only after
+a successful write. `to_bytes()` uses no temporary file.
 
-### Большие части XLSX и ZIP64
+### Large XLSX parts and ZIP64
 
-Сохранять классический ZIP, пока все части и каталог в нём представимы. Правило охватывает
-`save()` и `to_bytes()` новой и открытой книги, включая результат
-`Template.render()`. Учитывать сжатый и несжатый размер каждой части,
-смещения, размер каталога и число записей, включая повторную упаковку.
-Общего порога по размеру готового XLSX недостаточно.
+Keep classic ZIP while it can represent every part and the central directory.
+This applies to `save()` and `to_bytes()` for new and existing workbooks,
+including the result of `Template.render()`. Account for each part's compressed
+and uncompressed sizes, offsets, central directory size and entry count, even
+when repacking. A threshold on the final XLSX size alone is insufficient.
 
-При доказанном выходе за эти границы автоматически применять ZIP64 только
-после подтверждения совместимости итоговых файлов обеих ветвей записи
-с desktop Excel без восстановления и потери данных. До подтверждения
-или при несовместимости вернуть `OSError` с указанием операции и причины.
-Сохранить прежнее содержимое целевого файла и логическое состояние Workbook,
-допустить повторное сохранение. При ошибке `to_bytes()` не выдаёт частичный
-результат.
+When the archive demonstrably exceeds these limits, use ZIP64 automatically
+only after confirming that desktop Excel opens the final files from both
+write paths without repair or data loss. Until then, or if compatibility
+checks fail, raise `OSError` identifying the operation and cause. Preserve
+the previous contents of the destination file and the logical Workbook state
+so the caller can retry. On failure, `to_bytes()` returns no partial result.
 
-Публичного переключателя формата нет. Площадь Range и оценка будущего
-XML сами по себе не ограничивают Style и `commit()`. Выбор формата
-не меняет `LoadLimits` при последующем чтении и не гарантирует наличия
-памяти для большой книги. Проверены [малые образцы](desktop-excel-checklist.md#малые-образцы-zip64).
-До приёмки в Excel действует атомарный отказ.
-[Включение ZIP64](issues/53-conditional-zip64-output.md) зависит от результатов приёмки в Excel.
+There is no public format switch. Range area and estimated XML size alone
+do not limit Style operations or `commit()`. The format choice leaves
+`LoadLimits` unchanged for subsequent reads and cannot guarantee sufficient
+memory for a large workbook. The [small samples](desktop-excel-checklist.md#small-zip64-samples)
+have been checked. Until Excel acceptance, writes that exceed classic ZIP
+limits fail atomically. [Enabling ZIP64](issues/53-conditional-zip64-output.md)
+depends on the Excel acceptance results.
 
-**Цель исследования больших файлов от 2026-12-18.** Владелец считает
-приоритетом поддержку XLSX от 4 ГБ без искусственного потолка Ruxcel.
-Для корректных книг при достаточном месте на диске и настроенных
-`LoadLimits` доверенного источника целевой предел — доступная RAM.
-В [I8](../benchmarks/issues/11-large-xlsx-4gb.md) однократно проверить
-экстремальные размеры локально, отдельно от стабильных бенчмарков.
-Проверять затраты памяти и времени на чтение, создание и сохранение
-на меньших воспроизводимых входах.
+**Large file research goal set on 2026-12-18.** The owner prioritizes support
+for XLSX files of 4 GB and above without an artificial Ruxcel size cap. For
+valid workbooks with sufficient disk space and `LoadLimits` configured for
+a trusted source, the target limit is available RAM. In
+[I8](../benchmarks/issues/11-large-xlsx-4gb.md), run a one-time local check
+at extreme sizes separately from stable benchmarks. Measure memory use and
+time for reading, creation and saving on smaller, reproducible inputs.
 
-### Workbook и ячейки
+### Workbooks and cells
 
 ```python
 wb = Workbook.new(
@@ -132,24 +133,25 @@ raw: str = cell.value
 kind: CellType = cell.type
 ```
 
-Например, запись не требует `save()`, чтобы стать наблюдаемой:
+A write is visible before `save()`.
 
 ```python
 ws.write("A1", number=10)
 assert ws.cell("A1").value == "10"
 assert ws.cell("A1").number == 10
 
-wb.commit()                 # переносит операции в IR
-assert wb.to_bytes()        # сериализует тот же наблюдаемый результат
+wb.commit()                 # Applies operations to the IR
+assert wb.to_bytes()        # Serializes the same observable result
 ```
 
-`cell.value` всегда строковый: blank — `""`, formula — expression, link — URL
-назначения. `cell.type` имеет одно из значений `EMPTY`, `TEXT`, `NUMBER`,
-`BOOLEAN`, `DATE`, `DATETIME`, `FORMULA`, `LINK`, `ERROR`. После проверки type
-доступны `number`, `boolean`, `date`, `datetime`, `formula`, `link` и `error`;
-несовпадающий accessor, в том числе `cell.link` не у LINK, даёт TypeError.
-`date` и `datetime` возвращают Python `date` и `datetime`. `cell.clear()`
-удаляет value, style и пересекающийся merge.
+`cell.value` is always a string. A blank returns `""`, a formula returns
+its expression and a link returns its target URL. `cell.type` is one of
+`EMPTY`, `TEXT`, `NUMBER`, `BOOLEAN`, `DATE`, `DATETIME`, `FORMULA`, `LINK`
+or `ERROR`. After checking the type, use `number`, `boolean`, `date`,
+`datetime`, `formula`, `link` or `error` as appropriate. A mismatched accessor,
+including `cell.link` on a non-LINK cell, raises `TypeError`. `date` and
+`datetime` return Python `date` and `datetime` objects. `cell.clear()`
+removes the value, style and any intersecting merge.
 
 ```python
 ws.write("A1", number=10)
@@ -162,124 +164,129 @@ wb.commit()
 ws.insert_rows(row=5, count=1, format_from="above")
 ```
 
-`write` принимает ровно один semantic alias, включая `blank=True`. `Link` может
-не иметь display text: строковый URL — его сокращённая форма и отображается как
-URL. `None`, pandas `NA` и `NaT` записывают blank без удаления style; `clear()`
-дополнительно удаляет style.
+`write` accepts exactly one semantic alias, including `blank=True`. Display
+text is optional for `Link`. A URL string is shorthand for a link displaying
+the URL. `None`, pandas `NA` and `NaT` write a blank and preserve the style.
+`clear()` also removes the style.
 
-`Formula(expression, cached_value=None)` принимает кеш из `str`, `int`,
-`float`, `bool` или `ExcelError`. `None` означает отсутствие кеша, пустая
-строка задаёт текстовый кеш. В отличие от записи числа в ячейку,
-`Decimal` для кеша не принимается. Неподходящий тип даёт `TypeError`,
-недопустимое число — `ValueError`.
+`Formula(expression, cached_value=None)` accepts cached values of type `str`,
+`int`, `float`, `bool` or `ExcelError`. `None` means no cached value. An empty
+string specifies a text cache. Numeric cells accept `Decimal`, but the cache
+does not. An unsupported type raises `TypeError` and an invalid number raises
+`ValueError`.
 
-Для новой внутренней ссылки ограничение 2 080 символов включает начальный
-знак `#`. При сохранении соседней ячейки существующие адреса не изменяются.
+The 2,080-character limit for a new internal link includes the leading `#`.
+Saving a neighboring cell leaves existing addresses unchanged.
 
-Для внешней ссылки пустой адрес, адрес из одних пробелов или недопустимый
-в XML символ дают `ValueError` при записи. Если writer новой книги при
-разборе файлового адреса оставил пустой `Target`, `save` и `to_bytes`
-завершаются `OSError`. В исходной книге `r:id` гиперссылки должен
-соответствовать ровно одной связи типа `hyperlink` с непустой целью.
-Несколько ячеек могут использовать одну связь. Для внутренних ссылок
-без `r:id` сохраняется `location`.
+An empty external address, an address containing only spaces or an invalid
+XML character raises `ValueError` on write. If the new workbook writer
+produces an empty `Target` when parsing a file address, `save` and `to_bytes`
+raise `OSError`. In a source workbook, a hyperlink's `r:id` must match exactly
+one `hyperlink` relationship with a nonempty target. Multiple cells can use
+the same relationship. Internal links without `r:id` retain their `location`.
 
-Внешние адреса с готовыми последовательностями `%HH` сохраняются без
-повторного кодирования знака процента. `%2F` и `%252F` остаются
-разными адресами. Передавайте корректно закодированный URL. Если
-смешивать пробелы и готовые коды, их обработка может различаться
-между writer и патчером.
+External addresses with existing `%HH` sequences retain them without
+re-encoding the percent sign. `%2F` and `%252F` remain distinct addresses.
+Pass a correctly encoded URL. The writer and patcher may handle a mixture of
+spaces and pre-encoded sequences differently.
 
-Вызов `freeze_panes(0, 0)` снимает закрепление. Для прокрутки должна оставаться
-хотя бы одна строка и одна колонка.
+`freeze_panes(0, 0)` unfreezes panes. At least one row and one column must
+remain scrollable.
 
-`write` без `style` сохраняет текущий direct style ячейки. При `style=...`
-указанный Style полностью заменяет direct style. Приоритет number format при
-записи: `style.number_format`, затем format semantic alias, затем существующий
-format ячейки. Поэтому `money=10` намеренно заменяет прежний date format
-стандартным money format, а `number=10` оставляет существующий format, если
-явный Style и semantic format не переданы.
+`write` without `style` preserves the cell's current direct style. With
+`style=...`, the supplied Style fully replaces the direct style. Number
+formats take precedence in this order on write — `style.number_format`,
+the semantic alias format, then the cell's existing format. Thus `money=10`
+intentionally replaces a previous date format with the default money format,
+while `number=10` preserves the existing format if neither an explicit Style
+nor a semantic format is supplied.
 
-При записи даты и времени через matrix, row, column, заполнение Range и
-DataFrame применяются форматы книги для date и datetime. Явный формат
-столбца при записи Table имеет приоритет. При подстановке в целую ячейку
-шаблона сохраняется заданный в шаблоне числовой формат. При компиляции учитываются
-явный General и сброс кода через Style. Формат Table действует для
-оформленных ячеек тела. После очистки ячейки или снятия формата
-столбца для даты без прямого формата используются настройки Workbook.
-При `Template.compile` одно изменение шрифта после очистки не восстанавливает
-формат столбца. Если сначала сохранить шаблон, XLSX не содержит историю
-очистки, и для оформленной ячейки с нулевым кодом в столбце General
-действует явный формат столбца.
-При снятии формата столбца сохраняется явная правка стиля ячейки.
-После сохранения одинаковые коды ячейки и столбца могут быть неразличимы.
+Date and datetime writes through a matrix, row, column, Range fill or
+DataFrame use the workbook's date and datetime formats. An explicit column
+format takes precedence when writing a Table. Whole-cell template substitution
+preserves the number format set in the template. Compilation accounts for
+explicit General and format code resets through Style. The Table format
+applies to styled body cells. After clearing a cell or removing the column
+format, a date without a direct format uses the Workbook defaults.
+With `Template.compile`, changing only the font after clearing a cell does
+not restore the column format. If the template is saved first, the XLSX file
+retains no history of clearing. The explicit column format then applies to
+a styled cell with format code zero in a General column.
+Removing a column format preserves explicit edits to a cell's style.
+After saving, identical cell and column format codes may be indistinguishable.
 
-В исходном XLSX сохраняется ненулевой идентификатор нераспознанного
-формата. Нулевой идентификатор без других признаков не позволяет
-отличить явный General от неявного. В этом случае при подстановке даты
-используется формат книги. Чтение DATE и DATETIME из XLSX зависит от
-распознаваемого кода формата.
+Preserve a nonzero ID for an unrecognized format in the source XLSX. A zero
+ID alone cannot distinguish explicit General from implicit General. In that
+case, date substitution uses the workbook format. Reading DATE and DATETIME
+from XLSX depends on recognizing the format code.
 
-| Вход | Результат | Style |
+| Input | Result | Style |
 |---|---|---|
-| `text=""` | текстовая пустая строка | сохраняется |
-| `blank=True`, `None`, `NA`, `NaT` | blank | сохраняется |
-| `cell.clear()` | blank | удаляется вместе с merge, если он пересекается |
-| `formula=...`, `Link`, `ExcelError` | нативный Excel-объект | сохраняется, если явно не заменён |
+| `text=""` | Empty text string | Preserved |
+| `blank=True`, `None`, `NA`, `NaT` | Blank | Preserved |
+| `cell.clear()` | Blank | Removed along with any intersecting merge |
+| `formula=...`, `Link`, `ExcelError` | Native Excel object | Preserved unless explicitly replaced |
 
-`cell.style` возвращает отсоединённый неизменяемый полный прямой Style без
-`UNSET`, включая Excel defaults, и никогда не возвращает `None` или внутренний
-StyleId. Он не вычисляет визуальный эффект Table и conditional formatting.
-Правила conditional formatting открытого XLSX сохраняются без изменений, но не
-имеют API чтения, создания или изменения в v1.
-`Style` с `UNSET` — разреженное описание: `patch_style(style)` меняет только
-заданные поля, а `None` явно сбрасывает поле к Excel default. Это правило
-рекурсивно для вложенных частей: `Style(font=UNSET)` не меняет шрифт,
-`Style(font=None)` сбрасывает весь шрифт, а `Style(font=Font(bold=True))`
-меняет только `bold`; `Font(color=None)` сбрасывает только цвет.
-`cell.set_style(style)` и `range.set_style(style)` полностью заменяют стиль:
-`UNSET` в них означает Excel default. `Style.default()` — явный полный сброс к
-Excel default. Пустой `Style()` — no-op только для `patch_style`; отдельного
-полного no-op style и `clear_style()` нет. `write(..., style=style)` применяет
-Style как полную замену к записываемой ячейке. Cell предоставляет `style`,
-`set_style`, `patch_style` и
-`set_named_style`; Range — только три mutating-метода без `range.style`, потому
-что стили ячеек диапазона могут различаться.
+`cell.style` returns a detached, immutable, complete direct Style with Excel
+defaults and no `UNSET` fields. It never returns `None` or an internal StyleId.
+It does not compute the visual effects of Table styles or conditional
+formatting. Existing XLSX conditional formatting rules survive unchanged.
+Version 1 has no API to read, create or modify them.
 
-В v1 `Style` содержит `font`, `fill`, `border`, `alignment` и
-`number_format`. `Font` поддерживает имя, размер, bold, italic, underline,
-strike и `Color`; `Fill` — solid и `Color`; `Border` —
-left/right/top/bottom/diagonal, где у каждой стороны есть style и `Color`;
-`Alignment` — horizontal/vertical, wrap, shrink, indent и rotation.
-`Color.hex("#RRGGBB")`, `Color.rgb(r, g, b)` и `Color.rgba(r, g, b, a)`
-создают неизменяемый value object с нормализованным `#RRGGBB`. Каналы RGB —
-целые `0..255`; alpha равен `255` либо `1.0`, иначе `ValueError`: прозрачность
-не имеет сохраняемой визуальной семантики в Excel cell style. Theme, indexed
-и tint colors, а также `quotePrefix`, `pivotButton` и другие не редактируемые
-поля стиля сохраняются из открытого XLSX, пока не заменяется соответствующее
-поле, но не входят в публичный API v1.
-Theme/indexed/tint color при чтении нормализуется в RGB; `patch_style`, не
-меняющий color, сохраняет исходную форму, а `set_style(cell.style)` или
-применение этого Style к другой ячейке материализует цвет как RGB. `protection`
-в v1 исключён. Style color принимает только `Color`, а `number_format` — любую
-непустую строку Excel без разбора библиотекой. Все Style constructors
-keyword-only; их поля по умолчанию имеют `UNSET`, а `None` сбрасывает поле при
-patch. `Font.name` — непустая строка, `Font.size` — конечное число больше нуля,
-`underline` — `single`, `double`, `singleAccounting` или `doubleAccounting`;
-`Fill.pattern` — только `solid`; `BorderSide.style` — одно из значений OOXML
-border style; `Alignment.horizontal` и `vertical` — соответствующие OOXML
-alignment values, `indent` — неотрицательное целое, `rotation` — `-90..90`
-либо `255`. Недопустимые значения перечислимых свойств Style завершаются
-`ValueError` до изменения Workbook.
+A `Style` with `UNSET` is a sparse description. `patch_style(style)` changes
+only specified fields, and `None` explicitly resets a field to its Excel
+default. This rule applies recursively. `Style(font=UNSET)` leaves the font
+unchanged, `Style(font=None)` resets the entire font and
+`Style(font=Font(bold=True))` changes only `bold`. `Font(color=None)` resets
+only the color.
+`cell.set_style(style)` and `range.set_style(style)` replace the entire style,
+so `UNSET` means the Excel default. `Style.default()` explicitly resets every
+field to its Excel default. An empty `Style()` is a no-op only for `patch_style`.
+There is no separate full no-op style or `clear_style()`. `write(..., style=style)`
+applies the Style as a complete replacement on the target cell. Cell exposes
+`style`, `set_style`, `patch_style` and `set_named_style`. Range exposes only
+the three mutating methods. There is no `range.style` because cells in a
+range may have different styles.
 
-Style-операции применяются в порядке Python-вызовов. `set_style` и
-`set_named_style` полностью заменяют direct style в пересекающихся ячейках,
-`patch_style` меняет только заданные поля, `write()` без `style` сохраняет
-текущий стиль, а с `style` заменяет его; `clear()` удаляет value и direct style.
+In v1, `Style` contains `font`, `fill`, `border`, `alignment` and
+`number_format`. `Font` supports name, size, bold, italic, underline,
+strike and `Color`. `Fill` supports solid and `Color`. `Border` has left,
+right, top, bottom and diagonal sides, each with a style and `Color`.
+`Alignment` supports horizontal and vertical alignment, wrap, shrink,
+indent and rotation.
 
-Чтобы получить производный стиль для переиспользования, `Style.apply(patch)`
-возвращает новый Style, не меняя исходный, по тем же рекурсивным правилам, что
-и `patch_style`:
+`Color.hex("#RRGGBB")`, `Color.rgb(r, g, b)` and `Color.rgba(r, g, b, a)`
+create an immutable value object with a normalized `#RRGGBB` value. RGB
+channels are integers in `0..255`. Alpha must be `255` or `1.0`. Other
+values raise `ValueError` because Excel cell styles cannot preserve the
+visual effect of transparency. Theme, indexed and tinted colors, along with
+`quotePrefix`, `pivotButton` and other noneditable style fields, survive
+from the source XLSX until the corresponding field is replaced. They are
+outside the v1 public API.
+Reading theme, indexed or tinted colors normalizes them to RGB. A
+`patch_style` call that leaves color unchanged preserves its original form.
+`set_style(cell.style)` or applying that Style to another cell materializes
+the color as RGB. Version 1 excludes `protection`. Style colors accept only
+`Color`. `number_format` accepts any nonempty Excel format string without
+parsing it. All Style constructors are keyword-only. Fields default to
+`UNSET`, and `None` resets a field during a patch. `Font.name` must be a
+nonempty string and `Font.size` a finite positive number. `underline` accepts
+`single`, `double`, `singleAccounting` or `doubleAccounting`.
+`Fill.pattern` accepts only `solid`. `BorderSide.style` must be a valid
+OOXML border style. `Alignment.horizontal` and `vertical` must be valid
+OOXML alignment values, `indent` a nonnegative integer and `rotation` in
+`-90..90` or `255`. Invalid enumerated Style values raise `ValueError`
+before the Workbook changes.
+
+Style operations follow Python call order. `set_style` and `set_named_style`
+fully replace the direct style of intersecting cells. `patch_style` changes
+only specified fields. `write()` preserves the current style when `style`
+is omitted and replaces it when supplied. `clear()` removes both the value
+and the direct style.
+
+To derive a reusable style, `Style.apply(patch)` returns a new Style and
+leaves the original unchanged. It follows the same recursive rules as
+`patch_style`.
 
 ```python
 base = ws.cell("A1").style
@@ -299,23 +306,23 @@ ws = wb.worksheet("Report")
 ws.range("A1:F1").set_named_style("header")
 ```
 
-`named_styles` передаётся в `Workbook.new`, `Workbook.open_edit` или
-`Workbook.open_edit_bytes` и задаёт library-only неизменяемый registry уровня
-редактируемого Workbook. `set_named_style` сразу разрешает имя в Style и
-применяет его как обычный полный Style; имя не сериализуется в XLSX, а ячейка
-не хранит обратную связь с registry. Открытая книга не импортирует Excel named
-styles в registry. У `ReadWorkbook` и `Template` registry нет. Неизвестное имя
-или отсутствие registry завершается `KeyError` до изменения Workbook.
+Pass `named_styles` to `Workbook.new`, `Workbook.open_edit` or
+`Workbook.open_edit_bytes` to define an immutable, library-only registry
+for the editable Workbook. `set_named_style` immediately resolves the name
+to a Style and applies it as a full replacement. The name is never serialized
+to XLSX, and the cell keeps no reference to the registry. Opening a workbook
+does not import Excel named styles into the registry. `ReadWorkbook` and
+`Template` have no registry. An unknown name or missing registry raises
+`KeyError` before the Workbook changes.
 
-`Workbook.open_read` и `Workbook.open_read_bytes` возвращают `ReadWorkbook`,
-который не поддерживает mutation и save. `Workbook.open_edit` и
-`Workbook.open_edit_bytes` возвращают редактируемый Workbook.
-`Workbook.open_template` и `Workbook.open_template_bytes` возвращают Template,
-доступный только для render;
-`Template.compile(workbook)` остаётся способом скомпилировать контролируемую
-книгу в Template.
+`Workbook.open_read` and `Workbook.open_read_bytes` return a `ReadWorkbook`
+that supports neither mutation nor saving. `Workbook.open_edit` and
+`Workbook.open_edit_bytes` return an editable Workbook.
+`Workbook.open_template` and `Workbook.open_template_bytes` return a Template
+that supports only rendering. `Template.compile(workbook)` remains available
+to compile a controlled workbook into a Template.
 
-### Range и массовая запись
+### Range and bulk writes
 
 ```python
 items = ws.range("A1:C10")
@@ -331,43 +338,43 @@ ws.write_matrix("B2", [[2, 900], [5, 20]])
 ws.fill_range("D2:D100", value=0)
 ```
 
-Range применяет операцию ко всему прямоугольному диапазону. `write_matrix`,
-`write_dataframe` и `fill_range` фиксируют вход при вызове и создают одну
-batch-операцию без отдельных вызовов Python API для каждой ячейки.
-При заполнении через `fill_range` и `Range.fill` каждая ячейка
-получает то же выражение Formula и тот же необязательный cache. Ссылки не
-сдвигаются. Пустая строка отличается от отсутствующего cache.
+Range applies an operation to the entire rectangle. `write_matrix`,
+`write_dataframe` and `fill_range` snapshot their inputs at call time and
+create one batch operation without per-cell Python API calls. With
+`fill_range` and `Range.fill`, every cell receives the same Formula expression
+and optional cached value. References stay fixed. An empty string differs
+from a missing cache.
 
-Крайние фигурные скобки в выражениях и подстановках шаблонов сохраняются,
-в том числе без начального `=`. Прежняя обработка формы `{=…}` при записи
-новой книги сохраняется. Публичный API не создаёт группы формул массива.
+Expressions and template substitutions retain outer braces, even without
+a leading `=`. New workbooks retain the existing handling of `{=…}` on write.
+The public API does not create array formula groups.
 
-При создании или изменении Formula предел составляет 8 192 символа Unicode.
-Начальный маркер `=` не входит в подсчёт. Для новой книги учитываются и
-префиксы функций, которые writer добавляет в XLSX. Подстановка в шаблон,
-сдвиг ссылок или создание итога Table могут увеличить выражение. Проверяется
-конечная длина до изменения книги. Длинные выражения из исходной книги при
-несвязанных правках остаются нетронутыми.
+Creating or modifying a Formula has a limit of 8,192 Unicode characters,
+excluding the leading `=` marker. For a new workbook, the count includes
+function prefixes the writer adds to XLSX. Template substitution, reference
+shifts or Table total generation may lengthen an expression. Check the final
+length before changing the workbook. Leave long expressions in the original
+workbook untouched during unrelated edits.
 
-Операции применяются в порядке Python-вызовов. Ленивая batch-операция всегда
-владеет snapshot входных данных: последующее изменение списка, DataFrame или
-буфера вызывающим кодом не меняет результат. Операции, меняющие координаты
-существующих данных (`insert_rows` и сортировка), требуют предварительного
-`commit()`.
+Operations follow Python call order. A lazy batch operation always owns an
+input snapshot. Subsequent changes to a list, DataFrame or buffer by the
+caller cannot affect the result. Operations that change the coordinates of
+existing data (`insert_rows` and sorting) require a prior `commit()`.
 
-`Range.clear()`, пересекающий Table, очищает только её body и не меняет границы.
-Пересечение header row, totals row или границы Table завершается `ValueError`;
-для удаления Table вместе с данными и форматированием используется
-`ExcelTable.delete()`. `merge()` допустим только вне Table и для
-непересекающегося диапазона: он сохраняет anchor, удаляет values и styles
-остальных ячеек, а `unmerge()` не восстанавливает удалённое. Запись в
-неякорную ячейку merge завершается `ValueError`.
+`Range.clear()` intersecting a Table can clear only its body and leaves
+the boundaries unchanged. Intersecting the header row, totals row or Table
+boundary raises `ValueError`. Use `ExcelTable.delete()` to remove the Table
+along with its data and formatting. `merge()` is valid only for a range
+outside any Table that does not overlap another merge. It preserves the
+anchor and removes the values and styles of the other cells. `unmerge()`
+does not restore removed data. Writing to a non-anchor cell in a merge
+raises `ValueError`.
 
-При объединении, сортировке и удалении Table защита групп Formula
-действует и без предварительного чтения `Cell.formula`. При удалении
-части shared-группы уцелевшие формулы получают самостоятельные выражения
-с учётом относительных адресов. Удаление anchor spill очищает результаты
-без потери прямого стиля за пределами операции.
+Formula group protections apply to merges, sorting and Table deletion even
+without a prior read of `Cell.formula`. If part of a shared group is removed,
+the remaining formulas receive independent expressions adjusted for relative
+references. Deleting a spill anchor clears its results while preserving
+direct styles outside the operation's range.
 
 ### Excel Table
 
@@ -379,151 +386,151 @@ spec = TableSpec(
 )
 table = ws.write_matrix("A2", rows, table=spec)
 
-current = table.spec              # отсоединённый изменяемый snapshot
+current = table.spec              # Detached, mutable snapshot
 current.totals = {"Amount": "sum"}
-wb.commit()                       # current сохраняет sort_by
-table.apply_spec(current)         # атомарная валидация и применение
+wb.commit()                       # current retains sort_by
+table.apply_spec(current)         # Validate and apply atomically
 
 same = ws.table("Sales")
 top_left = same.top_left
 same.delete()
 ```
 
-Table создаётся через `write_dataframe(..., table=...)`,
-`write_matrix(..., table=...)` или `add_table(range, spec)`. `headers` и
-`header_first_row=True` взаимоисключающие. `totals=None` удаляет totals row,
-пустой mapping даёт ValueError. Изменение Table выполняется только через
-`apply_spec`; отдельного `convert_to_range` нет.
+Create a Table with `write_dataframe(..., table=...)`,
+`write_matrix(..., table=...)` or `add_table(range, spec)`. `headers` and
+`header_first_row=True` are mutually exclusive. `totals=None` removes the
+totals row. An empty mapping raises `ValueError`. Modify a Table only through
+`apply_spec`. There is no separate `convert_to_range`.
 
-При создании Excel Table и сужении её диапазона требуется хотя бы одна
-строка body.
-Количество строк определяется по итоговому диапазону за вычетом фактических
-строк заголовка и итогов. Строка из одних Blank считается строкой данных.
-В исходной Table с `headerRowCount="0"` первая строка не вычитается как заголовок.
+Creating an Excel Table or shrinking its range requires at least one body row.
+Count the rows in the final range and subtract the actual header and totals
+rows. A row containing only blanks counts as data. For a source Table with
+`headerRowCount="0"`, the first row counts as data.
 
-В новой и открытой Workbook вызовы `write_matrix` и `write_dataframe` с Table,
-`add_table` и сужение через `apply_spec` до нуля строк body дают `ValueError`
-до изменения книги. Сохраняются ячейки, стили, Table, соседние данные
-и отложенные операции. Библиотека не добавляет строку данных автоматически.
-Это исключает поздний отказ при сохранении и самоссылку в формуле итогов
-над пустым диапазоном.
+In both new and existing workbooks, `write_matrix` and `write_dataframe` with
+a Table, `add_table` and shrinking through `apply_spec` raise `ValueError`
+before modifying the workbook if the result would have zero body rows.
+Cells, styles, tables, adjacent data and pending operations remain intact.
+The library never inserts a data row automatically. This prevents a late
+failure on save and a self-reference in a totals formula over an empty range.
 
-| Операция | Результат при соблюдении остальных условий |
+| Operation | Result when all other conditions are met |
 | --- | --- |
-| `add_table("A1:A1", TableSpec(header_first_row=True))` над заголовком | `ValueError`, в том числе при запросе totals |
-| `add_table("A1:A1", TableSpec(headers=["Value"]))` над данными | Заголовок в A1, исходная строка данных в A2 |
-| `write_matrix("A1", [["Value"], [None]], table=TableSpec(header_first_row=True))` | Table A1:A2 с одной строкой body |
-| Сужение Table с заголовком A1 и данными A2 до A1:A1 | `ValueError`, исходные диапазон и значение A2 сохранены |
+| `add_table("A1:A1", TableSpec(header_first_row=True))` over a header | `ValueError`, even when totals are requested |
+| `add_table("A1:A1", TableSpec(headers=["Value"]))` over data | Header in A1, original data row in A2 |
+| `write_matrix("A1", [["Value"], [None]], table=TableSpec(header_first_row=True))` | Table A1:A2 with one body row |
+| Shrink a Table with a header in A1 and data in A2 to A1:A1 | `ValueError`, original range and A2 value preserved |
 
-**Исходная Table без body.** Такую Table можно открыть и сохранить, в том числе после правок других
-ячеек. Если после `apply_spec` body остаётся пустым, допускаются только
-повторное применение неизменённого `TableSpec`, смена имени Table и её
-встроенного стиля. Эти операции сохраняют структуру и существующие итоги
-без автоматической генерации формул над пустым диапазоном.
+**Source Table without a body.** Such a Table can be opened and saved,
+including after edits to other cells. If the body remains empty after
+`apply_spec`, the only permitted operations are reapplying an unchanged
+`TableSpec`, renaming the Table and changing its built-in style. These
+operations preserve the structure and existing totals without automatically
+generating formulas over an empty range.
 
-Изменение диапазона, заголовков, `column_formats`, итогов или запрос сортировки
-при нуле строк в результате дают `ValueError` до изменения книги. При сочетании
-разрешённой и запрещённой правки отклоняется весь вызов. Например, для Table
-с заголовком A1:B1 можно изменить имя. Добавление итогов под заголовком
-отклоняется, так как строка итогов не образует body.
+Changing the range, headers, `column_formats` or totals, or requesting a
+sort, raises `ValueError` before any workbook change if the result has zero
+body rows. Combining permitted and prohibited edits rejects the entire call.
+For example, a Table with only a header in A1:B1 can be renamed. Adding
+totals below the header fails because the totals row does not form a body.
 
-При расширении A1:B1 до A1:B2 без итогов появляется строка body, и действуют
-обычные правила `apply_spec`. Удаление через `delete()` остаётся отдельной
-операцией. Ограничения [Pivot source](../../adr/0003-pivot-dependency-rules.md)
-сохраняются независимо от числа строк.
+Expanding A1:B1 to A1:B2 without totals creates a body row, so the usual
+`apply_spec` rules apply. Deleting through `delete()` remains a separate
+operation. [Pivot source restrictions](../../adr/0003-pivot-dependency-rules.md)
+apply regardless of row count.
 
-`column_formats` — mapping имени header в непустую Excel format string.
-`totals` принимает только `sum`, `average`, `count`, `min` и `max`; labels и
-custom formulas в v1 не поддерживаются. `style` может быть только встроенным
-именем Excel: `TableStyleLight1`…`TableStyleLight21`,
-`TableStyleMedium1`…`TableStyleMedium28` или `TableStyleDark1`…`TableStyleDark11`.
+`column_formats` maps header names to nonempty Excel format strings.
+`totals` accepts only `sum`, `average`, `count`, `min` and `max`. Version 1
+does not support labels or custom formulas. `style` must be a built-in Excel
+style name in the ranges `TableStyleLight1`…`TableStyleLight21`,
+`TableStyleMedium1`…`TableStyleMedium28` or `TableStyleDark1`…`TableStyleDark11`.
 
-`TableSpec.sort_by` — единственный параметр сортировки: строки тела
-переставляются стабильно до создания Table, header и totals row не сортируются.
-`SortKey` принимает имя header либо 1-based индекс колонки Table; отдельной
-сортировки у `write_matrix` и `write_dataframe` нет.
-Ключ допускает только однородные TEXT, NUMBER, DATE, DATETIME или BOOLEAN;
-blank всегда идёт в конце независимо от направления. Formula, Error, Link и
-смешанные типы ключа дают `ValueError`. При сортировке перемещается ячейка
-целиком, включая formula, style и Link relationship.
+`TableSpec.sort_by` is the only sort option. A stable sort reorders the body
+rows before Table creation, excluding the header and totals rows. `SortKey`
+accepts a header name or a 1-based Table column index. `write_matrix` and
+`write_dataframe` have no separate sort option.
+All nonblank keys must have the same type, one of TEXT, NUMBER, DATE, DATETIME
+or BOOLEAN. Blanks always come last in either direction. Formula, Error, Link
+and mixed key types raise `ValueError`. Sorting moves the entire cell,
+including its formula, style and Link relationship.
 
-При редактировании XLSX исходная дата в ячейке с `t="d"` может не иметь
-представления в Workbook. Непустую дату нельзя затереть при переносе
-заголовка или добавлении итогов. Сортировка тела с такой датой даёт
-`ValueError` до изменения строк, даже если ключ находится в другом столбце.
-После явной очистки или замены учитывается текущее содержимое ячейки.
-Пустая ячейка со стилем сама по себе операции не мешает. При переименовании
-таблицы или заголовка дата под прежней функцией итогов сохраняется.
+When editing an XLSX file, a date in a source cell with `t="d"` may have no
+Workbook representation. Moving a header or adding totals must preserve a
+nonempty date. Sorting a body containing such a date raises `ValueError`
+before rows change, even if the sort key is in another column. After an
+explicit clear or replacement, the cell's current contents apply. A styled
+blank alone does not block the operation. Renaming a table or header preserves
+a date under the previous totals function.
 
-Если гиперссылка охватывает несколько ячеек, запрет сортировки по Link
-относится к каждой из них. Участки вне таблицы остаются на месте.
+If a hyperlink spans multiple cells, the ban on sorting by Link applies to
+each of them. Portions outside the table stay in place.
 
-`ExcelTable.spec` возвращает отсоединённый изменяемый snapshot, поэтому
-изменение объекта само по себе не затрагивает книгу. Только `apply_spec()`
-атомарно валидирует и применяет его. Изменение range не перемещает ячейки;
-пересечение с другой Table, merge или занятой totals row запрещено.
+`ExcelTable.spec` returns a detached, mutable snapshot. Editing the snapshot
+alone leaves the workbook unchanged. Only `apply_spec()` validates and applies
+it atomically. Changing the range leaves cells in place. Overlap with another
+Table, a merge or an occupied totals row is prohibited.
 
-При создании и переименовании Table допускаются до 255 ASCII-букв, цифр и
-знаков подчёркивания. Первая позиция — буква или знак подчёркивания.
-Имя уникально для всей книги без учёта регистра и не должно совпадать
-с адресом A1 в пределах сетки листа. Правило не переименовывает Table
-в исходных файлах. Имена `RC`, `R2C` и `R2C1` остаются допустимыми.
-Когда имя не задано, при создании выбирается свободное имя вида `TableN`,
-а при `apply_spec` сохраняется текущее.
+New and renamed Tables accept names up to 255 characters long, containing
+ASCII letters, digits and underscores. The first character must be a letter
+or underscore. Names are unique across the workbook regardless of case and
+must not match an A1 address within the worksheet grid. This rule leaves
+names in source files unchanged. `RC`, `R2C` and `R2C1` remain valid.
+If no name is supplied, creation selects an unused name of the form `TableN`
+and `apply_spec` retains the current name.
 
-Прямая запись значений в строку заголовков или итогов отклоняется целиком
-с `ValueError`. Изменять значения в теле и оформление любой строки можно.
-При переносе заголовка разрешены пустая ячейка, совпадающий текст или
-освобождаемый итог этой же таблицы. Изменение собственных заголовков
-допустимо через `apply_spec`. Если в исходной книге у таблицы нет строки
-заголовков (`headerRowCount="0"`), первая строка относится к данным.
+A direct value write to a header or totals row rejects the entire operation
+with `ValueError`. Body values and the formatting of any row can change.
+When moving a header, the destination may be empty, contain matching text
+or hold a total that the same table is about to vacate. Use `apply_spec`
+to change the table's own headers. In a source table without a header row
+(`headerRowCount="0"`), the first row contains data.
 
-Перед `add_table` со вставкой явных заголовков или сортировкой существующих
-строк требуется завершить отложенные записи через `commit()`. То же правило
-действует для `apply_spec` с непустым `sort_by`, даже если ключи сортировки
-остались прежними. Учитываются и записи на других листах.
-Создание таблицы над готовым диапазоном без сдвига и сортировки не требует
-`commit()`.
+Call `commit()` to complete pending writes before `add_table` inserts explicit
+headers or sorts existing rows. The same rule applies to `apply_spec` with
+a nonempty `sort_by` even if the sort keys are unchanged. This includes
+pending writes on other sheets. Creating a table over an existing range
+without shifting or sorting does not require `commit()`.
 
-`column_formats` относится к спецификации столбцов и применяется к телу.
-Изменение прямого стиля или очистка отдельной ячейки не меняет этот
-параметр. Старый файл без метаданных формата столбца сохраняет прямые
-стили ячеек. Если формат столбца заменили, затем сняли, исходный
-прямой формат открытой книги может восстановиться. Для новой ячейки
-без собственного оформления остаётся `General`.
+`column_formats` belongs to the column specification and applies to the
+body. Changing a single cell's direct style or clearing the cell leaves
+this option unchanged. Older files without column format metadata retain
+direct cell styles. Replacing and then removing a column format may restore
+the original direct format of an existing workbook. A new cell without
+its own formatting retains `General`.
 
-Если Table служит Pivot source, запись значений в её body разрешена. `apply_spec()`
-допускает правки стиля и, при наличии body, итогов без изменения колонок
-и range. Переименование разрешено и обновляет зависимые Pivot caches.
-Изменение range, headers или column formats, добавление/удаление столбцов и
-удаление такой Table завершаются `ValueError` до изменения.
+If a Table is a PivotTable source, writes to body values are allowed.
+`apply_spec()` permits style changes and, when there is a body, changes
+to totals that leave the columns and range intact. Renaming is allowed
+and updates dependent PivotTable caches. Changing the range, headers or
+column formats, adding or removing columns or deleting the Table raises
+`ValueError` before any change.
 
-### Редактирование исходных листов и связей
+### Editing source sheets and relationships
 
-Выходной лист сводной таблицы определяется по внутренней связи
-`pivotTable`, в том числе при отсутствии `pivotTableParts`. При очистке
-выходного листа общий кэш и его записи сохраняются до очистки последнего
-потребителя. Связи с неподходящей целью не должны оставлять в сохранённой
-книге ссылки на удалённые части.
+An internal `pivotTable` relationship identifies the PivotTable output sheet
+even when `pivotTableParts` is missing. When clearing an output sheet, keep
+the shared cache and its records until the last consumer is cleared.
+Relationships with unsuitable targets must leave no references to deleted
+parts in the saved workbook.
 
-Обычный диапазон источника Pivot нельзя перемещать вставкой или повтором
-строк. Допустимое смещение области вывода меняет её координаты и в книге,
-и в `location` исходной части Pivot.
+Inserting or repeating rows must not move an ordinary range used as a
+PivotTable source. An allowed shift of the output area updates its coordinates
+both in the workbook and in the `location` of the source PivotTable part.
 
-При изменении ячеек в открытой книге имеющийся элемент `dimension`
-отражает границы записанных ячеек, включая пустые с прямым стилем.
-Это относится к вставке, повторам шаблона и итогам Table. При отсутствии
-элемента он не добавляется. В пустом листе имеющийся диапазон становится
-`A1`. Для ячеек и строк учитывается пространство имён самого листа.
+When cells change in an existing workbook, an existing `dimension` element
+reflects the bounds of written cells, including blanks with direct styles.
+This applies to insertion, template repetition and Table totals. Leave
+`dimension` absent if it was missing. On an empty sheet, an existing range
+becomes `A1`. Use the sheet's own namespace for cells and rows.
 
-Пустая ячейка вида `<c s="2"/>` без адреса занимает первую колонку
-в начале строки либо следующую после предыдущей ячейки. При правке
-соседних данных её координата сохраняется. При выходе за границы
-листа обычное открытие отклоняет файл. Ячейкам со значением или
-формулой по-прежнему нужен явный адрес.
+A blank cell such as `<c s="2"/>` without an address occupies the first column
+at the start of a row or the next column after the preceding cell. Preserve
+its coordinate when editing adjacent data. A normal open rejects files
+with cells outside the sheet bounds. Cells containing values or formulas
+still require explicit addresses.
 
-В атрибутах связей числовые ссылки XML внутри URI пространства имён
-равнозначны самим символам.
+In relationship attributes, numeric XML character references in a namespace
+URI are equivalent to the characters themselves.
 
 ### Template
 
@@ -536,132 +543,134 @@ rendered = template.render({
 })
 ```
 
-Подстановки используют `{{ root.customer.name }}`. Repeating rows задаются
-отдельными строками `{{#items}}` / `{{/items}}`; внутри используются
-`{{ item.name }}`, а доступ к общему context — только через `root`. Template
-не вычисляет агрегаты. Формулы в или вокруг повторяемых строк запрещены;
-рендер formula placeholders выключен по умолчанию.
+Substitutions use `{{ root.customer.name }}`. Place `{{#items}}` and
+`{{/items}}` on separate rows to mark repeating rows. Use `{{ item.name }}`
+inside the block and access shared context only through `root`. A Template
+does not compute aggregates. Formulas in or around repeating rows are
+prohibited. Rendering formula placeholders is disabled by default.
 
-Marker занимает отдельную непустую строку и удаляется при render. Вложенные,
-пересекающиеся и непарные blocks завершаются `ValueError`; пустая коллекция
-удаляет block целиком. Повторяются строки либо соседние группы строк, но не
-произвольные прямоугольные регионы. Отсутствующий path — ошибка, а явный
-`None` остаётся существующим значением; лишние ключи context игнорируются.
+Each marker occupies a separate nonempty row and disappears on render.
+Nested, overlapping or unmatched blocks raise `ValueError`. An empty
+collection removes the entire block. Only rows or contiguous groups of
+rows can repeat. Arbitrary rectangular regions cannot repeat. A missing
+path is an error, while explicit `None` counts as a present value. Extra
+context keys are ignored.
 
-Контекст `Template.render` и вложенные пути принимают `Mapping`, в том
-числе `UserDict` и `MappingProxyType`. Для единственной подстановки
-`Formula` выражение и кеш берутся из одного объекта. Если поле
-отсутствует, в ошибке указан адрес исходной ячейки или диапазон строк
-повторяемого блока. Конструктор и свойства `TableSpec` и параметр
-`named_styles` также принимают `Mapping` и копируют его содержимое.
-Список пар вместо `Mapping` даёт `TypeError`.
+The `Template.render` context and nested paths accept `Mapping`, including
+`UserDict` and `MappingProxyType`. A single `Formula` substitution takes
+the expression and cache from the same object. Missing-field errors
+identify the original cell address or the row range of the repeating
+block. The `TableSpec` constructor and properties and the `named_styles`
+parameter also accept `Mapping` and copy its contents. Passing a list of
+pairs in place of a `Mapping` raises `TypeError`.
 
-Ячейка, состоящая ровно из одного placeholder, получает typed Excel value.
-В текстовой интерполяции `None` становится пустой строкой, `bool` — `TRUE` или
-`FALSE`, а `date` и `datetime` — ISO-8601 строкой. Литералы `{{` и `}}`
-записываются как `{{{{` и `}}}}`. Malformed placeholder даёт `ValueError`.
+A cell consisting of exactly one placeholder receives a typed Excel value.
+In text interpolation, `None` becomes an empty string, `bool` becomes `TRUE`
+or `FALSE` and `date` and `datetime` become ISO-8601 strings. Escape literal
+`{{` and `}}` as `{{{{` and `}}}}`. A malformed placeholder raises `ValueError`.
 
-Повторяемый блок не может пересекать merge или Excel Table. Link разрешён:
-при повторе копируются и display value, и relationship. Формулы внутри, ниже
-или ссылающиеся на строки block запрещены. При включённом formula render
-placeholder разрешён только вне Excel string literal; scalar превращается в
-безопасный Excel literal, а raw formula принимает только `Formula`.
+A repeating block cannot intersect a merge or an Excel Table. Links are
+allowed. Repetition copies both the display value and the relationship.
+Formulas inside or below a block, or referencing its rows, are prohibited.
+When formula rendering is enabled, placeholders are allowed only outside
+Excel string literals. Scalars become safe Excel literals. Only `Formula`
+can supply raw formula syntax.
 
-Подстановка в заголовок или итог Table запрещена так же, как прямая
-запись в защищённую строку. Подстановка в тело разрешена. При смещении таблицы
-вместе с ней смещаются существующий фильтр и диапазоны условий сортировки.
-Изменение только границы Table через `apply_spec` не перемещает ячейки
-и само по себе не сдвигает адреса сортировки.
-Для проверки пересечений Formula учитывается весь диапазон группы,
-включая пустые позиции.
+Substitution in a Table header or total is prohibited just like a direct
+write to a protected row. Body substitution is allowed. Moving a table
+also moves its existing filter and sort condition ranges. Changing only
+the Table boundary with `apply_spec` leaves cells in place and does not
+by itself shift sort addresses.
+Formula overlap checks use the entire group range, including blank positions.
 
-### Текст без формулы
+### Text without a formula
 
-Непустое значение `<v>` в исходной ячейке `t="str"` без `<f>` читается как `CellType.TEXT`.
-Сохранять ведущие нули, пробелы и точное текстовое содержимое после
-декодирования XML и кодов Excel. Стиль даты, числовой вид, логическое
-написание и начальный `=` не меняют тип. Это сохраняет артикулы вида
-`0012` в Workbook и в потоке.
+Read a nonempty `<v>` in a source cell with `t="str"` and no `<f>` as
+`CellType.TEXT`. Preserve leading zeros, spaces and exact text after
+decoding XML and Excel escape sequences. A date style, numeric appearance,
+Boolean spelling or leading `=` leaves the type unchanged. This preserves
+product codes such as `0012` in both the Workbook and the stream.
 
-У той же ячейки отличать явно записанный пустой текст от отсутствующего значения.
-Это сохраняет различие между `text=""` и Blank независимо от записи XML.
+For the same cell type, distinguish explicitly empty text from a missing
+value. This preserves the difference between `text=""` and Blank regardless
+of the XML representation.
 
-| Содержимое ячейки `t="str"` без `<f>` | `cell.type` | `cell.value` |
+| Contents of a `t="str"` cell without `<f>` | `cell.type` | `cell.value` |
 | --- | --- | --- |
-| `<v/>` или `<v></v>` | `CellType.TEXT` | `""` |
-| Нет `<v>` в `<c …/>` или `<c …></c>` | `CellType.EMPTY` | `""` |
+| `<v/>` or `<v></v>` | `CellType.TEXT` | `""` |
+| No `<v>` in `<c …/>` or `<c …></c>` | `CellType.EMPTY` | `""` |
 | `<v> </v>` | `CellType.TEXT` | `" "` |
 
-В выбранных колонках `scan_batches` пустой текст учитывается при определении
-последней выдаваемой строки. Blank сам по себе не продлевает выдачу.
-Промежуточные пустые строки до следующего значения сохраняются.
+In the selected columns, `scan_batches` counts empty text when determining
+the last row to emit. A blank alone does not extend the output. Preserve
+intervening blank rows up to the next value.
 
-Оба правила действуют для path и bytes, чтения, редактирования, рендера
-исходного шаблона и обоих режимов metadata в `scan_batches`.
-Для неизменённой ячейки сохранять тип и содержимое при `save()`,
-`to_bytes()` и повторном открытии. Правила Formula, подстановок Template
-и представления гиперссылок сохраняются.
+Both rules apply to paths and bytes, reading, editing, rendering a source
+template and both `scan_batches` metadata modes. For unchanged cells,
+preserve the type and contents through `save()`, `to_bytes()` and reopening.
+The rules for Formula, Template substitution and hyperlink representation
+remain in force.
 
-### Логические значения
+### Boolean values
 
-Для `t="b"` без `<f>` следующие значения `<v>` эквивалентны попарно. Это исключает
-превращение явного `false` в True при чтении и последующем сохранении.
+For `t="b"` without `<f>`, the following pairs of `<v>` values are equivalent.
+This prevents explicit `false` from turning into True on read and save.
 
-| Содержимое `<v>` | `cell.type` | `cell.boolean` | `cell.value` |
+| Contents of `<v>` | `cell.type` | `cell.boolean` | `cell.value` |
 | --- | --- | --- | --- |
 | `0`, `false` | `CellType.BOOLEAN` | `False` | `"FALSE"` |
 | `1`, `true` | `CellType.BOOLEAN` | `True` | `"TRUE"` |
 
-После объединения текста XML и CDATA убрать по краям
-пробелы, табуляцию, CR и LF. Распознавать четыре формы без учёта регистра
-ASCII. Внутренние пробелы не удалять. Без формулы отсутствие `<v>`,
-`<v/>`, `<v></v>` и одни XML-пробелы означают Blank (`CellType.EMPTY`).
-Стиль сохраняется. Такая ячейка сама по себе не продлевает выдачу потока.
-Это исключает ложное значение True из-за оформления исходного XML.
+After joining XML text and CDATA, trim spaces, tabs, CR and LF from both
+ends. Recognize the four forms without regard to ASCII case. Preserve
+internal whitespace. Without a formula, a missing `<v>`, `<v/>`, `<v></v>`
+or XML whitespace alone means Blank (`CellType.EMPTY`). Preserve the style.
+Such a cell alone does not extend the stream. This prevents source XML
+formatting from producing a spurious True value.
 
-При наличии `<f>` сохранять `CellType.FORMULA` и выражение. К кешу
-`t="b"` применять те же правила регистра и пробелов. Сохраняются типы обоих API и различие между пустым
-результатом и отсутствием кеша.
+With `<f>`, preserve `CellType.FORMULA` and the expression. Apply the same
+case and whitespace rules to the `t="b"` cache. Preserve both APIs' types
+and the distinction between an empty result and a missing cache.
 
-| Значение после обработки | `has_cached_value` | `Formula.cached_value` | `BatchCell.cached_value` |
+| Processed value | `has_cached_value` | `Formula.cached_value` | `BatchCell.cached_value` |
 | --- | --- | --- | --- |
 | `0`, `false` | `True` | `False` | `"0"` |
 | `1`, `true` | `True` | `True` | `"1"` |
-| Пустое `<v>` | `True` | `""` | `""` |
-| Нет `<v>` | `False` | `None` | `TypeError` при обращении |
+| Empty `<v>` | `True` | `""` | `""` |
+| No `<v>` | `False` | `None` | `TypeError` on access |
 
-Любое другое
-непустое значение, включая кеш, отклонять с указанием операции, листа и
-адреса ячейки. Это исключает незаметное превращение `2`, `00` или `yes`
-в True. При открытии Workbook для чтения, правки или шаблона выдавать
-`OSError`. В `scan_batches` проверять значение в выбранных строках и
-колонках. На `next()` для затронутой порции выдавать `ValueError` без
-частичного результата. Итератор исчерпан, ранее полученные порции доступны.
-Проверки [LoadLimits](#проверка-лимитов-потока) действуют и для пропускаемого XML.
+Reject any other nonempty value, including cached values, and identify
+the operation, sheet and cell address. This prevents `2`, `00` or `yes`
+from silently turning into True. Raise `OSError` when opening a Workbook
+for reading, editing or use as a template. In `scan_batches`, validate
+values in the selected rows and columns. Raise `ValueError` on `next()`
+for the affected batch without returning partial results. The iterator
+is exhausted, and earlier batches remain available.
+[LoadLimits checks](#streaming-limit-checks) also apply to skipped XML.
 
-Правила одинаковы для path и bytes, read, edit, render и обоих режимов
-metadata в `scan_batches`. Сохранять логический смысл при повторном
-открытии. Для новых и явно перезаписанных логических значений продолжать
-записывать `0` и `1`. Текст `false` в текстовой ячейке остаётся текстом.
+The same rules apply to paths and bytes, read, edit, render and both
+`scan_batches` metadata modes. Preserve Boolean semantics on reopening.
+Continue writing `0` and `1` for new and explicitly overwritten Boolean
+values. The text `false` in a text cell stays text.
 
-### Конструктор LoadLimits
+### LoadLimits constructor
 
-Все четыре параметра необязательны. Поддерживаются позиционные, именованные и смешанные вызовы.
-Порядок параметров и значения по умолчанию совпадают в runtime,
-`inspect.signature`, stub и API Reference.
+All four parameters are optional. Positional, keyword and mixed calls are
+supported. Parameter order and defaults match across the runtime,
+`inspect.signature`, stub and API Reference.
 
-| Позиция | Параметр | По умолчанию |
+| Position | Parameter | Default |
 | ---: | --- | ---: |
 | 1 | `max_compressed_bytes` | 104 857 600 |
 | 2 | `max_uncompressed_bytes` | 1 073 741 824 |
 | 3 | `max_compression_ratio` | 100 |
 | 4 | `max_xml_depth` | 128 |
 
-Пропущенные параметры сохраняют стандартные значения. Повторная передача
-одного параметра по позиции и имени вызывает `TypeError`. Фиксированный
-порядок сохраняет работающие вызовы. Во всех примерах документации передавать
-лимиты по именам, поскольку типизатор не различает два размера в байтах.
-Аргумент `load_limits` самого `scan_batches` остаётся именованным.
+Omitted parameters retain their defaults. Passing a parameter both by
+position and by name raises `TypeError`. The fixed order preserves existing
+calls. Use keyword arguments for limits in all documentation examples
+because type checkers cannot distinguish the two byte counts.
+The `load_limits` argument of `scan_batches` remains keyword-only.
 
 ### Streaming row batches
 
@@ -675,20 +684,19 @@ def scan_batches(
 ) -> BatchScanner: ...
 ```
 
-Для пути и bytes сохраняются вызовы с позиционным или именованным `source`.
-`sheet` и `config` обязательны. Все параметры после `*` передаются только по
-имени. При пропуске `load_limits`, передаче `None` или `LoadLimits()`
-действуют одинаковые ограничения. Допускаются XLSX размером до 100 МиБ,
-суммарный объём распакованных частей до 1 ГиБ, коэффициент сжатия каждой
-части до 100:1 и глубина XML до 128 включительно. Передача в `load_limits`
-значения другого типа вызывает `TypeError`. Отключить проверки нельзя.
+For both paths and bytes, `source` can still be positional or named.
+`sheet` and `config` are required. All parameters after `*` are keyword-only.
+Omitting `load_limits`, passing `None` or passing `LoadLimits()` applies the
+same limits. XLSX files may be up to 100 MiB, total uncompressed parts up
+to 1 GiB, each part's compression ratio up to 100:1 and XML depth up to
+128 inclusive. Passing any other type for `load_limits` raises `TypeError`.
+Checks cannot be disabled.
 
-Для доверенного источника можно изменить отдельные пределы, сохранив
-остальные по умолчанию. Прежняя форма вызова остаётся допустимой, но для
-книги сверх стандартного предела потребуется явная настройка. Передача
-`LoadLimits` напрямую позволяет переиспользовать ограничения Workbook без
-настроек предупреждений `OpenOptions`. `BatchConfig` по-прежнему задаёт
-параметры выдачи строк.
+For a trusted source, adjust individual limits and leave the others at
+their defaults. The previous call form remains valid, but workbooks above
+a default limit require explicit configuration. Passing `LoadLimits` directly
+allows reuse of Workbook limits without the warning settings from `OpenOptions`.
+`BatchConfig` continues to control row output.
 
 ```python
 import ruxcel as xl
@@ -708,7 +716,7 @@ with xl.scan_batches("report.xlsx", sheet="Data", config=config) as batches:
             for cell in row:
                 process(cell.value, cell.type)
 
-# Для доверенной книги с высокой степенью сжатия
+# For a trusted workbook with a high compression ratio
 limits = xl.LoadLimits(max_compression_ratio=200)
 with xl.scan_batches(
     "trusted.xlsx", sheet="Data", config=config, load_limits=limits,
@@ -717,239 +725,250 @@ with xl.scan_batches(
         process_rows(batch.rows)
 ```
 
-`start_row` 1-based; `end_column` обязателен; `batch_size` положителен. Каждый
-`RowBatch(start_row, rows)` прямоугольный и содержит неизменяемые `BatchCell`.
-Они поддерживают read-интерфейс Cell, но не mutation. Blank gaps сохраняются,
-trailing blank rows не выдаются. `end_column` ограничивает выдачу и
-materialization, но не последовательное прохождение XML правее этой колонки.
-Без `metadata=True` hyperlinks представлены TEXT; с ним они представлены LINK,
-а `BatchCell.value` возвращает URL. Formula в BatchCell содержит только
-expression и optional cached value, без formula-group metadata.
+`start_row` is 1-based, `end_column` is required and `batch_size` must be
+positive. Each `RowBatch(start_row, rows)` is rectangular and contains
+immutable `BatchCell` objects. They support the Cell read interface without
+mutation. Preserve blank gaps and omit trailing blank rows. `end_column`
+limits output and materialization. The reader still scans XML to the right
+of that column sequentially. Without `metadata=True`, hyperlinks appear as
+TEXT. With it, they appear as LINK and `BatchCell.value` returns the URL.
+A Formula in a BatchCell contains only an expression and optional cached
+value, without formula group metadata.
 
-Streaming reader — context manager: библиотека закрывает источник по path,
-bytes остаются во владении вызывающего кода. Ошибка повреждённого XLSX, найденная
-после выдачи нескольких batch, возникает на следующей итерации; уже выданные
-batch не отзываются. Поток не строит Workbook IR и materialize только ячейки
-выбранного прямоугольника, хотя XML правее `end_column` последовательно
-пропускается. После `close()` или выхода из контекста итератор исчерпан.
-Повторный `close()` допустим. Уже выданные строки сохраняются.
+The streaming reader is a context manager. The library closes sources
+opened by path. Callers retain ownership of bytes. If corruption in an XLSX
+file is detected after several batches, the error surfaces on the next
+iteration. Previously returned batches remain valid. The stream builds
+no Workbook IR and materializes only cells in the selected rectangle,
+skipping XML to the right of `end_column` sequentially. After `close()`
+or leaving the context, the iterator is exhausted. Repeated `close()`
+calls are allowed. Rows already returned remain available.
 
-При открытии Workbook для чтения, редактирования и шаблонов ограничения
-одинаковы для пути и байтов. Суммарный размер распакованных частей, степень
-сжатия отдельной части и глубина XML проверяются до построения Workbook.
-Точное равенство пределу разрешено. Глубина включает корневой и пустые
-элементы.
-При открытии Workbook с неподдерживаемыми объектами через read, edit
-или template выдаётся одно предупреждение с именем вызванного метода,
-если предупреждения включены.
-Внешние подключения распознаются по внутренней связи книги с частью
-`connections`. При этом Ruxcel не обращается к источнику данных.
+When opening a Workbook for reading, editing or template use, paths and
+bytes have identical limits. Check total uncompressed size, per-part
+compression ratio and XML depth before building the Workbook. Values
+exactly at a limit are valid. Depth includes the root and empty elements.
+When warnings are enabled, opening a Workbook with unsupported objects
+in read, edit or template mode issues one warning naming the method called.
+An internal workbook relationship to a `connections` part identifies
+external connections. Ruxcel does not contact the data source.
 
-#### Проверка лимитов потока
+#### Streaming limit checks
 
-Проверка выполняется поэтапно. Это позволяет получить строки без обязательной распаковки
-остальных листов и сохраняет возможность закончить чтение досрочно.
-Для path и bytes при стандартных и явно заданных лимитах действует один порядок.
+Check limits in stages so callers can receive rows without decompressing
+other sheets and can stop reading early. Follow the same sequence for paths
+and bytes with both default and explicit limits.
 
-1. До выдачи первой порции проверить размер XLSX, сумму заявленных распакованных
-   размеров всех частей ZIP и заявленный коэффициент сжатия каждой части.
-   При чтении пути ограничивать объём входа до загрузки файла целиком.
-2. При распаковке контролировать фактический объём и коэффициент сжатия
-   читаемых частей. В сумме размеров пакета каждая часть учитывается один раз,
-   даже при повторном проходе. Проверять глубину всего читаемого XML, включая
-   корневой и пустые элементы, пропускаемые поддеревья и колонки правее
-   `end_column`. Это относится и к предварительному чтению shared strings,
-   styles и гиперссылок. Равенство любому пределу допустимо.
-3. Превышение даёт `OSError` с именем `scan_batches` и указанием ограничения.
-   До первой порции ошибка видна на первом `next()`, позднее — на вызове
-   `next()` для затронутой порции. Эта порция не выдаётся даже частично.
-   Итератор исчерпан, ранее полученные `RowBatch` остаются доступны.
+1. Before returning the first batch, check the XLSX size, the sum of the
+   declared uncompressed sizes of all ZIP parts and the declared compression
+   ratio of each part. For paths, limit input size before loading the entire
+   file.
+2. During decompression, track the actual size and compression ratio of parts
+   being read. Count each part once in the package total even on repeated
+   passes. Check the depth of all XML being read, including the root and
+   empty elements, skipped subtrees and columns to the right of `end_column`.
+   This also applies to preliminary reads of shared strings, styles and
+   hyperlinks. Values exactly at any limit are valid.
+3. Exceeding a limit raises `OSError` naming `scan_batches` and the limit.
+   An error before the first batch appears on the first `next()`. A later
+   error appears on `next()` for the affected batch. No part of that batch
+   is returned. The iterator is exhausted and earlier `RowBatch` objects
+   remain available.
 
-Успешное чтение потока не подтверждает глубину непрочитанного XML.
-Например, пусть `start_row=1`, `batch_size=1000`, а глубина XML превышает
-предел в строке 2001 листа `Data`. Остальные ограничения соблюдены.
+A successful stream read cannot establish the depth of unread XML.
+For example, suppose `start_row=1`, `batch_size=1000` and the XML depth
+exceeds the limit at row 2001 of sheet `Data`. All other limits hold.
 
-| Чтение | Наблюдаемый результат |
+| Read | Observable result |
 | --- | --- |
-| `Data`, `metadata=False`, последовательное чтение строк | Две порции со строками 1–2000 доступны, третий `next()` даёт `OSError` |
-| `Data`, `metadata=True`, поиск гиперссылок по всему листу | Превышение обнаружено при предварительном проходе, первый `next()` даёт `OSError` |
-| Другой лист, XML листа `Data` не читается | Глубина XML листа `Data` не проверяется. Его заявленные размеры и коэффициент сжатия всё равно проверяются |
+| `Data`, `metadata=False`, sequential row reading | Two batches covering rows 1–2000 are available. The third `next()` raises `OSError` |
+| `Data`, `metadata=True`, hyperlink search across the sheet | The preliminary pass detects the violation. The first `next()` raises `OSError` |
+| Another sheet, without reading the XML of `Data` | The XML depth of `Data` goes unchecked. Its declared sizes and compression ratio are still checked |
 
 ### DataFrame adapters
 
-`pandas`, `polars` и `pyarrow` не входят в базовую установку. Соответствующие
-extras: `ruxcel[pandas]`, `ruxcel[polars]`, `ruxcel[arrow]`. Вызов adapter API
-без нужного extra завершается ImportError с инструкцией установки. pandas и
-Polars проходят через Arrow; индекс DataFrame и Polars row index не записываются.
+`pandas`, `polars` and `pyarrow` are optional. Install the corresponding
+extras `ruxcel[pandas]`, `ruxcel[polars]` and `ruxcel[arrow]`. Calling an
+adapter API without the required extra raises `ImportError` with installation
+instructions. pandas and Polars use Arrow. The DataFrame index and Polars
+row index are omitted.
 
-`write_dataframe` проверяет значения, которые передаёт pandas. Числовой
-`NaN` вызывает `ValueError`. Например, pandas может преобразовать `[1, None]`
-в столбец `float64` с `NaN` ещё до вызова. Если в столбце сохранились
-`None`, `pd.NA` или `pd.NaT`, они записываются как Blank. Для чисел с
-пропусками подходит `pd.Series([1, pd.NA], dtype="Float64")`.
+`write_dataframe` validates values as supplied by pandas. A numeric `NaN`
+raises `ValueError`. For example, pandas may convert `[1, None]` to a
+`float64` column containing `NaN` before the call. If the column retains
+`None`, `pd.NA` or `pd.NaT`, those values are written as Blank. For numbers
+with missing values, use `pd.Series([1, pd.NA], dtype="Float64")`.
 
-Для десятичных чисел Arrow поддерживаются схемы `Decimal128` и `Decimal256`
-с общим ограничением в 15 значащих цифр. В столбцах `Decimal32` и `Decimal64`
-любое значение, отличное от `null`, включая число 0, вызывает `ValueError`.
-При записи без Excel Table столбец без строк даёт только заголовок,
-а столбец из одних `null` — заголовок и пустые ячейки.
+Arrow decimal support covers `Decimal128` and `Decimal256` with the common
+limit of 15 significant digits. In `Decimal32` and `Decimal64` columns, any
+non-`null` value, including 0, raises `ValueError`. Without an Excel Table,
+a column with no rows produces only a header. An all-`null` column produces
+a header and blank cells.
 
-MultiIndex, nested Arrow types, object/string/datetime64 buffers, non-contiguous
-или big-endian NumPy/memoryview buffers завершаются `ValueError`. Поддерживается
-только двумерный C-contiguous native-endian buffer с primitive bool, signed /
-unsigned integer, float32 или float64 dtype. Пустой DataFrame с колонками
-без Table записывает заголовки. При запросе [Excel Table](#excel-table)
-он даёт `ValueError` до записи заголовков, в том числе при наличии totals.
-DataFrame без колонок вызывает `ValueError`. Duplicate headers
-допустимы вне Table, но запрещены для Table.
+MultiIndex, nested Arrow types, object/string/datetime64 buffers and
+non-contiguous or big-endian NumPy/memoryview buffers raise `ValueError`.
+Only two-dimensional C-contiguous, native-endian buffers with a primitive
+bool, signed or unsigned integer, float32 or float64 dtype are supported.
+An empty DataFrame with columns writes headers without a Table. Requesting
+an [Excel Table](#excel-table) in this case raises `ValueError` before
+headers are written, even with totals. A DataFrame without columns raises
+`ValueError`. Duplicate headers are allowed only outside a Table.
 
-Для `memoryview` поддерживаются явный нативный порядок байтов и целые
-форматы `n` и `N`. Для непустых буферов границы листа проверяются
-по форме и стартовой ячейке до распаковки. При нулевой высоте запись
-пропускается, при нулевой ширине учитывается высота. Для создания Table
-нужны непустые данные.
+`memoryview` supports explicit native byte order and integer formats `n`
+and `N`. For nonempty buffers, check the shape and starting cell against
+sheet bounds before unpacking. Skip writes with zero height. For zero
+width, still account for height. Table creation requires nonempty data.
 
-Timestamp из DataFrame обозначает момент времени. Если часовой пояс
-не задан, исходное время считается UTC. Как и для одиночной записи,
-в XLSX попадает местное время в часовом поясе Workbook без смещения.
-За пределами годов 1–9999 до преобразования, в UTC или после перевода
-в пояс книги операция завершается с `ValueError` до изменения листа.
-Это правило не сдвигает календарные даты без времени.
+A DataFrame timestamp represents an instant. If no time zone is specified,
+treat the source time as UTC. As with individual writes, XLSX stores the
+local time in the Workbook time zone without an offset. If the year falls
+outside 1–9999 before conversion, in UTC or after conversion to the workbook
+time zone, raise `ValueError` before changing the sheet. This rule leaves
+calendar dates without a time component unchanged.
 
-## Текущий статус решений
+## Current decision status
 
-[Карта задач](map.md) · [Матрица приёмки](acceptance-matrix.md) · [Условия выпуска](../release-readiness.md)
+[Issue map](map.md) · [Acceptance criteria](#testing-decisions) · [Excel checks](desktop-excel-checklist.md)
 
-Контракт потока и правила вызова LoadLimits описаны выше. Stub проверяется
-с mypy и Pyright. Из чистой ревизии для CPython 3.12–3.14 готовят
-[общий sdist и девять wheel](issues/41-prepare-pypi-release.md).
-Внутренние измерения выполняют после автоматической приёмки и проверки
-вставки. После исправлений повторяют затронутые измерения.
+The streaming contract and LoadLimits calling conventions appear above.
+Check the stub with mypy and Pyright. Prepare
+[one sdist and nine wheels](issues/41-prepare-pypi-release.md) from a clean
+revision for CPython 3.12–3.14. Run internal measurements after automated
+acceptance and row insertion checks. Repeat affected measurements after fixes.
 
 ## Implementation Decisions
 
-- Публичный API предоставляет явные Workbook и Worksheet; у Workbook нет active sheet.
-- Python-вызовы проходят через Rust-core с PyO3. Независимый от backend-а Workbook IR содержит worksheets, cells, scalar values, Formula, styles, dimensions, merges, Tables и отложенные WriteBlock-данные.
-- calamine читает значения, базовую структуру и формулы листов без shared Formula. OOXML reader поставляет поддерживаемые styles, layout, Tables, sortState и Pivot table metadata. rust_xlsxwriter записывает новые XLSX Workbook, а OOXML Patcher сохраняет изменения открытого Workbook.
-- Открытые Workbook редактируются в best-effort режиме. Неподдерживаемые charts, slicers, ActiveX controls, external connections и drawings предупреждают при открытии по умолчанию. `OpenOptions(warn_on_unsupported_artifacts=False)` отключает предупреждение.
-- `Workbook.open_read_bytes`, `Workbook.open_edit_bytes`, `Workbook.open_template_bytes` и `Workbook.to_bytes()` имеют ту же семантику, что и соответствующий path-based I/O.
-- `WorkbookDefaults` содержит семантические defaults. UTC — timezone по умолчанию; naive datetime считается UTC, а aware datetime нормализуется в timezone Workbook до записи timezone-free значения Excel.
-- `write` принимает ровно один alias; отсутствие alias или конфликтующие aliases завершаются TypeError. Явный number format имеет приоритет над форматом alias.
-- Styles — неизменяемые value objects, интернируемые по содержимому. `cell.style` возвращает прямой стиль, не вычисляя Table или conditional formatting. `Style` включает font, fill, border, alignment и number format, но не protection; его colors — публичные `Color`, создаваемые через `Color.hex`, `Color.rgb` либо `Color.rgba` с непрозрачным alpha. `number_format` принимает любую непустую Excel format string без разбора библиотекой; недопустимые значения перечислимых свойств завершаются ValueError до изменения. Theme/indexed/tint color нормализуются в RGB при чтении и сохраняют исходное представление только при patch без изменения color; при set_style или повторном применении Style становятся RGB. Другие не редактируемые поля, включая styles строк и колонок, а также conditional formatting, сохраняются при round-trip открытого XLSX, пока не изменяется соответствующий объект, но не имеют публичного API. `Style` и его вложенные value objects различают отсутствие изменения, reset и замену: `UNSET` не меняет поле при `patch_style`, `None` сбрасывает его к Excel default, а заданный value object рекурсивно меняет только заданные поля. При полной замене через `set_style` или `write(..., style=...)` `UNSET` означает Excel default. Приоритет number format: `style.number_format`, затем format семантического alias, затем существующий format ячейки. Named styles — library-only неизменяемый registry редактируемого Workbook, передаваемый при `new` или `open_edit`: имя разрешается в Style при применении полной заменой и не становится Excel Cell Style; у ReadWorkbook и Template registry нет.
-- Workbook хранит `base IR + OperationLog`: успешная операция валидируется и сразу видна через логическое наложение журнала, но может быть отложенно materialized и оптимизирована. `Workbook.commit()` атомарно materialize все накопленные операции в base IR и очищает журнал, не создавая XLSX. Входы batch-операций фиксируются snapshot при вызове. `Range.set_style` и `Range.patch_style` хранятся последовательностью ленивых прямоугольных style-blocks, сохраняя порядок вызовов, и не materialize отдельные ячейки до чтения конкретной ячейки, `commit()` или сериализации. При materialization они сворачиваются в итоговые области; XLSX получает стили отдельных ячеек, поскольку не поддерживает произвольный Range style. Оптимизация — внутренняя деталь без публичного `optimize()`: она сохраняет наблюдаемый порядок, интернирует одинаковые styles, безопасно объединяет последовательные изменения одного свойства и оставляет финальные dimensions. В частности, совместимые `write()` и последующий `set_named_style()` для тех же ячеек сворачиваются в итоговое изменение при materialize/serializing, не меняя того, что видят reads между вызовами. `merge → unmerge`, template regions и metadata не оптимизируются. `save()` сериализует неизменяемый snapshot логического состояния и не меняет Workbook: повторный save без изменений семантически эквивалентен первому. Path-based save пишет временный файл рядом с целью и заменяет её только после успеха; `to_bytes()` не использует временных файлов.
-- `Worksheet.cell(address).clear()` удаляет стиль и содержимое ячейки и отменяет пересекающийся merge. `Worksheet.clear()` также удаляет merges, Tables, freeze panes и dimensions строк/колонок; имя Worksheet сохраняется. Если на листе расположен Pivot table, `Worksheet.clear()` удаляет Pivot tables этого листа и их неиспользуемые caches; если очищаемая Table служит источником Pivot на другом листе, операция завершается ValueError.
-- `merge` следует Excel: допустим только для непересекающегося range вне Table, сохраняет anchor и удаляет values и styles остальных ячеек; `unmerge` сохраняет anchor без восстановления удалённого. Запись в неякорную ячейку merge завершается ValueError. Для `clear` сохраняется отдельное удобное правило: очистка ячейки сначала отменяет пересекающийся merge.
-- `Worksheet.insert_rows(row, count=1, format_from="above")` вставляет `count` целых строк перед `row` и требует предварительного `Workbook.commit()`. Он обновляет A1-ссылки и диапазоны во всех formulas, включая absolute/mixed references и quoted sheet names. Structured references остаются без изменения. Внешние workbook-ссылки, 3D references и другая нераспознанная конструкция formula завершаются ValueError до изменений. Новые строки получают style и высоту строки сверху; `format_from="below"` выбирает строку снизу. Значения новых строк остаются blank. Вставка, пересекающая Excel Table или область вывода Pivot table, завершается ValueError; отдельного `ExcelTable.insert_rows` нет.
-- Семантика `insert_rows` для merge ranges, hyperlinks и freeze panes определяется Excel fixture, созданным в desktop Excel; fixture является нормативным контрактом и проверяется в regression suite.
-- write_row, write_column, write_matrix, write_dataframe и fill_range создают batch-операции. Matrix должна быть прямоугольной и укладываться в лимиты Worksheet. Операции, меняющие координаты уже записанных данных, требуют предварительного `Workbook.commit()`; это относится к `insert_rows` и сортировке. При commit целый пересекающийся WriteBlock materialize, но частичная materialization не является гарантией API.
-- `TableSpec.sort_by` — единственная настройка сортировки. `SortKey` принимает
-  имя header либо 1-based индекс колонки Table; `write_matrix` и
-  `write_dataframe` не принимают отдельную настройку сортировки.
-- pandas, Polars и pyarrow — optional extras: `ruxcel[pandas]`, `ruxcel[polars]` и `ruxcel[arrow]`. Соответствующий вызов без установленного extra завершается ImportError с точной подсказкой установки. pandas и Polars преобразуются через Arrow; Arrow-данные пересекают границу Python/Rust через Arrow C Data Interface. Неподдерживаемые вложенные Arrow-типы завершаются понятной ошибкой, а не неявной строковой сериализацией.
-- `write_matrix` также принимает NumPy array и `memoryview` без дополнительного extra, если это двумерный C-contiguous native-endian buffer с primitive dtype: bool, signed/unsigned integer, float32 или float64. Object, string, datetime64, non-contiguous и big-endian buffers завершаются ValueError. Вход всё равно фиксируется snapshot при вызове.
-- pandas index и Polars row index не записываются; MultiIndex завершается ValueError. Categorical/dictionary разворачиваются в соответствующий scalar, timestamp нормализуется как datetime, nested Arrow types завершаются ValueError. Decimal следует общему лимиту в 15 значащих цифр. Duplicate headers допустимы без Table, но Table с ними завершается ValueError. Пустой DataFrame с колонками записывает headers только без Table. При запросе Table или отсутствии колонок действует [правило отказа](#dataframe-adapters).
-- Везде, где принимается scalar, `None`, pandas `NA` и `NaT` записываются как blank с сохранением style; `clear()` дополнительно удаляет style, а пустая строка остаётся text. `blank=True` — явная запись blank в `write`. Bool записывается отдельно от number; NaN, infinity и числа (`int`, `float`, `Decimal`) с более чем 15 значащими цифрами завершаются ValueError. Excel serial date 60 читается как raw number со своим number format для точного round-trip.
-- Чтение ячейки ленивое: `cell.value` всегда возвращает исходное строковое содержимое без загрузки метаданных (`""` для blank; expression для formula; URL назначения для link). `cell.type` возвращает `EMPTY`, `TEXT`, `NUMBER`, `BOOLEAN`, `DATE`, `DATETIME`, `FORMULA`, `LINK` или `ERROR`; для date/datetime оно по требованию читает только number format этой ячейки. После проверки type доступны типизированные свойства: `number`, `boolean`, `date`, `datetime`, `formula`, `link` и `error`; неподходящее свойство завершается TypeError. В частности, `cell.link` при `cell.type is not CellType.LINK` завершается TypeError. `date` и `datetime` возвращают соответственно `datetime.date` и `datetime.datetime`.
-- `cell.formula` лениво читает metadata formula group и возвращает expression, `cached_value` и `has_cached_value`; cache может быть устаревшим. Обычная и shared formula публично не различаются; shared group при правке materialize в независимые formulas. Legacy array formula читается с её полным group range: операции, затрагивающие не весь range, завершаются ValueError, а `Range.clear()` полного range разрешён. Dynamic/spill formula изменяется или очищается только через anchor; запись в spill cell завершается ValueError. Создание array group через публичный API не входит в v1. Индекс formula groups строится только при обращении к `cell.formula` либо при операции, которую нужно проверить на пересечение с группой.
-- Streaming reader принимает `path` или `bytes` и является context manager: файл по path закрывает библиотека, а bytes остаются во владении вызывающего кода. До чтения задаётся `BatchConfig` с 1-based `start_row`, `start_column`, обязательным `end_column`, положительным `batch_size` и `metadata`. V1 выдаёт только batches строк. `RowBatch` содержит `start_row` и `rows: tuple[tuple[BatchCell, ...], ...]`: до `batch_size` последовательных строк и все `BatchCell` между start/end column, включая blank cells и blank rows; последний batch может быть короче. Поток выдаёт строки от start_row до последней строки с ячейкой в выбранных колонках: blank gaps сохраняются, trailing blank rows не выдаются. `end_column` ограничивает выдачу и materialization, но XML ячеек правее всё равно последовательно пропускается. Batch содержит неизменяемые `BatchCell`, реализующие read-интерфейс `Cell`; `BatchCell.type` — тот же `CellType`, а мутации завершаются TypeError. `BatchCell.formula` содержит только expression, `cached_value` и `has_cached_value`, без formula-group metadata. `metadata=False` по умолчанию: hyperlinks не предзагружаются и читаются как TEXT. При `metadata=True` перед первым batch читаются hyperlinks выбранного листа: link получает тип LINK, `value` возвращает URL, а `link` — Link. Ошибка повреждённого или оборванного XLSX, обнаруженная поздно, возникает на следующей итерации; уже выданные batches не отзываются.
-- `TableSpec` — изменяемый снимок всех параметров Excel Table: `headers: list[str] | None`, `header_first_row: bool`, name, style, range, sort key, totals и column formats. `headers` и `header_first_row=True` взаимоисключающие; длина headers равна ширине данных. Tables создаются вместе с данными через `write_dataframe(..., table=TableSpec(...))` или `write_matrix(..., table=TableSpec(...))`, либо над существующим диапазоном через `add_table(range, TableSpec(...))`. При явных headers `add_table` считает range телом данных, создаёт header row и сдвигает body вниз; `header_first_row=True` считает первой строкой range готовые headers. `TableSpec.sort_by` — единственная настройка сортировки: Ruxcel стабильно сортирует строки тела до создания Table. Ключ допускает только однородные TEXT, NUMBER, DATE, DATETIME или BOOLEAN; blank всегда в конце, Formula/Error/Link и смешанные типы ключа завершаются ValueError. Уже прочитанная Table доступна через `table(name)`, поиск — через `tables()`, а `top_left` возвращает левую верхнюю ячейку. `ExcelTable.spec` возвращает отсоединённый TableSpec; `ExcelTable.apply_spec(spec)` — единственный метод изменения и атомарно валидирует всю конфигурацию. `totals=None` убирает totals row, а пустой mapping totals завершается ValueError. `delete()` удаляет Table, её данные и форматирование. Изменение range не перемещает ячейки; пересечение с другой Table, merge или занятой totals row завершается ValueError. Переименование Table, являющейся Pivot source, обновляет имя источника у зависимых Pivot caches; удаление такой Table завершается ValueError. Прочитанный sortState сохраняется; это не общий API сортировки.
-- `Range.clear()`, пересекающий Table, может очищать только body и не изменяет её range; пересечение header row, totals row или границы Table завершается `ValueError`. Для удаления Table предусмотрен только `ExcelTable.delete()`. Для исходной Table без body и для Pivot source действуют ограничения [контракта Excel Table](#excel-table). Переименование источника обновляет зависимые Pivot caches. Изменение его range, headers или column formats, добавление/удаление столбцов и удаление Table завершаются `ValueError` до изменения.
-- Pivot tables не создаются через публичный API. Существующие Pivot tables сохраняются при записи открытого Workbook и помечаются для refresh при следующем открытии Excel.
-- Патчер изменяет только поддерживаемые OOXML-части исходного XLSX-пакета. Он сохраняет Pivot tables и sortState; перенос остальных неподдерживаемых артефактов не является гарантией API. Существующие style, relationship и package IDs не перенумеровываются; новые IDs и parts только добавляются. При добавлении или удалении поддерживаемого объекта патчер согласованно обновляет relationships и `[Content_Types].xml`; dangling relationship недопустима. Любая несогласованность исходного пакета завершается ошибкой до записи результата.
-- У каждого поля Workbook IR ровно один reader-источник. При открытии книги значения ячеек поставляет calamine. Для листа без shared Formula выражения читает calamine. При наличии shared Formula все выражения этого листа читает адаптер OOXML. Он раскрывает относительные ссылки по фактическим участникам группы, сохраняя функции, строковые литералы и имена. Иначе при чтении выражения calamine может изменить имя функции или вызвать panic при разборе длинного имени с числовым суффиксом. Тип и наличие cache Formula, sheet identity, styles включая styled blanks, layout, Tables, sortState, Pivot metadata и ленивый индекс групп Formula определяются по OOXML. Записи объединяются только по `(SheetId, row, column)`, где SheetId определяется resolved package part URI, а не порядком sheet или dense range index.
-- Структурные операции поддерживаются для Pivot с Pivot source в Excel Table. Если Pivot source — обычный cell range, затрагивающая его структурная операция завершается ValueError; запись значений внутри неизменного range разрешена и помечает Pivot для refresh.
-- Template компилируется через `Workbook.open_template` / `Workbook.open_template_bytes` либо `Template.compile(workbook)` в неизменяемый snapshot Workbook IR, TemplateIndex и package origin; render возвращает независимый новый Workbook. Если шаблон был скомпилирован из открытого XLSX, результат render сохраняет независимое immutable происхождение пакета и записывается через OOXML Patcher.
-- Template placeholders используют двойные скобки и поддерживают names и dotted paths. Вне блока доступен только `root`; внутри repeating rows поля элемента указываются явно как `item.name`, а общие поля — как `root.total`. Template Engine не вычисляет значения из элементов коллекции. Marker занимает отдельную непустую строку и удаляется при render; вложенные и пересекающиеся blocks запрещены, пустая коллекция удаляет block. Отсутствующие paths и некорректные repeating rows завершаются ошибкой; лишние context keys игнорируются. Повтор ограничен строками или соседними группами строк, но не произвольными прямоугольными регионами. Повтор не может пересекать merge или Excel Table, но может содержать Link: при копировании строки копируются display value и relationship. В текстовой интерполяции `None` становится пустой строкой, `bool` — `TRUE`/`FALSE`, `date` и `datetime` — ISO-8601 строкой; буквальные скобки задаются как `{{{{` и `}}}}`.
-- Ячейка с единственным placeholder получает typed replacement; placeholder внутри текста даёт string interpolation. Formula placeholders выключены по умолчанию. При включении placeholder допускается только вне Excel string literal; scalar становится безопасным Excel literal, а raw formula syntax допускает только Formula. Placeholder внутри Excel string literal и malformed syntax завершаются ValueError. Render завершается ValueError, если formula находится внутри или ниже repeating block либо ссылается на его строки.
-- Link template values принимают URL и необязательный display text. Запись обычного значения или clear в ячейку Link удаляет её relationship; при сортировке Link перемещается вместе с ячейкой.
-- `Template.render` при повторе строк копирует values, styles, row heights, borders и number formats. Сгенерированный или изменённый Workbook запрашивает пересчёт formulas при следующем открытии Excel. Библиотека не пересчитывает cached value и не гарантирует его актуальность. Это правило распространяется на `render({})` без подстановок. При простом открытии и сохранении без правок настройки расчёта сохраняются. Явная запись прежнего значения или снятие закрепления могут запросить пересчёт.
-- Новые Workbook используют date system 1900. Прочитанные Workbook сохраняют date system 1900 или 1904. Reader распознаёт DATE и DATETIME только по известным Excel date/time number formats. Serial 60, time-only, duration (`[h]:mm`) и значения вне диапазона Python остаются NUMBER; дробные секунды округляются до микросекунд. Фиктивная дата 1900-02-29 никогда не представляется как Python date. Naive datetime трактуется как UTC и перед записью нормализуется в timezone Workbook; aware datetime нормализуется так же.
-- Публичные ошибки используют стандартные TypeError, ValueError и OSError; предупреждение сообщает о неподдерживаемых артефактах. Ошибка неверного публичного входа содержит operation и, когда применимо, sheet и address или range; она не допускает Rust panic. Проверки адресов, ranges, имён листов и Tables, размера formula и границ Worksheet выполняются до изменения Workbook. `OpenOptions` объединяет настройки открытия Workbook, включая warning и `LoadLimits`. Defaults limits: 100 MiB сжатого XLSX, 1 GiB распакованных parts, compression ratio 100:1 и XML depth 128. Пользователь может увеличить limits для доверенных файлов, но не отключить проверки полностью. При открытии Workbook превышение даёт `OSError` до materialization. Для `scan_batches` действует [поэтапная проверка](#проверка-лимитов-потока).
-- Compatibility verification покрывает контролируемые template и regression files: values, formulas, styles, merges, dimensions, Tables, sortState и сохранение Pivot tables.
+- The public API exposes explicit Workbook and Worksheet objects. Workbook has no active sheet.
+- Python calls go through PyO3 to the Rust core. The backend-independent Workbook IR holds worksheets, cells, scalar values, formulas, styles, dimensions, merges, tables and deferred WriteBlock data.
+- calamine reads values, basic structure and formulas on sheets without shared formulas. The OOXML reader supplies supported styles, layout, tables, sortState and PivotTable metadata. rust_xlsxwriter writes new XLSX workbooks. The OOXML Patcher saves changes to existing workbooks.
+- Editing an existing Workbook is best-effort. By default, opening a workbook warns about unsupported charts, slicers, ActiveX controls, external connections and drawings. `OpenOptions(warn_on_unsupported_artifacts=False)` disables the warning.
+- `Workbook.open_read_bytes`, `Workbook.open_edit_bytes`, `Workbook.open_template_bytes` and `Workbook.to_bytes()` have the same semantics as their path-based counterparts.
+- `WorkbookDefaults` holds semantic defaults. UTC is the default time zone. Naive datetimes are treated as UTC. Aware datetimes are converted to the Workbook time zone before writing an Excel value without time zone information.
+- `write` accepts exactly one alias. Missing or conflicting aliases raise TypeError. An explicit number format takes precedence over the alias format.
+- Styles are immutable value objects interned by content. `cell.style` returns the direct style without computing Table or conditional formatting. `Style` includes font, fill, border, alignment and number format. Protection is excluded. Its colors are public `Color` objects created with `Color.hex`, `Color.rgb` or `Color.rgba` with opaque alpha. `number_format` accepts any nonempty Excel format string without parsing. Invalid enumerated values raise ValueError before any change.
+  Theme, indexed and tinted colors are normalized to RGB on read. Only a patch that leaves the color unchanged preserves the original representation. Calling `set_style` or reapplying a Style converts the color to RGB. Other noneditable fields, including row and column styles and conditional formatting, survive an XLSX round trip until the corresponding object changes. They have no public API.
+  `Style` and its nested value objects distinguish leaving a field unchanged, resetting it and replacing it. In `patch_style`, `UNSET` leaves a field unchanged, `None` resets it to the Excel default and a supplied value object recursively changes only specified fields. For full replacement with `set_style` or `write(..., style=...)`, `UNSET` means the Excel default. Number format precedence starts with `style.number_format`, followed by the semantic alias format and then the existing cell format.
+  Named styles form an immutable, library-only registry supplied to an editable Workbook at `new` or `open_edit`. Applying a name resolves it to a Style for full replacement without creating an Excel Cell Style. ReadWorkbook and Template have no registry.
+- Workbook stores `base IR + OperationLog`. Each successful operation passes validation and is immediately visible through the logical overlay of the log, even if materialization and optimization occur later. `Workbook.commit()` atomically materializes all pending operations in the base IR and clears the log without creating an XLSX file. Batch operations snapshot inputs at call time.
+  `Range.set_style` and `Range.patch_style` are stored as a sequence of lazy rectangular style blocks in call order. Individual cells remain unmaterialized until a specific cell is read, `commit()` runs or serialization begins. Materialization combines blocks into final regions. XLSX stores per-cell styles because it lacks support for arbitrary Range styles.
+  Optimization is internal, with no public `optimize()`. It preserves observable order, interns identical styles, safely combines consecutive changes to the same property and retains final dimensions. In particular, compatible `write()` and subsequent `set_named_style()` calls on the same cells combine into one final change during materialization or serialization. Reads between the calls still see the intermediate state. Optimization excludes `merge → unmerge`, template regions and metadata.
+  `save()` serializes an immutable snapshot of the logical state and leaves the Workbook unchanged. Another save without changes is semantically equivalent to the first. Saving to a path writes a temporary file next to the destination and replaces it only on success. `to_bytes()` uses no temporary files.
+- `Worksheet.cell(address).clear()` removes the cell's style and contents and undoes any intersecting merge. `Worksheet.clear()` also removes merges, tables, frozen panes and row and column dimensions, preserving the Worksheet name. If the sheet contains PivotTables, `Worksheet.clear()` removes them and any caches no longer in use. Clearing a Table that serves as a PivotTable source on another sheet raises ValueError.
+- `merge` follows Excel behavior. It requires a nonoverlapping range outside a Table, preserves the anchor and removes the values and styles of the other cells. `unmerge` keeps the anchor without restoring removed data. Writing to a non-anchor cell in a merge raises ValueError. For convenience, `clear` first undoes any merge intersecting the cell being cleared.
+- `Worksheet.insert_rows(row, count=1, format_from="above")` inserts `count` whole rows before `row` and requires a prior `Workbook.commit()`. It updates A1 references and ranges in all formulas, including absolute and mixed references and quoted sheet names. Structured references stay unchanged. External workbook references, 3D references and other unrecognized formula constructs raise ValueError before any change. New rows inherit the style and height of the row above. `format_from="below"` selects the row below. New rows contain blank values. Insertion intersecting an Excel Table or PivotTable output area raises ValueError. There is no separate `ExcelTable.insert_rows`.
+- A fixture created in desktop Excel defines the behavior of `insert_rows` for merged ranges, hyperlinks and frozen panes. This fixture is the normative contract and is checked in the regression suite.
+- `write_row`, `write_column`, `write_matrix`, `write_dataframe` and `fill_range` create batch operations. A matrix must be rectangular and fit within Worksheet limits. Operations changing the coordinates of existing data require a prior `Workbook.commit()`. This applies to `insert_rows` and sorting. A commit materializes an entire intersecting WriteBlock. The API makes no guarantee of partial materialization.
+- `TableSpec.sort_by` is the only sort option. `SortKey` accepts a header
+  name or a 1-based Table column index. `write_matrix` and `write_dataframe`
+  accept no separate sort option.
+- pandas, Polars and pyarrow are optional extras available as `ruxcel[pandas]`, `ruxcel[polars]` and `ruxcel[arrow]`. Calling the corresponding API without the required extra raises ImportError with specific installation instructions. pandas and Polars use Arrow for conversion. Arrow data crosses the Python/Rust boundary through the Arrow C Data Interface. Unsupported nested Arrow types raise a clear error without implicit string serialization.
+- `write_matrix` also accepts a NumPy array or `memoryview` without another extra if it is a two-dimensional C-contiguous, native-endian buffer with a primitive dtype of bool, signed or unsigned integer, float32 or float64. Object, string, datetime64, non-contiguous and big-endian buffers raise ValueError. The input is still captured in a snapshot at call time.
+- The pandas index and Polars row index are omitted. MultiIndex raises ValueError. Categorical and dictionary values expand to the corresponding scalar, timestamps are normalized as datetimes and nested Arrow types raise ValueError. Decimal follows the shared limit of 15 significant digits. Duplicate headers are allowed without a Table and raise ValueError with one. An empty DataFrame with columns writes headers only without a Table. Requesting a Table or supplying no columns triggers the [rejection rule](#dataframe-adapters).
+- Wherever a scalar is accepted, `None`, pandas `NA` and `NaT` write a blank and preserve the style. `clear()` also removes the style. An empty string remains text. `blank=True` explicitly writes a blank through `write`. Booleans are distinct from numbers. NaN, infinity and numbers (`int`, `float`, `Decimal`) with more than 15 significant digits raise ValueError. Excel serial date 60 is read as a raw number with its number format for an exact round trip.
+- Cell reads are lazy. `cell.value` always returns the original string content without loading metadata. A blank returns `""`, a formula its expression and a link its destination URL. `cell.type` returns `EMPTY`, `TEXT`, `NUMBER`, `BOOLEAN`, `DATE`, `DATETIME`, `FORMULA`, `LINK` or `ERROR`. To identify dates and datetimes, it reads only that cell's number format on demand. After checking the type, callers can use typed properties `number`, `boolean`, `date`, `datetime`, `formula`, `link` and `error`. A mismatched property raises TypeError. In particular, `cell.link` raises TypeError when `cell.type is not CellType.LINK`. `date` and `datetime` return `datetime.date` and `datetime.datetime`, respectively.
+- `cell.formula` loads formula group metadata lazily and returns the expression, `cached_value` and `has_cached_value`. The cache may be stale. The public API treats ordinary and shared formulas alike. Editing a shared group materializes independent formulas. A legacy array formula is read with its full group range. Operations affecting only part of that range raise ValueError. `Range.clear()` on the full range is allowed. Only the anchor can modify or clear a dynamic or spill formula. Writing to a spill cell raises ValueError. Version 1 excludes creation of array groups through the public API. The formula group index is built only on access to `cell.formula` or when an operation requires a group intersection check.
+- The streaming reader accepts a `path` or `bytes` and acts as a context manager. The library closes the file opened by path, and the caller retains ownership of bytes. Before reading, provide a `BatchConfig` with 1-based `start_row` and `start_column`, required `end_column`, positive `batch_size` and `metadata`. Version 1 emits only row batches.
+  `RowBatch` contains `start_row` and `rows: tuple[tuple[BatchCell, ...], ...]`. It includes up to `batch_size` consecutive rows and every `BatchCell` between the start and end columns, including blank cells and rows. The last batch may be shorter. The stream emits rows from start_row through the last row with a cell in the selected columns, preserving gaps and omitting trailing blank rows. `end_column` limits output and materialization, though the reader still skips XML for cells to the right sequentially.
+  Each batch contains immutable `BatchCell` objects implementing the `Cell` read interface. `BatchCell.type` uses the same `CellType`, and mutation raises TypeError. `BatchCell.formula` contains only the expression, `cached_value` and `has_cached_value`, without formula group metadata. With the default `metadata=False`, hyperlinks are read as TEXT without prefetching. With `metadata=True`, the selected sheet's hyperlinks are read before the first batch. A link has type LINK, `value` returns its URL and `link` returns a Link. Late detection of a corrupt or truncated XLSX file raises an error on the next iteration. Previously returned batches remain valid.
+- `TableSpec` is a mutable snapshot of all Excel Table parameters, including `headers: list[str] | None`, `header_first_row: bool`, name, style, range, sort key, totals and column formats. `headers` and `header_first_row=True` are mutually exclusive. The header count must match the data width. Create tables alongside data with `write_dataframe(..., table=TableSpec(...))` or `write_matrix(..., table=TableSpec(...))`, or over an existing range with `add_table(range, TableSpec(...))`. With explicit headers, `add_table` treats the range as the data body, creates a header row and shifts the body down. `header_first_row=True` treats the range's first row as existing headers.
+  `TableSpec.sort_by` is the sole sort option. Ruxcel sorts body rows stably before creating the Table. Nonblank keys must all be TEXT, NUMBER, DATE, DATETIME or BOOLEAN of a single type. Blanks always come last. Formula, Error, Link and mixed key types raise ValueError. Access an existing Table with `table(name)`, find tables with `tables()` and get the top-left cell through `top_left`.
+  `ExcelTable.spec` returns a detached TableSpec. `ExcelTable.apply_spec(spec)` is the only modification method and validates the entire configuration atomically. `totals=None` removes the totals row. An empty totals mapping raises ValueError. `delete()` removes the Table, its data and formatting. Changing the range leaves cells in place. Overlapping another Table, a merge or an occupied totals row raises ValueError. Renaming a Table used as a PivotTable source updates its name in dependent caches. Deleting that Table raises ValueError. The original sortState is preserved. This provides no general-purpose sorting API.
+- `Range.clear()` intersecting a Table may clear only its body and leaves its range unchanged. Intersecting the header row, totals row or Table boundary raises `ValueError`. Only `ExcelTable.delete()` removes the Table. Source tables without a body and PivotTable sources follow the [Excel Table contract](#excel-table). Renaming a source updates dependent PivotTable caches. Changing its range, headers or column formats, adding or removing columns or deleting the Table raises `ValueError` before any change.
+- The public API does not create PivotTables. Saving an existing Workbook preserves its PivotTables and marks them for refresh the next time Excel opens it.
+- The patcher changes only supported OOXML parts in the source XLSX package. It preserves PivotTables and sortState. The API does not guarantee preservation of other unsupported artifacts. Existing style, relationship and package IDs keep their numbers. New IDs and parts are appended only. When adding or removing a supported object, the patcher keeps relationships and `[Content_Types].xml` consistent. Dangling relationships are prohibited. Any inconsistency in the source package causes an error before writing the result.
+- Each Workbook IR field has exactly one reader source. On open, calamine supplies cell values. On a sheet without shared formulas, calamine reads expressions. When shared formulas are present, the OOXML adapter reads every expression on that sheet. It expands relative references using actual group members while preserving functions, string literals and names. Otherwise calamine may change a function name while reading an expression or panic when parsing a long name with a numeric suffix. OOXML determines the type and presence of the Formula cache, sheet identity, styles including styled blanks, layout, tables, sortState, PivotTable metadata and the lazy formula group index. Join records only on `(SheetId, row, column)`. The resolved package part URI determines SheetId, independently of sheet order or dense range index.
+- Structural operations are supported for PivotTables sourced from an Excel Table. If the source is an ordinary cell range, a structural operation affecting it raises ValueError. Writing values within an unchanged range is allowed and marks the PivotTable for refresh.
+- `Workbook.open_template`, `Workbook.open_template_bytes` and `Template.compile(workbook)` compile a Template into an immutable snapshot of the Workbook IR, TemplateIndex and package origin. Rendering returns a new independent Workbook. If compiled from an existing XLSX, the rendered workbook retains its own immutable package origin and is written through the OOXML Patcher.
+- Template placeholders use double braces and support names and dotted paths. Only `root` is available outside a block. Inside repeating rows, refer to item fields explicitly as `item.name` and shared fields as `root.total`. The Template Engine does not compute values from collection items. Each marker occupies its own nonempty row and disappears on render. Nested and overlapping blocks are prohibited. An empty collection removes the block. Missing paths and invalid repeating rows cause errors. Extra context keys are ignored.
+  Repetition is limited to rows or contiguous groups of rows. Arbitrary rectangular regions cannot repeat. A repeated region cannot intersect a merge or Excel Table. It can contain a Link, in which case copying a row copies the display value and relationship. In text interpolation, `None` becomes an empty string, `bool` becomes `TRUE` or `FALSE` and `date` and `datetime` become ISO-8601 strings. Use `{{{{` and `}}}}` for literal braces.
+- A cell with one placeholder receives a typed replacement. A placeholder inside text uses string interpolation. Formula placeholders are disabled by default. When enabled, a placeholder is allowed only outside an Excel string literal. A scalar becomes a safe Excel literal. Only Formula can supply raw formula syntax. A placeholder inside an Excel string literal or malformed syntax raises ValueError. Rendering raises ValueError if a formula is inside or below a repeating block or references its rows.
+- Link template values accept a URL and optional display text. Writing an ordinary value to a Link cell or clearing it removes the relationship. Sorting moves the Link with its cell.
+- When repeating rows, `Template.render` copies values, styles, row heights, borders and number formats. A generated or modified Workbook requests formula recalculation the next time Excel opens it. The library neither recalculates cached values nor guarantees they are current. This also applies to `render({})` without substitutions. Opening and saving without edits preserves calculation settings. Explicitly rewriting the previous value or unfreezing panes may request recalculation.
+- New workbooks use the 1900 date system. Existing workbooks retain their 1900 or 1904 date system. The reader identifies DATE and DATETIME only from recognized Excel date/time number formats. Serial 60, time-only values, durations (`[h]:mm`) and values outside Python's range remain NUMBER. Fractional seconds round to microseconds. The fictitious date 1900-02-29 is never represented as a Python date. Naive datetimes are interpreted as UTC and converted to the Workbook time zone before writing. Aware datetimes are also converted to that time zone.
+- Public errors use standard TypeError, ValueError and OSError. A warning identifies unsupported artifacts. An error for invalid public input identifies the operation and, where applicable, the sheet and address or range. Invalid input must never cause a Rust panic. Validate addresses, ranges, sheet and Table names, formula size and Worksheet bounds before modifying the Workbook.
+  `OpenOptions` combines Workbook opening settings, including warnings and `LoadLimits`. Default limits are 100 MiB for the compressed XLSX, 1 GiB for uncompressed parts, a compression ratio of 100:1 and XML depth of 128. Users can raise limits for trusted files but cannot disable checks entirely. Exceeding a limit when opening a Workbook raises `OSError` before materialization. `scan_batches` uses [staged checks](#streaming-limit-checks).
+- Compatibility checks cover controlled templates and regression files, including values, formulas, styles, merges, dimensions, tables, sortState and PivotTable preservation.
 
-## Матрица scope и приёмки
+## Scope and acceptance matrix
 
-| Возможность | Create | Read | Edit | Render | Ограничение и acceptance check |
+| Capability | Create | Read | Edit | Render | Limitation and acceptance check |
 |---|---:|---:|---:|---:|---|
-| Workbook, cells, styles, layout, Range | ✓ | ✓ | ✓ | ✓ | public bytes round-trip проверяет values, formulas, styles, merges и dimensions |
-| Excel Table | ✓ | ✓ | ✓ | ✓ | fixture проверяет range, headers, totals, style и physical sort из TableSpec |
-| Conditional formatting | — | preserve | preserve | preserve | правила сохраняются без API чтения, создания или изменения |
-| Pivot table и sortState | — | ✓ | preserve | preserve | открытый XLSX сохраняет parts и запрашивает refresh; создание и изменение Pivot исключены |
-| Template | — | через Workbook.open_template | — | ✓ | controlled-template fixture: typed replacement, interpolation, blocks и ошибки context |
-| Batch / DataFrame / Arrow / buffer | ✓ | — | — | — | fixture проверяет scalar mapping, limits, extras и snapshot входа |
-| Streaming reader | — | ✓ | — | — | RowBatch fixture проверяет gaps, metadata и закрытие ресурса |
-| Неподдерживаемый OOXML | — | warning | best-effort | best-effort | нет гарантии сохранения charts, slicers, ActiveX, external connections и drawings |
+| Workbook, cells, styles, layout, Range | ✓ | ✓ | ✓ | ✓ | A bytes round trip through the public API checks values, formulas, styles, merges and dimensions |
+| Excel Table | ✓ | ✓ | ✓ | ✓ | A fixture checks the range, headers, totals, style and physical row order specified by TableSpec |
+| Conditional formatting | — | preserve | preserve | preserve | Rules survive without an API to read, create or change them |
+| PivotTable and sortState | — | ✓ | preserve | preserve | An existing XLSX retains its parts and requests refresh. PivotTable creation and editing are excluded |
+| Template | — | via Workbook.open_template | — | ✓ | A controlled template fixture checks typed replacement, interpolation, blocks and context errors |
+| Batch / DataFrame / Arrow / buffer | ✓ | — | — | — | A fixture checks scalar mapping, limits, extras and the input snapshot |
+| Streaming reader | — | ✓ | — | — | A RowBatch fixture checks gaps, metadata and resource closure |
+| Unsupported OOXML | — | warning | best-effort | best-effort | No guarantee of preserving charts, slicers, ActiveX, external connections or drawings |
 
-### Возможность после v1
+### Possible feature after v1
 
-- Публичное чтение, создание и изменение conditional formatting: правила,
-  диапазоны, формулы и визуальные стили. В v1 правила сохраняются без изменений.
+- A public API to read, create and modify conditional formatting rules,
+  ranges, formulas and visual styles. Version 1 preserves rules unchanged.
 
 ## Implementation Requirements
 
-- Обязательный toolchain: `uv` для управления Python-окружением, зависимостями
-  и запуска инструментов проекта; `maturin` для сборки и локальной установки
-  Python-пакета с Rust-extension и сборки wheels; `PyO3` для bindings между
-  Python API и Rust-core.
-- При реализации, рефакторинге и ревью Python-кода обязательно читать и применять
-  `code-py`, а при написании,
-  изменении и ревью Python-тестов —
-  `test-py`, включая обязательную
-  разметку Arrange / Act / Assert. Эти стандарты относятся к Python-коду и тестам.
-- Применять Clean Architecture: зависимости направлены от внешних adapters
-  к application/domain; Workbook IR и предметная логика не зависят от PyO3,
-  файлового I/O и конкретных reader/writer backend-ов. Python ports определяются
-  узкими `Protocol`, зависимости собираются в composition root. Границы слоёв
-  сохраняются и при оптимизации Rust-core.
-- Для Rust-кода главный приоритет — максимальная оптимизация производительности.
-  Вербозный код и более сложная внутренняя реализация допустимы, если дают
-  доказанный выигрыш; краткость кода не должна ограничивать такую оптимизацию.
-  При этом сохраняются корректность, публичные контракты и согласованная
-  семантика операций.
-- Каждая оптимизация Rust должна быть рабочей и доказанной: проверки корректности
-  подтверждают эквивалентность результата, включая значимые граничные случаи,
-  а воспроизводимые benchmarks сравнивают baseline и оптимизированный вариант
-  в release-сборке на одинаковых репрезентативных данных и в одинаковом окружении.
-  Фиксировать команды, данные, версии инструментов, условия и результаты повторных
-  замеров времени и/или памяти по цели оптимизации, включая выявленные trade-offs.
-  Код проверок и benchmarks сохранять в репозитории. Оптимизация без подтверждения
-  корректности и измеримого выигрыша не принимается; предположение об ускорении
-  доказательством не является.
-- Для Git-коммитов действуют инструкции репозитория и явные указания владельца
-  в текущей сессии. Это правило не касается операции `Workbook.commit()`.
+- Use `uv` to manage the Python environment and dependencies and run project
+  tools, `maturin` to build and locally install the Python package with its
+  Rust extension and build wheels, and `PyO3` for bindings between the Python
+  API and the Rust core.
+- Follow Clean Architecture. Dependencies point from external adapters toward
+  the application and domain layers. The Workbook IR and domain logic must
+  remain independent of PyO3, file I/O and specific reader or writer backends.
+  Define Python ports with narrow `Protocol` interfaces and wire dependencies
+  in the composition root. Maintain layer boundaries when optimizing the Rust
+  core.
+- Maximizing performance is the highest priority for Rust code. Verbose code
+  and more complex internals are acceptable when they deliver proven gains.
+  Brevity must not constrain such optimization. Preserve correctness, public
+  contracts and agreed operation semantics.
+- Every Rust optimization must work and have supporting evidence. Correctness
+  checks must confirm equivalent results, including significant edge cases.
+  Reproducible benchmarks must compare the baseline and optimized variants
+  in release builds with identical representative data and environments.
+  Record commands, data, tool versions, conditions and repeated time and/or
+  memory measurements appropriate to the optimization goal, including any
+  trade-offs found. Keep the checks and benchmarks in the repository.
+  Acceptance requires evidence of correctness and measurable gains.
+  An assumed speedup is insufficient.
+- For Git commits, follow repository instructions and the owner's explicit
+  directions in the current session. This rule does not apply to
+  `Workbook.commit()`.
 
 ## Testing Decisions
 
-- Высший test seam — публичный Python Workbook API: тест создаёт или открывает Workbook, выполняет публичные операции, сохраняет в bytes, открывает их снова и проверяет наблюдаемую модель Excel. Это основной seam, исключающий зависимость от внутренностей OperationLog или IR.
-- Небольшие behavior-тесты покрывают проверку единственного alias, timezone normalization, полную очистку, очистку merge, семантические форматы, RGB normalization theme/indexed/tint color, невалидные Style values, `Style` с `UNSET`, immutable `Style.apply`, `KeyError` для отсутствующего named style, свёртывание `write()` + `set_named_style()` и невалидную форму matrix.
-- Batch-тесты покрывают сортировку Table при записи matrix и DataFrame, SortKey по header name и индексу, Arrow scalar conversion, null, отсутствие каждого optional extra, перекрывающиеся ленивые style-block Range и превышение лимитов Worksheet.
-- Round-trip fixtures покрывают контролируемые XLSX со styles, включая row/column styles, dimensions, formulas, Tables, sortState и Pivot tables. Pivot fixture проверяет сохранение частей и запрос refresh после save.
-- Для созданных и отредактированных файлов обязательна независимая автоматическая проверка ZIP/XML: package parts существуют, content types и relationships согласованы, а dangling relationships отсутствуют. Одинаковые ключевые сценарии выполняются через writer новой книги и OOXML Patcher, включая no-op open/save и повторный save.
-- Для релизной приёмки вручную открыть в desktop Excel созданные и отредактированные fixtures: убедиться в отсутствии repair dialog, проверить пересчёт formulas, refresh Pivot tables и сохранение Tables, styles, merges и dimensions. Результат каждого пункта фиксируется в release checklist.
-- Отдельный Excel fixture для `insert_rows` фиксирует фактическое поведение desktop Excel для merge ranges, hyperlinks и freeze panes при вставке перед, внутри и после затронутого диапазона. Реализация должна совпасть с fixture; результаты фиксируются в release checklist.
-- Template-тесты покрывают typed replacement, interpolation, dotted paths, отсутствующие ключи, игнорируемые лишние ключи, повтор групп строк, безопасную подстановку formulas и links.
-- Streaming-тесты проверяют, что `scan_batches` — закрываемый read-only iterator без создания Workbook IR: он читает только прямоугольные `RowBatch(start_row, rows)`, применяет 1-based start/end column к выдаче, сохраняет blank cells и gaps между релевантными строками, но не выдаёт trailing blank rows и не materializes values правее end column. Он выдаёт Formula как expression с optional cached value без formula-group metadata и закрывает ресурс при досрочном выходе. Отдельно проверяются оба режима metadata: TEXT без prefetch и LINK с URL при `metadata=True`, а также ячейки только правее end column в дальней строке. Тесты чтения ячеек проверяют ленивую загрузку number format и formula-group metadata. Для control fixtures фиксируются пиковая память и latency первой строки.
-- Для WriteBlock и materialization фиксируются baseline пиковых памяти и времени на контролируемых fixtures. До появления воспроизводимых измерений числовой лимит не вводится; изменения не должны ухудшать зафиксированный baseline без документированного обоснования.
-- До измерений завершаются работы по коду и проверка установленного API,
-  затем автоматическая сверка вставки строк. Ручная приёмка выделена в E46.
-  Внутренние baseline входят
-  в общую приёмку 40. После неё возможны парные сравнения и оптимизации.
-  Если проверка выявляет нарушение контракта, сначала исправить и заново
-  проверить затронутую часть, затем измерить актуальную ревизию.
+- The primary and highest-level test boundary is the public Python Workbook API. A test creates or opens a Workbook, performs public operations, saves to bytes, reopens those bytes and checks the observable Excel model. This keeps tests independent of OperationLog and IR internals.
+- Small behavior tests cover the single-alias rule, time zone normalization, full clearing, clearing merged cells, semantic formats, RGB normalization of theme, indexed and tinted colors, invalid Style values, `Style` with `UNSET`, immutable `Style.apply`, `KeyError` for a missing named style, combining `write()` with `set_named_style()` and an invalid matrix shape.
+- Batch tests cover Table sorting during matrix and DataFrame writes, SortKey by header name and index, Arrow scalar conversion, nulls, the absence of each optional extra, overlapping lazy Range style blocks and Worksheet limit violations.
+- Round-trip fixtures cover controlled XLSX files with styles including row and column styles, dimensions, formulas, tables, sortState and PivotTables. The PivotTable fixture verifies part preservation and a refresh request after saving.
+- Created and edited files require independent automated ZIP/XML verification. Package parts must exist, content types and relationships must be consistent and no relationships may dangle. Run the same key scenarios through the new workbook writer and the OOXML Patcher, including a no-op open/save and repeated saves.
+- For release acceptance, manually open created and edited fixtures in desktop Excel. Check for the absence of a repair dialog, formula recalculation, PivotTable refresh and preservation of tables, styles, merges and dimensions. Record each result in the release checklist.
+- A separate Excel fixture for `insert_rows` records actual desktop Excel behavior for merged ranges, hyperlinks and frozen panes when inserting before, inside and after the affected range. The implementation must match the fixture. Record results in the release checklist.
+- Template tests cover typed replacement, interpolation, dotted paths, missing keys, ignored extra keys, repeating groups of rows and safe substitution of formulas and links.
+- Streaming tests verify that `scan_batches` is a closable read-only iterator that builds no Workbook IR. It emits only rectangular `RowBatch(start_row, rows)` objects, applies 1-based start and end columns to output, preserves blank cells and gaps between relevant rows, omits trailing blank rows and avoids materializing values beyond the end column. It returns Formula as an expression with an optional cached value and no formula group metadata. It closes the resource on early exit.
+  Check both metadata modes separately, covering TEXT without prefetch and LINK with a URL when `metadata=True`. Also cover a distant row with cells only to the right of the end column. Cell read tests verify lazy loading of number formats and formula group metadata. Record peak memory and first-row latency for control fixtures.
+- Record peak memory and time baselines for WriteBlock and materialization on controlled fixtures. Set no numerical limit until reproducible measurements exist. Changes must not regress a recorded baseline without documented justification.
+- Before measuring, complete code changes and installed API verification,
+  then run the automated row insertion comparison.
+  [Manual acceptance](desktop-excel-checklist.md) is separate. Internal
+  baselines are part of overall acceptance. Paired comparisons and
+  optimization may follow acceptance. If a check reveals a contract violation,
+  fix and recheck the affected area before measuring the current revision.
 
 ## Out of Scope
 
-- Полный OOXML round-trip или byte-for-byte сохранение произвольных XLSX-пакетов.
-- Сохранение или создание charts, slicers, ActiveX controls, external connections и неподдерживаемых drawings.
-- Создание, чтение, изменение и шаблонная подстановка изображений.
-- Создание, изменение и применение фильтров Excel Table.
-- Создание, чтение, изменение и сохранение defined names и data validation.
-- Создание или изменение новых Pivot tables через публичный API.
-- Произвольные прямоугольные repeating template regions.
-- Вычисление formulas внутри библиотеки.
-- Формулы в повторяемых строках шаблона.
-- Поддержка reader-ом форматов, отличных от XLSX, как гарантия round-trip редактирования.
+- Complete OOXML round trips or byte-for-byte preservation of arbitrary XLSX packages.
+- Preserving or creating charts, slicers, ActiveX controls, external connections and unsupported drawings.
+- Creating, reading or modifying images and substituting images in templates.
+- Creating, modifying or applying Excel Table filters.
+- Creating, reading, modifying or saving defined names and data validation.
+- Creating or modifying PivotTables through the public API.
+- Arbitrary rectangular repeating template regions.
+- Evaluating formulas in the library.
+- Formulas in repeating template rows.
+- Reader support for formats other than XLSX as a guarantee of round-trip editing.
 
 ## Further Notes
 
-- Lower-layer unit tests стоит добавлять лишь там, где публичный bytes round-trip seam не локализует сбой.
+- Add lower-layer unit tests only when a bytes round trip through the public API cannot isolate a failure.

@@ -1,14 +1,14 @@
 # Ruxcel 0.1.0 · pre001-i67
 
-Исходники `2000c63c993c`, Linux x86_64, CPython 3.14.0. [Среда](manifest.json) · [Процессы](raw.jsonl).
+Sources `2000c63c993c`, Linux x86_64, CPython 3.14.0. [Environment](manifest.json) · [Processes](raw.jsonl).
 
-В каждом сценарии один прогрев и пять отдельных процессов для измерений. Показаны медиана и [min–max]. RSS включает подготовку и нативную память до проверки. Неполные серии исключены из статистики. Приёмка в Excel отложена.
+Each scenario uses one warmup followed by five measurements in separate processes. Values show the median [min–max]. RSS includes setup and native allocations before validation. Statistics exclude incomplete series. Desktop Excel acceptance was deferred.
 
-I6. 24 одиночные вставки с commit или одна вставка count=24 и commit. Пик включает подготовку. Проверены контрольные суммы до и после XLSX.
+I6. Compare 24 individual inserts, each followed by commit, with one count=24 insert and commit. Peak memory includes setup. Checksums were verified before and after the XLSX round trip.
 
-I7. Измерен Template.render. Пик сброшен после compile. Проверены 32 слота, стиль, нетронутый лист, исходный шаблон и повторное открытие XLSX.
+I7. Timing covers Template.render. Peak memory resets after compilation. Checks cover 32 slots, style, the untouched sheet, the source template and reopening the XLSX.
 
-| Сценарий | Данные | Режим | Вход | Metadata | Порция | Успех | Время, мс | Первая строка, мс | RSS до, МиБ | Пик, МиБ | XLSX, байт |
+| Scenario | Profile | Mode | Input | Metadata | Batch size | Passed | Time, ms | First row, ms | Initial RSS, MiB | Peak RSS, MiB | XLSX, bytes |
 |---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|
 | I6 | plain | single | 0 cells | — | — | 5/5 | 0.141 [0.093–0.164] | — | 29.629 [29.480–29.699] | 29.629 [29.480–29.699] | 5655.000 [5655.000–5655.000] |
 | I6 | plain | batch | 0 cells | — | — | 5/5 | 0.039 [0.028–0.043] | — | 29.727 [29.609–29.738] | 29.727 [29.609–29.738] | 5655.000 [5655.000–5655.000] |
@@ -35,9 +35,9 @@ I7. Измерен Template.render. Пик сброшен после compile. П
 | I7 | 8 blocks | render | 50000 cells | — | — | 5/5 | 0.751 [0.717–0.770] | — | 31.164 [31.043–31.250] | 32.797 [32.676–32.879] | 376846.000 [376846.000–376847.000] |
 | I7 | 32 blocks | render | 50000 cells | — | — | 5/5 | 2.335 [2.165–2.548] | — | 31.164 [31.156–31.273] | 32.812 [32.793–32.930] | 376649.000 [376648.000–376649.000] |
 
-## Воспроизведение
+## Reproduction
 
-Из корня в окружении с проверенным release wheel. Для новых измерений укажите свободный ID серии.
+Run from the repository root in an environment with the verified release wheel. Use a fresh series ID for new measurements.
 
 ```bash
 python benchmarks/run.py --case I6 I7 --series pre001-i67 --wheel target/pre001/perf/dist/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --reference o20-complete-i67

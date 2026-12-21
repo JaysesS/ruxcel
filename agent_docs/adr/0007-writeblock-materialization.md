@@ -1,6 +1,6 @@
-# Materialize WriteBlock целиком при первом пересекающемся чтении
+# Materialize the entire WriteBlock on the first overlapping read
 
-WriteBlock владеет snapshot batch-ввода до commit. При первом чтении
-пересекающейся Cell, любой пересекающейся mutation, commit или сериализации
-блок materialize целиком; это сохраняет немедленную наблюдаемость Workbook и
-порядок Python-вызовов без отдельного overlay-слоя для ячеек.
+A WriteBlock owns a snapshot of the batch input until commit. Materialize
+the entire block on the first overlapping Cell read, any overlapping mutation,
+commit or serialization. This keeps changes immediately visible in the Workbook
+and preserves Python call order without a separate per-cell overlay.

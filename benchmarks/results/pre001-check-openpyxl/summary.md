@@ -1,15 +1,15 @@
 # W1 · pre001-check-openpyxl · check
 
-Ruxcel 0.1.0 и openpyxl 3.1.5, CPython 3.14.0.
-[Среда, режимы и хеши](manifest.json) · [Исходные данные](raw.jsonl).
+Ruxcel 0.1.0 and openpyxl 3.1.5, CPython 3.14.0.
+[Environment, modes and hashes](manifest.json) · [Raw data](raw.jsonl).
 
-От создания Workbook до закрытого XLSX в bytes. Импорт, подготовка matrix и проверка вне времени.
-Пик RSS включает загрузку входа и нативную память процесса до проверки.
-Временные файлы создаются в target/benchmark-cache. Время их использования входит в запись.
+Timing covers workbook creation through final XLSX bytes. Imports, matrix preparation and validation are excluded.
+Peak RSS includes input loading and native process memory before validation.
+Temporary files go in target/benchmark-cache. Write time includes temporary file I/O.
 
-Эти прогоны исключены из итоговой статистики.
+These runs do not contribute to the final statistics.
 
-| Профиль | Строк | Участник | Режим | мс | Пик, МиБ | XLSX, байт | Исход |
+| Profile | Rows | Library | Mode | ms | Peak RSS, MiB | XLSX, bytes | Outcome |
 |---|---:|---|---|---:|---:|---:|---|
 | numbers | 16 | ruxcel | matrix | 1.470 | 31.40 | 6030 | ok |
 | numbers | 16 | openpyxl | normal | 10.094 | 34.14 | 5880 | ok |
@@ -28,7 +28,7 @@ Ruxcel 0.1.0 и openpyxl 3.1.5, CPython 3.14.0.
 | mixed | 16 | openpyxl | write_only | 10.757 | 34.20 | 6427 | ok |
 | mixed | 16 | ruxcel | chunks | 4.539 | 31.61 | 7139 | ok |
 
-Для новых измерений укажите свободный ID серии.
+Use a fresh series ID for new measurements.
 
 ```bash
 python benchmarks/run.py --case W1 --pair openpyxl --wheel target/pre001/perf/dist/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --series pre001-check-openpyxl --check

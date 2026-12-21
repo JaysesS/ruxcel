@@ -202,7 +202,7 @@ def test_summary_from_id_and_corrupt_raw(tmp_path: Path, monkeypatch: pytest.Mon
     raw.write_bytes(raw.read_bytes().replace(b"same-input", b"other-data", 1))
 
     # Assert
-    assert "Серия прервана до записи" in report
+    assert "Series stopped before writing" in report
     assert "2.500×" in report
     assert "python benchmarks/run.py --summary control" in report
     assert meta["raw_sha256"] == digest

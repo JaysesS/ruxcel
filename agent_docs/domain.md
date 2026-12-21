@@ -1,23 +1,15 @@
-# Domain Docs
+# Domain documentation
 
-Как инженерные скиллы используют документацию предметной области.
+Engineering skills share a single domain context in this repository.
 
-## Перед исследованием
+## Before investigating
 
-- Прочитайте `agent_docs/CONTEXT.md`.
-- Прочитайте ADR из `agent_docs/adr/`, относящиеся к затронутой области.
-- Если документов ещё нет или они не содержат нужной информации, продолжайте работу и фиксируйте обнаруженную потребность через `/domain-modeling`.
+- Read the glossary in [CONTEXT.md](CONTEXT.md).
+- Read the [architecture decision records](adr/) that cover the affected area.
+- If the documents are missing or incomplete, continue the investigation and
+  record the gap through `/domain-modeling`.
 
-## Структура
+## Terminology and decisions
 
-```text
-agent_docs/
-├── CONTEXT.md
-└── adr/
-```
-
-Это single-context репозиторий.
-
-## Терминология и решения
-
-Используйте термины из глоссария `CONTEXT.md`. Если решение противоречит ADR, явно укажите номер ADR и причину, по которой его стоит пересмотреть.
+Use the terms in the glossary. If a proposal conflicts with an ADR, identify
+the ADR by number and explain why it should be reconsidered.
