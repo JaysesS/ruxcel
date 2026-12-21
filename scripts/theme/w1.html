@@ -1,4 +1,4 @@
-<div class="bench-eyebrow"><div class="label kicker"><i data-icon="chart"></i>XLSX export</div><span>Ruxcel {{ accepted.version }}</span></div>
+<div class="bench-eyebrow"><div class="label kicker"><i data-icon="chart"></i>XLSX export</div><span>{% if accepted.get("docs_version", accepted.version) != accepted.version %}Measured on {% endif %}Ruxcel {{ accepted.version }}</span></div>
 <h1>Benchmarks<span>.</span></h1>
 <script type="application/json" id="w1">{{ points|tojson }}</script>
 <div id="overview"></div>

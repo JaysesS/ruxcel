@@ -4,5 +4,11 @@
     "revision": "0798f2c3ded341d4613065142dd4f95499afae43",
     "wheel": "ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl",
     "sha256": "3604eec262a58b2a2fb14d5dc79118f671787f5afc87527900eff49eb13b2542"
+  },
+  {
+    "version": "0.1.1",
+    "revision": "d0c0cc14454ef5da406c3c6ee15d93c89126023b",
+    "wheel": "ruxcel-0.1.1-cp314-cp314-manylinux_2_34_x86_64.whl",
+    "sha256": "66d87a9112dc1a106dafcf2144ad6eff9f121d1860a68de8c5b6c2cd47387104"
   }
 ]
