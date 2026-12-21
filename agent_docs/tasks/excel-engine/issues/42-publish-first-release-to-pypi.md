@@ -1,22 +1,22 @@
-# 42: Публикация первого релиза в PyPI
+# 42. Publish the first release to PyPI
 
 Type: task
 Status: ready-for-human
 Blocked by: 41
 
-## Критерии приёмки
+## Acceptance criteria
 
-- [ ] Владелец подтверждает [комплект E41](41-prepare-pypi-release.md),
-  [приёмку в Excel](46-desktop-excel-acceptance.md), доступ к проекту PyPI
-  и отсутствие известных воспроизводимых нарушений публичного контракта.
-- [ ] Загрузить в production PyPI те же десять файлов `ruxcel==0.1.0`,
-  которые прошли TestPyPI. Сверить SHA-256 и описание.
-- [ ] В чистой среде установить пакет из production, проверить импорт,
-  версию, extras и создание, запись и чтение XLSX.
+- [ ] The owner confirms the [E41 artifacts](41-prepare-pypi-release.md),
+  [Excel acceptance](https://github.com/JaysesS/ruxcel/blob/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/agent_docs/tasks/excel-engine/issues/46-desktop-excel-acceptance.md#answer),
+  access to the PyPI project and the absence of known reproducible violations of the public contract.
+- [ ] Confirm that production PyPI received the same ten `ruxcel==0.1.0` files
+  that passed verification on TestPyPI. Check the SHA-256 hashes and description.
+- [ ] Install the package from production in a clean environment. Check imports,
+  the version, extras and XLSX creation, writing and reading.
 
 ## Comments
 
-[Инструкции владельца](../../owner-checklist.md) охватывают проверку
-релиза, тег и GitHub Release. Сравнения библиотек и дополнительные
-оптимизации не блокируют выпуск. Подтверждение установки из PyPI нужно
-для [первой публикации сайта](../../tech-debt/docs-site/issues/46-enable-pages.md).
+Version 0.1.0 is already in the [release registry](../../../../.github/docs-releases.json).
+Compare `git rev-parse 'v0.1.0^{}'` with the SHA in `revision.txt` and the GitHub Release tag.
+Do not upload the files again or move the tag.
+[Pages acceptance](../../tech-debt/docs-site/issues/46-enable-pages.md) requires installation confirmation.

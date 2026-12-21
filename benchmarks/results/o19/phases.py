@@ -147,15 +147,15 @@ def summary(series: str) -> str:
     lines = [
         f"# O19 · {series}",
         "",
-        "[Среда](manifest.json) · [Процессы](raw.jsonl)",
+        "[Environment](manifest.json) · [Processes](raw.jsonl)",
         "",
-        "Диагностика с явным commit. Время в мс, RSS в МиБ, размер в байтах.",
-        "Медиана [min–max] пяти процессов после прогрева."
+        "Explicit commit diagnostics. Time in ms, RSS in MiB and size in bytes.",
+        "Median [min–max] of five processes after warmup."
         if meta["warmups"]
-        else "Один процесс на вход без прогрева.",
+        else "One process per input without warmup.",
         "",
-        "| Профиль | Строк | Режим | "
-        + " | ".join(f.replace("_ns", " (мс)").replace("_kib", " (МиБ)") for f in fields)
+        "| Profile | Rows | Mode | "
+        + " | ".join(f.replace("_ns", " (ms)").replace("_kib", " (MiB)") for f in fields)
         + " |",
         "|---|---:|---|" + "---:|" * len(fields),
     ]
@@ -180,7 +180,7 @@ def summary(series: str) -> str:
         "```",
     ]
     if any(r["status"] != "ok" for r in rows):
-        lines += ["", "Серия остановлена при ошибке. Причина в raw.jsonl."]
+        lines += ["", "The series stopped on error. See raw.jsonl for the cause."]
     return "\n".join(lines) + "\n"
 
 

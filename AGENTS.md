@@ -1,42 +1,37 @@
 ## Commits
 
-Коммиты создаёт только пользователь. По завершении работы предложите одно название коммита в формате Conventional Commits, например `feat:`, `fix:` или `docs:`.
+Only the user creates commits. When you finish, suggest one Conventional Commits title using a prefix such as `feat:`, `fix:` or `docs:`.
 
 ## Agent skills
 
 ### Issue tracker
 
-Локальные задачи хранятся в `agent_docs/tasks/`. См. `agent_docs/issue-tracker.md`.
-После выполнения задачи установите ей `Status: resolved` в локальном трекере.
+Track local issues in `agent_docs/tasks/`. See `agent_docs/issue-tracker.md`.
+Set `Status: resolved` in the local tracker when you complete an issue.
 
-### Распределение задач
+### Assigning issues to features
 
-Перед созданием или выполнением входящей задачи агент выбирает существующую
-фичу, читает её `spec.md` и `map.md`, проверяет, не покрыта ли работа открытой
-задачей, и фиксирует новую задачу там же.
+Before creating or starting an issue, choose an existing feature, read its
+`spec.md` and `map.md`, and check whether an open issue already covers the work.
+Record new issues under that feature.
 
-Выбирайте фичу в таком порядке:
+Choose the first matching feature in this order.
 
-1. `bug-fixes` — воспроизводимое отклонение от публичного API, спецификации
-   или ожидаемого результата.
-2. `optimization` — измеримое улучшение времени, памяти или размера XLSX без
-   изменения наблюдаемой семантики; до реализации нужен benchmark.
-3. `benchmarks` — методика, runner или результаты сравнений Ruxcel с другими
-   библиотеками.
-4. `excel-engine` — новая пользовательская возможность или изменение контракта
-   Workbook, Worksheet, Cell либо XLSX-поведения, не являющееся регрессией.
-5. `tech-debt` — внутреннее упрощение, документация или сопровождение без
-   наблюдаемой ошибки и без самостоятельной измеримой цели.
+1. `bug-fixes` — a reproducible deviation from the public API, specification or expected result.
+2. `optimization` — a measurable improvement in time, memory use or XLSX size that preserves observable behavior. Benchmark before implementation.
+3. `benchmarks` — methodology, runners or results for comparisons between Ruxcel and other libraries.
+4. `excel-engine` — a new user-facing capability or a change to the Workbook, Worksheet, Cell or XLSX behavior contract that does not result from a regression.
+5. `tech-debt` — internal simplification, documentation or maintenance without an observable bug or a separate measurable target.
 
-Если задача одновременно соответствует нескольким пунктам, приоритет имеет
-воспроизводимая ошибка над оптимизацией; сравнительный benchmark остаётся в
-`benchmarks`. Если ни одна фича не подходит, агент запрашивает решение
-пользователя, а не создаёт новый каталог самостоятельно.
+A reproducible bug takes priority over an optimization. Comparative benchmarks
+belong in `benchmarks`. If no feature fits, ask the user to decide before creating
+a new directory.
 
 ### Triage labels
 
-Используются стандартные пять triage-статусов. См. `agent_docs/triage-labels.md`.
+Use the five standard triage statuses in `agent_docs/triage-labels.md`.
 
 ### Domain docs
 
-Single-context документация расположена в `agent_docs/`. См. `agent_docs/domain.md`.
+This repository uses a single domain context documented in `agent_docs/`.
+See `agent_docs/domain.md`.

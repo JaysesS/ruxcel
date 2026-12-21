@@ -63,7 +63,7 @@ def test_control_round_trip_keeps_edge_cases(tmp_path: Path) -> None:
 
     # Assert
     assert numbers[0][:3] == [0, 999_999_999_999_999, -999_999_999_999_999]
-    assert mixed[0][8:12] == ["Чай & <кофе>", "  text  ", "=1+1", "https://example.com"]
+    assert mixed[0][8:12] == ["Tea & <café>", "  text  ", "=1+1", "https://example.com"]
     assert mixed[0][14] == date(2020, 2, 29)
     assert mixed[0][16] == datetime.fromisoformat("2020-02-29T00:00:00")
     assert mixed[0][18:] == [None, ""]

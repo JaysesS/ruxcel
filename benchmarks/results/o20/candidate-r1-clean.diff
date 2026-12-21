@@ -1,7 +1,0 @@
-diff --git a/src/adapters/ooxml.rs b/src/adapters/ooxml.rs
-index 5fe873a..0176ec0 100644
---- a/src/adapters/ooxml.rs
-+++ b/src/adapters/ooxml.rs
-@@ -5137 +5137 @@ fn read_workbook(bytes: &[u8]) -> Result<OpenedWorkbook<OoxmlMetadata>, String>
--        } else if has_sheet_data {
-+        } else if has_sheet_data && formulas.any {

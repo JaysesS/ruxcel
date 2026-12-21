@@ -1,35 +1,39 @@
-# Issue tracker: Local Markdown
+# Local Markdown issue tracker
 
-Задачи и спецификации живут в `agent_docs/tasks/`.
+Keep issues and specifications in `agent_docs/tasks/`.
 
-## Conventions
+## File layout
 
-- Одна функция на каталог: `agent_docs/tasks/<feature-slug>/`.
-- Спецификация: `agent_docs/tasks/<feature-slug>/spec.md`.
-- Задачи: `agent_docs/tasks/<feature-slug>/issues/<NN>-<slug>.md`, начиная с `01`.
-  Учитывайте последний номер из карты, даже если закрытые задачи удалены.
-  При очистке убирайте выполненные зависимости из `Blocked by` и сохраняйте
-  действующие решения в спецификации или ADR.
-- Состояние задачи — строка `Status:` в начале файла; значения описаны в `triage-labels.md`.
-- Обсуждение дописывается в раздел `## Comments` внизу задачи.
+- Use one directory per feature, `agent_docs/tasks/<feature-slug>/`.
+- Keep the specification in `spec.md` and the issue map in `map.md`.
+- Store each issue in `issues/<NN>-<slug>.md`. Start at `01`. Use the last
+  number issued in the map even if closed issues have been removed.
+- During cleanup, remove completed dependencies from `Blocked by` and keep
+  decisions that still apply in the specification or an ADR.
 
-## Publish and fetch
+## Publishing and retrieving issues
 
-Когда скилл просит опубликовать задачу, создайте файл в `agent_docs/tasks/<feature-slug>/`. Когда скилл просит получить задачу, прочитайте переданный путь или задачу с указанным номером.
+When a skill asks you to publish an issue, create its file under the feature's
+`issues/` directory. When asked to retrieve an issue, read the supplied path
+or look up the issue number in its feature.
 
-## Wayfinding
+## Status and dependencies
 
-- Карта: `agent_docs/tasks/<effort>/map.md`.
-- Дочерние задачи: `agent_docs/tasks/<effort>/issues/NN-<slug>.md`.
-- Укажите `Type:` (`research`, `prototype`, `grilling` или `task`). До работы
-  используйте triage-статус; `claimed` означает выполняемую задачу,
-  `resolved` — выполненную и принятую в её scope.
-- Зависимости: `Blocked by: NN, NN` внутри фичи, `feature/NN` между фичами.
-- Если реализацию блокирует ответ владельца, ставьте `needs-info` и ссылку
-  на конкретный вопрос. Техническая зависимость сама по себе не означает
-  отсутствия информации; её сохраняют в `Blocked by`.
-- При переоткрытии исходной задачи завершённые зависимые задачи сохраняют
-  свой статус, если их собственная приёмка не опровергнута. Исходные зависимости
-  закрытых задач — история реализации, а не доказательство готовности релиза.
-- Первой берите открытую, незаблокированную и не занятую задачу с наименьшим номером.
-- Перед работой установите `Status: claimed`; при завершении добавьте `## Answer`, установите `Status: resolved` и добавьте краткую ссылку на решение в `map.md`.
+- Set `Type:` to `research`, `prototype`, `grilling` or `task`.
+- Place `Status:` near the top of the file. Start with a [triage status](triage-labels.md).
+  Use `claimed` for work in progress and `resolved` once the work meets the
+  acceptance criteria for its scope.
+- List dependencies as `Blocked by: NN, NN` within a feature or `feature/NN` across features.
+- If the owner's answer blocks implementation, use `needs-info` and link to
+  the question. Record technical dependencies in `Blocked by` even when
+  no information is missing.
+- Reopening an issue leaves completed dependents closed unless their own
+  acceptance results are invalidated. Historical dependencies alone cannot
+  establish release readiness.
+- Append discussion to `## Comments` at the bottom of the issue.
+
+## Working on an issue
+
+Choose the lowest-numbered open issue that is unblocked and unclaimed.
+Set `Status: claimed` before starting. On completion, add an `## Answer`
+section, set `Status: resolved` and link to the answer from `map.md`.

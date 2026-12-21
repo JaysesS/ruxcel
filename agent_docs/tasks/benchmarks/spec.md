@@ -1,333 +1,333 @@
-# Сравнительные бенчмарки Ruxcel
+# Ruxcel comparative benchmarks
 
 Status: ready-for-human
 
-На 20 декабря 2026 года выполнены [B14 и сверка протокола](../../../benchmarks/results/pre001.md).
-Остаётся B11 (I8), только по отдельному запросу владельца.
+As of December 20, 2026, [B14 and the protocol review](../../../benchmarks/results/pre001.md)
+are complete. B11 (I8) remains and requires a separate request from the owner.
 
 ## Problem Statement
 
-Пользователь выбирает Python-библиотеку под конкретную работу с XLSX.
-Сравнение времени записи без сохранения, материализованных строк с iterator
-или разных наборов типов не отвечает на этот вопрос. Разработчику Ruxcel
-также нужны воспроизводимые измерения до и после изменения собственного кода.
+Users choose a Python library for a specific XLSX task. Timing writes without
+saving, comparing materialized rows with an iterator or using different sets
+of types cannot answer that question. Ruxcel developers also need reproducible
+measurements before and after changes to their own code.
 
 ## Solution
 
-Дать читателю каталог сценариев и отдельные парные бенчмарки Ruxcel с каждой
-Python-библиотекой. Пара повторяется в собственном окружении. Для каждого
-результата доступны условия измерения и проверка корректности. Внутренние
-baseline ведутся отдельно. После измерений каждый затронутый путь Ruxcel
-получает решение об оптимизации.
+Provide a catalog of scenarios and separate benchmarks pairing Ruxcel with
+each Python library. Each pair can be rerun in its own environment. Document
+measurement conditions and correctness checks for every result. Keep internal
+baselines separate. After measurement, decide whether to optimize each
+affected Ruxcel code path.
 
 ## User Stories
 
-1. Как пользователь, я хочу найти все сравнения с одной библиотекой в одной папке, чтобы быстро выбрать сценарий.
-2. Как читатель, я хочу видеть задачу, вход, выход и границы времени в корневом каталоге, чтобы понимать смысл чисел без чтения runner.
-3. Как разработчик, я хочу видеть два вызова публичного API в одном файле, чтобы проверить равенство работы.
-4. Как разработчик, я хочу установить зависимости только одной пары, чтобы воспроизвести её независимо.
-5. Как сопровождающий, я хочу сравнивать один и тот же release wheel, чтобы различия сборки не влияли на выводы.
-6. Как автор отчётов, я хочу знать время от готовой matrix до XLSX bytes, чтобы оценить полную стоимость экспорта.
-7. Как аналитик, я хочу видеть числа, два текстовых профиля и смешанные данные отдельно, чтобы оценить влияние состава данных.
-8. Как пользователь, я хочу видеть оба размера, чтобы понять, как меняется стоимость с ростом листа.
-9. Как пользователь, я хочу различать Blank и пустой текст, даты и числа, чтобы быстрый экспорт не скрывал потери данных.
-10. Как рецензент, я хочу проверить настройки и выбор режима каждого участника, чтобы исключить заведомо медленный вариант.
-11. Как оператор, я хочу ограничить время и память процесса, чтобы запуск большой книги был контролируемым.
-12. Как читатель, я хочу видеть сырой ряд, разброс, peak RSS и размер XLSX, чтобы оценить цену ускорения.
-13. Как читатель, я хочу видеть неподдерживаемые случаи и сбои, чтобы не принять незавершённое сравнение за победу.
-14. Как сопровождающий, я хочу запускать одну пару или весь этап, чтобы повторять только нужную проверку.
-15. Как разработчик, я хочу отделить медленную materialization от записи и сжатия, чтобы выбрать проверяемую гипотезу.
-16. Как пользователь streaming, я хочу видеть задержку до доступной строки и стоимость полного чтения, чтобы оценить оба режима работы.
-17. Как разработчик, я хочу сравнить собственные ревизии в одинаковых условиях, чтобы установить эффект изменения.
-18. Как владелец, я хочу видеть итог по каждому измеренному участку, чтобы понимать, что ускорилось и где код оставили без изменений.
+1. As a user, I want all comparisons with one library in one folder so I can quickly choose a scenario.
+2. As a reader, I want the root catalog to describe the task, input, output and timing boundaries so I can interpret the numbers without reading the runner.
+3. As a developer, I want both public API calls in one file so I can verify that they do equivalent work.
+4. As a developer, I want to install dependencies for just one pair so I can reproduce it independently.
+5. As a maintainer, I want to use the same release wheel throughout so build differences do not affect conclusions.
+6. As a report author, I want to know the time from a prepared matrix to XLSX bytes so I can estimate the full cost of exporting.
+7. As an analyst, I want separate results for numbers, two text profiles and mixed data so I can assess the effect of data composition.
+8. As a user, I want to see both sizes so I can tell how costs change as the sheet grows.
+9. As a user, I want to distinguish Blank from empty text and dates from numbers so a fast export cannot mask data loss.
+10. As a reviewer, I want to check each participant's settings and mode selection so I can rule out an obviously slow option.
+11. As an operator, I want process time and memory limits so I can control runs on large workbooks.
+12. As a reader, I want raw measurements, variability, peak RSS and XLSX size so I can assess the cost of a speedup.
+13. As a reader, I want to see unsupported cases and failures so I do not mistake an incomplete comparison for a win.
+14. As a maintainer, I want to run one pair or the entire stage so I can repeat only the checks I need.
+15. As a developer, I want to distinguish slow materialization from writing and compression so I can choose a testable hypothesis.
+16. As a streaming user, I want to see time to the first available row and the cost of a full read so I can assess both usage patterns.
+17. As a developer, I want to compare my revisions under identical conditions so I can establish the effect of a change.
+18. As the owner, I want the outcome for each measured code path so I can see what got faster and where the code stayed unchanged.
 
 ## Implementation Decisions
 
-- С первого этапа нужны обе цели: внутренние оптимизации/регрессии и публичное
-  сравнение с аналогами. Публичные выводы должны сопровождаться воспроизводимой
-  методикой, исходными замерами и проверкой корректности.
-- Первый сценарий — массовая запись нового XLSX.
-- Вход первого сценария — готовая Python matrix (`list[list[...]]`).
-- Выход первого сценария — готовые XLSX `bytes`.
-- Размеры — 10 000 × 20 и 100 000 × 20 ячеек на одном Worksheet;
-  дополнительно небольшой контрольный fixture для проверки корректности.
-- Четыре отдельных профиля: числа, повторяющийся текст, уникальный текст,
-  смешанные типы. Всего восемь комбинаций профиля и размера на участника/режим
-  до повторных замеров.
-- По <a id="p3"></a>**P3** применять [генератор W1](../../../benchmarks/README.md#w1-массовая-запись).
-  Словарь repeated содержит 256 строк. В repeated и unique длина 15 символов,
-  префикс `item-`. Только в mixed для уникальных значений использовать
-  `uniq-`, чтобы не было совпадений с повторяющимися. В S и T различать
-  Blank и пустой TEXT. При потере значения, типа или позиции не сравнивать
-  скорость для этой комбинации.
-- По предложению владельца от 2026-12-18 использовать [локальный кеш
-  входов W1](../../../benchmarks/README.md#локальный-кеш-входных-данных)
-  после первой генерации. Загружать проверенную matrix до таймера в каждом
-  процессе с учётом подготовки в peak RSS. Выигрыш времени подготовки
-  проверить отдельно. По <a id="p31"></a>**P3.1** локально
-  хранить один проверенный оригинал XLSX на набор. Перед использованием
-  сверить версию, параметры, SHA-256 и запас места. Правки сохранять в копию.
-  Зафиксировать влияние прогрева файлового кеша ОС на чтение по пути.
-- Первый этап покрывает базовый функционал: значения, типы и позиции ячеек,
-  включая необходимые форматы дат. Excel Tables, formulas и декоративное
-  оформление относятся к дополнительным сценариям.
-- Первый набор ограничен свободными библиотеками без установленного Excel.
-  По решению владельца запись сравниваем только с openpyxl и XlsxWriter.
-  python-calamine и fastexcel остаются кандидатами для будущих сценариев чтения.
-- Матрица пересечения покрывает целевой контракт всей спецификации Excel Engine
-  и ведётся отдельными таблицами `Ruxcel ↔ аналог` для четырёх кандидатов.
-  Начальные отметки основаны на документации; общий benchmark-case отмечается
-  отдельно от наличия возможности.
-- Для каждой библиотеки сравнивается максимально оптимизированный вариант
-  исполнения. Отдельное сравнение стандартного режима с оптимизированным
-  в основной отчёт не требуется; выбранные API и настройки явно фиксируются.
-  Приоритет — минимальное полное время получения корректных XLSX bytes;
-  пиковая память и размер результата показываются отдельно.
-- Целевая платформа бенчмарков — только Linux.
-- Внутренние временные файлы библиотек разрешены. Операции с ними входят
-  во время записи, их использование раскрывается в отчёте. Выход bytes
-  не означает обязательную работу исключительно в памяти.
-- Для каждой комбинации библиотеки, профиля и размера — один предварительный
-  прогон вне статистики и пять измеряемых. Запуски последовательные, каждый
-  в отдельном процессе. В отчёте — медиана, разброс и исходные результаты.
-- По <a id="p2"></a>**P2** для каждой пары измерять Ruxcel
-  заново в её окружении, чередуя порядок участников. При полном допуске
-  на две пары приходится 32 прогрева и 160 замеров в отдельных процессах.
-  Контроль и подбор режимов считать отдельно.
-- По <a id="p4"></a>**P4** для каждого участника выбирать
-  режим по полному времени корректных пилотов отдельно для каждого профиля
-  и размера. Фиксировать настройки до основной серии и раскрывать в отчёте.
-- По <a id="p6"></a>**P6** сравнивать скорость W1 только при
-  пяти успешных измерениях с каждой стороны. Независимо проверять весь
-  XLSX каждого участника вне замера, результат Ruxcel дополнительно открывать
-  через публичный API. Для неполных серий указать причину, при повторе
-  создать отдельную серию. См. [протокол](../../../benchmarks/README.md#как-проводить-серию).
-- Первый этап запускается вручную одной воспроизводимой командой на Linux.
-  Автоматический запуск в CI в первый этап не входит.
-- В отдельной папке каждого аналога хранятся зависимости для его venv и
-  по одному файлу на сценарий пары. Все кейсы и порядок проведения описаны
-  в корне бенчмарков. Общая методика и данные одинаковы для всех пар.
-- По <a id="p1"></a>**P1** запуск одной пары и всех пар идёт
-  через `benchmarks/run.py`. Генератор и валидатор общие в `common/`.
-  В файле пары видны вызовы обоих публичных API. Внутренние сценарии
-  располагаются в `internal/`, включая перенос I6 и I7 с обновлением команд.
-- Владелец принял детерминированную генерацию и семантическую проверку,
-  отдельный внутренний сценарий 1 000 scalar writes против column и matrix,
-  лимиты 10 минут и 16 GiB peak RSS на процесс. Превышение не участвует
-  в рейтинге.
-- <a id="p5"></a>**P5.** Обязательные I1 и I2 и дополнительный I3 снимать
-  после автоматической приёмки и проверки вставки. По решению владельца
-  ручная проверка в Excel может идти позже. После исправлений повторить
-  затронутые замеры. Для парных серий W1 нужна функциональная приёмка.
-  Сравнения и необязательные оптимизации не блокируют выпуск.
-- По <a id="s1"></a>**S1** в Git сохранять [JSONL, manifest
-  среды и сводку](../../../benchmarks/README.md#хранение-результатов)
-  по ID серии. Сводка воспроизводится из исходных строк. Кеш, XLSX,
-  venv и временные файлы остаются локальными.
-- По <a id="m1"></a>**M1** для [I5](../../../benchmarks/README.md#i5-многолистовая-книга)
-  использовать три листа по 10 000 × 20 и отдельный стресс-тест по
-  100 000 × 20. Сравнить открытие для чтения и правки, сохранение без
-  изменений и после замены одной ячейки второго листа. Проверить ссылки,
-  объединения и размеры строк и колонок на всех листах.
-- По <a id="m11"></a>**M1.1**
-  [I8](issues/11-large-xlsx-4gb.md) — разовое локальное исследование
-  на 4 ГБ, свыше 4 ГиБ и 8 ГБ. На каждом размере один раз проверить
-  обычное и пакетное чтение, создание с сохранением по пути, вывод в bytes
-  и правку с сохранением. Исключить I8 из регулярного набора, общего
-  запуска, прогревов, повторных серий и сравнительного рейтинга.
-  Для каждой операции записать размер файла, распакованный объём, время,
-  пиковую память и фактический исход. Условия выпуска не изменены.
-- По <a id="m12"></a>**M1.2** только для I8 задать отдельные
-  лимиты времени и RAM по ресурсам машины и меньшим контрольным входам.
-  Предусмотреть запас памяти и диска. Нехватку ресурсов указать отдельно
-  от ограничений Ruxcel. Лимиты обычных серий не меняются.
-- По <a id="m13"></a>**M1.3** I8 выполняется на итоговой
-  ревизии в самом конце, исключительно по отдельному запросу владельца.
-  До запроса не готовить экстремальные входы и не запускать I8.
-  Сравнения и оптимизации завершаются независимо от I8.
+- The first stage must support internal optimization, regression checks
+  and public comparisons with other libraries. Public conclusions
+  require reproducible methods, raw measurements and correctness checks.
+- The first scenario is bulk writing a new XLSX.
+- The input is a prepared Python matrix (`list[list[...]]`).
+- The output is the final XLSX `bytes`.
+- Use 10 000 × 20 and 100 000 × 20 cells on one Worksheet plus a small
+  control fixture to check correctness.
+- Use four separate profiles covering numbers, repeated text, unique text
+  and mixed types. This gives eight combinations of profile and size per
+  participant and mode before repetitions.
+- Under <a id="p3"></a>**P3**, use the [W1 generator](../../../benchmarks/README.md#w1-bulk-writing).
+  The repeated dictionary contains 256 strings. Strings in repeated and
+  unique are 15 characters long with the prefix `item-`. Only in mixed,
+  use `uniq-` for unique values to prevent collisions with repeated ones.
+  Distinguish Blank in S from empty TEXT in T. If a value, type or position
+  is lost, exclude that combination from speed comparisons.
+- As the owner proposed on 2026-12-18, use the [local W1 input cache](../../../benchmarks/README.md#local-input-cache)
+  after initial generation. Load the verified matrix before timing in every
+  process and include preparation in peak RSS. Measure any preparation time
+  savings separately. Under <a id="p31"></a>**P3.1**, keep one verified
+  original XLSX per dataset locally. Check the version, parameters, SHA-256
+  and available space before use. Save edits to a copy. Record the impact
+  of OS file cache warming on reads from a path.
+- The first stage covers cell values, types and positions, including required
+  date formats. Excel Tables, formulas and decorative formatting belong in
+  additional scenarios.
+- The initial set covers only free libraries that run without an Excel
+  installation. The owner selected only openpyxl and XlsxWriter for write
+  comparisons. python-calamine and fastexcel remain candidates for future
+  read scenarios.
+- The feature overlap matrix covers the full target contract in the Excel
+  Engine specification. Maintain a separate `Ruxcel ↔ other library` table
+  for each of the four candidates. Initial entries reflect documentation.
+  Record whether a shared benchmark is possible separately from feature support.
+- Compare each library in its most optimized configuration. The main report
+  need not compare default and optimized modes separately. Specify the chosen
+  APIs and settings. Minimize total time to correct XLSX bytes and report
+  peak memory and output size separately.
+- Linux is the only benchmark platform.
+- Libraries may use internal temporary files. Include that I/O in write
+  time and disclose it in the report. Returning bytes does not require the
+  entire operation to run in memory.
+- For each library, profile and size, run one warm-up excluded from statistics
+  and five measured runs. Run sequentially, each in a separate process.
+  Report the median, spread and raw results.
+- Under <a id="p2"></a>**P2**, measure Ruxcel afresh in each pair's environment
+  and alternate participant order. If all combinations qualify, the two
+  pairs require 32 warm-ups and 160 measured runs in separate processes.
+  Count controls and mode selection separately.
+- Under <a id="p4"></a>**P4**, choose each participant's mode by total time
+  among correct pilots for each profile and size independently. Fix the
+  settings before the main series and disclose them in the report.
+- Under <a id="p6"></a>**P6**, compare W1 speed only when both sides have
+  five successful measurements. Independently validate each participant's
+  entire XLSX outside the timed interval. Also reopen the Ruxcel result
+  through its public API. Explain incomplete series and create a separate
+  series for any rerun. See the [protocol](../../../benchmarks/README.md#running-a-series).
+- Run the first stage manually with one reproducible command on Linux.
+  Automated CI runs are outside the first stage.
+- Give each comparison library its own folder with venv dependencies and
+  one file per paired scenario. Document all cases and procedures in the
+  benchmark root. Use the same methods and data across pairs.
+- Under <a id="p1"></a>**P1**, use `benchmarks/run.py` to run a single pair
+  or all pairs. Share the generator and validator in `common/`. Each pair
+  file shows both public API calls. Keep internal scenarios in `internal/`,
+  moving I6 and I7 there and updating their commands.
+- The owner approved deterministic generation, semantic checks, a separate
+  internal scenario comparing 1 000 scalar writes against column and matrix
+  writes, and limits of 10 minutes and 16 GiB peak RSS per process. Exclude
+  runs over these limits from rankings.
+- <a id="p5"></a>**P5.** Measure required I1 and I2 and optional I3 after
+  automated acceptance and insertion checks. The owner allows manual Excel
+  verification to follow later. Rerun affected measurements after fixes.
+  Paired W1 series require functional acceptance. Comparisons and optional
+  optimizations do not block release.
+- Under <a id="s1"></a>**S1**, store [JSONL, the environment manifest and
+  the summary](../../../benchmarks/README.md#storing-results) in Git by
+  series ID. Reproduce the summary from the raw rows. Keep caches, XLSX
+  files, venvs and temporary files local.
+- Under <a id="m1"></a>**M1**, use three 10 000 × 20 sheets for
+  [I5](../../../benchmarks/README.md#i5-multi-sheet-workbook) and a separate
+  stress test with 100 000 × 20 per sheet. Compare opening for reading and
+  editing, saving unchanged and saving after replacing one cell on the
+  second sheet. Check links, merges and row and column dimensions on all sheets.
+- Under <a id="m11"></a>**M1.1**, [I8](issues/11-large-xlsx-4gb.md) is a
+  one-time local study at 4 GB, above 4 GiB and at 8 GB. At each size, run
+  each operation once. Test regular reads, batch reads, creation with a save
+  to a path, output to bytes and editing followed by a save.
+  Exclude I8 from the regular suite,
+  the full run, warm-ups, repeat series and comparative rankings. For each
+  operation, record file size, uncompressed size, time, peak memory and actual
+  outcome. Release conditions remain unchanged.
+- Under <a id="m12"></a>**M1.2**, set separate time and RAM limits for I8
+  alone based on machine resources and smaller control inputs. Reserve
+  memory and disk space. Report resource shortages separately from Ruxcel
+  limitations. Regular series limits remain unchanged.
+- Under <a id="m13"></a>**M1.3**, run I8 on the final revision at the very
+  end and only upon a separate request from the owner. Until then, do not
+  prepare extreme inputs or run I8. Complete comparisons and optimizations
+  independently of I8.
 
 ## Testing Decisions
 
-- Общая точка проверки — публичный Python API установленного пакета. Для
-  записи довести обе операции до конечных bytes, сверить результат с
-  независимым описанием данных и проверить структуру ZIP/XML. Для чтения
-  потребить результат до заданной границы. Не фиксировать устройство IR.
-- Использовать существующие installed e2e для round-trip, проверки package
-  relationships и fixtures Style, Formula, Table, Pivot и Template. Для
-  каждого обязательного свойства нужен наблюдаемый критерий сравнения.
-- Малый контроль должен отбрасывать потерю типа, сдвинутую координату и
-  недостающий part. Проверить на намеренно отличающихся результатах, что
-  валидатор различает эти ошибки и допускает равнозначные варианты ZIP.
-- На короткой серии проверить изоляцию процессов, исключение прогрева,
-  границу save/close, обработку отказов и пересчёт сводки из исходных данных.
-  Полный запуск требует подготовки отдельного окружения и принятого кода.
-- Проверить создание и повторное чтение кеша, смену параметров и версии,
-  восстановление после повреждения и совпадение значений и типов с
-  генератором. В каждой паре сверить хеши входов и независимость замеров.
+- Check all operations through the installed package's public Python API.
+  For writes, take both operations through final bytes, compare results
+  with an independent data specification and check ZIP/XML structure.
+  For reads, consume results to the defined boundary. Keep checks independent
+  of the internal IR structure.
+- Reuse the existing installed-package e2e tests for round trips, package
+  relationships and Style, Formula, Table, Pivot and Template fixtures.
+  Define an observable comparison criterion for each required property.
+- The small control must reject a lost type, shifted coordinate or missing
+  part. Use deliberately different outputs to verify that the validator
+  distinguishes these errors and accepts equivalent ZIP variants.
+- Use a short series to check process isolation, warm-up exclusion, timing
+  through save/close, failure handling and summary regeneration from raw data.
+  A full run requires a dedicated environment and accepted code.
+- Test cache creation and reuse, parameter and version changes, recovery
+  from corruption and matching values and types against the generator.
+  Verify input hashes and independent measurements within each pair.
 
 ## Out of Scope
 
-В первом этапе нет CI, автоматического запрета релиза по скорости, сводного
-рейтинга несопоставимых операций, платных библиотек и установленного Excel.
-Новые возможности Excel Engine не добавляются ради победы в сравнении.
-Дальнейшие группы в матрице требуют собственного общего контракта.
+The first stage excludes CI, automatic release gates based on performance,
+overall rankings across unrelated operations, paid libraries and installed
+Excel. Do not add Excel Engine features solely to win a comparison. Further
+groups in the matrix require their own shared contracts.
 
 ## Further Notes
 
-[Каталог и протокол](../../../benchmarks/README.md) содержит сценарии и команды.
-[Карта](map.md) показывает оставшуюся работу. Справочная матрица ниже
-описывает границы сравнений на момент выбора аналогов.
+The [catalog and protocol](../../../benchmarks/README.md) list scenarios and commands.
+The [map](map.md) tracks remaining work. The reference matrix below describes
+the scope of comparisons when candidate libraries were selected.
 
-### Почему восемь комбинаций
+### Why eight combinations
 
-В исходном обсуждении Q5b числовой профиль выбрали как базовый, mixed —
-для совместной обработки чисел, текста, bool, дат, datetime и None.
-При одинаковой длине повторяющиеся и уникальные строки показывают
-чувствительность к числу различных строк. Сравнить время, peak RSS и размер
-при shared strings и inline strings, если режимы их используют. Не делать
-вывод о скорости по имени режима. Исключённый прогон прогревает окружение
-и файловый кеш. У нового Python-процесса нет состояния предыдущего процесса.
+The original Q5b discussion chose numbers as the baseline and mixed to
+exercise numbers, text, bool, dates, datetime and None together. Repeated
+and unique strings of equal length reveal sensitivity to the number of
+distinct strings. Compare time, peak RSS and size for shared strings and
+inline strings when modes use them. Do not infer speed from mode names.
+The excluded warm-up prepares the environment and file cache. A new Python
+process starts without state from the previous process.
 
-### Ограничения проекта
+### Project constraints
 
-- Основной предмет сравнения — XLSX и публичный Python API. Создание новой
-  Workbook и best-effort edit открытой Workbook проходят разными путями сохранения.
-- Formula содержит expression и optional cached value; вычисление формул
-  библиотекой не входит в scope. Cached value не доказывает правильность пересчёта.
-- Корректность проверяется через публичный API, bytes round-trip и независимую
-  проверку ZIP/XML. Desktop Excel checklist остаётся частью релизной приёмки.
-- Сохранность Pivot tables и sortState проверяется в пределах согласованного
-  контракта; полная сохранность произвольного OOXML не обещана.
-- Оптимизации Rust сравниваются в release-сборке с фиксацией окружения,
-  повторными измерениями и проверкой эквивалентности результата.
-- Для streaming уже требуются peak memory и latency первой строки; для
-  WriteBlock/materialization — baseline времени и peak memory. Числовой порог
-  до появления воспроизводимых измерений не задан.
+- Comparisons focus on XLSX and the public Python API. Creating a new
+  Workbook and best-effort editing of an opened Workbook use different save paths.
+- Formula contains an expression and an optional cached value. Formula
+  evaluation is out of scope. A cached value does not prove correct recalculation.
+- Check correctness through the public API, a bytes round trip and independent
+  ZIP/XML validation. The desktop Excel checklist remains part of release acceptance.
+- Check Pivot table and sortState preservation within the agreed contract.
+  There is no guarantee of full preservation of arbitrary OOXML.
+- Compare Rust optimizations in release builds with a recorded environment,
+  repeated measurements and equivalent results.
+- Streaming already requires peak memory and first-row latency measurements.
+  WriteBlock/materialization requires time and peak memory baselines.
+  Numeric thresholds await reproducible measurements.
 
-Основание: [Excel Engine — Testing Decisions и Implementation Requirements](../excel-engine/spec.md#testing-decisions),
-[глоссарий](../../CONTEXT.md), [ADR-0001](../../adr/0001-full-excel-engine-in-first-release.md),
+See [Excel Engine — Testing Decisions and Implementation Requirements](../excel-engine/spec.md#testing-decisions),
+the [glossary](../../CONTEXT.md), [ADR-0001](../../adr/0001-full-excel-engine-in-first-release.md),
 [ADR-0002](../../adr/0002-patch-opened-xlsx-packages.md).
 
-## Доступные аналоги
+## Candidate libraries
 
-Это список кандидатов по официальной документации, а не рейтинг скорости.
-Совместимость конкретных версий с выбранным окружением ещё не проверялась.
+This list draws on official documentation and makes no performance claims.
+Compatibility of specific versions with the selected environment remains unverified.
 
-| Библиотека | Возможности и роль в сравнении | Предлагаемое включение |
+| Library | Capabilities and role in comparisons | Proposed coverage |
 | --- | --- | --- |
-| [openpyxl](https://openpyxl.readthedocs.io/en/stable/index.html) | Чтение и запись XLSX, редактирование существующей книги. Базовый аналог Workbook API; сохранность объектов проверять отдельно. | Первый этап: запись; позже чтение и edit |
-| [XlsxWriter](https://xlsxwriter.readthedocs.io/) | Создание XLSX со значениями, формулами и оформлением. [Не читает и не редактирует существующие книги](https://xlsxwriter.readthedocs.io/faq.html). | Первый набор: запись |
-| [python-calamine](https://github.com/dimastbk/python-calamine) | Python bindings к Rust calamine; чтение Excel, выдача данных в Python. | Будущий сценарий чтения значений |
-| [fastexcel](https://github.com/ToucanToco/fastexcel) | Reader на calamine с Arrow-совместимым обменом и интеграциями pandas/Polars. | Будущее табличное чтение при одинаковом выходе |
-| [pandas](https://pandas.pydata.org/docs/user_guide/io.html#excel-files) | Чтение и экспорт DataFrame через внешние Excel engines. | Отдельное сравнение полного DataFrame-сценария; фиксировать engine |
-| [Polars](https://docs.pola.rs/api/python/stable/reference/api/polars.read_excel.html) | Чтение в DataFrame; engine calamine использует fastexcel. | Отдельный DataFrame-сценарий; фиксировать engine |
-| [xlrd](https://xlrd.readthedocs.io/en/latest/), [pyxlsb](https://github.com/willtrnr/pyxlsb) | Читают соответственно XLS и XLSB. | За пределами предлагаемого XLSX-набора |
-| [xlwings](https://docs.xlwings.org/en/stable/installation.html) | Open Source автоматизирует установленный Excel на Windows/macOS; PRO Reader может читать без Excel, включая Linux. | Исключён из первого набора по ответу Q3 |
-| [Aspose.Cells for Python via .NET](https://products.aspose.com/cells/python-net/) | Коммерческая библиотека обработки Excel без установленного Excel. | Исключён из первого набора по ответу Q3 |
+| [openpyxl](https://openpyxl.readthedocs.io/en/stable/index.html) | Reads and writes XLSX files and edits existing workbooks. A baseline for the Workbook API. Test object preservation separately. | Writing in stage one, reading and editing later |
+| [XlsxWriter](https://xlsxwriter.readthedocs.io/) | Creates XLSX files with values, formulas and formatting. [Cannot read or edit existing workbooks](https://xlsxwriter.readthedocs.io/faq.html). | Writing in the initial set |
+| [python-calamine](https://github.com/dimastbk/python-calamine) | Python bindings for Rust calamine. Reads Excel files and returns data to Python. | Future value reading scenario |
+| [fastexcel](https://github.com/ToucanToco/fastexcel) | A calamine reader with Arrow-compatible interchange and pandas/Polars integrations. | Future tabular reading with equivalent output |
+| [pandas](https://pandas.pydata.org/docs/user_guide/io.html#excel-files) | Reads and exports DataFrames via external Excel engines. | Separate end-to-end DataFrame comparison with a specified engine |
+| [Polars](https://docs.pola.rs/api/python/stable/reference/api/polars.read_excel.html) | Reads into DataFrames. The calamine engine uses fastexcel. | Separate DataFrame scenario with a specified engine |
+| [xlrd](https://xlrd.readthedocs.io/en/latest/), [pyxlsb](https://github.com/willtrnr/pyxlsb) | Read XLS and XLSB respectively. | Outside the proposed XLSX suite |
+| [xlwings](https://docs.xlwings.org/en/stable/installation.html) | Open Source automates installed Excel on Windows/macOS. PRO Reader can read without Excel, including on Linux. | Excluded from the initial set under Q3 |
+| [Aspose.Cells for Python via .NET](https://products.aspose.com/cells/python-net/) | Commercial library for processing Excel files without an Excel installation. | Excluded from the initial set under Q3 |
 
-В проекте calamine уже выбран как reader-backend. Поэтому сравнение Ruxcel с
-python-calamine/fastexcel может показывать затраты представления данных,
-метаданных и Python API поверх общего семейства reader-ов. Это интерпретация
-архитектуры, а не установленный результат измерений.
+The project already uses calamine as its reader backend. Comparing Ruxcel
+with python-calamine or fastexcel may reveal the cost of data representation,
+metadata and the Python API on top of a shared family of readers. This is
+an architectural hypothesis that measurements have yet to confirm.
 
-## Матрица пересечения функционала
+## Feature overlap matrix
 
-Матрица задаёт карту возможных benchmark-сценариев, а не рейтинг библиотек.
-Строки сгруппированы по возможностям [Excel Engine](../excel-engine/spec.md).
-Столбец с названием аналога отражает заявленную поддержку по его публичной
-документации, а не проверку на зафиксированной версии. `Да` — есть прямой API;
-`Да, вручную` — задачу можно собрать прикладным кодом поверх API; `Да, с
-ограничениями` — API есть, но его документированные границы важны для case;
-`Частично` — доступна только часть case; `Нет` — у библиотеки нет необходимого
-пути чтения или записи. «Результат» объясняет, какой общий benchmark-case
-возможен. Для Ruxcel указан целевой контракт спецификации, а не готовность
-реализации.
+The matrix maps potential benchmarks without ranking libraries.
+Rows group features from the [Excel Engine](../excel-engine/spec.md).
+Each library column reflects its public documentation. Specific pinned
+versions still need verification. `Yes` means a direct API exists.
+`Yes, manually` requires application code on top of that API.
+`Yes, with limitations` means documented API restrictions matter for
+the case. `Partial` covers only part of the case. `No` indicates that
+the necessary read or write path is missing. The outcome column describes
+which shared benchmarks are possible. For Ruxcel, the matrix describes
+the specification's target contract regardless of implementation status.
 
 ### Ruxcel ↔ openpyxl
 
-Подтверждена [запись W1 с openpyxl 3.1.5](../../../benchmarks/results/w1-openpyxl-main-v1/summary.md).
-Все восемь комбинаций проверены с Ruxcel 0.1.0, по пять измерений
-на участника. Остальные пересечения ниже требуют отдельных проверок.
+[W1 writing with openpyxl 3.1.5](https://github.com/JaysesS/ruxcel/blob/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/benchmarks/results/w1-openpyxl-main-v1/summary.md)
+is verified. All eight combinations were tested with Ruxcel 0.1.0, with five
+measurements per participant. Other overlaps below require separate checks.
 
-Источник: [openpyxl](https://openpyxl.readthedocs.io/en/stable/), включая
+See the [openpyxl documentation](https://openpyxl.readthedocs.io/en/stable/), including
 [optimised modes](https://openpyxl.readthedocs.io/en/stable/optimized.html),
-[tables](https://openpyxl.readthedocs.io/en/stable/worksheet_tables.html) и
-[вставку строк](https://openpyxl.readthedocs.io/en/stable/editing_worksheets.html).
+[tables](https://openpyxl.readthedocs.io/en/stable/worksheet_tables.html) and
+[row insertion](https://openpyxl.readthedocs.io/en/stable/editing_worksheets.html).
 
-| Функциональность | Общий benchmark-case | openpyxl | Результат |
+| Feature | Shared benchmark case | openpyxl | Outcome |
 | --- | --- | --- | --- |
-| Новая книга и I/O | Создать книгу, сохранить и открыть XLSX через bytes/path. | Да | Сравниваем время, память и корректность итогового XLSX. |
-| Значения ячеек | Записать и прочитать text, number, bool, date/datetime, formula, link и error. | Да | Сверяем значения и Excel-типы в итоговом XLSX. |
-| Редактирование открытой книги | Открыть XLSX, изменить ячейки и сохранить. | Да | Сравниваем изменения и заданный набор сохранённых объектов; предупреждения Ruxcel не сравниваются. |
-| Styles и layout | Записать styles, formats, размеры и freeze panes. | Да | Сверяем оформление после round-trip, не внутреннюю модель styles. |
-| Merge, clear и ranges | Объединить, очистить и заполнить диапазоны. | Да | Возможен case записи и merge; семантику clear надо ограничить fixture-ом. |
-| Табличные адаптеры | Принять NumPy, Arrow, pandas или Polars. | Да, вручную | Ручная реализация на openpyxl: развернуть данные в строки; прямой adapter case не включать в общий рейтинг. |
-| Streaming | Прочитать лист последовательно с ограниченной памятью. | Да | Нужен отдельный case: iterator openpyxl не равен RowBatch Ruxcel. |
-| Вставка строк и formulas | Вставить строки в лист с formulas и Tables. | Да, вручную | Ручная реализация на openpyxl: обновить formulas и ссылки Table после вставки. |
-| Excel Tables | Создать и прочитать Excel Table. | Да | Базовый case возможен; totals, sort и зависимости требуют отдельной проверки. |
-| Pivot tables | Открыть, изменить ячейку и сохранить книгу с Pivot table. | Да, с ограничениями | Сравнение ограничено сохранностью существующей сводки, без её создания. |
-| Templates | Заполнить XLSX-шаблон данными. | Да, вручную | Ручная реализация на openpyxl: заполнить ячейки шаблона; compile/reuse Template — отдельный case только Ruxcel. |
-| Compatibility | Открыть и сохранить набор сложных XLSX fixtures. | Да, с ограничениями | Нужен явно заданный список обязательных для сохранения объектов. |
+| New workbook and I/O | Create a workbook, save and open XLSX via bytes or a path. | Yes | Compare time, memory and correctness of the final XLSX. |
+| Cell values | Write and read text, number, bool, date/datetime, formula, link and error. | Yes | Compare values and Excel types in the final XLSX. |
+| Editing an opened workbook | Open XLSX, edit cells and save. | Yes | Compare changes and a specified set of preserved objects. Exclude Ruxcel warnings. |
+| Styles and layout | Write styles, formats, dimensions and freeze panes. | Yes | Compare formatting after a round trip, independently of the internal style model. |
+| Merge, clear and ranges | Merge, clear and fill ranges. | Yes | Writing and merging can be compared. Limit clear semantics to a specific fixture. |
+| Tabular adapters | Accept NumPy, Arrow, pandas or Polars. | Yes, manually | Convert the data to rows manually in openpyxl. Exclude the direct adapter case from overall rankings. |
+| Streaming | Read a sheet sequentially with bounded memory. | Yes | A separate case is needed because an openpyxl iterator differs from a Ruxcel RowBatch. |
+| Row insertion and formulas | Insert rows into a sheet with formulas and Tables. | Yes, manually | In openpyxl, manually update formulas and Table references after insertion. |
+| Excel Tables | Create and read an Excel Table. | Yes | A basic comparison is possible. Check totals, sorting and dependencies separately. |
+| Pivot tables | Open a workbook with a Pivot table, edit a cell and save. | Yes, with limitations | Compare preservation of existing Pivot tables only. Creation is excluded. |
+| Templates | Fill an XLSX template with data. | Yes, manually | Populate template cells manually in openpyxl. Template compilation and reuse are a separate Ruxcel-only case. |
+| Compatibility | Open and save a set of complex XLSX fixtures. | Yes, with limitations | Explicitly list all objects that must be preserved. |
 
 ### Ruxcel ↔ XlsxWriter
 
-Подтверждена [запись W1 с XlsxWriter 3.3.7](../../../benchmarks/results/w1-xlsxwriter-main-v1/summary.md).
-Все восемь комбинаций проверены с Ruxcel 0.1.0, по пять измерений
-на участника. Остальные пересечения ниже требуют отдельных проверок.
+[W1 writing with XlsxWriter 3.3.7](https://github.com/JaysesS/ruxcel/blob/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/benchmarks/results/w1-xlsxwriter-main-v1/summary.md)
+is verified. All eight combinations were tested with Ruxcel 0.1.0, with five
+measurements per participant. Other overlaps below require separate checks.
 
-Источник: [XlsxWriter](https://xlsxwriter.readthedocs.io/),
+See the [XlsxWriter documentation](https://xlsxwriter.readthedocs.io/),
 [FAQ](https://xlsxwriter.readthedocs.io/faq.html),
-[tables](https://xlsxwriter.readthedocs.io/working_with_tables.html) и
+[tables](https://xlsxwriter.readthedocs.io/working_with_tables.html) and
 [constant-memory mode](https://xlsxwriter.readthedocs.io/working_with_memory.html).
 
-| Функциональность | Общий benchmark-case | XlsxWriter | Результат |
+| Feature | Shared benchmark case | XlsxWriter | Outcome |
 | --- | --- | --- | --- |
-| Новая книга и I/O | Создать новую книгу и получить XLSX через BytesIO/path. | Да | Сравниваем массовую запись нового XLSX. |
-| Чтение XLSX | Открыть существующую книгу и прочитать ячейки. | Нет | Общего benchmark-case нет: XlsxWriter writer-only. |
-| Значения, formulas и links | Записать values, formats, formulas и hyperlinks. | Да | Сравниваем запись нового XLSX и его итоговые значения. |
-| Редактирование открытой книги | Открыть, изменить и сохранить существующий XLSX. | Нет | Общего benchmark-case нет. |
-| Styles, layout и merge | Оформить и объединить ячейки новой книги. | Да | Case возможен вне constant_memory; этот режим ограничивает merge. |
-| Range и массовая запись | Записать matrix в диапазон. | Да | Подходит для записи нового XLSX; clear существующей книги не сравнивается. |
-| Табличные адаптеры | Принять NumPy, Arrow, pandas или Polars. | Да, вручную | Ручная реализация на XlsxWriter: преобразовать вход в строки и записать их через API. |
-| Streaming | Читать строки с ограниченной памятью. | Нет | Общего benchmark-case нет: библиотека только пишет XLSX. |
-| Вставка строк и formulas | Изменить структуру листа с formulas. | Частично | Формулы можно записать, но edit/insertion workflow отсутствует. |
-| Excel Tables | Создать Excel Table. | Да | Case создания возможен вне constant_memory; edit открытой Table не сравнивается. |
-| Pivot tables | Сохранить Pivot table после edit. | Нет | Общего benchmark-case нет. |
-| Templates и compatibility | Отрендерить шаблон или безопасно пересохранить XLSX. | Нет | Общего benchmark-case нет. |
+| New workbook and I/O | Create a new workbook and obtain XLSX via BytesIO or a path. | Yes | Compare bulk writing of a new XLSX. |
+| Reading XLSX | Open an existing workbook and read cells. | No | No shared case because XlsxWriter only writes files. |
+| Values, formulas and links | Write values, formats, formulas and hyperlinks. | Yes | Compare writing a new XLSX and its final values. |
+| Editing an opened workbook | Open, edit and save an existing XLSX. | No | No shared case. |
+| Styles, layout and merge | Format and merge cells in a new workbook. | Yes | Possible outside constant_memory mode, which restricts merging. |
+| Ranges and bulk writing | Write a matrix to a range. | Yes | Suitable for writing a new XLSX. Clearing an existing workbook is excluded. |
+| Tabular adapters | Accept NumPy, Arrow, pandas or Polars. | Yes, manually | For XlsxWriter, manually convert the input to rows and write them via the API. |
+| Streaming | Read rows with bounded memory. | No | No shared case because the library only writes XLSX files. |
+| Row insertion and formulas | Change the structure of a sheet containing formulas. | Partial | Can write formulas but lacks an editing or insertion workflow. |
+| Excel Tables | Create an Excel Table. | Yes | Creation is possible outside constant_memory mode. Editing an existing Table is excluded. |
+| Pivot tables | Preserve a Pivot table after editing. | No | No shared case. |
+| Templates and compatibility | Render a template or safely resave an XLSX. | No | No shared case. |
 
 ### Ruxcel ↔ python-calamine
 
-Источник: [python-calamine README](https://github.com/dimastbk/python-calamine) и
-[публичные типы API](https://github.com/dimastbk/python-calamine/blob/master/python/python_calamine/_python_calamine.pyi).
+See the [python-calamine README](https://github.com/dimastbk/python-calamine) and
+[public API types](https://github.com/dimastbk/python-calamine/blob/master/python/python_calamine/_python_calamine.pyi).
 
-| Функциональность | Общий benchmark-case | python-calamine | Результат |
+| Feature | Shared benchmark case | python-calamine | Outcome |
 | --- | --- | --- | --- |
-| Открытие XLSX и листы | Открыть книгу и выбрать лист по имени или индексу. | Да | Возможен общий case чтения. |
-| Значения ячеек | Прочитать typed values из листа. | Частично | Сверяем materialized values/types, не ленивый Cell read view. |
-| Новая книга и edit | Создать, сохранить или изменить XLSX. | Нет | Общего benchmark-case нет: библиотека reader-only. |
-| Layout и merge metadata | Прочитать размеры, freeze panes и merge ranges. | Частично | Сравнение ограничено чтением доступных metadata. |
-| Python rows | Преобразовать лист в list-of-lists. | Да | Возможен отдельный case чтения Python rows. |
-| Streaming | Прочитать строки последовательно. | Частично | `iter_rows()` есть; размер буфера и latency надо подтвердить замером. |
-| Formulas | Прочитать expression, cached value и formula groups. | Частично | Общего case нет, пока не подтверждён нужный formula contract. |
-| Excel Tables | Прочитать XLSX Table. | Да | Возможен read-only case. |
-| Pivot tables, templates и compatibility | Изменить книгу и сохранить сложные объекты. | Нет | Общего benchmark-case нет. |
+| Opening XLSX and selecting sheets | Open a workbook and select a sheet by name or index. | Yes | A shared read case is possible. |
+| Cell values | Read typed values from a sheet. | Partial | Compare materialized values and types. Exclude the lazy Cell read view. |
+| New workbook and editing | Create, save or edit an XLSX. | No | No shared case because the library only reads files. |
+| Layout and merge metadata | Read dimensions, freeze panes and merged ranges. | Partial | Limit the comparison to reading available metadata. |
+| Python rows | Convert a sheet to a list of lists. | Yes | A separate Python row reading case is possible. |
+| Streaming | Read rows sequentially. | Partial | `iter_rows()` is available. Verify buffer size and latency through measurement. |
+| Formulas | Read expressions, cached values and formula groups. | Partial | No shared case until the required formula contract is confirmed. |
+| Excel Tables | Read an XLSX Table. | Yes | A read-only case is possible. |
+| Pivot tables, templates and compatibility | Edit a workbook and preserve complex objects. | No | No shared case. |
 
 ### Ruxcel ↔ fastexcel
 
-Источник: [fastexcel README](https://github.com/ToucanToco/fastexcel) и
-[публичный Python API](https://github.com/ToucanToco/fastexcel/blob/main/python/fastexcel/__init__.py).
+See the [fastexcel README](https://github.com/ToucanToco/fastexcel) and
+[public Python API](https://github.com/ToucanToco/fastexcel/blob/main/python/fastexcel/__init__.py).
 
-| Функциональность | Общий benchmark-case | fastexcel | Результат |
+| Feature | Shared benchmark case | fastexcel | Outcome |
 | --- | --- | --- | --- |
-| Открытие XLSX и листы | Открыть книгу и загрузить лист по имени или индексу. | Да | Возможен общий case чтения. |
-| Значения ячеек | Прочитать materialized tabular values и inferred types. | Да | Сверяем табличный результат, не Cell read view и Excel metadata. |
-| Новая книга и edit | Создать, сохранить или изменить XLSX. | Нет | Общего benchmark-case нет: библиотека reader-only. |
-| Arrow, pandas и Polars | Выдать лист как Arrow или DataFrame. | Да | Возможен отдельный case Arrow/DataFrame, не смешивать с Python rows. |
-| Streaming | Лениво загрузить и прочитать табличные данные. | Частично | Размер буфера, RowBatch и latency первой строки надо подтвердить замером. |
-| Formulas, layout и merge metadata | Прочитать Workbook metadata и formulas. | Частично | Общего case нет: API ориентирован на табличные данные. |
-| Excel Tables | Перечислить и загрузить XLSX Table. | Да | Возможен read-only case. |
-| Pivot tables, templates и compatibility | Изменить книгу и сохранить сложные объекты. | Нет | Общего benchmark-case нет. |
+| Opening XLSX and selecting sheets | Open a workbook and load a sheet by name or index. | Yes | A shared read case is possible. |
+| Cell values | Read materialized tabular values and inferred types. | Yes | Compare tabular results. Exclude the Cell read view and Excel metadata. |
+| New workbook and editing | Create, save or edit an XLSX. | No | No shared case because the library only reads files. |
+| Arrow, pandas and Polars | Return a sheet as Arrow or a DataFrame. | Yes | Keep the Arrow/DataFrame case separate from Python rows. |
+| Streaming | Load and read tabular data lazily. | Partial | Verify buffer size, RowBatch behavior and first-row latency through measurement. |
+| Formulas, layout and merge metadata | Read Workbook metadata and formulas. | Partial | No shared case because the API focuses on tabular data. |
+| Excel Tables | List and load XLSX Tables. | Yes | A read-only case is possible. |
+| Pivot tables, templates and compatibility | Edit a workbook and preserve complex objects. | No | No shared case. |
 
-Матрица проверена по документации 2026-09-08. При добавлении benchmark-case
-нужно зафиксировать версии библиотек, заменить относящиеся к нему ячейки на
-`проверено` и приложить ссылку на fixture и исходный результат.
+The matrix was checked against documentation on 2026-09-08. When adding
+a benchmark case, pin library versions, mark the relevant cells as
+`verified` and link to the fixture and raw result.

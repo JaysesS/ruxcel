@@ -1,8 +1,6 @@
-# Исправления ошибок
+# Bug fixes
 
-[Спецификация](spec.md) · Последний выданный номер 123.
+[Specification](spec.md) · Last issue number: 123.
 
-- [123. Подмена пути при потоковом чтении на Windows](issues/123-windows-scan-replacement.md) — resolved. [Проверка](issues/123-windows-scan-replacement.md#answer).
-
-Открытых задач нет. Проверяйте регрессии по [контракту Excel Engine](../excel-engine/spec.md)
-и [тестам установленной библиотеки](../../../tests/e2e/installed/).
+No open issues. Check for regressions against the [Excel Engine contract](../excel-engine/spec.md)
+and the [installed package tests](../../../tests/e2e/installed/).

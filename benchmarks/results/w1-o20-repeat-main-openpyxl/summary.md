@@ -1,17 +1,17 @@
 # W1 · w1-o20-repeat-main-openpyxl · main
 
-Ruxcel 0.1.0 и openpyxl 3.1.5, CPython 3.14.0.
-[Среда, режимы и хеши](manifest.json) · [Исходные данные](raw.jsonl).
+Ruxcel 0.1.0 and openpyxl 3.1.5, CPython 3.14.0.
+[Environment, modes and hashes](manifest.json) · [Raw data](raw.jsonl).
 
-От создания Workbook до закрытого XLSX в bytes. Импорт, подготовка matrix и проверка вне времени.
-Пик RSS включает загрузку входа и нативную память процесса до проверки.
-Временные файлы создаются в target/benchmark-cache. Время их использования входит в запись.
+Timing covers workbook creation through final XLSX bytes. Imports, matrix preparation and validation are excluded.
+Peak RSS includes input loading and native process memory before validation.
+Temporary files go in target/benchmark-cache. Write time includes temporary file I/O.
 
-[Пилоты](../w1-o20-repeat-pilot-openpyxl/summary.md). Один прогрев и пять измерений на участника.
-Показаны медиана и [min–max]. Последний столбец делит время аналога на время Ruxcel.
-Отношение доступно только для полностью проверенных пар с чередованием порядка.
+[Pilot runs](../w1-o20-repeat-pilot-openpyxl/summary.md). One warmup and five measurements per library.
+Values show the median [min–max]. The last column divides the other library's time by Ruxcel's time.
+Ratios require fully validated pairs with alternating execution order.
 
-| Профиль | Строк | Ruxcel | мс | МиБ | XLSX, байт | openpyxl | мс | МиБ | XLSX, байт | Отношение |
+| Profile | Rows | Ruxcel | ms | MiB | XLSX, bytes | openpyxl | ms | MiB | XLSX, bytes | Ratio |
 |---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|
 | numbers | 10000 | matrix | 316.41 [313.32–355.31] | 42.84 [42.68–42.94] | 573404.00 [573404.00–573404.00] | write_only | 1218.27 [1111.10–1330.71] | 43.51 [43.42–43.65] | 601315.00 [601314.00–601315.00] | 3.850× |
 | numbers | 100000 | chunks | 3081.32 [2975.97–3137.89] | 147.38 [147.04–147.57] | 5774661.00 [5774660.00–5774662.00] | write_only | 12189.72 [11515.35–12408.78] | 126.62 [126.50–126.73] | 5970116.00 [5970115.00–5970116.00] | 3.956× |
@@ -22,7 +22,7 @@ Ruxcel 0.1.0 и openpyxl 3.1.5, CPython 3.14.0.
 | mixed | 10000 | matrix | 276.48 [273.67–297.81] | 41.07 [40.80–41.09] | 788041.00 [788040.00–788041.00] | normal | 1764.11 [1705.45–1889.89] | 105.80 [105.72–106.02] | 818335.00 [818332.00–818337.00] | 6.380× |
 | mixed | 100000 | matrix | 2983.15 [2908.08–3177.20] | 128.78 [128.65–128.84] | 7739712.00 [7739711.00–7739712.00] | write_only | 20017.27 [19479.12–21257.60] | 104.23 [104.09–104.37] | 8105666.00 [8105666.00–8105668.00] | 6.710× |
 
-Для новых измерений укажите свободный ID серии.
+Use a fresh series ID for new measurements.
 
 ```bash
 python benchmarks/run.py --case W1 --pair openpyxl --wheel target/o20/complete/wheels/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --series w1-o20-repeat-main-openpyxl --from-pilot w1-o20-repeat-pilot-openpyxl

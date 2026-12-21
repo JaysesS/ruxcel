@@ -341,13 +341,13 @@ def summary(series: str) -> str:
     out = [
         f"# O20 · {series}",
         "",
-        "[Среда](manifest.json) · [Процессы](raw.jsonl)",
+        "[Environment](manifest.json) · [Processes](raw.jsonl)",
         "",
-        "Диагностика, мс и МиБ. Для read только open_read_bytes, edit до bytes, scan до конца.",
-        "Для остальных от создания книги до результата. VmHWM включает подготовку.",
-        "Подэтапы в raw, порядок и число повторов в manifest.",
+        "Diagnostics in ms and MiB. Read times only open_read_bytes, edit ends at serialization to bytes, and scan consumes the entire stream.",
+        "Other scenarios run from workbook creation to the final result. VmHWM includes setup.",
+        "Raw data includes stage timings. The manifest records execution order and repetition count.",
         "",
-        "| Вход | k | Время | CPU | Вход | Пик | Запись | Изменение | Экспорт | XLSX |",
+        "| Mode | k | Time | CPU | Initial RSS | Peak RSS | Write | Change | Export | XLSX, bytes |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for i, job in enumerate(meta["jobs"]):
@@ -355,7 +355,7 @@ def summary(series: str) -> str:
             r for r in rows if r["job"] == i and r["phase"] == "measure" and r["status"] == "ok"
         ]
         if len(group) != meta["repetitions"]:
-            out.append(f"| {job['mode']} | {job['k']} | неполная серия |")
+            out.append(f"| {job['mode']} | {job['k']} | incomplete series |")
             continue
         values: list[str] = []
         for key in (

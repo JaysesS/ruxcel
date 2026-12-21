@@ -1,66 +1,67 @@
-Ручная проверка Ruxcel в desktop Microsoft Excel
+Manual Ruxcel checks in desktop Microsoft Excel
 
-Версия комплекта из BUILD.txt ___________________________
-Git SHA и SHA-256 wheel ________________________________
-Windows 11, выпуск и сборка ____________________________
-Excel, версия и сборка из «Файл → Учётная запись» _______
-Дата и исполнитель _____________________________________
+Package version from BUILD.txt __________________________
+Git SHA and wheel SHA-256 _______________________________
+Windows 11 release and build ____________________________
+Excel version and build from File → Account _____________
+Date and tester _________________________________________
 
-Распакуйте ZIP. Открывайте локальные копии. Оригиналы оставьте без изменений.
-Для каждой строки замените [ ] на [OK], [ошибка] или [пропуск] и запишите
-фактические значения. При восстановлении файла сохраните журнал Excel.
-Подробные действия и таблицы значений есть в desktop-excel-checklist.md.
+Extract the ZIP. Open local copies and keep the originals unchanged.
+For each line, replace [ ] with [OK], [error] or [skipped] and record actual
+values. If Excel repairs a file, save the repair log. See desktop-excel-checklist.md
+for detailed steps and tables of expected values.
 
-1. Отчёты
-Пересчитайте формулы (Ctrl+Alt+F9), обновите сводную через «Обновить всё».
-В копии измените Report!A3 с 10 на 11, повторите пересчёт и обновление.
-Запишите открытие, C2 и Summary!A2 до и после, оформление, фильтр, сортировку,
-источник Sales и результат автоматического обновления, если оно сработало.
+1. Reports
+Recalculate formulas (Ctrl+Alt+F9) and refresh the PivotTable with Refresh All.
+In a copy, change Report!A3 from 10 to 11, then recalculate and refresh again.
+Record what happens on opening, C2 and Summary!A2 before and after the change,
+formatting, filter, sort order, the Sales source and any automatic refresh result.
 
-[ ] created.xlsx    C2 30 → 31, Summary 30 → 30 без сводной. Факт _______________
-[ ] noop.xlsx       C2 и сводная 30 → 31. Факт __________________________________
-[ ] edited.xlsx     C2 и сводная 50 → 51. Факт __________________________________
-[ ] rendered.xlsx   C2 и сводная 60 → 61. Факт __________________________________
+[ ] created.xlsx    C2 30 → 31, Summary 30 → 30 without a PivotTable. Actual ____
+[ ] noop.xlsx       C2 and PivotTable 30 → 31. Actual ___________________________
+[ ] edited.xlsx     C2 and PivotTable 50 → 51. Actual ___________________________
+[ ] rendered.xlsx   C2 and PivotTable 60 → 61. Actual ___________________________
 
-2. Итоги
-В Report проверьте A3 = 5, после замены A2 на 9 итог равен 9. В Fields
-сверьте строку 4 до фильтра и при фильтре Amount = 20 по таблице в чек-листе.
-Сохраните копию и откройте снова. Отметьте ошибки, невидимые итоги и правки Excel.
+2. Totals
+On Report, check that A3 = 5 and that changing A2 to 9 gives a total of 9.
+Compare row 4 on Fields with the checklist table before filtering and with
+Amount = 20. Save a copy and reopen it. Note errors, hidden totals and any
+changes Excel made.
 
 [ ] totals-created.xlsx _________________________________________________________
 [ ] totals-edited.xlsx __________________________________________________________
 [ ] totals-rendered.xlsx ________________________________________________________
 
-3. Вставки
-В чистых копиях before-insert-N.xlsx вставляйте целую строку перед строкой N.
-Запишите координаты merge, ссылку и текст D4, закрепление, обе формулы Summary,
-положение End и результат сравнения с соответствующей after-insert-N.xlsx.
-Сохраните результаты как excel-insert-N.xlsx. В четвёртом случае сохраните
-excel-insert-4-merge.xlsx, если Excel разрешит вставку. Ссылку открывать не нужно.
+3. Row insertions
+In fresh copies of before-insert-N.xlsx, insert a whole row before row N.
+Record the merge coordinates, D4 link and text, frozen panes, both Summary
+formulas, the position of End and the comparison with after-insert-N.xlsx.
+Save the results as excel-insert-N.xlsx. In the fourth case, save the file as
+excel-insert-4-merge.xlsx if Excel allows insertion. You need not open the link.
 
 [ ] before-insert-1.xlsx → after-insert-1.xlsx __________________________________
-[ ] before-insert-4.xlsx → after-insert-4.xlsx (без merge) _______________________
+[ ] before-insert-4.xlsx → after-insert-4.xlsx (no merge) _______________________
 [ ] before-insert-7.xlsx → after-insert-7.xlsx __________________________________
-[ ] before-insert-1.xlsx, вставка перед 4 внутри C3:C5, предупреждения ___________
+[ ] before-insert-1.xlsx, insert before row 4 inside C3:C5, warnings _____________
 
-4. Таблицы без строк данных
-Сверьте имена, стили, диапазоны, A2 = 42 и пустую B2 в Fields. Проверьте
-источник SalesPivot и обновление после расширения первой таблицы и ввода 7.
+4. Tables without data rows
+Check names, styles, ranges, A2 = 42 and a blank B2 on Fields. Check the
+SalesPivot source and refresh after expanding the first table and entering 7.
 
 [ ] empty-source.xlsx (Sales, Metrics, Medium2) __________________________________
 [ ] empty-edited.xlsx (Orders, Results, Dark2) ___________________________________
 
-5. Текст и логические значения
-Проверьте текст 0012 и буквальный =A1+B1, B2:B3 FALSE и TRUE, C2:C3 TRUE и FALSE.
-После замены B2 на TRUE пересчитайте формулы. C2 должна дать FALSE.
+5. Text and Boolean values
+Check the text 0012 and literal =A1+B1, FALSE and TRUE in B2:B3, and TRUE
+and FALSE in C2:C3. Change B2 to TRUE and recalculate. C2 should return FALSE.
 
 [ ] source-values.xlsx (D2 = 1) _________________________________________________
 [ ] edited-values.xlsx (D2 = 2) _________________________________________________
 
-6. Два пути записи и малые образцы ZIP64
-В каждом файле Data!A1 жирная с двумя десятичными знаками, B1 содержит =A1*2,
-C1 содержит ожидаемую ошибку #Н/Д. Сверьте D1 и пересчёт. Запишите любые
-предупреждения, отказ или восстановление для каждого файла отдельно.
+6. Both write paths and small ZIP64 samples
+In each file, Data!A1 is bold with two decimal places, B1 contains =A1*2
+and C1 contains the expected #N/A error. Check D1 and recalculation. Record
+any warnings, failures or repairs separately for each file.
 
 [ ] zip32-new.xlsx              new, 10 → 11, B1 20 → 22 ________________________
 [ ] zip64-part-new.xlsx         new, 10 → 11, B1 20 → 22 ________________________
@@ -69,15 +70,15 @@ C1 содержит ожидаемую ошибку #Н/Д. Сверьте D1 и
 [ ] zip64-part-edited.xlsx      edited, 21 → 22, B1 42 → 44 _____________________
 [ ] zip64-directory-edited.xlsx edited, 21 → 22, B1 42 → 44 _____________________
 
-7. Исходная сводная из Excel
-Создайте в копии created.xlsx собственную сводную по инструкции раздела
-«Контроль с исходной сводной таблицей Excel». Верните excel-source.xlsx
-вместе с этой формой, эталонами вставки, замечаниями и журналами.
-Три native-файла для второго прохода подготовит агент по вашему исходнику.
+7. Source PivotTable created in Excel
+In a copy of created.xlsx, create your own PivotTable as described in
+“Control workbook with a PivotTable created in Excel”. Return excel-source.xlsx
+with this form, the row insertion reference files, notes and logs. The agent
+will use your source file to prepare three native files for the second pass.
 
-[ ] excel-source.xlsx    сводная 30 ______________________________________________
-[ ] native-noop.xlsx     C2 и сводная 30 ________________________________________
-[ ] native-edited.xlsx   C2 и сводная 50 ________________________________________
-[ ] native-rendered.xlsx C2 и сводная 60 ________________________________________
+[ ] excel-source.xlsx    PivotTable 30 __________________________________________
+[ ] native-noop.xlsx     C2 and PivotTable 30 ___________________________________
+[ ] native-edited.xlsx   C2 and PivotTable 50 ___________________________________
+[ ] native-rendered.xlsx C2 and PivotTable 60 ___________________________________
 
-Замечания и приложенные файлы ___________________________________________________
+Notes and attached files ________________________________________________________

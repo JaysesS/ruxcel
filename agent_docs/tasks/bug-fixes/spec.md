@@ -1,73 +1,75 @@
-# Исправления ошибок Ruxcel
+# Ruxcel bug fixes
 
 Status: ready-for-agent
 
 ## Problem Statement
 
-После успешной операции пользователь ожидает увидеть те же данные при чтении,
-рендеринге и повторном открытии XLSX. Потеря соседней таблицы, устаревшая
-ссылка или результат, зависящий от порядка чтения, могут остаться незамеченными
-до передачи отчёта. Неверный ввод должен оставлять Workbook пригодной для работы.
+After an operation succeeds, users expect to see the same data when they
+read, render and reopen the XLSX file. A missing adjacent table, a stale
+reference or a result that depends on read order can go unnoticed until
+the report is shared. Invalid input must leave the Workbook usable.
 
 ## Solution
 
-Проверять каждое предполагаемое расхождение на минимальной Workbook через
-публичный API. Для подтверждённых ошибок восстановить поведение по контракту
-Excel Engine и сохранить воспроизводимый регрессионный тест. При отсутствии
-расхождения записать проверенный контрпример и оставить код без изменений.
+Reproduce each suspected discrepancy on a minimal Workbook through the
+public API. For confirmed bugs, restore the behavior specified in the
+Excel Engine contract and keep a reproducible regression test. If the
+behavior matches the contract, record the verified counterexample and
+leave the code unchanged.
 
 ## User Stories
 
-1. Как автор отчёта, я хочу удалить одну Excel Table, чтобы остальные таблицы и ссылки на них остались действующими.
-2. Как автор отчёта, я хочу читать пересекающиеся диапазоны в любом порядке, чтобы всегда видеть результат последней записи и правки Style.
-3. Как автор шаблона, я хочу компилировать Template сразу после batch-записи, чтобы результат включал все отложенные данные и стили.
-4. Как аналитик, я хочу вставлять строки рядом с Formula, чтобы ссылки A1 обновлялись, а имена столбцов Table сохранялись.
-5. Как аналитик, я хочу видеть правильные межлистовые ссылки после повторного открытия, чтобы сохранённая Workbook соответствовала видимой модели.
-6. Как автор отчёта, я хочу сохранить форматирование вставленных и сдвинутых строк, чтобы исходный Style следовал за данными.
-7. Как автор шаблона, я хочу получить отказ при ссылке на Repeating rows через диапазон, чтобы не отправить отчёт с неверным расчётом.
-8. Как пользователь открытой Workbook, я хочу сохранять добавленный Worksheet, чтобы дополнить существующую книгу без потери её объектов.
-9. Как разработчик, я хочу различать ошибки аргументов и сохранения, чтобы корректно обработать отказ и сохранить исходный файл.
-10. Как пользователь Excel Table, я хочу отклонять некорректную запись целиком, чтобы заголовки и тело не менялись частично.
-11. Как потребитель RowBatch, я хочу отличать пустой cache Formula от отсутствующего, чтобы правильно интерпретировать данные.
-12. Как пользователь разреженного Worksheet, я хочу очистить диапазон без создания записи для каждой пустой координаты, чтобы объём работы соответствовал данным.
+1. As a report author, I want to delete one Excel Table while keeping all other tables and their references valid.
+2. As a report author, I want to read overlapping ranges in any order and always see the latest write and Style change.
+3. As a template author, I want to compile a Template immediately after a batch write so that the result includes all pending data and styles.
+4. As an analyst, I want to insert rows next to a Formula so that A1 references update and Table column names stay intact.
+5. As an analyst, I want cross-sheet references to be correct after reopening so that the saved Workbook matches the visible model.
+6. As a report author, I want to preserve formatting in inserted and shifted rows so that the original Style follows the data.
+7. As a template author, I want range references to Repeating rows to be rejected so that I avoid sending a report with an incorrect calculation.
+8. As a user working with an open Workbook, I want to save a new Worksheet so that I can extend an existing workbook without losing its objects.
+9. As a developer, I want to distinguish argument errors from save errors so that I can handle failures correctly and preserve the original file.
+10. As an Excel Table user, I want an invalid write to fail as a whole so that headers and data rows never change partially.
+11. As a RowBatch consumer, I want to distinguish an empty Formula cache from a missing one so that I can interpret the data correctly.
+12. As a user of a sparse Worksheet, I want to clear a range without creating an entry for every empty coordinate so that the work scales with the data.
 
 ## Implementation Decisions
 
-- Best-effort edit обязан применять поддержанные операции к существующим и
-  отсутствующим ячейкам, а не откладывать ошибку до `to_bytes()`.
-- `Worksheet.clear()` с последующими write-операциями сохраняет только новые
-  значения, но не прежнее содержимое Worksheet.
-- Direct `Style` сериализуется как при создании, так и при best-effort edit.
-- Операции merge, layout и преобразование serial datetime не должны порождать
-  некорректный XLSX или некорректный Python datetime.
-- Для больших диапазонов использовать ограниченную по ресурсам обработку
-  либо контролируемый отказ до неограниченной аллокации и обхода всего листа.
-- Best-effort edit принимает корректный OOXML независимо от порядка атрибутов.
-- Сохранить принятую границу ответственности writer новой Workbook и патчера
-  открытого XLSX, явный commit для структурных изменений и немедленную
-  наблюдаемость успешных операций.
-- Лимит одной операции Range.fill составляет 1 000 000 ячеек. На Range.clear
-  этот лимит не распространяется. У Formula отсутствующий cache отличается
-  от пустого текста.
+- Best-effort edit must apply supported operations to both existing and
+  missing cells. It must not defer an error until `to_bytes()`.
+- After `Worksheet.clear()` followed by writes, only the new values remain.
+  The previous Worksheet contents are gone.
+- Serialize direct `Style` assignments on both creation and best-effort edit.
+- Merge and layout operations and serial datetime conversion must never
+  produce an invalid XLSX file or Python datetime.
+- For large ranges, bound resource use or fail cleanly before allocating
+  unbounded memory or traversing the entire sheet.
+- Best-effort edit accepts valid OOXML regardless of attribute order.
+- Preserve the division of responsibility between the new Workbook writer
+  and the patcher for opened XLSX files. Keep the explicit commit for
+  structural changes and make successful operations immediately observable.
+- A single Range.fill operation is limited to 1,000,000 cells. This limit
+  does not apply to Range.clear. A missing Formula cache is distinct from
+  an empty string.
 
 ## Testing Decisions
 
-- Основная проверка — публичный Python API установленного пакета. В свежих
-  Workbook сравнить результат до и после commit, сериализации и повторного
-  открытия. Для ошибочного вызова сравнить состояние до и после отказа.
-- Использовать существующие installed e2e для Table, Template, Range,
-  Formula и streaming. Для записи независимо проверить содержимое XML,
-  ссылки и связи частей пакета. Для streaming сверить с тем же известным
-  входом через обычное чтение с учётом контракта BatchCell.
-- Для локализации разбора ссылок использовать узкие тесты domain.
-  Для больших диапазонов достаточно безопасных разреженных примеров.
-  Проверять наблюдаемый эффект, избегая привязки к устройству очереди или IR.
+- Use the public Python API of the installed package as the primary check.
+  On fresh Workbooks, compare results before and after commit, serialization
+  and reopening. For an invalid call, compare state before and after failure.
+- Use the existing end-to-end tests for Table, Template, Range, Formula and
+  streaming in the installed package. For writes, independently verify XML
+  contents, references and relationships between package parts. For streaming,
+  compare against a regular read of the same known input, accounting for the
+  BatchCell contract.
+- Use focused domain tests to isolate reference parsing issues. Safe, sparse
+  examples suffice for large ranges. Test observable behavior without relying
+  on the internal structure of the queue or IR.
 
 ## Out of Scope
 
-Новые функции Excel, пересчёт Formula и необязательные ускорения. Принятие
-другого публичного поведения требует обсуждения в Excel Engine.
+New Excel features, Formula recalculation and optional performance improvements.
+Discuss any change to public behavior in Excel Engine before adopting it.
 
-Регрессии проверять по [контракту](../excel-engine/spec.md) и
-[матрице приёмки](../excel-engine/acceptance-matrix.md). При переполнении
-обычного ZIP сохраняется [атомарный отказ](../excel-engine/spec.md#большие-части-xlsx-и-zip64).
+Check for regressions against the [contract](../excel-engine/spec.md) and
+[acceptance criteria](../excel-engine/spec.md#testing-decisions). Exceeding
+standard ZIP limits must still cause an [atomic failure](../excel-engine/spec.md#large-xlsx-parts-and-zip64).

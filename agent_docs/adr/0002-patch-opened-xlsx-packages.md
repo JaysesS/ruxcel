@@ -1,9 +1,10 @@
-# Патчинг открытых XLSX-пакетов
+# Patching existing XLSX packages
 
-Новый Workbook записывается через rust_xlsxwriter, а открытый XLSX сохраняется
-OOXML Patcher-ом, который изменяет только поддерживаемые части исходного
-пакета. Это сохраняет Pivot tables и sortState без требования полного OOXML
-round-trip; неподдерживаемые артефакты не получают гарантии совместимости.
-Существующие IDs не перенумеровываются, новые package parts только добавляются.
-Template, скомпилированный из открытой книги, передаёт package origin каждому
-независимому результату render, поэтому он также сохраняется patcher-ом.
+Ruxcel writes new Workbooks with rust_xlsxwriter. For an existing XLSX file,
+the OOXML Patcher changes only supported parts of the original package. This
+preserves Pivot tables and sortState without requiring a full OOXML round trip.
+Unsupported artifacts carry no compatibility guarantee.
+
+The patcher keeps existing IDs and appends new package parts. A Template compiled
+from an existing Workbook passes the original package information to every
+independent render result so the patcher also handles those results.

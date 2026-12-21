@@ -1,10 +1,9 @@
 # Excel Engine
 
-[Спецификация](spec.md) · Последний выданный номер 54.
+[Specification](spec.md) · Last issue number: 54.
 
-[Матрица приёмки](acceptance-matrix.md) · [Проверка в Excel](desktop-excel-checklist.md) · [Сборки Linux](linux-artifacts.md) · [Порядок выпуска](../release-readiness.md)
+[Acceptance criteria](spec.md#testing-decisions) · [Excel checks](desktop-excel-checklist.md) · [Package build](../../../.github/CONTRIBUTING.md#local-installation-and-release-builds)
 
-- [41. Подготовить пакет и проверить TestPyPI](issues/41-prepare-pypi-release.md) — ready-for-human.
-- [42. Опубликовать пакет в PyPI](issues/42-publish-first-release-to-pypi.md) — ready-for-human, после 41.
-- [46. Выполнить приёмку в desktop Excel](issues/46-desktop-excel-acceptance.md) — resolved. [Подтверждение владельца](issues/46-desktop-excel-acceptance.md#answer).
-- [53. Проверить условия включения ZIP64](issues/53-conditional-zip64-output.md) — ready-for-agent. Нужны отдельные результаты по обеим ветвям записи.
+- [41. Prepare the package and verify it on TestPyPI](issues/41-prepare-pypi-release.md) — ready-for-human.
+- [42. Publish the package to PyPI](issues/42-publish-first-release-to-pypi.md) — ready-for-human, after 41.
+- [53. Check the conditions for enabling ZIP64](issues/53-conditional-zip64-output.md) — ready-for-agent. Record separate results for both write paths.

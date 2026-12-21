@@ -1,20 +1,20 @@
 # Ruxcel 0.1.0 · pre001-i4-edit
 
-Исходники `2000c63c993c`, Linux x86_64, CPython 3.14.0. [Среда](manifest.json) · [Процессы](raw.jsonl).
+Sources `2000c63c993c`, Linux x86_64, CPython 3.14.0. [Environment](manifest.json) · [Processes](raw.jsonl).
 
-В каждом сценарии один прогрев и пять отдельных процессов для измерений. Показаны медиана и [min–max]. RSS включает подготовку и нативную память до проверки. Неполные серии исключены из статистики. Приёмка в Excel отложена.
+Each scenario uses one warmup followed by five measurements in separate processes. Values show the median [min–max]. RSS includes setup and native allocations before validation. Statistics exclude incomplete series. Desktop Excel acceptance was deferred.
 
-I4. Текст в A1:A1000. Создание или открытие и подготовка входа завершены до таймера. Время включает запись и получение bytes. Дополнительно показан участок до вызова to_bytes.
+I4. Text in A1:A1000. Workbook creation or opening and input setup finish before timing. Total time includes writing and serialization to bytes. Write time ends just before to_bytes.
 
-| Сценарий | Данные | Режим | Вход | Metadata | Порция | Успех | Время, мс | Первая строка, мс | RSS до, МиБ | Пик, МиБ | XLSX, байт | Запись, мс |
+| Scenario | Profile | Mode | Input | Metadata | Batch size | Passed | Time, ms | First row, ms | Initial RSS, MiB | Peak RSS, MiB | XLSX, bytes | Write, ms |
 |---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | I4 | unique | scalar | edit | — | — | 5/5 | 5.574 [4.864–5.606] | — | 30.898 [30.832–30.957] | 31.480 [31.359–31.559] | 13027.000 [13027.000–13027.000] | 2.085 [1.853–2.463] |
 | I4 | unique | column | edit | — | — | 5/5 | 4.422 [3.903–5.998] | — | 30.973 [30.859–31.051] | 31.699 [31.586–31.777] | 13027.000 [13027.000–13027.000] | 0.143 [0.123–0.187] |
 | I4 | unique | matrix | edit | — | — | 5/5 | 4.077 [3.416–5.004] | — | 31.031 [30.859–31.113] | 32.020 [31.852–32.102] | 13027.000 [13027.000–13027.000] | 0.400 [0.289–0.489] |
 
-## Воспроизведение
+## Reproduction
 
-Из корня в окружении с проверенным release wheel. Для новых измерений укажите свободный ID серии.
+Run from the repository root in an environment with the verified release wheel. Use a fresh series ID for new measurements.
 
 ```bash
 python benchmarks/run.py --case I4 --variant edit --series pre001-i4-edit --wheel target/pre001/perf/dist/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --reference o20-complete-i4-edit

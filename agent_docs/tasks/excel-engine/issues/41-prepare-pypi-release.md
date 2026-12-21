@@ -1,29 +1,33 @@
-# 41. Подготовить релизный комплект Ruxcel и проверить TestPyPI
+# 41. Prepare the Ruxcel release artifacts and verify them on TestPyPI
 
 Type: task
 Status: ready-for-human
 Blocked by: none
 
-## Критерии приёмки
+## Acceptance criteria
 
-- [ ] Проверить доступность имени `ruxcel` и версии `0.1.0`. Подтвердить
-  [отображение README](../../readme/issues/07-portable-readme.md) до финальной сборки.
-- [ ] Из одной чистой ревизии собрать общий sdist и девять wheel для CPython
-  3.12, 3.13 и 3.14 на Linux x86_64 (manylinux), Windows x86_64 и macOS arm64.
-  Сверить версию с Cargo, metadata и `ruxcel.__version__`.
-- [ ] На каждом сочетании установить wheel и sdist по отдельности. Проверить
-  импорт вне исходников, типизацию, E2E и примеры. Для каждого файла
-  сохранить SHA-256, ревизию, сведения о платформе и результаты.
-- [ ] Проверить полный состав с помощью `scripts/check_release.py --source . --release`
-  и `twine check --strict`. В sdist нужны исходники, файлы сборки, README,
-  MIT, типизация и тесты. Исключить внутренние документы и benchmarks.
-- [ ] Владелец загружает утверждённые файлы в TestPyPI, сверяет хеши и
-  описание, повторяет установку и Quickstart из чистого окружения.
+- [ ] Check the availability of the name `ruxcel` and version `0.1.0`. Verify
+  [README rendering](../../readme/spec.md#testing-decisions) before the final build.
+- [ ] From a single clean revision, build one sdist and nine wheels for CPython
+  3.12, 3.13 and 3.14 on Linux x86_64 (manylinux), Windows x86_64 and macOS arm64.
+  Check the version against Cargo, package metadata and `ruxcel.__version__`.
+- [ ] Install the wheel and sdist separately on each combination. Check imports
+  outside the source tree, typing, E2E tests and examples. Record the SHA-256,
+  revision, platform details and results for each file.
+- [ ] Verify the complete set with `scripts/check_release.py --source . --release`
+  and `twine check --strict`. The sdist must include source code, build files,
+  the README, MIT license, typing files and tests. Exclude internal docs and benchmarks.
+- [ ] The owner uploads the approved files to TestPyPI, verifies the hashes and
+  description, then repeats the installation and Quickstart in a clean environment.
 
 ## Comments
 
-[Ручная сборка в Actions](../../../../.github/workflows/release.yml) сохраняет
-комплект, ревизию и хеши без публикации. [Чек-лист владельца](../../owner-checklist.md)
-содержит команды сборки и проверки. [Локальная проверка 0.1.0 на Linux](../linux-artifacts.md)
-охватывает три из девяти сочетаний. Для публикации нужен проверенный комплект
-с итоговой ревизии.
+The [manual Actions build](../../../../.github/workflows/release.yml) saves
+`dist/`, `revision.txt` and `release.sha256`. Verify the revision SHA and run
+`sha256sum -c release.sha256` from the root of the extracted artifact.
+See [build and installation checks](../../../../.github/CONTRIBUTING.md#local-installation-and-release-builds).
+
+The SHA-256 hashes of all nine wheels and the sdist for 0.1.0 on
+[TestPyPI](https://test.pypi.org/project/ruxcel/0.1.0/) have already been checked
+against `release.sha256`. Before closing, verify the version and revision `0798f2c`
+against the [Release workflow run](https://github.com/JaysesS/ruxcel/actions/runs/50677036808).

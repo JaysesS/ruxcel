@@ -1,10 +1,9 @@
-# Сопровождение Ruxcel
+# Ruxcel maintenance
 
-[Спецификация](spec.md) · Последний выданный номер 36.
+[Specification](spec.md) · Last issue number: 38.
 
-[Порядок выпуска](../release-readiness.md) · [README](../readme/map.md) · [Сайт документации](docs-site/map.md) · [Ручная сборка](../../../.github/workflows/release.yml)
+[README](../readme/map.md) · [Documentation site](docs-site/map.md) · [Manual build](../../../.github/workflows/release.yml)
 
-- [31. Отрефакторить архитектуру Ruxcel](issues/31-architecture-refactoring.md) — needs-triage, после выпуска.
-- [34. Очистить agent_docs](issues/34-clean-agent-docs.md) — resolved. [Результат](issues/34-clean-agent-docs.md#answer).
-- [35. Зафиксировать первый выпуск 0.1.0](issues/35-first-release-version.md) — resolved. [Результат](issues/35-first-release-version.md#answer).
-- [36. Подготовить Ruxcel 0.1.1](issues/36-prepare-0.1.1.md) — resolved. [Проверка](issues/36-prepare-0.1.1.md#answer).
+- [31. Refactor the Ruxcel architecture](issues/31-architecture-refactoring.md) — needs-triage, after release.
+- [37. Remove closed issues and obsolete reports](issues/37-prune-agent-docs.md) — resolved. [Results](issues/37-prune-agent-docs.md#answer).
+- [38. Translate repository content into English](issues/38-english.md) — resolved. [Results](issues/38-english.md#answer).

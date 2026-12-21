@@ -1,64 +1,63 @@
-# 31. Отрефакторить архитектуру Ruxcel
+# 31. Refactor the Ruxcel architecture
 
 Status: needs-triage
 Type: task
 Blocked by: none
 
-## Цель
+## Goal
 
-Упростить взаимодействие Python API, application, domain и XLSX-адаптеров
-с сохранением публичного поведения библиотеки. Учесть уже выполненное
-выделение Workbook IR и
-[ADR-0006](../../../adr/0006-independent-workbook-ir-before-first-release.md).
+Simplify interactions between the Python API, application, domain and XLSX
+adapters while preserving public behavior. Account for the existing Workbook IR
+separation and [ADR 0006](../../../adr/0006-independent-workbook-ir-before-first-release.md).
 
-## Приёмка
+## Acceptance criteria
 
-- [x] На конкретных операциях показать, где смешаны обязанности слоёв
-  или дублируются правила. Определить границы рефакторинга и описать,
-  как изменятся зависимости затронутых модулей.
-- [ ] Выполнить рефакторинг выбранных участков. Сохранить независимость
-  Workbook IR и доменных правил от PyO3, файловой системы и XLSX-бэкендов.
-- [ ] Проверить затронутые сценарии Rust-тестами и через установленный
-  Python API. Сверить результаты операций, ошибки и сохранённые XLSX
-  до и после изменений.
+- [x] Identify specific operations where layers share responsibilities or
+  duplicate rules. Define the scope and describe changes to module dependencies.
+- [ ] Refactor the selected areas. Keep the Workbook IR and domain rules
+  independent of PyO3, the file system and XLSX backends.
+- [ ] Test affected scenarios in Rust and through the installed Python API.
+  Compare operation results, errors and saved XLSX files before and after the changes.
 
 ## Comments
 
-Конкретные модули для переработки пока не выбраны. При оценке проверить
-[замечания по группам формул и Excel Table](../spec.md#предложения-по-итогам-ревью).
+The modules to refactor are still undecided. Consider the
+[Formula group and Excel Table recommendations](../spec.md#review-recommendations).
 
-## Оценка 2026-12-20 · 5486a88
+## Assessment on 2026-12-20 · 5486a88
 
-Первый критерий оценён на исходниках после O20 и T30. Изменения кода и
-сравнительная приёмка рефакторинга отложены. Нарушение контракта при
-прогоне 2 984 E2E не воспроизведено. Прежняя граница ADR 0006 сохранена.
-По Cargo.toml domain зависит только от unicase, application от domain,
-а adapters от обоих. Внутренние crates обходятся без PyO3.
+The first criterion was assessed after O20 and T30. Implementation and
+comparative acceptance are deferred. The 2,984 end-to-end tests reproduced
+no contract violations. The boundary in ADR 0006 still holds. The Cargo
+manifests show that domain depends only on unicase, application depends on
+domain, and adapters depend on both. The internal crates do not use PyO3.
 
-1. **Приоритет 1, высокий риск.** В [src/lib.rs](../../../../src/lib.rs)
-   ExcelTable.apply_spec совмещает преобразование Python, проверку totals,
-   column_formats, пересечений и Pivot, подготовку заголовков, чтение
-   исходных ячеек через state.ooxml.table_cell и изменения метаданных.
-   При создании Worksheet.write_table идёт через prepare_table. В обоих
-   путях повторяются правила заголовков и форматов. Сначала сопоставить
-   ошибки и откат при resize, отсутствии body, сохранённых totals, Pivot
-   и sort_by. Затем выделить общую проверку TableData в domain, оставить
-   различия создания и изменения явными. Вызов порта чтения и последовательность
-   подготовки поместить в application. Преобразование в PyValueError
-   оставить в bindings. Сортировку строк повторно не переносить (T21).
-2. **Приоритет 2, высокий риск.** ensure_formula_groups вызывается из
-   отдельных путей изменения диапазона, таблицы и Cell. Пропущенный вызов
-   меняет защиту группы в зависимости от первого чтения. Сервис уже имеет
-   hydrate_formula_groups. Свести подготовку затронутых операций к вызову
-   сервиса перед первой мутацией, сохранив ленивое чтение и проверки
-   validate_formula_group_change в domain. Проверить вставку, объединение ячеек и Table с чтением
-   и без, array, spill и shared, откат последней ошибки и повторный save.
-3. **Приоритет 3.** Для Template разделять Python lookup контекста и
-   правила подстановки только при изменении контракта. Не затрагивать
-   текущее владение архивом, плотные блоки, writer и patcher. Риск лишних
-   копий выше ожидаемой пользы косметической декомпозиции.
+1. **Priority 1, high risk.** In [src/lib.rs](../../../../src/lib.rs),
+   `ExcelTable.apply_spec` converts Python values, validates totals,
+   column_formats, intersections and Pivot dependencies, prepares headers,
+   reads source cells through `state.ooxml.table_cell` and updates metadata.
+   For creation, `Worksheet.write_table` calls `prepare_table`. Both paths
+   repeat header and format rules. First compare errors and rollback on
+   resize, missing body, existing totals, Pivot dependencies and sort_by.
+   Then extract shared TableData validation into domain. Keep differences
+   between creation and modification explicit. Move the read port call
+   and preparation sequence into application. Keep PyValueError conversion
+   in the bindings. Leave row sorting where T21 placed it.
+2. **Priority 2, high risk.** Separate range, table and Cell mutation paths
+   call `ensure_formula_groups`. A missed call makes group protection depend
+   on whether a read occurred first. The service already provides
+   `hydrate_formula_groups`. Call it before the first mutation for affected
+   operations. Preserve lazy reading and `validate_formula_group_change`
+   in domain. Cover insertion, merges and Table operations with and without
+   prior reads, array, spill and shared formulas, rollback on a late error
+   and repeated saves.
+3. **Priority 3.** Separate Python context lookup from Template substitution
+   rules only when the contract changes. Leave archive ownership, dense
+   blocks, the writer and the patcher intact. The risk of extra copies
+   outweighs the expected benefit of cosmetic changes.
 
-Каждый этап требует отдельной пары до/после на одной фикстуре. Сравнить
-исключение, IR через публичное чтение, ZIP/XML, caches и relationships,
-повторный render и сохранение в файл и bytes. Запустить четыре Rust suites,
-обе установки и затронутые I4–I7. Первая версия не зависит от T31.
+For each stage, compare the same fixture before and after the change.
+Check exceptions, the IR through public reads, ZIP/XML, caches, relationships,
+repeated renders and saves to paths and bytes. Run all four Rust test suites,
+both installation variants and the affected I4–I7 scenarios. T31 does not
+block the first release.

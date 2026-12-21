@@ -19,7 +19,7 @@ def generate(profile: str, rows: int, *, control: bool = False) -> list[list[obj
     if control and profile == "numbers":
         values[0][:3] = [0, 999_999_999_999_999, -999_999_999_999_999]
     if control and profile == "mixed":
-        values[0][8:12] = ["Чай & <кофе>", "  text  ", "=1+1", "https://example.com"]
+        values[0][8:12] = ["Tea & <café>", "  text  ", "=1+1", "https://example.com"]
         values[0][14] = date(2020, 2, 29)
         values[0][16] = datetime.fromisoformat("2020-02-29T00:00:00")
     return values
@@ -28,7 +28,7 @@ def generate(profile: str, rows: int, *, control: bool = False) -> list[list[obj
 def _filename(profile: str, rows: int, control: bool) -> str:
     if profile not in data.PROFILES or rows < 1:
         raise ValueError(f"Invalid W1 input {profile!r} with {rows} rows")
-    suffix = "-control" if control else ""
+    suffix = "-control-v2" if control else ""
     version = f"w1-v{CACHE_VERSION}-p{data.VERSION}"
     return f"{version}-{profile}-{rows}x{data.WIDTH}{suffix}.jsonl"
 

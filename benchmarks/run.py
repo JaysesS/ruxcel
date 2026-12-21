@@ -159,60 +159,60 @@ def summary(series: str) -> None:
         f"# Ruxcel {meta['ruxcel']} · {series}",
         "",
         (
-            f"Исходники `{meta['sources_sha256'][:12]}`, Linux {meta['machine']['arch']}, "
-            f"CPython {meta['machine']['python']}. [Среда](manifest.json) · [Процессы](raw.jsonl)."
+            f"Sources `{meta['sources_sha256'][:12]}`, Linux {meta['machine']['arch']}, "
+            f"CPython {meta['machine']['python']}. [Environment](manifest.json) · [Processes](raw.jsonl)."
         ),
         "",
         (
-            "В каждом сценарии один прогрев и пять отдельных процессов для измерений. "
-            "Показаны медиана и [min–max]. RSS включает подготовку и нативную память до проверки. "
-            "Неполные серии исключены из статистики. Приёмка в Excel отложена."
+            "Each scenario uses one warmup followed by five measurements in separate processes. "
+            "Values show the median [min–max]. RSS includes setup and native allocations before validation. "
+            "Statistics exclude incomplete series. Desktop Excel acceptance was deferred."
         ),
         "",
         (
-            "I1 и I3 используют готовую матрицу 1 000 × 20. В I1 измерены commit и первое чтение "
-            "A1 внутри блока или U1 вне блока. В I3 измерено создание книги, запись и получение bytes."
+            "I1 and I3 use a prepared 1,000 × 20 matrix. I1 measures commit and the first read "
+            "at A1 inside the block or U1 outside it. I3 measures workbook creation, writing and serialization to bytes."
         ),
         "",
         (
-            "В I2 вход 10 000 × 20 с пропусками и ссылкой. Отсчёт начинается перед scan_batches. "
-            "first завершается при доступе к rows[0], full потребляет весь отдельный поток. "
-            "Сверка SHA-256 перед чтением может прогреть файловый кеш ОС."
+            "I2 reads a 10,000 × 20 worksheet with gaps and links. Timing starts before scan_batches. "
+            "The first mode stops at rows[0]. The full mode consumes an independent stream to the end. "
+            "Verifying SHA-256 before reading can warm the OS file cache."
         ),
         "",
         (
-            "| Сценарий | Данные | Режим | Вход | Metadata | Порция | Успех | Время, мс | "
-            "Первая строка, мс | RSS до, МиБ | Пик, МиБ | XLSX, байт |"
+            "| Scenario | Profile | Mode | Input | Metadata | Batch size | Passed | Time, ms | "
+            "First row, ms | Initial RSS, MiB | Peak RSS, MiB | XLSX, bytes |"
         ),
         "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     if meta.get("cases") == ["O13"]:
         lines[6:10] = [
             (
-                "Лист Data содержит P3. На Pad одна ячейка и отступ в XML для измерения влияния размера ZIP. "
-                "Во входе указаны число строк, сжатие Pad, размер отступа в МиБ и источник. "
-                "SHA-256 перед проверкой может прогреть файловый кеш ОС."
+                "The Data sheet contains the P3 input. Pad has one cell and XML padding to vary the ZIP size. "
+                "The input lists the row count, Pad compression, padding in MiB and source. "
+                "Computing SHA-256 before the check can warm the OS file cache."
             ),
             "",
             (
-                "Открытие измерено до возврата книги или сканера. Время первой строки включает получение её типизированных значений. "
-                "Полный проход включает построчный SHA-256. В first время остановлено на первой строке. "
-                "В reject проверяется ожидаемый отказ по коэффициенту сжатия. RSS после освобождения учитывает входные bytes, "
-                "если они были у вызывающего кода."
+                "Open time ends when the workbook or scanner is returned. First-row latency includes retrieving typed values. "
+                "A full scan includes row-by-row SHA-256. The first mode stops at the first row. "
+                "The reject mode checks the expected compression ratio failure. RSS after release includes input bytes "
+                "when the caller holds them."
             ),
             "",
         ]
         if any("-split-" in job["label"] for job in meta["jobs"]):
             lines[6] = (
-                "Контроль памяти архива. В Data числа P3, в 12 соседних листах по одному числу "
-                "и 1 МиБ пробелов в XML без сжатия. Каждый Pad проверен после таймера. "
-                "SHA-256 до запуска может прогреть файловый кеш ОС."
+                "Archive memory check. Data contains P3 numbers. Each of 12 adjacent sheets has one number "
+                "and 1 MiB of uncompressed XML spaces. Each Pad sheet is checked after timing. "
+                "Computing SHA-256 before the run can warm the OS file cache."
             )
     if meta.get("cases") == ["cache"]:
         lines[6:10] = [
             (
-                "Подготовка матрицы 10 000 × 20 без записи XLSX. Generate включает генерацию и хеширование строк. "
-                "Reload включает восстановление из локального JSONL и проверку обоих хешей. Файловый кеш ОС не очищался."
+                "Preparing a 10,000 × 20 matrix without writing XLSX. Generate includes row generation and hashing. "
+                "Reload includes decoding the local JSONL and verifying both hashes. The OS file cache was left intact."
             ),
             "",
         ]
@@ -220,18 +220,18 @@ def summary(series: str) -> None:
     if "I4" in meta.get("cases", []):
         lines[6:10] = [
             (
-                "I4. Текст в A1:A1000. Создание или открытие и подготовка входа завершены до таймера. "
-                "Время включает запись и получение bytes. Дополнительно показан участок до вызова to_bytes."
+                "I4. Text in A1:A1000. Workbook creation or opening and input setup finish before timing. "
+                "Total time includes writing and serialization to bytes. Write time ends just before to_bytes."
             ),
             "",
         ]
-        extra["write_ns"] = ("Запись, мс", 10**6)
+        extra["write_ns"] = ("Write, ms", 10**6)
     if "I5" in meta.get("cases", []):
         lines[6:10] = [
             (
-                "I5. Три листа Data1–Data3, измерены открытие и сохранение в новый файл. "
-                "Для save_edit до замера изменена только Data2!A3. SHA-256 исходника прогревает файловый кеш. "
-                "Все распакованные части сверены с эталоном. Результаты save при прогреве также переоткрыты."
+                "I5. The benchmark times opening and saving a workbook with three sheets, Data1–Data3, to a new file. "
+                "For save_edit, only Data2!A3 changes before timing. Hashing the source with SHA-256 warms the file cache. "
+                "All decompressed parts were checked against the reference. Warmup saves were also reopened."
             ),
             "",
         ]
@@ -242,92 +242,92 @@ def summary(series: str) -> None:
     if structural:
         lines[6:10] = [
             (
-                "I6. 24 одиночные вставки с commit или одна вставка count=24 и commit. "
-                "Пик включает подготовку. Проверены контрольные суммы до и после XLSX."
+                "I6. Compare 24 individual inserts, each followed by commit, with one count=24 insert and commit. "
+                "Peak memory includes setup. Checksums were verified before and after the XLSX round trip."
             ),
             "",
             (
-                "I7. Измерен Template.render. Пик сброшен после compile. Проверены 32 слота, "
-                "стиль, нетронутый лист, исходный шаблон и повторное открытие XLSX."
+                "I7. Timing covers Template.render. Peak memory resets after compilation. Checks cover 32 slots, "
+                "style, the untouched sheet, the source template and reopening the XLSX."
             ),
             "",
         ]
         if not reliable_peak:
             lines[6:6] = [
                 (
-                    "Пик RSS исключён из этой сводки. В raw сохранён ru_maxrss, "
-                    "который может включать память родительского процесса до exec."
+                    "This summary omits peak RSS. The raw data records ru_maxrss, "
+                    "which may include memory from the parent process before exec."
                 ),
                 "",
             ]
     if "O09" in meta.get("cases", []):
         lines[6:10] = [
             (
-                "Диагностика W1 на 2 000 × 20. Создание книги и листа входит в полное время. "
-                "Запись включает вызов write_matrix и подготовку порций. Commit вызван явно перед "
-                "to_bytes, у chunks — после каждой тысячи строк. Сравнения библиотек на этом входе нет."
+                "W1 diagnostics on a 2,000 × 20 matrix. Total time includes workbook and worksheet creation. "
+                "Writing includes write_matrix and chunk preparation. Each run calls commit explicitly before "
+                "to_bytes or after each 1,000 rows in chunks mode. This input has no cross-library comparison."
             ),
             "",
         ]
         extra.update(
             {
-                "write_ns": ("Запись, мс", 10**6),
-                "commit_ns": ("Commit, мс", 10**6),
-                "output_ns": ("Вывод, мс", 10**6),
+                "write_ns": ("Write, ms", 10**6),
+                "commit_ns": ("Commit, ms", 10**6),
+                "output_ns": ("Output, ms", 10**6),
             }
         )
         if meta.get("diagnostic_only"):
             lines[6:6] = [
                 (
-                    "Диагностическая сборка с Instant внутри Rust. "
-                    "Разбивка помогает выбрать участки для экспериментов. "
-                    "Внешнее время этой сборки нельзя сопоставлять с W1. "
-                    "Построение заполняет rust_xlsxwriter, ZIP включает save_to_writer и завершение архива, "
-                    "финализация включает изменение XML и переупаковку. Метки времени выводились в stderr."
+                    "Diagnostic build with Rust Instant timers. "
+                    "The breakdown helps identify stages to investigate. "
+                    "Elapsed time for this build is not comparable to W1. "
+                    "Build populates rust_xlsxwriter. ZIP includes save_to_writer and closing the archive. "
+                    "Finalization covers XML changes and repacking. Timestamps went to stderr."
                 ),
                 "",
             ]
             extra.update(
                 {
-                    "copy_ns": ("Копия, мс", 10**6),
-                    "validate_ns": ("Проверка, мс", 10**6),
-                    "build_ns": ("Построение, мс", 10**6),
-                    "package_ns": ("ZIP, мс", 10**6),
-                    "errors_ns": ("Ошибки, мс", 10**6),
-                    "finalize_ns": ("Финализация, мс", 10**6),
+                    "copy_ns": ("Copy, ms", 10**6),
+                    "validate_ns": ("Validation, ms", 10**6),
+                    "build_ns": ("Build, ms", 10**6),
+                    "package_ns": ("ZIP, ms", 10**6),
+                    "errors_ns": ("Errors, ms", 10**6),
+                    "finalize_ns": ("Finalization, ms", 10**6),
                 }
             )
     if "O14" in meta.get("cases", []):
         lines[6:10] = [
             (
-                "O14. Полное время включает создание или открытие, правку, commit и выдачу результата. "
-                "Path и bytes обозначают способ вывода. Пик выделенных дисковых блоков в папке вывода "
-                "измерен каждые 10 мс и после выхода. Кратковременные пики могут быть выше. "
-                "Все результаты проверены вне измерения."
+                "O14. Total time includes creation or opening, edits, commit and output. "
+                "Path and bytes identify the output method. Disk usage is the peak allocated space in the output directory "
+                "sampled every 10 ms and after exit. Shorter spikes may exceed the reported peak. "
+                "All validation takes place outside the timed interval."
             ),
             "",
         ]
         extra.update(
             {
-                "build_ns": ("Создание, мс", 10**6),
-                "open_ns": ("Открытие, мс", 10**6),
-                "edit_ns": ("Правка, мс", 10**6),
-                "commit_ns": ("Commit, мс", 10**6),
-                "output_ns": ("Вывод, мс", 10**6),
-                "rss_ready_kib": ("До вывода, МиБ", 1024),
-                "rss_output_kib": ("После вывода, МиБ", 1024),
-                "disk_peak_bytes": ("Диск, МиБ", 1024**2),
+                "build_ns": ("Create, ms", 10**6),
+                "open_ns": ("Open, ms", 10**6),
+                "edit_ns": ("Edit, ms", 10**6),
+                "commit_ns": ("Commit, ms", 10**6),
+                "output_ns": ("Output, ms", 10**6),
+                "rss_ready_kib": ("Before output, MiB", 1024),
+                "rss_output_kib": ("After output, MiB", 1024),
+                "disk_peak_bytes": ("Disk, MiB", 1024**2),
             }
         )
 
     if "O13" in meta.get("cases", []):
         extra.update(
             {
-                "open_ns": ("Открытие, мс", 10**6),
-                "rss_open_kib": ("После открытия, МиБ", 1024),
-                "rss_first_kib": ("Первая строка, МиБ", 1024),
-                "rss_released_kib": ("После закрытия, МиБ", 1024),
-                "rss_final_kib": ("После освобождения входа, МиБ", 1024),
+                "open_ns": ("Open, ms", 10**6),
+                "rss_open_kib": ("After open, MiB", 1024),
+                "rss_first_kib": ("First row, MiB", 1024),
+                "rss_released_kib": ("After close, MiB", 1024),
+                "rss_final_kib": ("After releasing input, MiB", 1024),
             }
         )
     for name, _ in extra.values():
@@ -365,18 +365,18 @@ def summary(series: str) -> None:
             )
         lines.append("| " + " | ".join([*label, *measures]) + " |")
     lines.extend(
-        f"\n- Процесс {row['order']} · {row['status']} · {row['reason']}"
+        f"\n- Process {row['order']} · {row['status']} · {row['reason']}"
         for row in rows
         if row["status"] != "ok"
     )
     lines.extend(
         [
             "",
-            "## Воспроизведение",
+            "## Reproduction",
             "",
             (
-                "Из корня в окружении с проверенным release wheel. "
-                "Для новых измерений укажите свободный ID серии."
+                "Run from the repository root in an environment with the verified release wheel. "
+                "Use a fresh series ID for new measurements."
             ),
             "",
             "```bash",

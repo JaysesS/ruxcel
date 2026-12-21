@@ -1,15 +1,15 @@
 # W1 · w1-o20-repeat-pilot-xlsxwriter · pilot
 
-Ruxcel 0.1.0 и xlsxwriter 3.3.7, CPython 3.14.0.
-[Среда, режимы и хеши](manifest.json) · [Исходные данные](raw.jsonl).
+Ruxcel 0.1.0 and xlsxwriter 3.3.7, CPython 3.14.0.
+[Environment, modes and hashes](manifest.json) · [Raw data](raw.jsonl).
 
-От создания Workbook до закрытого XLSX в bytes. Импорт, подготовка matrix и проверка вне времени.
-Пик RSS включает загрузку входа и нативную память процесса до проверки.
-В normal и constant_memory временные файлы входят во время записи. В in_memory временные XML хранятся в RAM.
+Timing covers workbook creation through final XLSX bytes. Imports, matrix preparation and validation are excluded.
+Peak RSS includes input loading and native process memory before validation.
+The normal and constant_memory modes use temporary files during the timed write. The in_memory mode keeps temporary XML in RAM.
 
-Эти прогоны исключены из итоговой статистики.
+These runs do not contribute to the final statistics.
 
-| Профиль | Строк | Участник | Режим | мс | Пик, МиБ | XLSX, байт | Исход |
+| Profile | Rows | Library | Mode | ms | Peak RSS, MiB | XLSX, bytes | Outcome |
 |---|---:|---|---|---:|---:|---:|---|
 | numbers | 10000 | ruxcel | matrix | 319.933 | 42.52 | 573403 | ok |
 | numbers | 10000 | xlsxwriter | normal | 995.775 | 58.74 | 578701 | ok |
@@ -52,7 +52,7 @@ Ruxcel 0.1.0 и xlsxwriter 3.3.7, CPython 3.14.0.
 | mixed | 100000 | ruxcel | chunks | 3333.554 | 129.53 | 7739711 | ok |
 | mixed | 100000 | xlsxwriter | in_memory | 11844.473 | 547.70 | 8671383 | ok |
 
-Для новых измерений укажите свободный ID серии.
+Use a fresh series ID for new measurements.
 
 ```bash
 python benchmarks/run.py --case W1 --pair xlsxwriter --wheel target/o20/complete/wheels/ruxcel-0.1.0-cp314-cp314-manylinux_2_34_x86_64.whl --series w1-o20-repeat-pilot-xlsxwriter --pilot

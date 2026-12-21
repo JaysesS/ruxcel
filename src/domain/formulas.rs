@@ -686,8 +686,8 @@ mod tests {
     use super::{references_rows, shift_rows, translate_relative, TemplateBlock};
 
     #[test]
-    fn resolves_exact_cyrillic_sheet_names_without_guessing_an_ambiguous_match() {
-        let sheets = ["Лист".into(), "лист".into(), "Other".into()];
+    fn resolves_exact_unicode_sheet_names_without_guessing_an_ambiguous_match() {
+        let sheets = ["Résumé".into(), "RÉSUMÉ".into(), "Other".into()];
         let block = TemplateBlock {
             sheet: 1,
             first_row: 2,
@@ -697,18 +697,24 @@ mod tests {
         let intersects = |formula, sheet| references_rows(formula, sheet, &block, &sheets, &[]);
         let shift = |formula, target| shift_rows(formula, "Other", target, 1, 1, &sheets, &[]);
 
-        assert!(intersects("=SUM('лист'!A1:A7)", 2));
-        assert!(!intersects("=SUM('Лист'!A1:A7)", 2));
-        assert!(!intersects("=SUM('ЛИСТ'!A1:A7)", 1));
-        assert!(shift("='ЛИСТ'!A2", "Лист").is_err());
-        let formula = "='Лист'!A2+'лист'!A2";
-        assert_eq!(shift(formula, "Лист").unwrap(), "='Лист'!A3+'лист'!A2");
-        assert_eq!(shift(formula, "лист").unwrap(), "='Лист'!A2+'лист'!A3");
+        assert!(intersects("=SUM('RÉSUMÉ'!A1:A7)", 2));
+        assert!(!intersects("=SUM('Résumé'!A1:A7)", 2));
+        assert!(!intersects("=SUM('RÉsumé'!A1:A7)", 1));
+        assert!(shift("='RÉsumé'!A2", "Résumé").is_err());
+        let formula = "='Résumé'!A2+'RÉSUMÉ'!A2";
+        assert_eq!(
+            shift(formula, "Résumé").unwrap(),
+            "='Résumé'!A3+'RÉSUMÉ'!A2"
+        );
+        assert_eq!(
+            shift(formula, "RÉSUMÉ").unwrap(),
+            "='Résumé'!A2+'RÉSUMÉ'!A3"
+        );
     }
 
     #[test]
     fn template_checks_each_qualified_endpoint_and_only_spans_a_single_sheet() {
-        let sheets = ["Лист".into(), "Data".into(), "Other".into()];
+        let sheets = ["Résumé".into(), "Data".into(), "Other".into()];
         let block = TemplateBlock {
             sheet: 1,
             first_row: 2,
@@ -730,8 +736,8 @@ mod tests {
     #[test]
     fn translates_shared_formula_with_utf8_sheet_name() {
         assert_eq!(
-            translate_relative(r#"='Лист'!B1+"текст A1"+$C$2"#, 0, 1, &["Лист".into()]).unwrap(),
-            r#"='Лист'!C1+"текст A1"+$C$2"#
+            translate_relative(r#"='Résumé'!B1+"text A1"+$C$2"#, 0, 1, &["Résumé".into()]).unwrap(),
+            r#"='Résumé'!C1+"text A1"+$C$2"#
         );
         assert_eq!(translate_relative("=A1+$B2", 1, 1, &[]).unwrap(), "=B2+$B3");
     }
@@ -767,14 +773,14 @@ mod tests {
 
     #[test]
     fn shifts_a_quoted_range_without_touching_table_columns_or_other_sheets() {
-        let sheets = ["Лист 'Q2'".into(), "Report".into()];
-        let formula = "=SUM('Лист ''Q2'''!$A2 : B$4)+SUM(Items[[#Data],[Q2]])+A2";
+        let sheets = ["Résumé 'Q2'".into(), "Report".into()];
+        let formula = "=SUM('Résumé ''Q2'''!$A2 : B$4)+SUM(Items[[#Data],[Q2]])+A2";
 
-        let shifted = shift_rows(formula, "Report", "Лист 'Q2'", 1, 1, &sheets, &[]).unwrap();
+        let shifted = shift_rows(formula, "Report", "Résumé 'Q2'", 1, 1, &sheets, &[]).unwrap();
 
         assert_eq!(
             shifted,
-            "=SUM('Лист ''Q2'''!$A3 : B$5)+SUM(Items[[#Data],[Q2]])+A2"
+            "=SUM('Résumé ''Q2'''!$A3 : B$5)+SUM(Items[[#Data],[Q2]])+A2"
         );
     }
 

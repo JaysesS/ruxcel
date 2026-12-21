@@ -1,12 +1,12 @@
 # O19 · pre001-100000-ruxcel
 
-[Параметры](manifest.json) · [Процессы](raw.jsonl)
+[Parameters](manifest.json) · [Processes](raw.jsonl)
 
-Фиксированные режимы вне рейтинга W1. От создания книги до bytes.
-Медиана [min–max] пяти процессов после прогрева. MiB до валидации.
-Прирост — VmHWM минус VmRSS с готовым входом в каждом процессе.
+Fixed modes outside the W1 ranking. Timing runs from workbook creation to XLSX bytes.
+Median [min–max] of five processes after warmup. Memory in MiB before validation.
+Growth is VmHWM minus VmRSS with the input ready in each process.
 
-| Профиль | Строк | Режим | мс | Вход | Пик | Прирост | XLSX, байт |
+| Profile | Rows | Mode | ms | Initial RSS | Peak RSS | Growth | XLSX, bytes |
 |---|---:|---|---:|---:|---:|---:|---:|
 | numbers | 100000 | matrix | 3440.432 [3317.016–3543.745] | 114.930 [114.844–115.043] | 146.715 [146.629–146.828] | 31.785 [31.781–31.785] | 5774661.000 [5774660.000–5774661.000] |
 | numbers | 100000 | chunks | 3480.812 [3370.306–3714.819] | 114.852 [114.680–114.875] | 147.613 [147.480–147.707] | 32.801 [32.738–32.855] | 5774661.000 [5774661.000–5774662.000] |

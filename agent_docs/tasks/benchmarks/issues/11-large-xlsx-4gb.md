@@ -1,4 +1,4 @@
-# 11. Однократно проверить Ruxcel локально на XLSX от 4 ГБ
+# 11. Run a one-time local check of Ruxcel with XLSX files of 4 GB and larger
 
 Type: task
 Status: ready-for-human
@@ -6,89 +6,88 @@ Blocked by: none
 
 ## What to build
 
-**Только по отдельному запросу владельца в самом конце работ.** Владелец
-сам инициирует проверку на итоговой ревизии. Готовность зависимостей
-не разрешает запуск. До запроса не создавать экстремальные входы, не
-запускать I8 и не запрашивать подтверждение по собственной инициативе.
-Обычная команда бенчмарков, CI и задания оптимизации I8 не вызывают.
-Первый выпуск от этой проверки не зависит.
+**Run only at the owner's explicit request at the very end of the work.**
+The owner initiates this check on the final revision. Completing the
+prerequisites does not authorize a run. Until the owner asks, do not create
+extreme inputs, run I8 or prompt the owner for confirmation. The regular
+benchmark command, CI and optimization tasks never invoke I8.
+The first release does not depend on this check.
 
-**Приоритет владельца от 2026-12-18.** Исследовать работу с XLSX от 4 ГБ.
-Для корректной книги при достаточном месте на диске и явно настроенных
-лимитах доверенного источника практическим пределом должна стать доступная
-оперативная память машины. Выявить и устранить искусственные
-ограничения Ruxcel. Максимально снизить потребление памяти и время работы
-с сохранением корректности. Это цель исследования, гарантии пока нет.
+**Owner's priority as of 2026-12-18.** Investigate support for XLSX files
+of 4 GB and larger. For valid workbooks with enough disk space and explicit
+limits for trusted sources, the practical limit should be the machine's
+available RAM. Identify and remove artificial limits in Ruxcel. Minimize
+memory use and runtime while preserving correctness. These are research
+goals. There is no guarantee yet.
 
-Провести [одну локальную проверку I8](../../../../benchmarks/README.md#разовая-локальная-проверка-i8).
-Исключить из стабильного набора, общего запуска и регулярных сравнений.
-Один запуск каждой из пяти операций на каждом из трёх размеров, без прогрева,
-повторов и автоматического перезапуска при отказе. Записать наблюдения
-и ограничения для проверенной ревизии и машины. Изменения кода остаются
-в задачах оптимизации и исправления ошибок.
+Run [one local I8 check](../../../../benchmarks/README.md#one-time-local-i8-check).
+Exclude it from the standard suite, the full run and regular comparisons.
+Run each of the five operations once at each of the three sizes, without
+warm-ups, repetitions or automatic retries on failure. Record observations
+and limitations for the revision and machine tested. Track code changes in
+optimization and bug-fix issues.
 
-## Согласованный объём
+## Agreed scope
 
-Примерно 4 000 000 000 байт готового XLSX на диске, отдельный случай
-строго свыше 4 ГиБ и примерно 8 000 000 000 байт. Указать допуск
-до запуска, избегать перекрытия размеров. Отдельно записать размер
-несжатого XML, крупнейшей части и вид архива. 4 ГиБ составляют
-4 294 967 296 байт. Сам размер XLSX не доказывает применение ZIP64.
-Проверка формата описана в [контракте ZIP64](../../excel-engine/spec.md#большие-части-xlsx-и-zip64).
+Target a final XLSX size on disk of about 4 000 000 000 bytes, a separate
+case strictly above 4 GiB and a third of about 8 000 000 000 bytes. Specify
+tolerances before the run and keep the size ranges distinct. Record the
+uncompressed XML size, the size of the largest part and the archive format
+separately. 4 GiB is 4 294 967 296 bytes. XLSX size alone does not establish
+ZIP64 use. For format checks, see [Large XLSX parts and ZIP64](../../excel-engine/spec.md#large-xlsx-parts-and-zip64).
 
-| Операция | Граница измерения | Проверка |
+| Operation | Timing boundaries | Checks |
 | --- | --- | --- |
-| Создание и сохранение | От создания новой книги до завершения `save(path)`. Отдельно отметить начало сохранения | Размер, время, RSS, временное место, независимый разбор ZIP/XML |
-| Вывод в память | На отдельной такой же книге довести операцию до доступных в Python `bytes` | Отделить память конечного результата от временных буферов |
-| Обычное чтение | От `open_read(path)` до обхода заданных ячеек | Отдельно время открытия, число строк, типы и контрольная сумма |
-| Пакетное чтение | От `scan_batches(path, ...)` до полного потребления тех же строк без накопления | Первая порция, полное время, число строк, типы и та же контрольная сумма |
-| Редактирование | На отдельной книге открыть `open_edit`, изменить одну ячейку и сохранить копию | Время открытия и сохранения, неизменность прочих листов и связей |
+| Create and save | From creating a new workbook through completion of `save(path)`. Record when saving starts separately | Size, time, RSS, temporary disk usage and independent ZIP/XML parsing |
+| In-memory output | Use a separate, identical workbook and time the operation until Python `bytes` are available | Distinguish memory for the final output from temporary buffers |
+| Regular read | From `open_read(path)` through traversal of the specified cells | Separate open time, row count, types and checksum |
+| Batch read | From `scan_batches(path, ...)` through consumption of all the same rows without accumulating them | Time to first batch, total time, row count, types and the same checksum |
+| Edit | Open a separate workbook with `open_edit`, change one cell and save a copy | Open and save times, unchanged content of other sheets and relationships |
 
 ## Acceptance criteria
 
-- [x] Согласованы [M1.1](../spec.md#m11) и границы пяти операций.
-- [ ] Есть отдельный запрос владельца по [M1.3](../spec.md#m13).
-  На итоговой ревизии завершены обычные измерения, проверка гипотез
-  и совместного эффекта изменений. Проверены затронутые сценарии.
-- [ ] По [M1.2](../spec.md#m12) записать бюджет и проверить ресурсы.
-  Определить генератор, seed, число листов, разметку и эталон значений.
-  Получить размер за счёт данных ячеек, исключить искусственное дополнение
-  архива. Зафиксировать параметры и ревизию до разовой проверки.
-- [ ] На меньших контрольных книгах проверить множество небольших частей
-  и крупный XML листа, повторяющиеся и уникальные строки, рост самого
-  архива и распакованного XML. На каждый экстремальный размер выбрать
-  один набор заранее, без перебора профилей и повторной генерации для
-  подбора размера. Калибровку провести на малых данных.
-- [ ] Вне замера проверить малый контроль и крупный вход. Для чтения
-  использовать один и тот же проверенный файл с SHA-256 и явными
-  `LoadLimits` для доверенных данных. Сбой создания не должен исключать
-  проверку чтения независимого эталонного XLSX.
-- [ ] По [P3.1](../spec.md#p31) кешировать один оригинал на размер вне
-  Git, сверить параметры, место для временных файлов и неизменность источника.
-  Для редактирования сохранить копию. Учесть прогрев файлового кеша ОС.
-- [ ] Записать среду, ревизию, настройки, фактические размеры в байтах,
-  единственный исход каждой операции и результаты проверки данных.
-  Сохранить отчёт отдельно от регулярных серий. Не рассчитывать медианы,
-  разброс и выигрыш в скорости по единичным наблюдениям.
-  Операции измерять в разных процессах. Учитывать стоимость подготовки
-  данных при оценке пика памяти. Валидацию проводить отдельно.
-- [ ] До каждой операции оценить время и RAM по меньшим книгам, записать
-  лимиты для конкретной машины, учесть ограничения процесса и оставить запас
-  памяти и места на диске. При недостаточном запасе записать пропуск.
-  При достижении лимита остановить операцию. Не считать исчерпание бюджета
-  пределом библиотеки. Проверить, что регулярные лимиты не изменились.
-- [ ] Для каждой операции записать максимальный проверенный объём,
-  первый отказ и его причину, если он произошёл. Различать `LoadLimits`, формат и совместимость,
-  ограничения зависимостей, ошибки Ruxcel, диск, RAM и лимит эксперимента.
-  При неясной причине зафиксировать, каких данных не хватает.
-  Отдельно показать пропуски, превышения бюджета, `OSError` и некорректный
-  результат. Не засчитывать меньшую книгу или неполный проход как успех.
-- [ ] Для каждого выявленного ограничения указать воспроизведение и
-  измеренный вклад в полное время и пик памяти, если его удалось выделить.
-  Сопоставить наблюдения с [измерениями чтения](../../../../benchmarks/results/o13-read-73d0f95c-final/summary.md)
-  и [записи](../../../../benchmarks/results/o14-write-73d0f95c-final/summary.md).
-  Явно указать результат на 8 ГБ и условия выбора режима чтения.
-  Для подтверждённых дефектов создать задачи в bug-fixes. Исправления и
-  эффект оптимизаций проверять на уменьшенных воспроизведениях.
-  Если проблема проявляется только на экстремальном размере, явно
-  зафиксировать, что устранение на этом размере не проверено.
+- [x] [M1.1](../spec.md#m11) and the timing boundaries for all five operations are agreed.
+- [ ] The owner has explicitly requested the check under [M1.3](../spec.md#m13).
+  Regular measurements, hypothesis tests and checks of the combined effect
+  of changes are complete on the final revision. Affected scenarios have been verified.
+- [ ] Record the budget and check resources under [M1.2](../spec.md#m12).
+  Define the generator, seed, sheet count, layout and expected values.
+  Reach the target size through cell data without padding the archive.
+  Record parameters and the revision before the one-time check.
+- [ ] Use smaller control workbooks to test many small parts, a large worksheet
+  XML part, repeated and unique strings, and growth in both the archive and
+  uncompressed XML. Choose one dataset per extreme size in advance. Do not
+  try multiple profiles or regenerate the input to tune its size. Calibrate
+  on small datasets.
+- [ ] Validate the small control and large input outside the timed interval.
+  Use the same verified file for reads, with a SHA-256 digest and explicit
+  `LoadLimits` for trusted data. If creation fails, still test reading an
+  independently produced reference XLSX.
+- [ ] Under [P3.1](../spec.md#p31), cache one original per size outside Git,
+  verify parameters, check temporary disk space and confirm the source stays
+  unchanged. Save edits to a copy. Account for OS file cache warming.
+- [ ] Record the environment, revision, settings, actual sizes in bytes, single
+  outcome of each operation and data validation results. Keep the report
+  separate from regular series. Do not calculate medians, variability or
+  speedups from single observations. Measure operations in separate processes.
+  Include data preparation when assessing peak memory. Validate separately.
+- [ ] Before each operation, estimate runtime and RAM from smaller workbooks,
+  record machine-specific limits, account for process limits and reserve
+  spare RAM and disk space. Record a skip if reserves are insufficient.
+  Stop the operation at its limit. A budget overrun does not establish a
+  library limit. Verify that regular limits are unchanged.
+- [ ] For each operation, record the largest size verified and the first failure
+  and its cause, if any. Distinguish `LoadLimits`, format and compatibility
+  constraints, dependency limits, Ruxcel errors, disk space, RAM and the
+  experiment budget. If the cause is unclear, record what evidence is missing.
+  Report skips, budget overruns, `OSError` and incorrect results separately.
+  Do not count a smaller workbook or a partial pass as a success.
+- [ ] For each limitation, document how to reproduce it and, where possible,
+  its measured contribution to total time and peak memory. Compare observations
+  with the [read measurements](https://github.com/JaysesS/ruxcel/blob/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/benchmarks/results/o13-read-73d0f95c-final/summary.md)
+  and [write measurements](https://github.com/JaysesS/ruxcel/blob/b10777dd4d07eee1bf7d1063a92d3e37c50a7b06/benchmarks/results/o14-write-73d0f95c-final/summary.md).
+  State the 8 GB outcome and the conditions for choosing a read mode.
+  File confirmed defects under bug-fixes. Verify fixes and measure
+  optimizations on smaller reproductions. When an issue occurs only at
+  an extreme size, explicitly state that the fix remains unverified at
+  that size.

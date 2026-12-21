@@ -1,159 +1,161 @@
-# Сайт документации Ruxcel
+# Ruxcel documentation site
 
 Status: ready-for-human
 
-На 20 декабря 2026 года сайт реализован в MkDocs. Пройдена
-[локальная приёмка](../../preflight-0.1.0.md#документация-и-инфраструктура) на wheel 1adccb8.
-Осталась [активация Pages](issues/46-enable-pages.md) после E42.
+[Issues](map.md) · [Building and publishing](publishing.md) · [Theme](../../../../scripts/theme/)
 
-[Задачи](map.md) · [Сборка и публикация](publishing.md) · [Оформление](../../../../scripts/theme/)
-
-Общий учебный пример — отчёт о багах и кофе. В шапке доступен [выбор версии](#publishing).
+The guides share a report about bugs and coffee. The header includes a [version switcher](#publishing).
 
 ## Problem Statement
 
-Пользователь Python хочет создать первый XLSX, сверить результат с образцом
-и найти описание метода для установленной версии Ruxcel. Устаревший параметр
-ломает копируемый пример. Непроверенные цифры могут повлиять на выбор библиотеки.
+Python users want to create their first XLSX file, compare the result with
+an example and look up a method for their installed version of Ruxcel. An
+outdated parameter breaks a copied example. Unverified figures can influence
+the choice of library.
 
 ## Solution
 
-На главной читатель видит короткий скрипт и готовый лист. Из Getting Started
-переходит к работе с этой же книгой в Guides. Из примера можно открыть точную
-сигнатуру вызова и условия ошибки в API Reference. Страницы и поиск на английском.
+On the home page, readers see a short script and the finished sheet. They
+move from Getting Started to Guides to work with the same workbook. From
+an example, they can open the API Reference to see the exact call signature
+and the conditions that raise an error. Pages and search are in English.
 
-В Benchmarks читатель сначала выбирает данные и размер задачи, затем изучает
-изменение времени, памяти или размера файла. До приёмки результатов W1
-раздел объясняет методику и показывает статус. Выпуск руководств от W1 не зависит.
+In Benchmarks, readers first choose the data and workload size, then explore
+how time, memory usage or file size changes. Until the W1 results are accepted,
+the section explains the methodology and shows the status. The guides can
+ship independently of W1.
 
-Документация доступна на [GitHub Pages](#publishing). По умолчанию открывается
-стабильный выпуск. Читатель может перейти к версии установленного пакета
-или посмотреть изменения в разработке.
+The documentation is available on [GitHub Pages](#publishing). The stable
+release opens by default. Readers can switch to the version of their installed
+package or preview changes in development.
 
 ## User Stories
 
-1. Как новый пользователь Python, я хочу найти путь от установки до первого XLSX, чтобы проверить библиотеку на своём компьютере.
-2. Как автор отчёта, я хочу копировать весь пример с импортами, чтобы выполнить его без сборки отдельных фрагментов.
-3. Как читатель, я хочу видеть имя файла и листа, чтобы проверить результат в Excel.
-4. Как разработчик, я хочу перейти от ячейки к её источнику в Python и обратно, чтобы понять, как код связан с результатом на листе.
-5. Как пользователь, я хочу видеть значение и тип B2, чтобы правильно прочитать число.
-6. Как пользователь, я хочу видеть пример чтения текста из A3, чтобы выбрать подходящее свойство Cell.
-7. Как автор скрипта, я хочу видеть, какой исходный XLSX требуется для чтения и редактирования, чтобы запускать рецепты в нужном порядке.
-8. Как автор правки, я хочу сохранить отдельную копию и понимать ограничения Best-effort edit, чтобы не потерять исходник.
-9. Как читатель, я хочу перейти от вызова к сгенерированному описанию, чтобы уточнить допустимые аргументы и исключения.
-10. Как пользователь поиска, я хочу найти пример по имени операции, чтобы вернуться к нему без просмотра всего руководства.
-11. Как разработчик, я хочу отличать подготовленную иллюстрацию от запуска кода, чтобы знать, когда создаётся файл.
-12. Как автор отчёта, я хочу создать пустую книгу с одним листом, чтобы выбрать имя листа до записи.
-13. Как автор отчёта, я хочу записать число и текст в отдельные ячейки, чтобы правильно задать их типы.
-14. Как разработчик, я хочу найти самостоятельный пример по задаче, чтобы скопировать только нужный мне скрипт Ruxcel.
-15. Как автор отчёта, я хочу отличать формулу от её кеша, чтобы понимать результат чтения.
-16. Как разработчик, я хочу видеть версии и условия измерения, чтобы определить применимость результатов.
-17. Как читатель результатов, я хочу отличать отсутствие измерения от нулевого результата, чтобы не делать ложных выводов.
-18. Как пользователь телефона, я хочу видеть подписи и единицы рядом с данными, чтобы читать графики без наведения.
-19. Как пользователь клавиатуры, я хочу выбирать точки на графике без мыши, чтобы сравнить результаты для разных размеров таблицы.
-20. Как читатель с ограничением движения, я хочу отключить переходы без потери информации о текущем состоянии.
-21. Как сопровождающий, я хочу проверять тот же пример, который копирует читатель, чтобы замечать изменения API.
-22. Как читатель, я хочу увидеть на примере ошибки на единицу, почему последнее значение индекса отличается от количества записей.
-23. Как автор отчёта, я хочу создать Excel Table с заголовками и фильтрами, чтобы работать с данными в Excel.
-24. Как автор отчёта, я хочу объединить ячейки заголовка, настроить ширину колонок и закрепить строки, чтобы отчёт было удобно читать.
-25. Как разработчик API, я хочу получить XLSX в bytes, чтобы передать его клиенту без сохранения по пути.
-26. Как аналитик, я хочу открыть пример для своего DataFrame или Arrow и проверить, как переносятся заголовки, индекс и пропуски.
-27. Как пользователь NumPy, я хочу видеть требования к двумерному буферу, чтобы записать числовую матрицу в нужный диапазон.
-28. Как читатель Benchmarks, я хочу сопоставить время, память и размер файла на одном наборе данных и видеть точные значения даже на телефоне.
-29. Как автор регулярных отчётов, я хочу заполнить шаблон данными, чтобы сохранить структуру исходной книги.
-30. Как читатель Benchmarks, я хочу выбрать точку на графике и сразу увидеть все три показателя для этого числа строк.
-31. Как пользователь Benchmarks, я хочу видеть статус проверки до публикации результатов, чтобы понимать, когда сравнение станет доступно.
-32. Как пользователь Benchmarks, я хочу выбрать профиль и размер таблицы, чтобы оценить экспорт данных, похожих на мои.
-33. Как читатель результатов, я хочу знать условия замера и открыть исходные данные, чтобы проверить выводы.
-34. Как пользователь справочника, я хочу найти метод, параметры, результат и исключения, чтобы проверить вызов без чтения исходного кода.
-35. Как пользователь Ruxcel, я хочу видеть версию пакета рядом с API, чтобы воспроизвести пример в нужном окружении.
-36. Как автор кода, я хочу видеть все перегрузки метода и условия возврата Excel Table, чтобы выбрать корректный вызов.
-37. Как сопровождающий, я хочу обнаружить несовпадение описания с поставляемым пакетом до публикации, чтобы не распространять устаревшие сигнатуры.
-38. Как пользователь телефона, я хочу открыть нужный пример через меню и скопировать его целиком, чтобы запустить на своём компьютере.
-39. Как читатель результатов, я хочу видеть измеренные версии и режимы каждой пары, чтобы воспроизвести сравнение.
-40. Как владелец, я хочу принять первую сборку по согласованному дизайну, чтобы сохранить оформление при переходе на MkDocs.
-41. Как пользователь старой версии Ruxcel, я хочу открыть постоянную ссылку на её справочник, чтобы не применять ещё недоступные параметры.
-42. Как читатель, я хочу при смене версии остаться на том же методе, чтобы сопоставить доступные вызовы.
-43. Как разработчик, я хочу отличать документацию develop от стабильной версии, чтобы понимать, какой пакет нужен для примера.
-44. Как автор изменения, я хочу получить результат сборки в pull request, чтобы исправить ошибку до публикации.
-45. Как сопровождающий, я хочу автоматически обновлять документацию после выпуска в PyPI, сохраняя прежние версии при сбоях.
-46. Как читатель Benchmarks, я хочу видеть версию измеренной сборки рядом с графиками, даже если открыл документацию более нового выпуска.
+1. As a new Python user, I want to find the steps from installation to my first XLSX file so that I can try the library on my computer.
+2. As a report author, I want to copy the entire example, including imports, so that I can run it without assembling separate snippets.
+3. As a reader, I want to see the file and sheet names so that I can verify the result in Excel.
+4. As a developer, I want to move from a cell to its source in Python and back so that I can understand how the code produces the result on the sheet.
+5. As a user, I want to see the value and type of B2 so that I can interpret the number correctly.
+6. As a user, I want an example of reading text from A3 so that I can choose the right Cell property.
+7. As a script author, I want to see which source XLSX file I need for reading and editing so that I can run the recipes in the right order.
+8. As someone editing a workbook, I want to save a separate copy and understand the limits of Best-effort edit so that I can preserve the original.
+9. As a reader, I want to go from a call to its generated documentation so that I can check the accepted arguments and possible exceptions.
+10. As a search user, I want to find an example by operation name so that I can return to it without browsing the entire guide.
+11. As a developer, I want to distinguish a prepared illustration from actual code execution so that I know when a file is created.
+12. As a report author, I want to create an empty workbook with one sheet so that I can choose the sheet name before writing.
+13. As a report author, I want to write a number and text to individual cells so that I can set their types correctly.
+14. As a developer, I want to find a standalone example by task so that I can copy just the Ruxcel script I need.
+15. As a report author, I want to distinguish a formula from its cached result so that I can understand what I read.
+16. As a developer, I want to see the versions and measurement conditions so that I can decide whether the results apply to my case.
+17. As a reader of the results, I want to distinguish a missing measurement from a zero result so that I can avoid false conclusions.
+18. As a phone user, I want labels and units next to the data so that I can read charts without hovering.
+19. As a keyboard user, I want to select chart points without a mouse so that I can compare results for different table sizes.
+20. As a reader who prefers reduced motion, I want to disable transitions while retaining all information about the current state.
+21. As a maintainer, I want to test the same example readers copy so that I can detect API changes.
+22. As a reader, I want an off-by-one example that explains why the last index differs from the number of records.
+23. As a report author, I want to create an Excel Table with headers and filters so that I can work with the data in Excel.
+24. As a report author, I want to merge title cells, set column widths and freeze rows so that the report is easy to read.
+25. As an API developer, I want to get an XLSX file as bytes so that I can send it to a client without saving it to a path.
+26. As an analyst, I want to open an example for my DataFrame or Arrow input and check how headers, the index and missing values transfer.
+27. As a NumPy user, I want to see the requirements for a two-dimensional buffer so that I can write a numeric matrix to the intended range.
+28. As a Benchmarks reader, I want to compare time, memory usage and file size on one dataset and see exact values even on a phone.
+29. As an author of recurring reports, I want to fill a template with data so that I can preserve the structure of the original workbook.
+30. As a Benchmarks reader, I want to select a chart point and immediately see all three metrics for that row count.
+31. As a Benchmarks user, I want to see the verification status before results are published so that I know when the comparison will be available.
+32. As a Benchmarks user, I want to choose a profile and table size so that I can assess the export of data like mine.
+33. As a reader of the results, I want to know the measurement conditions and open the source data so that I can verify the conclusions.
+34. As a reference user, I want to find a method, its parameters, return value and exceptions so that I can check a call without reading the source code.
+35. As a Ruxcel user, I want to see the package version next to the API so that I can reproduce the example in the right environment.
+36. As a developer, I want to see all method overloads and the conditions for returning an Excel Table so that I can choose the correct call.
+37. As a maintainer, I want to detect discrepancies between the documentation and the shipped package before publication so that I can avoid distributing outdated signatures.
+38. As a phone user, I want to open an example from the menu and copy it in full so that I can run it on my computer.
+39. As a reader of the results, I want to see the versions and modes measured for each pair so that I can reproduce the comparison.
+40. As the owner, I want to check the first build against the agreed design so that the move to MkDocs preserves the look and feel.
+41. As a user of an older Ruxcel version, I want a permanent link to its reference so that I can avoid parameters unavailable in that version.
+42. As a reader, I want to stay on the same method when switching versions so that I can compare the available calls.
+43. As a developer, I want to distinguish develop documentation from the stable version so that I know which package an example requires.
+44. As a contributor, I want to see the build result in my pull request so that I can fix errors before publication.
+45. As a maintainer, I want documentation to update automatically after a PyPI release and earlier versions to remain available if an update fails.
+46. As a Benchmarks reader, I want to see the measured build version next to the charts even when viewing the documentation for a newer release.
 
 ## Implementation Decisions
 
 <a id="sources"></a>
-### Источники и условия публикации
+### Sources and publishing requirements
 
-| Материал | Источник | Условие допуска |
+| Material | Source | Acceptance criteria |
 | --- | --- | --- |
-| Интерфейс | Шаблоны и стили MkDocs | Общая тёмная тема, навигация, состояния и адаптивная компоновка |
-| API Reference | Публичный Rust/PyO3 API целевой ревизии, поставляемые с wheel type stubs и docstrings | Подтверждено соответствие установленному пакету и сгенерированному справочнику |
-| Примеры | Исполняемые Python-скрипты этой же версии | Проверены код со страницы, вывод и содержимое полученного XLSX |
-| Benchmarks | Принятая воспроизводимая сводка W1 и разрешённые к публикации данные | Указаны измеренные версии и условия. До приёмки доступны только статус и методика |
+| Interface | MkDocs templates and styles | Consistent dark theme, navigation, interaction states and responsive layout |
+| API Reference | Public Rust/PyO3 API at the target revision, type stubs and docstrings shipped in the wheel | Confirmed agreement between the installed package and the generated reference |
+| Examples | Runnable Python scripts for the same version | Verified code from the page, output and contents of the resulting XLSX file |
+| Benchmarks | Accepted, reproducible W1 summary and data approved for publication | Measured versions and conditions listed. Only status and methodology available before acceptance |
 
-Для проверки фиксируем ревизию, версию и идентификатор проверенного wheel,
-версии Python и дополнительных зависимостей. При смене пакета проверку API
-и примеров повторяем. При расхождении сборка с ошибочными материалами
-не допускается к публикации. Реализация сайта и подготовка локального wheel
-не требуют публикации на PyPI.
+Record the revision, version and identifier of the verified wheel and the
+versions of Python and optional dependencies. Repeat the API and example
+checks whenever the package changes. Block publication of any build containing
+inconsistent material. Site implementation and local wheel preparation do
+not require publication on PyPI.
 
-### Контракты и язык
+### Contracts and language
 
-- Термины следуют глоссарию Ruxcel и ADR 0002, 0005, 0006 и 0007. Публичный
-  контракт Workbook остаётся прежним. Для примеров используем только
-  реализованные операции установленной версии.
-- **Пример** — полный скрипт Python с указанием входа, результата и предварительных условий.
-  **Интеграция** — пример экспорта данных конкретного типа через Ruxcel.
-  **Парный бенчмарк** имеет самостоятельные правила измерения и валидации.
-- Публичные страницы на английском. Внутренний трекер ведётся на русском.
+- Terminology follows the Ruxcel glossary and ADRs 0002, 0005, 0006 and
+  0007. The public Workbook contract stays unchanged. Examples use only
+  operations implemented in the installed version.
+- An **example** is a complete Python script with its input, result and
+  prerequisites. An **integration** is an example of exporting a specific
+  data type through Ruxcel. Each **paired benchmark** has its own measurement
+  and validation rules.
+- Use English for both public pages and the internal issue tracker.
 
-### Разделы и переходы
+### Sections and navigation
 
-Логотип возвращает на Home. В шапке идут Getting Started, Guides,
-Benchmarks и API Reference. На узком экране доступно раскрывающееся меню.
-Активный раздел виден после прямого перехода. Остаются только эти четыре
-пункта. Убираем из навигации, страниц и поиска Concepts, Walkthrough,
-Compare, парные примеры API, миграционные ссылки и Compatibility notes.
-Важные ограничения из прежней документации сохраняем у соответствующих
-методов и в руководствах.
+The logo returns to Home. The header lists Getting Started, Guides,
+Benchmarks and API Reference in that order. Narrow screens have a dropdown
+menu. The active section is visible even on direct entry. Keep only these
+four items. Remove Concepts, Walkthrough, Compare, paired API examples,
+migration links and Compatibility notes from navigation, pages and search.
+Retain important limitations from the previous documentation alongside the
+relevant methods and in the guides.
 
-| Раздел | Что получает читатель |
+| Section | What readers find |
 | --- | --- |
-| Home | Изометрический лист, Get started и Benchmarks, код первого отчёта рядом с результатом, Open guide, Data integrations и API Reference |
-| Getting Started | Установка, сохранение первого XLSX за 5–10 минут, проверка результата и переход в Create |
-| Guides | Create, Read, Edit, Templates, More examples и Integrations. Выбор в боковом меню или списке на телефоне |
-| Benchmarks | Методика W1 и статус, после проверки общая страница Overview и Scaling |
-| API Reference | Выбор класса или функций модуля, раскрываемые элементы с сигнатурами, параметрами, результатами и исключениями |
+| Home | Isometric sheet, Get started and Benchmarks links, first report code beside its output, Open guide, Data integrations and API Reference |
+| Getting Started | Installation, saving the first XLSX file in 5–10 minutes, checking the result and continuing to Create |
+| Guides | Create, Read, Edit, Templates, More examples and Integrations. Choose from a sidebar or a list on a phone |
+| Benchmarks | W1 methodology and status, followed after verification by Overview and Scaling on one page |
+| API Reference | A choice of class or module functions, expandable entries with signatures, parameters, return values and exceptions |
 
-Поиск открывается кнопкой или клавишей `/`. Стрелки выбирают результат,
-Enter открывает страницу и нужный пример или метод, Escape закрывает поиск.
-Для пустой выдачи есть понятное сообщение. Индекс строится из опубликованных
-материалов. Вызов поиска не перехватывает ввод внутри полей.
+Open search with the button or the `/` key. Use the arrow keys to select a
+result, Enter to open the page at the relevant example or method and Escape
+to close search. Show a clear message when there are no results. Build the
+index from published materials. The search shortcut must never intercept
+typing in input fields.
 
 <a id="api"></a>
 ### API Reference
 
-По ADR 0005 источник истины — публичное поведение Rust/PyO3. Mkdocstrings
-статически читает поставляемые объявления и документацию, сохраняя перегрузки.
-Сверку с установленным расширением выполняем отдельно. Указанная версия
-следует из проверенного пакета.
+Under ADR 0005, public Rust/PyO3 behavior is authoritative. Mkdocstrings
+reads the shipped declarations and documentation statically, preserving
+overloads. Check them against the installed extension separately. Derive
+the displayed version from the verified package.
 
-Сверяем имена и виды публичных объектов, параметры, порядок, значения
-по умолчанию, ограничения позиционных и именованных аргументов, перегрузки,
-тип результата и документированные исключения. Для свойств различаем чтение
-и запись. Для перегруженного метода проверяем поведение вызовов и статический
-контракт. Одна runtime-сигнатура может соответствовать нескольким перегрузкам.
-Неполная интроспекция требует проверки публичным вызовом или сверки с привязкой.
+Check public object names and kinds, parameters, order, defaults, positional
+and keyword argument restrictions, overloads, return type and documented
+exceptions. Distinguish property reads from writes. For overloaded methods,
+check both call behavior and the static contract. One runtime signature
+may cover multiple overloads. If introspection is incomplete, verify with
+a public call or check the binding.
 
-По [контракту](../../excel-engine/spec.md#конструктор-loadlimits)
-LoadLimits принимает позиционные, именованные и смешанные аргументы.
-Это проверяется на установленном пакете вместе с HTML справочника.
+Under the [contract](../../excel-engine/spec.md#loadlimits-constructor),
+LoadLimits accepts positional, keyword and mixed arguments. Check this
+against the installed package and the generated reference HTML.
 
 <a id="example"></a>
-### Общий пример — Bugs and coffee
+### Shared example — Bugs and coffee
 
-Инженеры считают заявки и чашки кофе, ушедшие на исправления. В книге
-`bugs.xlsx` один Worksheet Bugs, в диапазоне A1:C4 записана обычная матрица.
+The engineers count bug reports and cups of coffee consumed while fixing
+them. The workbook `bugs.xlsx` has one Worksheet named Bugs, with a plain
+matrix in A1:C4.
 
 | Bug | Reports | Coffees |
 | --- | ---: | ---: |
@@ -161,349 +163,366 @@ LoadLimits принимает позиционные, именованные и 
 | CSS gremlin | 18 | 36 |
 | Haunted CI | 32 | 96 |
 
-- Home, Getting Started и Create используют один скрипт. При открытии выбраны
-  B2 и число `24` в коде.
-- Read открывает книгу как ReadWorkbook и выводит 24.0 из B2 и CSS gremlin из A3.
-- Edit исправляет ошибку в строке Off by one. Заявки пронумерованы от 0 до 24,
-  значит, их 25. В `revised.xlsx` меняется только B2. Оригинал сохраняется.
-  Описаны предупреждения и границы Best-effort edit.
-- Templates компилирует небольшой шаблон и подставляет Off by one и 24
-  в колонки Bug и Reports. Результат сохраняется в `report.xlsx`.
-- Шутки остаются в учебных данных. Имена методов, условия ошибок, установки,
-  значения API и результаты измерений соответствуют проверенным источникам.
+- Home, Getting Started and Create use the same script. B2 and the number
+  `24` in the code are selected on page load.
+- Read opens the workbook as a ReadWorkbook and prints 24.0 from B2 and
+  CSS gremlin from A3.
+- Edit fixes the error in the Off by one row. The reports are numbered
+  from 0 to 24, so there are 25. Only B2 changes in `revised.xlsx`. The
+  original stays intact. The guide explains the warnings and limits of
+  Best-effort edit.
+- Templates compiles a small template and inserts Off by one and 24 into
+  the Bug and Reports columns. It saves the result in `report.xlsx`.
+- Keep the jokes in the sample data. Method names, error conditions,
+  installation instructions, API values and measurements match verified
+  sources.
 
 <a id="linked-preview"></a>
-#### Переход между листом и кодом
+#### Moving between the sheet and the code
 
-На Home, в Getting Started и в Guides с предпросмотром нажатие ячейки
-переносит фокус к её источнику в Python. Подсвечиваются строка и конкретное
-значение. Нажатие подчёркнутого фрагмента кода возвращает фокус в соответствующую
-ячейку. Под листом видны адрес, тип, значение и кнопка перехода к строке.
-Если цель вне экрана, прокручиваем её в область видимости. Адрес страницы,
-данные листа и копируемый текст остаются прежними.
+On Home, in Getting Started and in Guides with a preview, selecting a cell
+moves focus to its source in Python. Highlight the line and the specific
+value. Selecting an underlined code fragment returns focus to the corresponding
+cell. Below the sheet, show the address, type, value and a button to jump
+to the line. Scroll the target into view if it is off screen. Keep the page
+URL, sheet data and copied text unchanged.
 
-В Read и Edit прямые обращения ведут к чтению или записи. Остальные ячейки
-связаны с открытием исходного `bugs.xlsx`. В Templates можно перейти и от
-подстановки, и от значения в словаре. При экспорте таблиц пустая C3 ведёт
-к `None`. В примерах NumPy и memoryview доступны шесть значений B2:C4.
+In Read and Edit, cells referenced directly link to the read or write
+operation. Other cells link to the code that opens the original `bugs.xlsx`.
+In Templates, readers can follow links from both the substitution and the
+dictionary value. In table exports, the empty C3 links to `None`. The NumPy
+and memoryview examples expose all six values in B2:C4.
 
 <a id="recipes"></a>
-### Примеры Ruxcel
+### Ruxcel examples
 
-В Guides остаются десять сценариев работы с XLSX. Создание отчёта с матрицей,
-чтение и редактирование входят в основные руководства. Семь коротких скриптов
-доступны в [More examples](../../../../docs/guides/examples.md).
-У каждого есть ожидаемый результат и ссылка на API. Раздел Templates и
-интеграции доступны отдельно.
+Guides covers ten XLSX workflows. The main guides cover creating a report
+with a matrix, reading and editing. Seven short scripts appear in
+[More examples](../../../../docs/guides/examples.md). Each has an expected
+result and an API link. Templates and integrations are available separately.
 
-| Сценарий | Что сверять в примере |
+| Workflow | What to check in the example |
 | --- | --- |
-| Создание книги и листа | В сохранённой книге один пустой Worksheet Bugs |
-| Запись отдельных ячеек | Текст CSS gremlin в A3, число 24 в B2, совпадают типы |
-| Массовая запись матрицы | Все 12 значений, типы и координаты A1:C4 |
-| Формулы | В B5 записана формула суммы B2:B4. Кеш рассматривается отдельно от выражения |
-| Стили и форматирование | Полужирный заголовок и числовой формат при сохранении исходных значений |
-| Чтение существующего XLSX | Из bugs.xlsx прочитаны число 24 в B2 и текст CSS gremlin в A3 |
-| Редактирование существующего XLSX | В копии B2 изменена с 24 на 25, остальные значения и оригинал сохранены |
-| Excel Tables | Одна нативная Excel Table BugStats на A1:C4, совпадают заголовки, диапазон автофильтра и строки данных |
-| Layout | Заголовок объединён в A1:C1, отчёт сдвинут на A2:C5, ширина колонки A настроена, закреплены две верхние строки |
-| In-memory I/O | На выходе готовые XLSX bytes. При открытии из памяти совпадают лист Bugs, значения и типы A1:C4 |
+| Creating a workbook and sheet | The saved workbook has one empty Worksheet named Bugs |
+| Writing individual cells | The text CSS gremlin in A3 and the number 24 in B2 have the expected types |
+| Bulk writing a matrix | All 12 values, types and coordinates in A1:C4 |
+| Formulas | B5 contains a formula that sums B2:B4. Treat the cache separately from the expression |
+| Styles and formatting | Bold header and number format with the original values preserved |
+| Reading an existing XLSX file | The number 24 in B2 and the text CSS gremlin in A3 are read from bugs.xlsx |
+| Editing an existing XLSX file | B2 changes from 24 to 25 in the copy. All other values and the original file stay intact |
+| Excel Tables | One native Excel Table named BugStats in A1:C4 with the expected headers, AutoFilter range and data rows |
+| Layout | Title merged across A1:C1, report shifted to A2:C5, column A width set and top two rows frozen |
+| In-memory I/O | Complete XLSX bytes. Reopening from memory yields the Bugs sheet with matching values and types in A1:C4 |
 
 <a id="benchmarks"></a>
 ### Benchmarks
 
-В навигации и на главной есть прямой вход в Benchmarks. Раздел сопоставляет
-Ruxcel, openpyxl и XlsxWriter только по измерениям одного и того же экспорта.
-Из руководств, поиска и навигации убраны парные скрипты, разборы миграции
-и блоки Compatibility notes.
+Both the navigation and the home page link directly to Benchmarks. This
+section compares Ruxcel, openpyxl and XlsxWriter only on measurements of
+the same export. Remove paired scripts, migration walkthroughs and
+Compatibility notes from guides, search and navigation.
 
-На [одной странице](../../../../docs/benchmarks.md) размещены два блока.
+[One page](../../../../docs/benchmarks.md) contains two sections.
 
-1. **Overview** показывает время экспорта, пиковую память и размер XLSX
-   для выбранных типа данных и числа строк. В каждой карточке видны
-   горизонтальные полосы и точные значения для сопоставимых библиотек.
-2. **Scaling** под сводкой показывает зависимость одной метрики от числа строк.
-   Рядом с графиком видны выбранный профиль, число строк и значения для
-   выбранного размера. При смене метрики выбранная точка сохраняется.
+1. **Overview** shows export time, peak memory and XLSX size for the selected
+   data type and row count. Each card shows horizontal bars and exact values
+   for comparable libraries.
+2. **Scaling**, below the overview, shows how one metric varies with row
+   count. The selected profile, row count and values for that size appear
+   beside the chart. Changing the metric preserves the selected point.
 
-Оба блока используют один профиль данных и одно число строк. Выбор точки
-на графике обновляет переключатель Rows и три карточки. Диапазоны времени
-и режимы записи доступны в таблице Measurements and sources.
-Выбор Rows вверху перемещает отметку на графике.
+Both sections share a data profile and row count. Selecting a chart point
+updates the Rows control and all three cards. The Measurements and sources
+table lists time ranges and write modes. Changing Rows at the top moves
+the chart marker.
 
-Показываем только размеры из проверенных измерений W1. Демонстрационные данные исключены.
+Show only sizes from verified W1 measurements. Exclude demo data.
 
-Первая серия [W1](../../../../benchmarks/README.md#w1-массовая-запись)
-измеряет экспорт готовой матрицы Python в XLSX bytes. Используется
-Worksheet Data без дополнительного заголовка. Учебная книга Bugs в W1
-не участвует. Период измерения охватывает создание Workbook, запись и
-получение итоговых байтов, включая необходимый временный ввод-вывод.
-Подготовка входа и валидация находятся вне таймера. В разделе выбирают
-числа, повторяющийся текст, уникальный текст или смешанные данные и размер
-10 000 × 20 либо 100 000 × 20. В публикацию попадают только сопоставимые проверенные серии.
+The first series, [W1](../../../../benchmarks/README.md#w1-bulk-writing),
+measures the export of a prepared Python matrix to XLSX bytes. Use a
+Worksheet named Data without an extra header. The Bugs sample workbook
+is outside W1. Time Workbook creation, writing and retrieval of the final
+bytes, including any required temporary I/O. Prepare the input and validate
+the result outside the timer. Readers can choose numbers, repeated text,
+unique text or mixed data and a size of 10,000 × 20 or 100,000 × 20.
+Publish only comparable, verified series.
 
-| Метрика | Содержание |
+| Metric | Definition |
 | --- | --- |
-| Export time | Медиана времени экспорта и диапазон от минимума до максимума в секундах |
-| Peak memory | Пиковое потребление памяти процесса (peak RSS) в MiB |
-| XLSX size | Размер готового XLSX в MiB |
+| Export time | Median export time and range from minimum to maximum in seconds |
+| Peak memory | Peak resident memory of the process (peak RSS) in MiB |
+| XLSX size | Size of the finished XLSX file in MiB |
 
-Внутри графика одна метрика, одна линейная шкала от нуля и общие единицы.
-Порядок библиотек одинаков везде. Ряды различимы по подписям и форме маркеров.
-Числа с единицами доступны без наведения, включая узкие экраны. Точку
-выбирают нажатием, перетаскиванием, касанием или стрелками. Home и End
-ведут к первой и последней доступной точке. При reduced motion новые
-значения отображаются без анимации.
+Each chart shows one metric on a single linear scale starting at zero,
+with common units. Keep the libraries in the same order throughout. Use
+labels and marker shapes to distinguish series. Make numbers and units
+available without hovering, even on narrow screens. Select a point by
+clicking, dragging, tapping or using arrow keys. Home and End go to the
+first and last available points. With reduced motion enabled, display
+new values without animation.
 
-Под графиками раскрываются методика, версии, режимы, окружение, статус
-проверки и ссылка на исходные данные. До [допуска W1](publishing.md#допуск-w1)
-показываем статус и методику. Для неполной или отклонённой серии указываем
-причину пропуска без нулевых полос и рейтинга. Внутренние измерения, время
-сохранения примера на диск и демонстрационные данные в результаты не входят.
+An expandable section below the charts shows the methodology, versions,
+modes, environment, verification status and a link to the source data.
+Until [W1 meets the publication criteria](publishing.md#w1-publication-criteria),
+show the status and methodology. For an incomplete or rejected series,
+explain the omission without showing zero bars or a ranking. Exclude
+internal measurements, the time to save the example to disk and demo
+data from the results.
 
-Допуск чисел зависит от принятой сводки и разрешения на их публикацию.
-Сверяем каждую точку с источником по паре, профилю, размеру, версии,
-режиму, входу и условиям запуска. Диапазон времени берём из реальных
-повторов. Результаты разных запусков Ruxcel в парных экспериментах нельзя
-склеивать или усреднять. Единая серия Ruxcel допустима только при подтверждённом
-общем измерении. Иначе показываем сравнения по отдельным парам в тех же блоках.
-Публикуемые пары ограничены openpyxl и XlsxWriter, даже если исходный отчёт шире.
-Если для серии доступна одна точка, показываем её без линии. Не соединяем
-линии через пропуски и не выводим общий рейтинг.
+Publishing figures requires an accepted summary and permission to publish
+the data. Check each point against the source by pair, profile, size,
+version, mode, input and run conditions. Derive time ranges from actual
+repeated runs. Never combine or average results from different Ruxcel
+runs in paired experiments. A single Ruxcel series requires a confirmed
+shared measurement. Otherwise, show each pair separately in the same
+sections. Limit published pairs to comparisons with openpyxl and XlsxWriter
+even if the source report covers more libraries. Show a series with one
+point without a line. Leave gaps in lines where measurements are missing
+and omit any overall ranking.
 
 <a id="tabular-inputs"></a>
-### Экспорт табличных данных
+### Exporting tabular data
 
-В Guides выбирают источник данных. Каждое руководство показывает
-установку зависимостей, подготовку входа, вызов Ruxcel и результат на листе.
-Сторонние XLSX-библиотеки для выполнения этих примеров не нужны.
+Readers choose a data source in Guides. Each guide shows how to install
+dependencies, prepare the input and call Ruxcel, along with the result on
+the sheet. These examples require no third-party XLSX libraries.
 
-| Вход | Что установить | Метод Ruxcel | Что показать |
+| Input | What to install | Ruxcel method | What to show |
 | --- | --- | --- | --- |
-| pandas DataFrame | `ruxcel[pandas]` | `Worksheet.write_dataframe` | Заголовки, исключение индекса, пропуск в nullable-колонке, ограничение MultiIndex |
-| Apache Arrow через PyArrow | `ruxcel[arrow]` | `Worksheet.write_dataframe` | Один набор колонок как Table и RecordBatch, порядок полей, null и ограничение вложенных типов |
-| Polars DataFrame | `ruxcel[polars]` | `Worksheet.write_dataframe` | Порядок колонок, типы и null при передаче через Arrow |
-| NumPy ndarray и memoryview | Ruxcel, для ndarray также NumPy | `Worksheet.write_matrix` | Двумерный числовой буфер без автоматической строки заголовков. Показать требования к типу, порядку байтов и непрерывности |
+| pandas DataFrame | `ruxcel[pandas]` | `Worksheet.write_dataframe` | Headers, index exclusion, a missing value in a nullable column and the MultiIndex limitation |
+| Apache Arrow via PyArrow | `ruxcel[arrow]` | `Worksheet.write_dataframe` | The same columns as a Table and a RecordBatch, field order, null and the restriction on nested types |
+| Polars DataFrame | `ruxcel[polars]` | `Worksheet.write_dataframe` | Column order, types and null when passed through Arrow |
+| NumPy ndarray and memoryview | Ruxcel, plus NumPy for ndarray | `Worksheet.write_matrix` | A two-dimensional numeric buffer without an automatic header row. Show requirements for type, byte order and contiguity |
 
-Для DataFrame и Arrow в колонке Coffees отсутствует значение для CSS gremlin (C3). Проверить
-заголовки в первой строке, отсутствие дополнительной колонки индекса, координаты,
-типы и пустую C3. Для буферов взять только числа из B2:C4 исходного отчёта
-и сравнить результаты в этом диапазоне. Явно различать PyArrow Table и Excel
-Table. Установка зависимостей показана рядом с каждым примером.
-Основание — [контракт адаптеров](../../excel-engine/spec.md#dataframe-adapters)
-и публичные сигнатуры Python.
+For DataFrame and Arrow inputs, the Coffees value for CSS gremlin (C3)
+is missing. Check the first-row headers, absence of an extra index column,
+coordinates, types and empty C3. For buffers, take only the numbers from
+B2:C4 in the original report and compare the results in that range.
+Distinguish a PyArrow Table from an Excel Table explicitly. Show dependency
+installation next to each example. Follow the [adapter contract](../../excel-engine/spec.md#dataframe-adapters)
+and public Python signatures.
 
-### Визуальный язык и внедрение
+### Visual design and implementation
 
-- Фон графитовый `#0E100F`,
-  акцент лаймовый `#C0FA75`, основной текст `#F4F6F2`. Для текста использовать
-  Inter, для кода — JetBrains Mono. Иллюстрации — изометрические схемы
-  с тонкими линиями. Знак Ruxcel в виде стопки листов заменяет стандартную
-  иконку Material. Шрифты и знак загружаются локально, лицензии сохранены.
-- В первой версии все разделы, включая
-  API Reference, используют единую тёмную тему. При переходах сохраняются
-  палитра, шрифты, навигация и стиль анимаций. Плотность контента зависит
-  от раздела. В API Reference методы и параметры представлены компактно.
-  Светлая тема отложена.
-- Выбор ячейки меняет подсветку и фокус, исходный код остаётся неизменным.
-- Перемещать фокус взгляда только при действии читателя. Копирование
-  подтверждать только после успеха. При отказе выделять код и показывать клавиши для ручного действия.
-  Без автозапуска, захвата прокрутки, размытия кода и внешних зависимостей анимации.
-- Сохраняем статическую сборку MkDocs
-  с Material, поиск и генерацию API Reference через mkdocstrings из публичных
-  Python-сигнатур и docstrings. Разрешены собственные стили, шаблоны и
-  JavaScript. Сборка справочника остаётся независимой от импорта Rust-расширения.
-- Подключать интерактивность к уже
-  читаемым примерам. В сборке использовать исполнимый источник из руководства
-  и сверять состояния с его результатом.
+- Use a graphite background `#0E100F`, lime accent `#C0FA75` and primary text
+  `#F4F6F2`. Use Inter for text and JetBrains Mono for code. Illustrations
+  are isometric diagrams with fine lines. The Ruxcel stack of sheets replaces
+  the default Material icon. Serve fonts and the logo locally and retain
+  their licenses.
+- In the first version, use a single dark theme across all sections, including
+  API Reference. Keep the palette, fonts, navigation and animation style
+  consistent across pages. Adjust content density by section. Present methods
+  and parameters compactly in API Reference. Defer the light theme.
+- Selecting a cell changes highlighting and focus while preserving the
+  source code.
+- Shift visual focus only in response to a reader action. Confirm a copy
+  only after it succeeds. On failure, select the code and show the keyboard
+  shortcut for manual copying. Avoid autoplay, scroll hijacking, blurred
+  code and external animation dependencies.
+- Keep the static MkDocs build with Material, search and API Reference
+  generation via mkdocstrings from public Python signatures and docstrings.
+  Custom styles, templates and JavaScript are allowed. Reference generation
+  stays independent of importing the Rust extension.
+- Add interactivity to examples that are already readable. During the build,
+  use the runnable source from the guide and verify preview states against
+  its output.
 
 <a id="publishing"></a>
-### GitHub Pages и версии документации
+### GitHub Pages and documentation versions
 
-GitHub Actions собирает MkDocs и публикует один статический сайт в GitHub Pages.
-Первая публичная сборка требует [приёмки сайта](#testing-decisions)
-и [подтверждённой установки из PyPI](../../excel-engine/issues/42-publish-first-release-to-pypi.md).
-До этого проверки и пробные сборки выполняются без публичного развёртывания.
-Публикацией самого пакета по-прежнему управляет владелец.
+GitHub Actions builds MkDocs and publishes a single static site to GitHub
+Pages. The first public build requires [site acceptance](#testing-decisions)
+and [confirmed installation from PyPI](../../excel-engine/issues/42-publish-first-release-to-pypi.md).
+Until then, run checks and trial builds without public deployment. The owner
+retains control of package publication.
 
-#### Адреса и выбор версии
+#### URLs and version selection
 
-Адреса ниже считаются от [корня сайта проекта](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages).
-Для репозитория Ruxcel на стандартном домене это путь `/ruxcel/`.
-[Базовый адрес MkDocs](https://www.mkdocs.org/user-guide/configuration/#site_url)
-учитывает и префикс проекта, и выбранную версию.
+The following URLs are relative to the [project site root](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages).
+For the Ruxcel repository on the default domain, this is `/ruxcel/`.
+The [MkDocs base URL](https://www.mkdocs.org/user-guide/configuration/#site_url)
+includes both the project prefix and the selected version.
 
-| Адрес | Что открывает читатель |
+| URL | Destination |
 | --- | --- |
-| Корень сайта | Переход на `latest/` |
-| `latest/` | Последний проверенный стабильный релиз из PyPI с его фактическим номером |
-| `0.1.0/` и далее по номеру | Постоянный адрес документации конкретного релиза, включая его сигнатуры и примеры |
-| `dev/` | Проверенная ревизия `develop` с отметкой о разработке и идентификатором коммита |
+| Site root | Redirect to `latest/` |
+| `latest/` | Latest verified stable release from PyPI with its actual version number |
+| `0.1.0/` and subsequent numbered versions | Permanent documentation URL for a specific release, including its signatures and examples |
+| `dev/` | Verified revision of `develop` with a development label and commit ID |
 
-В шапке показываем текущую версию и список доступных версий. Четыре основных раздела остаются
-прежними. Переключатель доступен с клавиатуры и на телефоне. Сохраняем страницу
-и якорь метода, если они есть в выбранной версии. Иначе открываем доступную
-страницу без якоря либо главную выбранной версии. Поиск, меню, ссылки API,
-шрифты и скрипты работают в пределах своей версии. Команды установки в архиве
-указывают соответствующий выпуск. На `dev/` явно отмечены ещё не выпущенные изменения.
+Show the current version and a list of available versions in the header.
+Keep the same four main sections. Make the switcher accessible by keyboard
+and on phones. Preserve the page and method anchor when available in the
+selected version. Otherwise, open the available page without the anchor or
+the selected version's home page. Search, menus, API links, fonts and
+scripts work within their own version. Installation commands in the archive
+specify the corresponding release. Clearly mark unreleased changes in `dev/`.
 
-#### Когда обновляется сайт
+#### When the site updates
 
-| Событие | Действие GitHub Actions |
+| Event | GitHub Actions behavior |
 | --- | --- |
-| Pull request | Проверить кандидат на слияние и собрать документацию без публикации |
-| Обновление `develop` | Повторить проверки и после включения Pages обновить только `dev/` |
-| Обновление `main` | Проверить итоговый коммит и сверить доступные выпуски. Само слияние не продвигает `latest/` |
-| Подтверждён новый стабильный релиз в PyPI | Собрать документацию именно для этого выпуска, добавить номерной адрес и обновить `latest/`, если выпуск новее |
-| В `main` принята новая разрешённая к публикации сводка W1 | Обновить Benchmarks соответствующей версии и её копию в `latest/`, если это текущий стабильный выпуск |
-| Проверка не пройдена | Прервать публикацию, показать причину в Actions и сохранить предыдущую рабочую сборку |
+| Pull request | Check the merge candidate and build documentation without publishing |
+| Update to `develop` | Repeat checks and, once Pages is enabled, update only `dev/` |
+| Update to `main` | Check the final commit and verify available releases. A merge alone never advances `latest/` |
+| New stable release confirmed on PyPI | Build documentation for that exact release, add its numbered URL and update `latest/` if the release is newer |
+| New W1 summary approved for publication and merged into `main` | Update Benchmarks for the corresponding version and its copy in `latest/` if this is the current stable release |
+| Failed check | Stop publication, show the reason in Actions and retain the previous working build |
 
-Релиз распознаём по совпадению доверенной ревизии выпуска и метаданных
-[конкретной версии в PyPI](https://docs.pypi.org/api/json/#get-a-release).
-После изменений в `main` и [по расписанию](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
-сверяем ещё не опубликованные версии. Так учитываем и выпуск пакета после слияния,
-и задержку появления wheel. При недоступности пакета повторяем сверку позже.
-Для первой версии учитываем уже состоявшийся выпуск после включения автоматизации.
+Identify a release by matching the trusted release revision to the metadata
+for the [specific version on PyPI](https://docs.pypi.org/api/json/#get-a-release).
+After changes to `main` and [on a schedule](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule),
+check for versions whose documentation is still unpublished. This covers
+both package publication after a merge and delays in wheel availability.
+If the package is unavailable, retry later. When automation is enabled,
+check for a first release that has already shipped.
 
-Для стабильной сборки фиксируем связь версии, коммита релиза и контрольной суммы
-wheel. Проверяем установку именно этого wheel из публичного PyPI в чистом окружении.
-Код примеров, stubs и API сверяем с ним по [общим правилам](#checks).
-Для проверок PR, `develop` и `main` используем wheel проверяемой ревизии.
-Если связь wheel с ревизией релиза не подтверждена, его документацию
-не публикуем. Тег сам по себе, TestPyPI, предварительный либо отозванный
-выпуск не продвигают `latest/`.
-Сравниваем номера по правилам версий Python. Поздняя обработка старого релиза
-не меняет более новый `latest/`.
+For stable builds, record the link between the version, release commit
+and wheel checksum. Verify installation of that exact wheel from public
+PyPI in a clean environment. Check example code, stubs and API against it
+under the [common rules](#checks). For PR, `develop` and `main` checks, use
+the wheel from the revision under test. Publish documentation only once
+the wheel's link to the release revision is confirmed. A tag alone, TestPyPI,
+a pre-release or a yanked release cannot advance `latest/`. Compare versions
+using Python version ordering. Processing an older release late must leave
+a newer `latest/` in place.
 
-#### Сохранение версий и восстановление
+#### Version retention and recovery
 
-- Храним проверенные сборки релизов и их происхождение независимо от срока жизни
-  временных артефактов Actions. В каждое развёртывание включаем все доступные версии.
-  В архиве сохраняются API и примеры своего выпуска. Изменения в `dev/` их не заменяют.
-- Проверяем сводку W1 по [правилам Benchmarks](#benchmarks) и версии измеренного
-  пакета. По явной ссылке `measurements_from` разрешён показ принятой серии
-  более раннего выпуска с указанием его версии над графиками. Без собственного
-  допуска или такой ссылки сохраняем методику и статус. Данные W1 не запускают
-  новый выпуск пакета и не блокируют публикацию основной документации.
-- Передаём в [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
-  проверенный статический артефакт. Исключаем внутренний трекер, галерею,
-  прототипы, тестовые числа и сырые данные, не разрешённые к публикации.
-  Права на развёртывание получает только отдельное задание публикации
-  в окружении `github-pages`. Оно не исполняет код из PR.
-- Публикации выполняются последовательно. Перед заменой сайта проверяем,
-  что более свежие изменения сохранятся. Повторный запуск с теми же данными
-  не создаёт дубликатов. После развёртывания проверяем публичные адреса.
-  При сбое доступно повторное развёртывание предыдущей проверенной сборки.
+- Retain verified release builds and their provenance independently of
+  temporary Actions artifact lifetimes. Include all available versions in
+  each deployment. Archived versions retain the API and examples for their
+  own release. Changes in `dev/` leave them intact.
+- Check the W1 summary against the [Benchmarks rules](#benchmarks) and the
+  measured package version. An explicit `measurements_from` reference allows
+  display of an accepted series from an earlier release with its version
+  shown above the charts. Without its own approval or such a reference, a
+  version keeps the methodology and status. W1 data neither triggers a new
+  package release nor blocks publication of the main documentation.
+- Send a verified static artifact to [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
+  Exclude the internal tracker, gallery, prototypes, test figures and raw
+  data lacking permission for publication. Only a separate publishing job
+  in the `github-pages` environment receives deployment permissions. It never
+  executes PR code.
+- Publish sequentially. Before replacing the site, check that newer changes
+  will survive. Rerunning with the same data must produce no duplicates.
+  Check the public URLs after deployment. If deployment fails, the previous
+  verified build can be redeployed.
 
-[Локальная подготовка, сверка и восстановление](publishing.md)
-проверяются до включения Pages. [Шаблон](pages.yml.example) остаётся
-вне активных workflows до выполнения условий задачи 46.
+[Build and recovery instructions](publishing.md) ·
+[Pages workflow](../../../../.github/workflows/pages.yml) ·
+[Publication acceptance checks](issues/46-enable-pages.md)
 
 ## Testing Decisions
 
-Проверяем наблюдаемое поведение установленного пакета, сохранённый XLSX и
-действия на собранном сайте. Структура DOM и устройство Workbook IR могут
-меняться при сохранении этого поведения.
+Check the observable behavior of the installed package, the saved XLSX file
+and interactions on the built site. The DOM structure and Workbook IR
+internals may change as long as that behavior is preserved.
 
-Для приёмки обязательны три уровня проверок. В ходе разработки выполняем
-[проверки docstrings, примеров, строгой сборки и браузера](../../../../Makefile).
+Acceptance requires three levels of checks. During development, run the
+[docstring, example, strict build and browser checks](../../../../Makefile).
 
 <a id="checks"></a>
-### 1. API и исполнение Python-примеров
+### 1. API and Python example execution
 
-- Используем существующие проверки docstrings, типизации и установленного
-  дистрибутива. В сгенерированном HTML сверяем публичный состав, свойства,
-  конструкторы и перегрузки с поставляемыми объявлениями. Сравнение учитывает
-  семантику вызова независимо от форматирования подписи.
-- Проверяем положительные и отклоняемые вызовы. Среди контрольных случаев
-  есть Worksheet.write с одним типом значения и конфликтующими аргументами,
-  Worksheet.write_matrix с TableSpec и без него, Worksheet.write_dataframe,
-  функция scan_batches и параметры LoadLimits. Потеря перегрузки, неверный
-  параметр или ссылка на отсутствующий объект должны приводить к ошибке проверки.
-- Запуск расширения выполняется на этапе проверки установленного пакета.
-  Статическая генерация справочника по-прежнему работает без его импорта.
-- При сборке документации запускать тот же источник, из которого показан
-  пример. Каждый сценарий выполняется в отдельном каталоге с установленным
-  пакетом по образцу существующих сквозных тестов установленного wheel.
-  Для Read и Edit в каждом каталоге сначала выполнить Create. Templates сам
-  создаёт исходную книгу. Ошибка опубликованного скрипта прерывает сборку.
-  Проверить сохранность оригинала и результат шаблона.
-  Сверить значения B2 и A3 с предпросмотром листа.
-- Проверять все 17 разных скриптов. Это четыре основных руководства,
-  семь [дополнительных примеров](#recipes) и шесть вариантов интеграций.
-  Встраивать скрипт из исполняемого источника. Сопоставлять код со страницы
-  с выполненным текстом, проверять stdout, повторно открывать результат.
-  Для свойств, которые нельзя прочитать через API, использовать независимую
-  проверку ZIP/XML по образцу тестов установленного пакета.
-  В отдельных сценариях проверить оформление, разметку и метаданные Excel Table.
-  Для [табличных входов](#tabular-inputs) выполнить пример с указанными
-  зависимостями и сверить сохранённые значения. Побайтовое равенство ZIP не требуется.
+- Use existing checks for docstrings, typing and the installed distribution.
+  Compare public objects, properties, constructors and overloads in the
+  generated HTML with the shipped declarations. Compare call semantics
+  independently of signature formatting.
+- Check both valid and rejected calls. Include Worksheet.write with a single
+  value type and with conflicting arguments, Worksheet.write_matrix with
+  and without TableSpec, Worksheet.write_dataframe, the scan_batches function
+  and LoadLimits parameters. A missing overload, incorrect parameter or
+  link to a missing object must fail the check.
+- Run the extension when checking the installed package. Static reference
+  generation must continue to work without importing it.
+- During the documentation build, execute the same source used to display
+  the example. Follow the existing installed wheel end-to-end tests by
+  running each scenario in a separate directory with the package installed.
+  For both Read and Edit, run Create first in each directory. Templates
+  creates its own source workbook. An error in a script intended for
+  publication stops the build. Verify that the original stays intact and
+  check the template output. Compare the values of B2 and A3 with the sheet
+  preview.
+- Check all 17 distinct scripts across the four main guides, seven
+  [additional examples](#recipes) and six integration variants. Embed
+  scripts from their executable sources. Compare the code on the page
+  with the executed text, check stdout and reopen the result. For properties
+  that the API cannot read, use independent ZIP/XML checks following the
+  installed package tests. Check styling, layout and Excel Table metadata
+  in separate scenarios. For [tabular inputs](#tabular-inputs), run the
+  example with the stated dependencies and compare the saved values.
+  Byte-for-byte ZIP equality is unnecessary.
 
-### 2. Поведение сайта в браузере
+### 2. Site behavior in the browser
 
-- Проверять навигацию, поиск, ссылки на API и копирование полного скрипта.
-  С главной и из Getting Started открыть Create, сверить код с предпросмотром
-  листа и перейти к чтению готовой книги через Read the workbook.
-  Проверки опираются на видимый результат и доступные действия читателя.
-- В каждом [примере с листом](#linked-preview) пройти от ячейки к коду и обратно
-  мышью, касанием и с клавиатуры. Проверить разные значения одной строки,
-  исходный файл, подстановки, пропуск, смещение B2 и ручное выделение текста.
-- Пройти клавиатурой, при reduced motion, с отказом буфера обмена, на ширине
-  320–1440 px. Проверить, что страницу не требуется прокручивать горизонтально.
-  В продукте базовые примеры и ссылки должны работать без JavaScript.
-- Проверить отсутствие сравнений API и ссылок для миграции. В Benchmarks
-  проверить управление параметрами, подписи и пропорции графиков. После выбора
-  точки мышью, касанием или с клавиатуры сверить значения Overview и Scaling.
-  До появления сводки в продакшене проверять статус и методику.
-  После приёмки сверять числа со сводкой. Отдельно проверять пропуск серии,
-  отклонённую серию и отличие условий запуска. Неподтверждённые результаты
-  и демонстрационные данные исключены из HTML, поискового индекса и ресурсов сайта.
+- Check navigation, search, API links and copying the complete script.
+  Open Create from Home and Getting Started, compare the code with the
+  sheet preview and follow Read the workbook to read the finished file.
+  Base checks on visible results and the actions available to readers.
+- In every [example with a sheet](#linked-preview), move from a cell to
+  the code and back using a mouse, touch and keyboard. Check different
+  values on the same line, the source file, substitutions, a missing value,
+  the B2 offset and manual text selection.
+- Test keyboard navigation, reduced motion and clipboard access denial
+  at widths from 320 to 1440 px. Check that the page needs no horizontal
+  scrolling. Basic examples and links on the live site must work without
+  JavaScript.
+- Confirm that API comparisons and migration links are absent. In Benchmarks,
+  check controls, labels and chart proportions. Select a point by mouse,
+  touch or keyboard and compare the values in Overview and Scaling. Before
+  a summary is available in production, check the status and methodology.
+  After acceptance, compare the figures with the summary. Test a missing
+  series, a rejected series and differing run conditions separately. Keep
+  unverified results and demo data out of HTML, the search index and site
+  assets.
 
 <a id="visual-acceptance"></a>
-### 3. Визуальная проверка при приёмке первой версии
+### 3. Visual acceptance checks for the first version
 
-Сравнить Home, Getting Started, Guides, Benchmarks и API Reference на
-широком и узком экранах, включая [переключатель версий](#publishing).
-Фиксировать ширину и состояние данных.
-До W1 проверять публичное состояние ожидания и отдельно макет графиков с
-локальными тестовыми данными. Данные для визуальной проверки не публикуются.
-Дождаться загрузки шрифтов и окончания переходов. Проверить
-расхождения, исправить непреднамеренные изменения и повторить сравнение.
-После приёмки первой версии регулярное сравнение скриншотов и обновление
-эталонов не требуются.
+Compare Home, Getting Started, Guides, Benchmarks and API Reference on
+wide and narrow screens, including the [version switcher](#publishing).
+Record the viewport width and data state. Before W1, check the public
+pending state and separately review the chart layout with local test
+data. Keep visual test data unpublished. Wait for fonts to load and
+transitions to finish. Review discrepancies, fix unintended changes and
+repeat the comparison. After acceptance of the first version, regular
+screenshot comparisons and baseline updates are unnecessary.
 
-### Проверка автоматической публикации
+### Checking automated publishing
 
-- Проверяем результат готовой сборки под префиксом проекта. В двух номерных
-  версиях и `dev/` проверяем ссылки, поиск, ресурсы, возврат из недоступного
-  раздела и переход к одному методу через переключатель.
-- Моделируем PR, обе ветки, отсутствие wheel, повтор события, предварительный
-  релиз, два стабильных выпуска в обратном порядке и обновление W1.
-  Проверяем, какие версии изменились и какие сохранены. Сломанный пример,
-  расхождение сигнатуры или невалидная сводка не должны попасть на сайт.
-- До активации используем пробную сборку. При первом запуске проверяем
-  адреса GitHub Pages, номер релиза, доступность архива и восстановление.
-  Эти проверки дополняют постоянные проверки сборки и поведения сайта.
-  Сравнение скриншотов остаётся разовым при приёмке первой версии.
+- Check the finished build under the project prefix. In two numbered
+  versions and `dev/`, test links, search, assets, fallback from an unavailable
+  section and switching versions while staying on the same method.
+- Simulate a PR, both branches, a missing wheel, a repeated event, a
+  pre-release, two stable releases arriving in reverse order and a W1
+  update. Check which versions changed and which stayed intact. Block
+  broken examples, signature discrepancies and invalid summaries from
+  reaching the site.
+- Use a trial build before activation. On the first run, verify the GitHub
+  Pages URLs, release number, archive availability and recovery. These
+  checks supplement ongoing build and site behavior checks. Screenshot
+  comparison remains a one-time step for acceptance of the first version.
 
 ## Out of Scope
 
-- Отдельные разделы Concepts, Compare, Walkthrough и страницы миграции.
-- Изменение движка, исправление обнаруженных ошибок чтения, новые методы Python.
-- Произвольный запуск Python в браузере, загрузка пользовательских книг, серверный runtime.
-- Проведение бенчмарков, выводы о превосходстве библиотек и публикация непроверенных результатов.
-- Светлая тема, редактируемые входные данные и динамическое переписывание скрипта в первой версии.
-- Регистрация собственного домена, настройка DNS и публикация пакета в PyPI из процесса сборки документации.
+- Separate Concepts, Compare and Walkthrough sections and migration pages.
+- Engine changes, fixes for reading bugs found during testing and new Python methods.
+- Arbitrary Python execution in the browser, user workbook uploads and a server-side runtime.
+- Running benchmarks, claiming library superiority and publishing unverified results.
+- A light theme, editable inputs and dynamic script rewriting in the first version.
+- Registering a custom domain, configuring DNS and publishing the package to PyPI from the documentation build.
 
 ## Further Notes
 
-Сводка W1 нужна только для включения измерений в [Benchmarks](#benchmarks).
-Публичную установку из PyPI подтверждает [задача выпуска](../../excel-engine/issues/42-publish-first-release-to-pypi.md).
-Условия приёмки кода и порядок W1 описаны в [плане релиза](../../release-readiness.md).
-Зависимости указаны в [карте](map.md).
+The W1 summary is required only to enable measurements in [Benchmarks](#benchmarks).
+The [release issue](../../excel-engine/issues/42-publish-first-release-to-pypi.md)
+confirms installation from public PyPI. W1 follows the [code acceptance criteria](../../benchmarks/spec.md#p5)
+and [measurement publication rules](publishing.md#w1-publication-criteria).
+The [issue map](map.md) lists dependencies.
 
-Термины и ограничения определены в [глоссарии](../../../CONTEXT.md),
+See the [glossary](../../../CONTEXT.md),
 [ADR 0002](../../../adr/0002-patch-opened-xlsx-packages.md),
 [ADR 0005](../../../adr/0005-in-package-python-type-stubs.md),
 [ADR 0006](../../../adr/0006-independent-workbook-ir-before-first-release.md)
-и [ADR 0007](../../../adr/0007-writeblock-materialization.md).
+and [ADR 0007](../../../adr/0007-writeblock-materialization.md) for terms and limitations.
